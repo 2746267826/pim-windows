@@ -199,6 +199,221 @@ public sealed class NativeNoteInteractionStateTests
     }
 
     [Fact]
+    public void SizedHandwritingMarkerRoundTripsWhileLegacyMarkersStayValid()
+    {
+        var photo = Material(LocalNoteMaterialKind.Photo, "照片.png");
+        var preview = Material(LocalNoteMaterialKind.Handwriting, "板书.png");
+        var source = Material(
+            LocalNoteMaterialKind.HandwritingSource,
+            "板书.ink.json",
+            width: preview.Width,
+            height: preview.Height);
+        var markdown = string.Join(
+            "\n\n",
+            "开头",
+            NativeNoteDocumentLayout.CreateMarker(photo.MaterialId),
+            "中间",
+            NativeNoteDocumentLayout.CreateMarker(
+                preview.MaterialId,
+                720,
+                360),
+            "结尾");
+
+        var layout = NativeNoteDocumentLayout.Parse(
+            markdown,
+            [photo, preview, source]);
+
+        var photoSegment = Assert.Single(
+            layout.Segments,
+            segment => segment.MaterialId == photo.MaterialId);
+        var inkSegment = Assert.Single(
+            layout.Segments,
+            segment => segment.MaterialId == preview.MaterialId);
+        Assert.Null(photoSegment.DisplayWidth);
+        Assert.Null(photoSegment.DisplayHeight);
+        Assert.Equal(720, inkSegment.DisplayWidth.GetValueOrDefault());
+        Assert.Equal(360, inkSegment.DisplayHeight.GetValueOrDefault());
+        Assert.Equal(
+            [photo.MaterialId, preview.MaterialId, source.MaterialId],
+            layout.OrderedMaterialIds);
+    }
+
+    [Fact]
+    public void InvalidMarkerSizeFallsBackWithoutLosingTheMaterialAnchor()
+    {
+        var preview = Material(LocalNoteMaterialKind.Handwriting, "坏尺寸.png");
+        var markdown =
+            $"<!-- pim-material:{preview.MaterialId:D} width=99999 height=1 -->";
+
+        var layout = NativeNoteDocumentLayout.Parse(markdown, [preview]);
+
+        var segment = Assert.Single(
+            layout.Segments,
+            item => item.Kind == NativeNoteDocumentSegmentKind.Material);
+        Assert.Equal(preview.MaterialId, segment.MaterialId);
+        Assert.Null(segment.DisplayWidth);
+        Assert.Null(segment.DisplayHeight);
+        var display = NativeNoteBlockLayout.ResolveDisplaySize(
+            segment.DisplayWidth,
+            segment.DisplayHeight,
+            preview.Width,
+            preview.Height);
+        Assert.InRange(
+            display.Width,
+            NativeNoteBlockLayout.MinWidth,
+            NativeNoteBlockLayout.MaxWidth);
+        Assert.InRange(
+            display.Height,
+            NativeNoteBlockLayout.MinHeight,
+            NativeNoteBlockLayout.MaxHeight);
+    }
+
+    [Fact]
+    public void MarkerSizeAndIdentityReplacementRejectMissingAnchors()
+    {
+        var preview = Material(LocalNoteMaterialKind.Handwriting, "手写.png");
+        var markdown = "正文中没有材料锚点";
+
+        Assert.Throws<InvalidOperationException>(() =>
+            NativeNoteDocumentLayout.SetMarkerSize(
+                markdown,
+                preview.MaterialId,
+                480,
+                270));
+        Assert.Throws<InvalidOperationException>(() =>
+            NativeNoteDocumentLayout.ReplaceMarker(
+                markdown,
+                preview.MaterialId,
+                Guid.NewGuid()));
+        Assert.Throws<InvalidOperationException>(() =>
+            NativeNoteDocumentLayout.ReplaceMaterialMarker(
+                markdown,
+                preview.MaterialId,
+                Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void MarkerResizeAndIdentityReplacementPreserveBodyOrder()
+    {
+        var first = Material(LocalNoteMaterialKind.Photo, "第一张.png");
+        var ink = Material(LocalNoteMaterialKind.Handwriting, "手写.png");
+        var last = Material(LocalNoteMaterialKind.Recording, "录音.wav", recordingId: Guid.NewGuid());
+        var markdown = string.Join(
+            "\n\n",
+            "开头",
+            NativeNoteDocumentLayout.CreateMarker(first.MaterialId),
+            "中间",
+            NativeNoteDocumentLayout.CreateMarker(ink.MaterialId),
+            "结尾",
+            NativeNoteDocumentLayout.CreateMarker(last.MaterialId));
+
+        var resized = NativeNoteDocumentLayout.SetMarkerSize(
+            markdown,
+            ink.MaterialId,
+            480,
+            270);
+        var newInkId = Guid.NewGuid();
+        var replaced = NativeNoteDocumentLayout.ReplaceMarker(
+            resized,
+            ink.MaterialId,
+            newInkId);
+        var newInk = ink with
+        {
+            MaterialId = newInkId,
+            DisplayName = "手写新快照.png",
+        };
+        var layout = NativeNoteDocumentLayout.Parse(
+            replaced,
+            [first, newInk, last]);
+
+        Assert.DoesNotContain(ink.MaterialId.ToString("D"), replaced);
+        Assert.Contains(
+            NativeNoteDocumentLayout.CreateMarker(newInkId, 480, 270),
+            replaced,
+            StringComparison.Ordinal);
+        Assert.Equal(
+            [first.MaterialId, newInkId, last.MaterialId],
+            layout.Segments
+                .Where(segment => segment.Kind == NativeNoteDocumentSegmentKind.Material)
+                .Select(segment => segment.MaterialId!.Value));
+        Assert.Equal(
+            480,
+            layout.Segments.Single(segment => segment.MaterialId == newInkId)
+                .DisplayWidth.GetValueOrDefault());
+    }
+
+    [Fact]
+    public void DisplaySizingClampsBoundsAndScalesWithoutChangingTheAnchor()
+    {
+        Assert.True(NativeNoteBlockLayout.TryNormalizeMarkerSize(
+            NativeNoteBlockLayout.MinWidth,
+            NativeNoteBlockLayout.MinHeight,
+            out var minimum));
+        Assert.Equal(NativeNoteBlockLayout.MinWidth, minimum.Width);
+        Assert.False(NativeNoteBlockLayout.TryNormalizeMarkerSize(
+            NativeNoteBlockLayout.MinWidth - 1,
+            NativeNoteBlockLayout.MinHeight,
+            out _));
+        Assert.False(NativeNoteBlockLayout.TryNormalizeMarkerSize(
+            NativeNoteBlockLayout.MaxWidth + 1,
+            NativeNoteBlockLayout.MinHeight,
+            out _));
+
+        var shrunk = NativeNoteBlockLayout.Scale(800, 450, 0.8);
+        Assert.Equal(new NativeNoteBlockSize(640, 360), shrunk);
+        Assert.False(NativeNoteBlockLayout.CanShrink(
+            NativeNoteBlockLayout.MinWidth));
+        Assert.False(NativeNoteBlockLayout.CanGrow(
+            NativeNoteBlockLayout.MaxWidth));
+        Assert.Equal(
+            NativeNoteBlockLayout.MinWidth,
+            NativeNoteBlockLayout.Scale(
+                NativeNoteBlockLayout.MinWidth,
+                NativeNoteBlockLayout.MinHeight,
+                NativeNoteBlockLayout.ShrinkFactor).Width);
+        Assert.Equal(
+            NativeNoteBlockLayout.MaxWidth,
+            NativeNoteBlockLayout.Scale(
+                NativeNoteBlockLayout.MaxWidth,
+                NativeNoteBlockLayout.MaxHeight,
+                NativeNoteBlockLayout.GrowFactor).Width);
+        Assert.Equal(320, NativeNoteBlockLayout.FitWidth(560, 320));
+        Assert.Equal(560, NativeNoteBlockLayout.FitWidth(560, 0));
+        Assert.Equal(
+            183,
+            NativeNoteBlockLayout.FitHeight(560, 321, 320));
+        Assert.Equal(
+            new NativeNoteBlockSize(960, 540),
+            NativeNoteBlockLayout.OriginalSize(1_280, 720));
+    }
+
+    [Fact]
+    public void FlowResolvesTheCapturedBlockCaretAfterTextEdits()
+    {
+        var photo = Material(LocalNoteMaterialKind.Photo, "照片.png");
+        var markdown = string.Join(
+            "\n\n",
+            "第一段",
+            NativeNoteDocumentLayout.CreateMarker(photo.MaterialId),
+            "第二段");
+        var flow = NativeNoteFlowDocument.Create(markdown, [photo]);
+        var second = Assert.Single(
+            flow.Blocks,
+            block => block.IsEditableText
+                && block.Text.Contains("第二段", StringComparison.Ordinal));
+        var currentTexts = new Dictionary<string, string>
+        {
+            [second.BlockId!] = "第二段已追加",
+        };
+
+        var offset = flow.ResolveOffset(second.BlockId, 2, currentTexts);
+
+        Assert.Equal(
+            markdown.Length - "第二段".Length + 2,
+            offset);
+    }
+
+    [Fact]
     public void RepeatedHandwritingNamesStayPairedWhenMarkersReorderFamilies()
     {
         var firstPreview = Material(LocalNoteMaterialKind.Handwriting, "同名手写.png");

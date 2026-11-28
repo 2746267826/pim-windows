@@ -19,7 +19,14 @@ public sealed record NativeNoteFlowBlock(
     LocalNoteMaterial? Material)
 {
     public bool IsEditableText => Kind == NativeNoteFlowBlockKind.Text;
+    public int? DisplayWidth { get; init; }
+    public int? DisplayHeight { get; init; }
 }
+
+public sealed record NativeNoteInsertionPoint(
+    string? BlockId,
+    int CaretIndex,
+    int DocumentOffset);
 
 /// <summary>
 /// A note is one continuous flow: editable Markdown text blocks and inline
@@ -58,7 +65,7 @@ public sealed record NativeNoteFlowDocument(
                     null,
                     null),
                 NativeNoteDocumentSegmentKind.Material when segment.Material is not null
-                    => MaterialBlock(segment.Material, segment.Text),
+                    => MaterialBlock(segment),
                 NativeNoteDocumentSegmentKind.UnresolvedMaterial => new NativeNoteFlowBlock(
                     NativeNoteFlowBlockKind.UnresolvedMaterial,
                     $"unresolved:{segment.MaterialId?.ToString("N") ?? segment.Text}",
@@ -197,16 +204,41 @@ public sealed record NativeNoteFlowDocument(
         return string.Concat(before, insertion.Markdown, after);
     }
 
+    public int ResolveOffset(
+        string? blockId,
+        int caretIndex,
+        IReadOnlyDictionary<string, string>? currentTexts = null)
+    {
+        var offset = 0;
+        foreach (var block in Blocks)
+        {
+            var text = block.IsEditableText
+                && block.BlockId is { } id
+                && currentTexts is not null
+                && currentTexts.TryGetValue(id, out var current)
+                    ? current
+                    : block.Text;
+            if (block.IsEditableText
+                && blockId is not null
+                && string.Equals(block.BlockId, blockId, StringComparison.Ordinal))
+            {
+                return offset + Math.Clamp(caretIndex, 0, text.Length);
+            }
+
+            offset += text.Length;
+        }
+
+        return offset;
+    }
+
     public static string ReplaceMaterialMarker(
         string markdown,
         Guid oldMaterialId,
         Guid newMaterialId)
-    {
-        ArgumentNullException.ThrowIfNull(markdown);
-        var oldMarker = NativeNoteDocumentLayout.CreateMarker(oldMaterialId);
-        var newMarker = NativeNoteDocumentLayout.CreateMarker(newMaterialId);
-        return markdown.Replace(oldMarker, newMarker, StringComparison.OrdinalIgnoreCase);
-    }
+        => NativeNoteDocumentLayout.ReplaceMaterialMarker(
+            markdown,
+            oldMaterialId,
+            newMaterialId);
 
     public static NativeNoteFlowBlockKind KindFor(LocalNoteMaterial material)
         => material.Kind switch
@@ -220,14 +252,21 @@ public sealed record NativeNoteFlowDocument(
         };
 
     private static NativeNoteFlowBlock MaterialBlock(
-        LocalNoteMaterial material,
-        string marker)
-        => new(
+        NativeNoteDocumentSegment segment)
+    {
+        var material = segment.Material
+            ?? throw new InvalidDataException("材料分段缺少材料记录。");
+        return new(
             KindFor(material),
             $"material:{material.MaterialId:N}",
-            marker,
+            segment.Text,
             material.MaterialId,
-            material);
+            material)
+        {
+            DisplayWidth = segment.DisplayWidth,
+            DisplayHeight = segment.DisplayHeight,
+        };
+    }
 
     private static string BuildServerMarkdown(
         LocalNoteServerSource source,

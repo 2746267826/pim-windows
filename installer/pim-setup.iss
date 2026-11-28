@@ -73,6 +73,7 @@ Name: "{commonappdata}\PIM\dumps"; Permissions: users-modify
 
 [Icons]
 Name: "{group}\PIM 守护程序"; Filename: "{app}\Pim.Client.App.exe"; IconFilename: "{app}\Pim.Client.App.exe"
+Name: "{group}\PIM 笔记"; Filename: "{app}\Pim.Client.App.exe"; Parameters: "--notes"; IconFilename: "{app}\Pim.Client.App.exe"
 Name: "{group}\卸载 PIM"; Filename: "{uninstallexe}"
 
 [Run]

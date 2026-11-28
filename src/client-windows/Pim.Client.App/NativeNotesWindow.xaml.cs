@@ -6,7 +6,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
@@ -71,6 +70,7 @@ public partial class NativeNotesWindow : Window
         NotesList.ItemsSource = _notes;
         _saveTimer.Tick += OnSaveTimer;
         _recording.StateChanged += OnRecordingStateChanged;
+        DocumentFlowPanel.SizeChanged += (_, _) => ApplyInlineHandwritingPreviewSizes();
         ApplyResponsiveLayout();
     }
 
@@ -585,6 +585,7 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        var insertionPoint = CaptureInlineInsertionPoint();
         var host = new ContentControl
         {
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -595,7 +596,11 @@ public partial class NativeNotesWindow : Window
             editor.SetBusy(true, "正在把正文内手写写入本机固定版本…");
             try
             {
-                await SaveNewInlineHandwritingAsync(capture, editor, host);
+                await SaveNewInlineHandwritingAsync(
+                    capture,
+                    editor,
+                    host,
+                    insertionPoint);
             }
             catch (Exception ex)
             {
@@ -618,7 +623,8 @@ public partial class NativeNotesWindow : Window
     private async Task SaveNewInlineHandwritingAsync(
         HandwritingCapture capture,
         InlineHandwritingEditor editor,
-        ContentControl host)
+        ContentControl host,
+        NativeNoteInsertionPoint insertionPoint)
     {
         if (_current is null)
         {
@@ -629,9 +635,10 @@ public partial class NativeNotesWindow : Window
         var noteGeneration = _cloudUi.NoteGeneration;
         var account = _cloud.CurrentAccountScope;
         var accountGeneration = _cloud.AccountGeneration;
+        var committed = false;
         try
         {
-            var saved = await RunInlineHandwritingOperationAsync(
+            var started = await RunInlineHandwritingOperationAsync(
                 async () =>
                 {
                     if (!await SavePendingCoreAsync()
@@ -646,9 +653,12 @@ public partial class NativeNotesWindow : Window
                     }
 
                     var fence = CaptureHandwritingFence(_current);
-                    var beforeIds = _current!.Materials
-                        .Select(material => material.MaterialId)
-                        .ToHashSet();
+                    var insertionOffset = ResolveInlineInsertionOffset(insertionPoint);
+                    var displaySize = NativeNoteBlockLayout.ResolveDisplaySize(
+                        null,
+                        null,
+                        capture.Width,
+                        capture.Height);
                     using var png = new MemoryStream(capture.PngBytes, writable: false);
                     var added = await _store.AddHandwritingAsync(
                         noteId,
@@ -657,27 +667,20 @@ public partial class NativeNotesWindow : Window
                         $"正文手写 {DateTime.Now:MM-dd HHmmss}",
                         capture.Width,
                         capture.Height,
-                        expectedCurrentVersionId: fence.VersionId);
-                    if (!IsHandwritingFenceCurrent(fence))
+                        expectedCurrentVersionId: fence.VersionId,
+                        insertMarkerAtIndex: insertionOffset,
+                        markerWidth: displaySize.Width,
+                        markerHeight: displaySize.Height);
+                    if (!IsHandwritingSourceCurrent(
+                            noteId,
+                            noteGeneration,
+                            account,
+                            accountGeneration))
                     {
                         return;
                     }
 
                     _current = added;
-                    var handwritingId = added.Materials
-                        .Where(material => !beforeIds.Contains(material.MaterialId))
-                        .Where(material => material.Kind == LocalNoteMaterialKind.Handwriting)
-                        .Select(material => material.MaterialId)
-                        .LastOrDefault();
-                    if (handwritingId != Guid.Empty)
-                    {
-                        SetMarkdownWithInsertedMarkers([handwritingId]);
-                        if (!await SavePendingCoreAsync())
-                        {
-                            return;
-                        }
-                    }
-
                     var savedFence = fence with { VersionId = _current.CurrentVersionId };
                     if (!IsHandwritingFenceCurrent(savedFence))
                     {
@@ -686,6 +689,7 @@ public partial class NativeNotesWindow : Window
 
                     SetDocumentFlow(_current.Markdown);
                     UpdateMaterials(rebuildFlow: false);
+                    committed = true;
                     await RefreshNotesAsync(
                         SearchBox.Text,
                         () => IsHandwritingFenceCurrent(savedFence));
@@ -706,7 +710,7 @@ public partial class NativeNotesWindow : Window
                     SaveStateText.Text = "正文内手写墨迹与 PNG 已保存为新的固定版本";
                 },
                 "正在结束并保存当前笔记，正文内手写未写入。");
-            if (saved)
+            if (started && committed)
             {
                 host.Content = null;
             }
@@ -2081,7 +2085,11 @@ public partial class NativeNotesWindow : Window
                         or NativeNoteFlowBlockKind.Handwriting
                         or NativeNoteFlowBlockKind.Recording
                         when block.Material is not null:
-                        AddMaterialCard(block.Material, isUnplaced: false);
+                        AddMaterialCard(
+                            block.Material,
+                            isUnplaced: false,
+                            block.DisplayWidth,
+                            block.DisplayHeight);
                         break;
                     case NativeNoteFlowBlockKind.UnresolvedMaterial:
                         AddUnresolvedMarker(new NativeNoteDocumentSegment(
@@ -2219,6 +2227,38 @@ public partial class NativeNotesWindow : Window
     private TextBox? FindFlowEditor(string blockId)
         => _flowEditors.TryGetValue(blockId, out var editor) ? editor : null;
 
+    private NativeNoteInsertionPoint CaptureInlineInsertionPoint()
+    {
+        var blockId = ActiveFlowBlockId();
+        var editor = blockId is null ? null : FindFlowEditor(blockId);
+        var caret = editor is null
+            ? 0
+            : Math.Clamp(editor.CaretIndex, 0, editor.Text.Length);
+        var offset = _flow?.ResolveOffset(blockId, caret, _flowTexts)
+            ?? GetDocumentMarkdown().Length;
+        return new NativeNoteInsertionPoint(blockId, caret, offset);
+    }
+
+    private int ResolveInlineInsertionOffset(NativeNoteInsertionPoint point)
+    {
+        if (_flow is null)
+        {
+            return Math.Clamp(point.DocumentOffset, 0, (_current?.Markdown.Length ?? 0));
+        }
+
+        if (point.BlockId is { } blockId
+            && _flow.Blocks.Any(block => block.IsEditableText
+                && string.Equals(block.BlockId, blockId, StringComparison.Ordinal)))
+        {
+            return _flow.ResolveOffset(blockId, point.CaretIndex, _flowTexts);
+        }
+
+        return Math.Clamp(
+            point.DocumentOffset,
+            0,
+            GetDocumentMarkdown().Length);
+    }
+
     private void InsertInlineHandwritingHostNearActiveBlock(ContentControl host)
     {
         var blockId = ActiveFlowBlockId();
@@ -2227,8 +2267,6 @@ public partial class NativeNotesWindow : Window
             ? DocumentFlowPanel.Children.Count
             : DocumentFlowPanel.Children.IndexOf(editor) + 1;
         DocumentFlowPanel.Children.Insert(index, host);
-        _activeFlowBlockId = null;
-        _activeFlowCaret = 0;
     }
 
     private void AddUnresolvedMarker(NativeNoteDocumentSegment segment)
@@ -2253,11 +2291,19 @@ public partial class NativeNotesWindow : Window
         });
     }
 
-    private void AddMaterialCard(LocalNoteMaterial material, bool isUnplaced)
+    private void AddMaterialCard(
+        LocalNoteMaterial material,
+        bool isUnplaced,
+        int? displayWidth = null,
+        int? displayHeight = null)
     {
         if (material.Kind == LocalNoteMaterialKind.Handwriting)
         {
-            AddInlineHandwritingBlock(material);
+            AddInlineHandwritingBlock(
+                material,
+                isUnplaced,
+                displayWidth,
+                displayHeight);
             return;
         }
 
@@ -2332,8 +2378,17 @@ public partial class NativeNotesWindow : Window
         DocumentFlowPanel.Children.Add(card);
     }
 
-    private void AddInlineHandwritingBlock(LocalNoteMaterial material)
+    private void AddInlineHandwritingBlock(
+        LocalNoteMaterial material,
+        bool isUnplaced,
+        int? displayWidth,
+        int? displayHeight)
     {
+        var displaySize = NativeNoteBlockLayout.ResolveDisplaySize(
+            displayWidth,
+            displayHeight,
+            material.Width,
+            material.Height);
         var card = new Border
         {
             Margin = new Thickness(0, 6, 0, 12),
@@ -2372,6 +2427,33 @@ public partial class NativeNotesWindow : Window
                 "在正文中编辑笔迹",
                 material,
                 OnEditInlineHandwriting));
+            if (!isUnplaced)
+            {
+                var shrink = CreateMaterialButton(
+                    "缩小",
+                    material,
+                    OnShrinkInlineHandwriting);
+                shrink.IsEnabled = NativeNoteBlockLayout.CanShrink(displaySize.Width);
+                actions.Children.Add(shrink);
+                var grow = CreateMaterialButton(
+                    "放大",
+                    material,
+                    OnGrowInlineHandwriting);
+                grow.IsEnabled = NativeNoteBlockLayout.CanGrow(displaySize.Width);
+                actions.Children.Add(grow);
+                actions.Children.Add(CreateMaterialButton(
+                    "原始尺寸",
+                    material,
+                    OnResetInlineHandwriting));
+            }
+        }
+
+        if (isUnplaced && !_current!.IsServerSourceReadOnly)
+        {
+            actions.Children.Add(CreateMaterialButton(
+                "插入正文",
+                material,
+                OnInsertInlineMaterial));
         }
 
         actions.Children.Add(CreateMaterialButton("打开原图", material, OnOpenInlineMaterial));
@@ -2379,13 +2461,18 @@ public partial class NativeNotesWindow : Window
         card.Child = content;
 
         DocumentFlowPanel.Children.Add(card);
-        _ = LoadInlineHandwritingPreviewAsync(material, editorHost, previewPlaceholder);
+        _ = LoadInlineHandwritingPreviewAsync(
+            material,
+            editorHost,
+            previewPlaceholder,
+            displaySize);
     }
 
     private async Task LoadInlineHandwritingPreviewAsync(
         LocalNoteMaterial material,
         ContentControl host,
-        UIElement placeholder)
+        UIElement placeholder,
+        NativeNoteBlockSize displaySize)
     {
         var noteId = _current?.NoteId;
         if (noteId is null)
@@ -2395,20 +2482,29 @@ public partial class NativeNotesWindow : Window
 
         try
         {
-            var file = await _store.ResolveMaterialFileAsync(noteId.Value, material.MaterialId);
+            await _store.ResolveMaterialFileAsync(noteId.Value, material.MaterialId);
             if (_closed || _current?.NoteId != noteId || !ReferenceEquals(host.Content, placeholder))
             {
                 return;
             }
 
+            var preview = NativeNoteMaterialPreview.TryCreate(
+                _store.Root,
+                material);
+            if (!preview.IsSuccess || preview.Image is null)
+            {
+                throw new InvalidDataException(
+                    preview.Error ?? "手写预览暂时无法读取或解码。");
+            }
+
             var image = new System.Windows.Controls.Image
             {
-                Source = LoadBitmap(file.AbsolutePath),
-                MaxWidth = 640,
-                MaxHeight = 420,
+                Source = preview.Image,
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Center,
+                Tag = displaySize,
             };
+            ApplyInlineHandwritingPreviewSize(image);
             host.Content = new Border
             {
                 Background = System.Windows.Media.Brushes.White,
@@ -2425,30 +2521,85 @@ public partial class NativeNotesWindow : Window
                 return;
             }
 
-            host.Content = new TextBlock
+            var failure = new StackPanel();
+            failure.Children.Add(new TextBlock
             {
                 Text = $"手写预览暂不可用：{ex.Message}。原稿与材料索引仍保留。",
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = (System.Windows.Media.Brush)FindResource("PimDangerBrush"),
+            });
+            var retry = new Button
+            {
+                Content = "重试预览",
+                Style = (Style)FindResource("PimSecondaryButton"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 8, 0, 0),
+                Padding = new Thickness(9, 4, 9, 4),
             };
+            retry.Click += async (_, _) =>
+            {
+                if (_closed || _current?.NoteId != noteId)
+                {
+                    return;
+                }
+
+                var loading = new TextBlock
+                {
+                    Text = "正在重新加载手写预览…",
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = (System.Windows.Media.Brush)FindResource(
+                        "PimMutedTextBrush"),
+                };
+                host.Content = loading;
+                retry.IsEnabled = false;
+                await LoadInlineHandwritingPreviewAsync(
+                    material,
+                    host,
+                    loading,
+                    displaySize);
+            };
+            failure.Children.Add(retry);
+            host.Content = failure;
         }
     }
 
-    private static BitmapImage LoadBitmap(string path)
+    private void ApplyInlineHandwritingPreviewSizes()
     {
-        using var stream = new FileStream(
-            path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read | FileShare.Delete);
-        var bitmap = new BitmapImage();
-        bitmap.BeginInit();
-        bitmap.CacheOption = BitmapCacheOption.OnLoad;
-        bitmap.CreateOptions = BitmapCreateOptions.PreservePixelFormat;
-        bitmap.StreamSource = stream;
-        bitmap.EndInit();
-        bitmap.Freeze();
-        return bitmap;
+        if (_flow is null)
+        {
+            return;
+        }
+
+        foreach (var image in FindVisualChildren<System.Windows.Controls.Image>(
+            DocumentFlowPanel))
+        {
+            ApplyInlineHandwritingPreviewSize(image);
+        }
+    }
+
+    private void ApplyInlineHandwritingPreviewSize(
+        System.Windows.Controls.Image image)
+    {
+        if (image.Tag is not NativeNoteBlockSize displaySize)
+        {
+            return;
+        }
+
+        var available = DocumentFlowPanel.ActualWidth > 0
+            ? DocumentFlowPanel.ActualWidth - 56
+            : Width - 96;
+        var width = NativeNoteBlockLayout.FitWidth(
+            displaySize.Width,
+            Math.Max(1, available));
+        var height = NativeNoteBlockLayout.FitHeight(
+            displaySize.Width,
+            displaySize.Height,
+            width);
+        image.Width = width;
+        image.Height = height;
+        image.MaxWidth = width;
+        image.MaxHeight = height;
     }
 
     private Button CreateMaterialButton(
@@ -2558,6 +2709,153 @@ public partial class NativeNotesWindow : Window
         }
 
         await OpenInlineHandwritingEditorAsync(material);
+    }
+
+    private async void OnShrinkInlineHandwriting(object sender, RoutedEventArgs e)
+        => await ResizeInlineHandwritingAsync(
+            sender,
+            InlineHandwritingResizeAction.Shrink);
+
+    private async void OnGrowInlineHandwriting(object sender, RoutedEventArgs e)
+        => await ResizeInlineHandwritingAsync(
+            sender,
+            InlineHandwritingResizeAction.Grow);
+
+    private async void OnResetInlineHandwriting(object sender, RoutedEventArgs e)
+        => await ResizeInlineHandwritingAsync(
+            sender,
+            InlineHandwritingResizeAction.Original);
+
+    private async Task ResizeInlineHandwritingAsync(
+        object sender,
+        InlineHandwritingResizeAction action,
+        NativeNoteBlockSize? targetOverride = null)
+    {
+        if (_current is null
+            || _finishing
+            || sender is not FrameworkElement { Tag: LocalNoteMaterial material }
+            || material.Kind != LocalNoteMaterialKind.Handwriting)
+        {
+            return;
+        }
+
+        var block = _flow?.Blocks.FirstOrDefault(item =>
+            item.MaterialId == material.MaterialId
+            && item.Kind == NativeNoteFlowBlockKind.Handwriting);
+        var current = NativeNoteBlockLayout.ResolveDisplaySize(
+            block?.DisplayWidth,
+            block?.DisplayHeight,
+            material.Width,
+            material.Height);
+        var target = targetOverride ?? (action switch
+        {
+            InlineHandwritingResizeAction.Shrink
+                => NativeNoteBlockLayout.Scale(
+                    current.Width,
+                    current.Height,
+                    NativeNoteBlockLayout.ShrinkFactor),
+            InlineHandwritingResizeAction.Grow
+                => NativeNoteBlockLayout.Scale(
+                    current.Width,
+                    current.Height,
+                    NativeNoteBlockLayout.GrowFactor),
+            _ => NativeNoteBlockLayout.OriginalSize(
+                material.Width,
+                material.Height),
+        });
+        if (target == current)
+        {
+            return;
+        }
+
+        var saved = false;
+        Func<Task> retry = () => ResizeInlineHandwritingAsync(
+            sender,
+            action,
+            target);
+        try
+        {
+            var started = await TryRunNoteOperationAsync(
+                async () =>
+                {
+                    if (!await SavePendingCoreAsync() || _current is null)
+                    {
+                        return;
+                    }
+
+                    var fence = CaptureHandwritingFence(_current);
+                    var updated = await _store.SetHandwritingDisplaySizeAsync(
+                        _current.NoteId,
+                        material.MaterialId,
+                        target.Width,
+                        target.Height,
+                        expectedCurrentVersionId: fence.VersionId);
+                    if (!IsHandwritingSourceCurrent(
+                            fence.NoteId,
+                            fence.NoteSelectionGeneration,
+                            fence.Account,
+                            fence.AccountGeneration))
+                    {
+                        return;
+                    }
+
+                    _current = updated;
+                    var savedFence = fence with
+                    {
+                        VersionId = _current.CurrentVersionId,
+                    };
+                    if (!IsHandwritingFenceCurrent(savedFence))
+                    {
+                        return;
+                    }
+
+                    _loading = true;
+                    try
+                    {
+                        SetDocumentFlow(_current.Markdown);
+                    }
+                    finally
+                    {
+                        _loading = false;
+                    }
+
+                    await RefreshNotesAsync(
+                        SearchBox.Text,
+                        () => IsHandwritingFenceCurrent(savedFence));
+                    if (!IsHandwritingFenceCurrent(savedFence))
+                    {
+                        return;
+                    }
+
+                    await RefreshVersionsAsync(
+                        _current.NoteId,
+                        _current.CurrentVersionId,
+                        () => IsHandwritingFenceCurrent(savedFence));
+                    if (!IsHandwritingFenceCurrent(savedFence))
+                    {
+                        return;
+                    }
+
+                    SaveStateText.Text =
+                        $"手写块尺寸已保存为 {target.Width} × {target.Height}";
+                    ClearNotice();
+                    saved = true;
+                },
+                "正在结束并保存当前笔记，手写尺寸未调整。");
+            if (started && !saved)
+            {
+                ShowNotice(
+                    "手写尺寸未保存；正文仍保持原尺寸，可重试。",
+                    retry);
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowFailure(
+                "手写尺寸未能保存；正文仍保持原尺寸",
+                ex,
+                retry);
+        }
     }
 
     private async Task OpenInlineHandwritingEditorAsync(LocalNoteMaterial material)
@@ -2720,53 +3018,46 @@ public partial class NativeNotesWindow : Window
         }
 
         var noteId = initialFence.NoteId;
-        var before = _current.Materials.Select(item => item.MaterialId).ToHashSet();
         var stem = Path.GetFileNameWithoutExtension(
             Path.GetFileNameWithoutExtension(material.DisplayName));
         var saved = false;
         var started = await TryRunNoteOperationAsync(
             async () =>
             {
-                if (!await SavePendingCoreAsync() || !IsHandwritingFenceCurrent(initialFence))
+                if (!await SavePendingCoreAsync()
+                    || _current is null
+                    || !IsHandwritingFenceCurrent(initialFence with
+                    {
+                        VersionId = _current.CurrentVersionId,
+                    }))
                 {
                     return;
                 }
 
-                var added = await _store.AddHandwritingAsync(
+                var writeFence = CaptureHandwritingFence(_current);
+                var replaced = await _store.AddHandwritingAsync(
                     noteId,
                     new MemoryStream(capture.PngBytes, writable: false),
                     capture.VectorJson,
                     string.IsNullOrWhiteSpace(stem) ? "正文手写" : stem,
                     capture.Width,
                     capture.Height,
-                    expectedCurrentVersionId: initialFence.VersionId);
-                if (!IsHandwritingFenceCurrent(initialFence))
+                    expectedCurrentVersionId: writeFence.VersionId,
+                    replaceHandwritingMaterialId: material.MaterialId);
+                if (!IsHandwritingSourceCurrent(
+                        initialFence.NoteId,
+                        initialFence.NoteSelectionGeneration,
+                        initialFence.Account,
+                        initialFence.AccountGeneration))
                 {
                     return;
                 }
 
-                _current = added;
-                var newPreviewId = added.Materials
-                    .FirstOrDefault(item =>
-                        !before.Contains(item.MaterialId)
-                        && item.Kind == LocalNoteMaterialKind.Handwriting)?
-                    .MaterialId;
-                if (newPreviewId is null || newPreviewId == Guid.Empty)
+                _current = replaced;
+                var savedFence = writeFence with
                 {
-                    throw new InvalidOperationException(
-                        "手写已写入，但找不到新的预览材料标识。");
-                }
-
-                var markdown = NativeNoteFlowDocument.ReplaceMaterialMarker(
-                    GetDocumentMarkdown(),
-                    material.MaterialId,
-                    newPreviewId.Value);
-                _current = await _store.RemoveHandwritingAsync(
-                    noteId,
-                    material.MaterialId,
-                    expectedCurrentVersionId: added.CurrentVersionId);
-                _current = await _store.SaveAsync(noteId, TitleBox.Text, markdown);
-                var savedFence = initialFence with { VersionId = _current.CurrentVersionId };
+                    VersionId = _current.CurrentVersionId,
+                };
                 if (!IsHandwritingFenceCurrent(savedFence))
                 {
                     return;
@@ -4365,6 +4656,13 @@ public partial class NativeNotesWindow : Window
     };
 
     private sealed record LocalNoteVersionRow(Guid VersionId, string Label);
+
+    private enum InlineHandwritingResizeAction
+    {
+        Shrink,
+        Grow,
+        Original,
+    }
 
     private sealed record CloudVersionRow(NoteMaterialUploadDto Version, string Label);
 

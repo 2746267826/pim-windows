@@ -53,6 +53,69 @@ public sealed class NativeNoteReviewGapTests
     }
 
     [Fact]
+    public void InlineHandwritingCapturesBodyPositionAndPersistsSizingActions()
+    {
+        var code = Read(
+            "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var add = MethodBody(code, "OnAddHandwriting");
+        var saveNew = MethodBody(code, "SaveNewInlineHandwritingAsync");
+        var saveExisting = MethodBody(code, "SaveInlineHandwritingAsync");
+
+        Assert.True(
+            add.IndexOf("CaptureInlineInsertionPoint", StringComparison.Ordinal)
+            < add.IndexOf(
+                "InsertInlineHandwritingHostNearActiveBlock",
+                StringComparison.Ordinal));
+        Assert.Contains("insertMarkerAtIndex: insertionOffset", saveNew);
+        Assert.Contains("markerWidth: displaySize.Width", saveNew);
+        Assert.Contains("markerHeight: displaySize.Height", saveNew);
+        Assert.Contains("replaceHandwritingMaterialId", saveExisting);
+        Assert.DoesNotContain("RemoveHandwritingAsync", saveExisting);
+        Assert.DoesNotContain("SetMarkdownWithInsertedMarkers", saveExisting);
+        Assert.Contains("缩小", code);
+        Assert.Contains("放大", code);
+        Assert.Contains("原始尺寸", code);
+        Assert.Contains("SetHandwritingDisplaySizeAsync", code);
+        Assert.Contains(
+            "ResizeInlineHandwritingAsync(",
+            code);
+        Assert.Contains(
+            "targetOverride",
+            MethodBody(code, "ResizeInlineHandwritingAsync"));
+        Assert.Contains(
+            "target);",
+            MethodBody(code, "ResizeInlineHandwritingAsync"));
+        Assert.Contains("重试预览", code);
+        Assert.Contains("ApplyInlineHandwritingPreviewSize", code);
+    }
+
+    [Fact]
+    public void InstallerAndLaunchEntryForwardTheNotesCommand()
+    {
+        var program = Read(
+            "src", "client-windows", "Pim.Client.App", "Program.cs");
+        var app = Read(
+            "src", "client-windows", "Pim.Client.App", "App.xaml.cs");
+        var channel = Read(
+            "src", "client-windows", "Pim.Client.App", "Services", "SingleInstanceCommandChannel.cs");
+        var installer = Read("installer", "pim-setup.iss");
+        var installScript = Read("publish", "install.ps1");
+
+        Assert.Contains("AppLaunchCommand.Parse(args)", program);
+        Assert.Contains("SingleInstanceCommandChannel.TrySendOpenNotes()", program);
+        Assert.Contains("SingleInstanceCommandChannel.StartServer", app);
+        Assert.Contains("AppLaunchAction.OpenNotes", app);
+        Assert.Contains("Dispatcher.Invoke", app);
+        Assert.Contains("PipeOptions.CurrentUserOnly", channel);
+        Assert.Contains("TimeSpan.FromSeconds(5)", channel);
+        Assert.Contains("OpenNotesCommand", channel);
+        Assert.Contains("Parameters: \"--notes\"", installer);
+        Assert.Contains("PIM 笔记", installer);
+        Assert.Contains("PIM 笔记.lnk", installScript);
+        Assert.Contains("$NotesShortcut.Arguments = \"--notes\"", installScript);
+    }
+
+    [Fact]
     public void FinishCannotDiscardAnOpenInlineHandwritingEditor()
     {
         var code = Read(

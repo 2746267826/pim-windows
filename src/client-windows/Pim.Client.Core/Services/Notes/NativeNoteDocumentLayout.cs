@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace Pim.Client.Core.Services.Notes;
@@ -13,7 +14,11 @@ public sealed record NativeNoteDocumentSegment(
     NativeNoteDocumentSegmentKind Kind,
     string Text,
     Guid? MaterialId,
-    LocalNoteMaterial? Material);
+    LocalNoteMaterial? Material)
+{
+    public int? DisplayWidth { get; init; }
+    public int? DisplayHeight { get; init; }
+}
 
 public sealed record NativeNoteMarkerInsertion(string Markdown, int CaretIndex);
 
@@ -28,17 +33,115 @@ public sealed record NativeNoteDocumentLayout(
     IReadOnlyList<Guid> OrderedMaterialIds)
 {
     private static readonly Regex MarkerPattern = new(
-        @"<!--\s*pim-material:(?<id>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*-->",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        @"<!--\s*pim-material:(?<id>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:\s+width=(?<width>\d+)\s+height=(?<height>\d+))?\s*-->",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     public static string CreateMarker(Guid materialId)
+        => CreateMarkerCore(materialId, null);
+
+    public static string CreateMarker(Guid materialId, int width, int height)
+    {
+        if (!NativeNoteBlockLayout.TryNormalizeMarkerSize(
+                width,
+                height,
+                out var size))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(width),
+                "手写块尺寸超出允许范围。");
+        }
+
+        return CreateMarkerCore(materialId, size);
+    }
+
+    public static string CreateMarker(Guid materialId, NativeNoteBlockSize size)
+        => CreateMarker(materialId, size.Width, size.Height);
+
+    private static string CreateMarkerCore(Guid materialId, NativeNoteBlockSize? size)
     {
         if (materialId == Guid.Empty)
         {
             throw new ArgumentException("材料标识不能为空。", nameof(materialId));
         }
 
-        return $"<!-- pim-material:{materialId:D} -->";
+        return size is { } display
+            ? $"<!-- pim-material:{materialId:D} width={display.Width} height={display.Height} -->"
+            : $"<!-- pim-material:{materialId:D} -->";
+    }
+
+    /// <summary>
+    /// Updates only the positional size attributes of an existing marker. The
+    /// material identity, surrounding text and marker order are unchanged.
+    /// </summary>
+    public static string SetMarkerSize(
+        string? markdown,
+        Guid materialId,
+        int width,
+        int height)
+    {
+        if (!NativeNoteBlockLayout.TryNormalizeMarkerSize(
+                width,
+                height,
+                out var size))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(width),
+                "手写块尺寸超出允许范围。");
+        }
+
+        var replaced = false;
+        var result = MarkerPattern.Replace(markdown ?? string.Empty, match =>
+        {
+            if (!Guid.TryParse(match.Groups["id"].Value, out var markerId)
+                || markerId != materialId)
+            {
+                return match.Value;
+            }
+
+            replaced = true;
+            return CreateMarkerCore(markerId, size);
+        });
+        if (!replaced)
+        {
+            throw new InvalidOperationException("正文中找不到该手写块，尺寸未保存。");
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Replaces a material identity in place while retaining its position and
+    /// optional persisted display size. This is used for atomic ink revisions.
+    /// </summary>
+    public static string ReplaceMaterialMarker(
+        string? markdown,
+        Guid oldMaterialId,
+        Guid newMaterialId)
+    {
+        if (oldMaterialId == Guid.Empty || newMaterialId == Guid.Empty)
+        {
+            throw new ArgumentException("材料标识不能为空。");
+        }
+
+        var replaced = false;
+        var result = MarkerPattern.Replace(markdown ?? string.Empty, match =>
+        {
+            if (!Guid.TryParse(match.Groups["id"].Value, out var markerId)
+                || markerId != oldMaterialId)
+            {
+                return match.Value;
+            }
+
+            replaced = true;
+            return CreateMarkerCore(newMaterialId, ReadMarkerSize(match));
+        });
+        if (!replaced)
+        {
+            throw new InvalidOperationException(
+                "正文中找不到要替换的材料标记。");
+        }
+
+        return result;
     }
 
     public static NativeNoteMarkerInsertion InsertMarkers(
@@ -176,11 +279,16 @@ public sealed record NativeNoteDocumentLayout(
                     orderedIds,
                     orderedSet,
                     placed);
+                var markerSize = ReadMarkerSize(match);
                 segments.Add(new NativeNoteDocumentSegment(
                     NativeNoteDocumentSegmentKind.Material,
                     match.Value,
                     displayMaterial.MaterialId,
-                    displayMaterial));
+                    displayMaterial)
+                {
+                    DisplayWidth = markerSize?.Width,
+                    DisplayHeight = markerSize?.Height,
+                });
             }
             else
             {
@@ -296,8 +404,67 @@ public sealed record NativeNoteDocumentLayout(
                 return string.Empty;
             }
 
-            return NativeNoteDocumentLayout.CreateMarker(target);
+            return CreateMarkerCore(target, ReadMarkerSize(match));
         });
+    }
+
+    /// <summary>
+    /// Replaces one material identity in place while preserving marker order
+    /// and any optional persisted display size.
+    /// </summary>
+    public static string ReplaceMarker(
+        string? markdown,
+        Guid oldMaterialId,
+        Guid newMaterialId)
+    {
+        if (oldMaterialId == Guid.Empty || newMaterialId == Guid.Empty)
+        {
+            throw new ArgumentException("材料标识不能为空。");
+        }
+
+        var replaced = false;
+        var result = MarkerPattern.Replace(markdown ?? string.Empty, match =>
+        {
+            if (!Guid.TryParse(match.Groups["id"].Value, out var markerId)
+                || markerId != oldMaterialId)
+            {
+                return match.Value;
+            }
+
+            replaced = true;
+            return CreateMarkerCore(newMaterialId, ReadMarkerSize(match));
+        });
+        if (!replaced)
+        {
+            throw new InvalidOperationException("正文中找不到要替换的材料标记。");
+        }
+
+        return result;
+    }
+
+    private static NativeNoteBlockSize? ReadMarkerSize(Match match)
+    {
+        if (!match.Groups["width"].Success
+            || !match.Groups["height"].Success
+            || !int.TryParse(
+                match.Groups["width"].Value,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var width)
+            || !int.TryParse(
+                match.Groups["height"].Value,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var height)
+            || !NativeNoteBlockLayout.TryNormalizeMarkerSize(
+                width,
+                height,
+                out var size))
+        {
+            return null;
+        }
+
+        return size;
     }
 
     /// <summary>

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using Pim.Client.App.Services;
+using Pim.Client.Core.Services;
 
 namespace Pim.Client.App;
 
@@ -11,18 +12,30 @@ namespace Pim.Client.App;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         BootstrapLog.Write("Process entered");
+        var launchAction = AppLaunchCommand.Parse(args);
 
         // D3：单实例互斥（开机自启 HIGHEST 任务与用户手动双击均受保护）。
         if (!SingleInstanceGuard.TryAcquire())
         {
-            BootstrapLog.Write($"Another instance running; exiting (PID={Environment.ProcessId})");
+            if (launchAction == AppLaunchAction.OpenNotes
+                && SingleInstanceCommandChannel.TrySendOpenNotes())
+            {
+                BootstrapLog.Write(
+                    $"Forwarded notes activation to the running instance (PID={Environment.ProcessId})");
+            }
+            else
+            {
+                BootstrapLog.Write(
+                    $"Another instance running; exiting (PID={Environment.ProcessId})");
+            }
+
             Environment.Exit(0);
         }
 
-        var app = new App();
+        var app = new App(launchAction);
         BootstrapLog.Write("App constructed");
 
         // D2：尽早安装全局崩溃钩子（AppDomain / TaskScheduler / Dispatcher），须在 Run 之前。

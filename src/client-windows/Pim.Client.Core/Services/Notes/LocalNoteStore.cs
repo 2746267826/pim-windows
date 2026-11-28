@@ -322,11 +322,50 @@ public sealed class LocalNoteStore
         int width,
         int height,
         CancellationToken cancellationToken = default,
-        Guid? expectedCurrentVersionId = null)
+        Guid? expectedCurrentVersionId = null,
+        Guid? replaceHandwritingMaterialId = null,
+        int? insertMarkerAtIndex = null,
+        int? markerWidth = null,
+        int? markerHeight = null)
     {
         if (string.IsNullOrWhiteSpace(vectorJson))
         {
             throw new ArgumentException("手写源数据不能为空。", nameof(vectorJson));
+        }
+
+        if (replaceHandwritingMaterialId is not null
+            && insertMarkerAtIndex is not null)
+        {
+            throw new ArgumentException(
+                "手写材料不能同时原位替换并插入正文。",
+                nameof(replaceHandwritingMaterialId));
+        }
+
+        if ((markerWidth is null) != (markerHeight is null)
+            || (markerWidth is not null
+                && (replaceHandwritingMaterialId is not null
+                    || insertMarkerAtIndex is null)))
+        {
+            throw new ArgumentException(
+                "手写显示尺寸必须成对提供，且只用于新插入正文。",
+                nameof(markerWidth));
+        }
+
+        NativeNoteBlockSize? markerSize = null;
+        if (markerWidth is { } displayWidth
+            && markerHeight is { } displayHeight)
+        {
+            if (!NativeNoteBlockLayout.TryNormalizeMarkerSize(
+                    displayWidth,
+                    displayHeight,
+                    out var normalized))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(markerWidth),
+                    "手写显示尺寸超出允许范围。");
+            }
+
+            markerSize = normalized;
         }
 
         var ink = LocalInkDocumentCodec.Parse(vectorJson);
@@ -354,7 +393,262 @@ public sealed class LocalNoteStore
                 width,
                 height),
         };
+        if (replaceHandwritingMaterialId is not null
+            || insertMarkerAtIndex is not null)
+        {
+            return await AddHandwritingAtPositionLockedAsync(
+                noteId,
+                inputs,
+                expectedCurrentVersionId,
+                replaceHandwritingMaterialId,
+                insertMarkerAtIndex,
+                markerSize,
+                cancellationToken);
+        }
+
         return await AddMaterialsAsync(noteId, inputs, cancellationToken, expectedCurrentVersionId);
+    }
+
+    private async Task<LocalNoteDocument> AddHandwritingAtPositionLockedAsync(
+        Guid noteId,
+        IReadOnlyList<LocalNoteMaterialInput> inputs,
+        Guid? expectedCurrentVersionId,
+        Guid? replaceHandwritingMaterialId,
+        int? insertMarkerAtIndex,
+        NativeNoteBlockSize? markerSize,
+        CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            if (expectedCurrentVersionId is { } expectedVersionId
+                && note.CurrentVersionId != expectedVersionId)
+            {
+                throw new LocalNoteStoreException(
+                    "笔记固定版本已变化；手写材料未写入，请重新打开后再编辑。");
+            }
+
+            if (note.IsServerSourceReadOnly)
+            {
+                throw new LocalNoteStoreException(
+                    "该服务器混合材料版本在当前编辑器中只读；不能写入正文手写。");
+            }
+
+            var version = await LoadVersionLockedAsync(
+                noteId,
+                note.CurrentVersionId,
+                cancellationToken);
+            var currentMaterials = ResolveVersionMaterials(note, version);
+            LocalNoteMaterial? replacedPreview = null;
+            if (replaceHandwritingMaterialId is { } replaceId)
+            {
+                replacedPreview = currentMaterials.FirstOrDefault(
+                    material => material.MaterialId == replaceId)
+                    ?? throw new LocalNoteStoreException(
+                        "所选手写预览不在当前固定版本中。");
+                if (replacedPreview.Kind != LocalNoteMaterialKind.Handwriting)
+                {
+                    throw new LocalNoteStoreException(
+                        "原位编辑只接受当前固定版本中的手写预览。");
+                }
+
+                if (!NativeNoteDocumentLayout
+                        .ReferencedMaterialIds(note.Markdown)
+                        .Contains(replaceId))
+                {
+                    throw new LocalNoteStoreException(
+                        "所选手写未定位到当前正文；已拒绝原位替换。");
+                }
+
+                try
+                {
+                    _ = LocalInkMaterialPairing.ResolveSource(
+                        replaceId,
+                        currentMaterials);
+                }
+                catch (InvalidDataException ex)
+                {
+                    throw new LocalNoteStoreException(
+                        "所选手写预览缺少唯一配对的笔迹源，已拒绝原位替换。",
+                        ex);
+                }
+            }
+            else
+            {
+                if (insertMarkerAtIndex is not { } insertion
+                    || insertion < 0
+                    || insertion > note.Markdown.Length)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(insertMarkerAtIndex),
+                        "手写插入位置不在当前正文范围内。");
+                }
+            }
+
+            var newPreview = await AddMaterialLockedAsync(
+                inputs[0],
+                cancellationToken);
+            var newSource = await AddMaterialLockedAsync(
+                inputs[1],
+                cancellationToken);
+
+            string markdown;
+            IReadOnlyList<LocalNoteMaterial> candidateMaterials;
+            if (replacedPreview is not null)
+            {
+                var oldSource = LocalInkMaterialPairing.ResolveSource(
+                    replacedPreview.MaterialId,
+                    currentMaterials);
+                var insertIndex = -1;
+                for (var index = 0; index < currentMaterials.Count; index++)
+                {
+                    if (currentMaterials[index].MaterialId
+                        == replacedPreview.MaterialId)
+                    {
+                        insertIndex = index;
+                        break;
+                    }
+                }
+
+                var materials = currentMaterials
+                    .Where(material => material.MaterialId
+                        != replacedPreview.MaterialId
+                        && material.MaterialId != oldSource.MaterialId)
+                    .ToList();
+                insertIndex = Math.Clamp(insertIndex, 0, materials.Count);
+                materials.Insert(insertIndex, newPreview);
+                materials.Insert(insertIndex + 1, newSource);
+                candidateMaterials = materials;
+                markdown = NativeNoteDocumentLayout.ReplaceMarker(
+                    note.Markdown,
+                    replacedPreview.MaterialId,
+                    newPreview.MaterialId);
+            }
+            else
+            {
+                candidateMaterials = currentMaterials
+                    .Concat([newPreview, newSource])
+                    .ToArray();
+                var insertion = NativeNoteDocumentLayout.InsertMarkers(
+                    note.Markdown,
+                    insertMarkerAtIndex!.Value,
+                    candidateMaterials,
+                    [newPreview.MaterialId]);
+                markdown = markerSize is { } size
+                    ? NativeNoteDocumentLayout.SetMarkerSize(
+                        insertion.Markdown,
+                        newPreview.MaterialId,
+                        size.Width,
+                        size.Height)
+                    : insertion.Markdown;
+            }
+
+            var orderedMaterials = OrderMaterialsForNote(
+                note,
+                markdown,
+                candidateMaterials);
+            return await CreateCheckpointLockedAsync(
+                note,
+                note.Title,
+                markdown,
+                orderedMaterials,
+                LocalNoteCheckpointReason.MaterialAdded,
+                cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<LocalNoteDocument> SetHandwritingDisplaySizeAsync(
+        Guid noteId,
+        Guid previewMaterialId,
+        int width,
+        int height,
+        CancellationToken cancellationToken = default,
+        Guid? expectedCurrentVersionId = null)
+    {
+        if (!NativeNoteBlockLayout.TryNormalizeMarkerSize(
+                width,
+                height,
+                out _))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(width),
+                "手写块尺寸超出允许范围。");
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            if (expectedCurrentVersionId is { } expectedVersionId
+                && note.CurrentVersionId != expectedVersionId)
+            {
+                throw new LocalNoteStoreException(
+                    "笔记固定版本已变化；手写尺寸未保存，请重新打开后再调整。");
+            }
+
+            if (note.IsServerSourceReadOnly)
+            {
+                throw new LocalNoteStoreException(
+                    "该服务器混合材料版本在当前编辑器中只读；不能修改手写尺寸。");
+            }
+
+            var version = await LoadVersionLockedAsync(
+                noteId,
+                note.CurrentVersionId,
+                cancellationToken);
+            var materials = ResolveVersionMaterials(note, version);
+            var preview = materials.FirstOrDefault(
+                material => material.MaterialId == previewMaterialId)
+                ?? throw new LocalNoteStoreException(
+                    "所选手写预览不在当前固定版本中。");
+            if (preview.Kind != LocalNoteMaterialKind.Handwriting)
+            {
+                throw new LocalNoteStoreException(
+                    "尺寸调整只接受当前固定版本中的手写预览。");
+            }
+
+            if (!NativeNoteDocumentLayout
+                    .ReferencedMaterialIds(note.Markdown)
+                    .Contains(previewMaterialId))
+            {
+                throw new LocalNoteStoreException(
+                    "所选手写未定位到当前正文；已拒绝修改尺寸。");
+            }
+
+            var markdown = NativeNoteDocumentLayout.SetMarkerSize(
+                note.Markdown,
+                previewMaterialId,
+                width,
+                height);
+            if (string.Equals(
+                    note.Markdown,
+                    markdown,
+                    StringComparison.Ordinal))
+            {
+                return note;
+            }
+
+            var orderedMaterials = OrderMaterialsForNote(
+                note,
+                markdown,
+                materials);
+            return await CreateCheckpointLockedAsync(
+                note,
+                note.Title,
+                markdown,
+                orderedMaterials,
+                LocalNoteCheckpointReason.ManualSave,
+                cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task<LocalNoteDocument> RemoveHandwritingAsync(
