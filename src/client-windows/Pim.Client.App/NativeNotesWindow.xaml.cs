@@ -15,6 +15,7 @@ using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using MediaBrush = System.Windows.Media.Brush;
+using MediaColor = System.Windows.Media.Color;
 
 namespace Pim.Client.App;
 
@@ -2773,7 +2774,7 @@ public partial class NativeNotesWindow : Window
 
         private static MediaBrush CreateBrush(byte red, byte green, byte blue)
         {
-            var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
+            var brush = new SolidColorBrush(MediaColor.FromRgb(red, green, blue));
             brush.Freeze();
             return brush;
         }
