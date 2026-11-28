@@ -111,7 +111,17 @@ public sealed record LocalNoteSummary(
     DateTimeOffset UpdatedAt,
     int MaterialCount,
     int RecordingCount,
-    Guid CurrentVersionId);
+    Guid CurrentVersionId,
+    long? RecordingDurationMilliseconds = null,
+    bool IsServerSource = false,
+    Guid? ServerSourceNoteId = null,
+    Guid? ServerSourceVersionId = null);
+
+public enum LocalNoteSort
+{
+    UpdatedAtDescending,
+    CreatedAtDescending,
+}
 
 public sealed record LocalNoteMaterialInput(
     Stream Content,

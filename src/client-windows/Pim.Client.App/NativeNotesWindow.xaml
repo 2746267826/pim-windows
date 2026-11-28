@@ -6,7 +6,7 @@
         Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed">
     <Grid Margin="18">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="300" />
+            <ColumnDefinition Width="380" />
             <ColumnDefinition Width="16" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
@@ -18,10 +18,78 @@
                     <TextBlock Text="内容优先 · 离线保存 · 固定材料版本" Margin="0,4,0,12" FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
                     <TextBox x:Name="SearchBox" Height="34" Padding="9,5" VerticalContentAlignment="Center"
                              TextChanged="OnSearchChanged" ToolTip="搜索标题和正文" />
+                    <Grid Margin="0,9,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="排序" VerticalAlignment="Center" FontSize="12"
+                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                        <ComboBox x:Name="NotesSortBox" Grid.Column="1" Height="32" Margin="8,0,0,0"
+                                  SelectedIndex="0" SelectionChanged="OnNotesSortChanged">
+                            <ComboBoxItem Content="最近编辑在前" />
+                            <ComboBoxItem Content="最近创建在前" />
+                        </ComboBox>
+                    </Grid>
                     <Button Content="＋ 新建笔记" Style="{StaticResource PimPrimaryButton}" Margin="0,10,0,12" Height="38" Click="OnNewNote" />
+                    <Border x:Name="NotesStatePanel" Visibility="Collapsed" Margin="0,0,0,8"
+                            Background="{StaticResource PimMutedSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                            CornerRadius="8" Padding="9,7">
+                        <DockPanel>
+                            <Button x:Name="RetryNotesButton" DockPanel.Dock="Right" Visibility="Collapsed"
+                                    Content="重试" Style="{StaticResource PimSecondaryButton}"
+                                    Padding="9,3" Margin="8,0,0,0" Click="OnRetryNotes" />
+                            <TextBlock x:Name="NotesStateText" TextWrapping="Wrap" FontSize="11"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                        </DockPanel>
+                    </Border>
                 </StackPanel>
                 <ListBox x:Name="NotesList" BorderThickness="0" Background="Transparent"
-                         SelectionChanged="OnNoteSelected" DisplayMemberPath="Title" />
+                         SelectionChanged="OnNoteSelected" HorizontalContentAlignment="Stretch"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border Padding="5,8" BorderBrush="{StaticResource PimBorderBrush}"
+                                    BorderThickness="0,0,0,1">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="134" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,8,0">
+                                        <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   Foreground="{StaticResource PimTextBrush}" />
+                                        <TextBlock Text="{Binding CreatedText}" FontSize="11" Margin="0,3,0,0"
+                                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                                        <TextBlock Text="{Binding UpdatedText}" FontSize="11" Margin="0,2,0,0"
+                                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                                        <TextBlock Text="{Binding RecordingText}" FontSize="11" Margin="0,2,0,0"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Cursor="Hand"
+                                                ToolTip="选择该笔记后，在右侧查看本篇上传、转写与整理详情">
+                                        <TextBlock Text="{Binding SyncStatusText}" FontSize="11"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{Binding SyncStatusBrush}" />
+                                        <TextBlock Text="{Binding UploadStatusText}" FontSize="11"
+                                                   Margin="0,3,0,0" TextWrapping="Wrap"
+                                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                                        <TextBlock Text="{Binding AsrStatusText}" FontSize="11"
+                                                   Margin="0,2,0,0" TextWrapping="Wrap"
+                                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                                        <TextBlock Text="{Binding DerivedStatusText}" FontSize="11"
+                                                   Margin="0,2,0,0" TextWrapping="Wrap"
+                                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
             </DockPanel>
         </Border>
         <Border Grid.Column="2" Background="{StaticResource PimSurfaceBrush}" BorderBrush="{StaticResource PimBorderBrush}"

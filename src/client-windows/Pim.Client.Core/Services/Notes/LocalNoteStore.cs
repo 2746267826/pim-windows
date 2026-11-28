@@ -88,6 +88,12 @@ public sealed class LocalNoteStore
     public async Task<IReadOnlyList<LocalNoteSummary>> ListAsync(
         string? query = null,
         CancellationToken cancellationToken = default)
+        => await ListAsync(query, LocalNoteSort.UpdatedAtDescending, cancellationToken);
+
+    public async Task<IReadOnlyList<LocalNoteSummary>> ListAsync(
+        string? query,
+        LocalNoteSort sort,
+        CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -114,6 +120,9 @@ public sealed class LocalNoteStore
                     continue;
                 }
 
+                var recordingMaterials = note.Materials
+                    .Where(material => material.Kind is LocalNoteMaterialKind.Recording or LocalNoteMaterialKind.RecordingSegment)
+                    .ToArray();
                 result.Add(new LocalNoteSummary(
                     note.NoteId,
                     note.Title,
@@ -121,16 +130,22 @@ public sealed class LocalNoteStore
                     note.CreatedAt,
                     note.UpdatedAt,
                     note.Materials.Count,
-                    note.Materials
-                        .Where(material => material.Kind is LocalNoteMaterialKind.Recording or LocalNoteMaterialKind.RecordingSegment)
-                        .Select(material => material.RecordingId ?? material.MaterialId)
-                        .Distinct()
-                        .Count(),
-                    note.CurrentVersionId));
+                    NoteRecordingMetrics.CountRecordings(recordingMaterials),
+                    note.CurrentVersionId,
+                    NoteRecordingMetrics.GetTotalDurationMilliseconds(recordingMaterials),
+                    note.ServerSource is not null,
+                    note.ServerSource?.SourceNoteId,
+                    note.ServerSource?.SourceVersionId));
             }
 
-            return result
-                .OrderByDescending(note => note.UpdatedAt)
+            var ordered = sort == LocalNoteSort.CreatedAtDescending
+                ? result
+                    .OrderByDescending(note => note.CreatedAt)
+                    .ThenByDescending(note => note.UpdatedAt)
+                : result
+                    .OrderByDescending(note => note.UpdatedAt)
+                    .ThenByDescending(note => note.CreatedAt);
+            return ordered
                 .ThenBy(note => note.Title, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
@@ -537,6 +552,38 @@ public sealed class LocalNoteStore
                 binding.NoteId == noteId
                 && string.Equals(binding.ServerUrl, serverUrl, StringComparison.Ordinal)
                 && string.Equals(binding.AccountId, accountId, StringComparison.Ordinal));
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<LocalNoteCloudBinding>> ListCloudBindingsAsync(
+        string serverUrl,
+        string accountId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(serverUrl))
+        {
+            throw new ArgumentException("服务器地址不能为空。", nameof(serverUrl));
+        }
+        if (string.IsNullOrWhiteSpace(accountId))
+        {
+            throw new ArgumentException("账号标识不能为空。", nameof(accountId));
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var bindings = await ReadCloudBindingsLockedAsync(cancellationToken);
+            return bindings
+                .Where(binding =>
+                    string.Equals(binding.ServerUrl, serverUrl, StringComparison.Ordinal)
+                    && string.Equals(binding.AccountId, accountId, StringComparison.Ordinal))
+                .OrderBy(binding => binding.NoteId)
+                .ToArray();
         }
         finally
         {

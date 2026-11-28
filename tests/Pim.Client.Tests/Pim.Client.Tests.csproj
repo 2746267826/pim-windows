@@ -55,6 +55,7 @@
     <Compile Include="../ClientWindows/LocalAsrApiTransportTests.cs" />
     <Compile Include="../ClientWindows/LocalRuntimeResourceBackoffTests.cs" />
     <Compile Include="../ClientWindows/LocalNoteStoreTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteListTests.cs" />
     <Compile Include="../ClientWindows/LocalInkEditorTests.cs" />
     <Compile Include="../ClientWindows/LocalInkDocumentCodecTests.cs" />
     <Compile Include="../ClientWindows/LocalInkPreferenceStoreTests.cs" />
