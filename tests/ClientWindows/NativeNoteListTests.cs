@@ -52,6 +52,33 @@ public sealed class NativeNoteListTests : IDisposable
 
         Assert.Equal(1, NoteRecordingMetrics.CountRecordings(incomplete));
         Assert.Null(NoteRecordingMetrics.GetTotalDurationMilliseconds(incomplete));
+
+        var serverRestored = new[]
+        {
+            Material(
+                LocalNoteMaterialKind.RecordingSegment,
+                null,
+                first,
+                segment: 1,
+                chunk: 1,
+                samples: 16_000),
+            Material(
+                LocalNoteMaterialKind.RecordingSegment,
+                null,
+                first,
+                segment: 1,
+                chunk: 2,
+                samples: 8_000),
+        };
+
+        Assert.Equal(1, NoteRecordingMetrics.CountRecordings(serverRestored));
+        Assert.Equal(1_500L, NoteRecordingMetrics.GetTotalDurationMilliseconds(serverRestored));
+
+        var incompleteWithoutSamples = new[]
+        {
+            Material(LocalNoteMaterialKind.RecordingSegment, null, first, segment: 1, chunk: 1),
+        };
+        Assert.Null(NoteRecordingMetrics.GetTotalDurationMilliseconds(incompleteWithoutSamples));
     }
 
     [Fact]
@@ -87,6 +114,14 @@ public sealed class NativeNoteListTests : IDisposable
         var edited = byUpdated.Single(note => note.NoteId == first.NoteId);
         Assert.Equal(2, edited.RecordingCount);
         Assert.Equal(4_000L, edited.RecordingDurationMilliseconds);
+        var untouched = byUpdated.Single(note => note.NoteId == second.NoteId);
+        Assert.Equal(0, untouched.RecordingCount);
+        Assert.Null(untouched.RecordingDurationMilliseconds);
+
+        var searched = await store.ListAsync("第二", LocalNoteSort.CreatedAtDescending);
+        Assert.Single(searched);
+        Assert.Equal(second.NoteId, searched[0].NoteId);
+        Assert.Empty(await store.ListAsync("不存在的关键词", LocalNoteSort.UpdatedAtDescending));
     }
 
     [Fact]
@@ -249,6 +284,32 @@ public sealed class NativeNoteListTests : IDisposable
         Assert.Contains("处理未解决", stopped.SyncStatusText);
         Assert.Contains("转写已停止", stopped.SyncStatusText);
         Assert.Contains("录音中", stopped.RecordingText);
+    }
+
+    [Fact]
+    public void FailedStatusCanRecoverAfterAnExplicitRetry()
+    {
+        var note = Summary(recordingCount: 1, recordingDurationMilliseconds: 1_000);
+        var binding = Binding("Uploaded");
+
+        var failed = Build(
+            note,
+            binding,
+            null,
+            NativeNoteStatusLoadState.Failed,
+            "网络不可用");
+        Assert.Equal(NativeNoteAttentionLevel.Error, failed.Attention);
+        Assert.Equal("转写：状态未读取", failed.AsrStatusText);
+        Assert.Equal("整理：状态未读取", failed.DerivedStatusText);
+
+        var retried = Build(
+            note,
+            binding,
+            Status(),
+            NativeNoteStatusLoadState.Succeeded);
+        Assert.Equal(NativeNoteAttentionLevel.Normal, retried.Attention);
+        Assert.Equal("转写：已完成", retried.AsrStatusText);
+        Assert.Equal("整理：已完成", retried.DerivedStatusText);
     }
 
     [Fact]
@@ -487,7 +548,8 @@ public sealed class NativeNoteListTests : IDisposable
         long? durationMilliseconds,
         Guid? recordingId = null,
         int? segment = null,
-        int? chunk = null)
+        int? chunk = null,
+        long? samples = null)
         => new()
         {
             MaterialId = Guid.NewGuid(),
@@ -502,6 +564,7 @@ public sealed class NativeNoteListTests : IDisposable
             RecordingId = recordingId,
             RecordingSegment = segment,
             RecordingChunkIndex = chunk,
+            RecordingSamples = samples,
         };
 
     private static byte[] CreateSyntheticWave(int sampleCount)

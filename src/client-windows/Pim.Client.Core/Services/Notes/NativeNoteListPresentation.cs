@@ -21,6 +21,10 @@ public enum NativeNoteAttentionLevel
 /// <summary>Computes recording totals without treating a partial duration as complete.</summary>
 public static class NoteRecordingMetrics
 {
+    // Server-restored recording chunks carry samples but no duration. The
+    // server contract and the material validator both use 16 kHz PCM.
+    private const int ServerPcmSampleRate = 16_000;
+
     public static int CountRecordings(IReadOnlyList<LocalNoteMaterial> materials)
         => GroupRecordings(materials).Count;
 
@@ -46,15 +50,32 @@ public static class NoteRecordingMetrics
             }
 
             if (chunks.Length == 0
-                || chunks.Any(material => material.DurationMilliseconds is null or < 0))
+                || chunks.Any(material => ResolveDurationMilliseconds(material) is null))
             {
                 return null;
             }
 
-            total = checked(total + chunks.Sum(material => material.DurationMilliseconds!.Value));
+            total = checked(total + chunks.Sum(material => ResolveDurationMilliseconds(material)!.Value));
         }
 
         return total;
+    }
+
+    private static long? ResolveDurationMilliseconds(LocalNoteMaterial material)
+    {
+        if (material.DurationMilliseconds is { } duration)
+        {
+            return duration >= 0 ? duration : null;
+        }
+
+        if (material.RecordingSamples is not { } samples || samples < 0)
+        {
+            return null;
+        }
+
+        return (long)Math.Round(
+            samples * 1000d / ServerPcmSampleRate,
+            MidpointRounding.AwayFromZero);
     }
 
     private static IReadOnlyDictionary<Guid, IReadOnlyList<LocalNoteMaterial>> GroupRecordings(
