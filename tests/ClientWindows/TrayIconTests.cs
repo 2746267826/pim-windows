@@ -30,12 +30,15 @@ public class TrayIconTests
     }
 
     [Theory]
-    [InlineData(true, null, 2, "00:01:05", "录音中 · 第 2 段 · 00:01:05")]
-    [InlineData(true, "系统睡眠，录音已暂停；唤醒后将尝试继续。", 3, "00:00:09", "录音已暂停 · 第 3 段 · 00:00:09")]
-    [InlineData(false, null, 0, "00:00:00", "录音：未开始")]
-    public void RecordingStatus_ShowsSegmentAndPauseState(
+    [InlineData(WindowsRecordingPhase.Recording, true, 2, "00:01:05", "录音中 · 录音 2 · 00:01:05")]
+    [InlineData(WindowsRecordingPhase.Suspended, true, 3, "00:00:09", "录音已暂停 · 录音 3 · 00:00:09")]
+    [InlineData(WindowsRecordingPhase.Resumed, true, 2, "00:01:05", "录音中（已自动续接） · 录音 2 · 00:01:05")]
+    [InlineData(WindowsRecordingPhase.Interrupted, true, 1, "00:00:09", "录音已中断 · 录音 1 · 00:00:09")]
+    [InlineData(WindowsRecordingPhase.Completed, false, 4, "00:01:05", "录音已结束 · 录音 4 · 00:01:05")]
+    [InlineData(WindowsRecordingPhase.Idle, false, 0, "00:00:00", "录音：未开始")]
+    public void RecordingStatus_ShowsRecordingPhaseAndSessionNumber(
+        WindowsRecordingPhase phase,
         bool isRecording,
-        string? error,
         int segment,
         string elapsed,
         string expected)
@@ -48,13 +51,39 @@ public class TrayIconTests
             segment,
             time,
             0.25,
-            error);
+            null,
+            phase);
 
         Assert.Equal(expected, TrayIcon.RecordTrayStatus(state));
     }
 
     [Fact]
-    public void RecordingStateMakesStartAndStopMenuItemsMutuallyExclusive()
+    public void RecordingStatus_DoesNotExposeNoteTitleIdsOrPaths()
+    {
+        var noteId = Guid.NewGuid();
+        var recordingId = Guid.NewGuid();
+        var state = new WindowsRecordingState(
+            true,
+            noteId,
+            recordingId,
+            2,
+            TimeSpan.FromMinutes(1),
+            0.25,
+            null,
+            WindowsRecordingPhase.Resumed,
+            "已自动续接");
+
+        var text = TrayIcon.RecordTrayStatus(state);
+
+        Assert.DoesNotContain("私有标题", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(noteId.ToString("N"), text, StringComparison.Ordinal);
+        Assert.DoesNotContain(recordingId.ToString("N"), text, StringComparison.Ordinal);
+        Assert.DoesNotContain("/", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\\", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RecordingStateCoversMenuActionsForEveryPhase()
     {
         using var tray = new TrayIcon();
         using var menu = new System.Windows.Forms.ContextMenuStrip();
@@ -64,7 +93,13 @@ public class TrayIconTests
             .Single(item => item.Text == "开始笔记录音");
         var stop = menu.Items
             .OfType<System.Windows.Forms.ToolStripMenuItem>()
-            .Single(item => item.Text == "停止并保存笔记录音");
+            .Single(item => item.Text == "停止并保存本次录音");
+        var pause = menu.Items
+            .OfType<System.Windows.Forms.ToolStripMenuItem>()
+            .Single(item => item.Text == "暂停笔记录音");
+        var resume = menu.Items
+            .OfType<System.Windows.Forms.ToolStripMenuItem>()
+            .Single(item => item.Text == "继续笔记录音");
 
         tray.ApplyRecordingState(new WindowsRecordingState(
             true,
@@ -73,21 +108,91 @@ public class TrayIconTests
             2,
             TimeSpan.FromSeconds(12),
             0.25,
-            null));
+            null,
+            WindowsRecordingPhase.Recording));
 
         Assert.False(start.Enabled);
+        Assert.True(pause.Enabled);
+        Assert.False(resume.Enabled);
+        Assert.True(stop.Enabled);
+
+        tray.ApplyRecordingState(new WindowsRecordingState(
+            true,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            2,
+            TimeSpan.FromSeconds(12),
+            0.25,
+            null,
+            WindowsRecordingPhase.Suspended));
+
+        Assert.False(start.Enabled);
+        Assert.False(pause.Enabled);
+        Assert.True(resume.Enabled);
+        Assert.True(stop.Enabled);
+
+        tray.ApplyRecordingState(new WindowsRecordingState(
+            true,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            2,
+            TimeSpan.FromSeconds(12),
+            0.25,
+            null,
+            WindowsRecordingPhase.Resumed));
+
+        Assert.False(start.Enabled);
+        Assert.True(pause.Enabled);
+        Assert.False(resume.Enabled);
+        Assert.True(stop.Enabled);
+
+        tray.ApplyRecordingState(new WindowsRecordingState(
+            true,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            2,
+            TimeSpan.FromSeconds(12),
+            0.25,
+            null,
+            WindowsRecordingPhase.Interrupted));
+
+        Assert.False(start.Enabled);
+        Assert.False(pause.Enabled);
+        Assert.True(resume.Enabled);
         Assert.True(stop.Enabled);
 
         tray.ApplyRecordingState(new WindowsRecordingState(
             false,
             null,
             null,
+            2,
+            TimeSpan.FromSeconds(12),
             0,
-            TimeSpan.Zero,
-            0,
-            null));
+            null,
+            WindowsRecordingPhase.Completed));
 
         Assert.True(start.Enabled);
+        Assert.False(pause.Enabled);
+        Assert.False(resume.Enabled);
         Assert.False(stop.Enabled);
+    }
+
+    [Fact]
+    public void TrayMenuContainsRecordingStatusAndPauseContinueStopCommands()
+    {
+        using var tray = new TrayIcon();
+        using var menu = new System.Windows.Forms.ContextMenuStrip();
+        tray.BuildContextMenu(menu);
+
+        var texts = menu.Items
+            .OfType<System.Windows.Forms.ToolStripMenuItem>()
+            .Select(item => item.Text)
+            .ToArray();
+
+        Assert.Contains("录音：未开始", texts);
+        Assert.Contains("开始笔记录音", texts);
+        Assert.Contains("暂停笔记录音", texts);
+        Assert.Contains("继续笔记录音", texts);
+        Assert.Contains("停止并保存本次录音", texts);
     }
 }

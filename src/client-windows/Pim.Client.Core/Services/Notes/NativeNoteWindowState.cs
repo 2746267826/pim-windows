@@ -98,7 +98,7 @@ public sealed class NativeNoteWindowState : INotifyPropertyChanged
 
         EditorContext = _isRecording
             ? _recordingSegment > 0
-                ? $"正在记录 · 第 {_recordingSegment} 段 · 本机草稿"
+                ? $"正在记录 · 录音 {_recordingSegment} · 本机草稿"
                 : "正在记录 · 本机草稿"
             : "本机草稿 · 自动保存";
     }

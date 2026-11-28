@@ -282,6 +282,52 @@ public sealed class LocalNoteStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task RecordingDraftAndMaterialsWaitForWholeNoteFinalize()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("整篇结束");
+        var initialVersionId = note.CurrentVersionId;
+        var recordingId = Guid.NewGuid();
+
+        var draft = await store.SaveDraftAsync(note.NoteId, note.Title, "录音期间的正文");
+        var withRecording = await store.AddMaterialsWithoutCheckpointAsync(
+            note.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    new MemoryStream(CreateSyntheticWave(sampleCount: 1600)),
+                    "录音 1.wav",
+                    LocalNoteMaterialKind.Recording,
+                    "audio/wav",
+                    DurationMilliseconds: 100,
+                    RecordingId: recordingId,
+                    RecordingSegment: 1,
+                    RecordingChunkIndex: 1),
+            ]);
+
+        Assert.Equal(initialVersionId, draft.CurrentVersionId);
+        Assert.Equal(initialVersionId, withRecording.CurrentVersionId);
+        Assert.Equal("录音期间的正文", withRecording.Markdown);
+        Assert.Equal(recordingId, Assert.Single(withRecording.Materials).RecordingId);
+        Assert.Equal(
+            [initialVersionId],
+            (await store.ListVersionsAsync(note.NoteId)).Select(version => version.VersionId));
+
+        var finished = await store.FinalizeAsync(
+            note.NoteId,
+            withRecording.Title,
+            withRecording.Markdown);
+        var finishedVersion = await store.LoadVersionAsync(note.NoteId, finished.CurrentVersionId);
+
+        Assert.NotEqual(initialVersionId, finished.CurrentVersionId);
+        Assert.Equal(LocalNoteCheckpointReason.Finished, finishedVersion.Reason);
+        Assert.Equal("录音期间的正文", finishedVersion.Markdown);
+        Assert.Equal(
+            withRecording.Materials.Select(material => material.MaterialId),
+            finishedVersion.MaterialIds);
+        Assert.Equal(2, (await store.ListVersionsAsync(note.NoteId)).Count);
+    }
+
+    [Fact]
     public async Task HandwritingStylesSurviveLocalSaveExportAndPackageImport()
     {
         var store = new LocalNoteStore(_root);

@@ -13,6 +13,8 @@ public partial class TrayIcon : IDisposable
     private System.Windows.Forms.NotifyIcon? _notifyIcon;
     private WindowsRecordingService? _recording;
     private System.Windows.Forms.ToolStripMenuItem? _startRecordingItem;
+    private System.Windows.Forms.ToolStripMenuItem? _pauseRecordingItem;
+    private System.Windows.Forms.ToolStripMenuItem? _continueRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _stopRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _recordingStatusItem;
 
@@ -70,8 +72,24 @@ public partial class TrayIcon : IDisposable
             null,
             async (_, _) => await StartQuickNoteRecordingAsync());
         menu.Items.Add(_startRecordingItem);
+        _pauseRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
+            "暂停笔记录音",
+            null,
+            (_, _) => PauseNoteRecording())
+        {
+            Enabled = false,
+        };
+        menu.Items.Add(_pauseRecordingItem);
+        _continueRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
+            "继续笔记录音",
+            null,
+            (_, _) => ContinueNoteRecording())
+        {
+            Enabled = false,
+        };
+        menu.Items.Add(_continueRecordingItem);
         _stopRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
-            "停止并保存笔记录音",
+            "停止并保存本次录音",
             null,
             async (_, _) => await StopNoteRecordingAsync())
         {
@@ -100,6 +118,18 @@ public partial class TrayIcon : IDisposable
             _startRecordingItem.Enabled = !state.IsRecording;
         }
 
+        if (_pauseRecordingItem is not null)
+        {
+            _pauseRecordingItem.Enabled = state.Phase is
+                WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed;
+        }
+
+        if (_continueRecordingItem is not null)
+        {
+            _continueRecordingItem.Enabled = state.IsRecording
+                && state.Phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted;
+        }
+
         if (_stopRecordingItem is not null)
         {
             _stopRecordingItem.Enabled = state.IsRecording;
@@ -113,18 +143,44 @@ public partial class TrayIcon : IDisposable
 
         if (_notifyIcon is not null)
         {
-            _notifyIcon.Text = state.IsRecording
-                ? $"PIM - 录音 第{state.SegmentNumber}段 {NativeNotePresentation.RecordingClock(state.Elapsed)}"
+            _notifyIcon.Text = state.Phase != WindowsRecordingPhase.Idle
+                ? $"PIM - {RecordTrayStatus(state)}"
                 : $"PIM 守护程序 - {GlobalHotKeyGesture.NativeNotes.DisplayName} 打开笔记";
+        }
+
+        if (!string.IsNullOrWhiteSpace(state.Notice))
+        {
+            _notifyIcon?.ShowBalloonTip(
+                timeout: 5000,
+                tipTitle: "PIM 录音",
+                tipText: state.Notice,
+                System.Windows.Forms.ToolTipIcon.Warning);
         }
     }
 
     internal static string RecordTrayStatus(WindowsRecordingState state)
-        => state.IsRecording
-            ? state.Error is not null
-                ? $"录音已暂停 · 第 {state.SegmentNumber} 段 · {NativeNotePresentation.RecordingClock(state.Elapsed)}"
-                : $"录音中 · 第 {state.SegmentNumber} 段 · {NativeNotePresentation.RecordingClock(state.Elapsed)}"
-            : "录音：未开始";
+    {
+        var label = state.SegmentNumber > 0
+            ? $"录音 {state.SegmentNumber}"
+            : "本次录音";
+        var clock = NativeNotePresentation.RecordingClock(state.Elapsed);
+        return state.Phase switch
+        {
+            WindowsRecordingPhase.Recording
+                => $"录音中 · {label} · {clock}",
+            WindowsRecordingPhase.Suspended
+                => $"录音已暂停 · {label} · {clock}",
+            WindowsRecordingPhase.Resumed
+                => $"录音中（已自动续接） · {label} · {clock}",
+            WindowsRecordingPhase.Interrupted
+                => $"录音已中断 · {label} · {clock}",
+            WindowsRecordingPhase.Completed
+                => $"录音已结束 · {label} · {clock}",
+            _ => state.IsRecording
+                ? $"录音中 · {label} · {clock}"
+                : "录音：未开始",
+        };
+    }
 
     private static Icon LoadIcon()
     {
@@ -240,6 +296,34 @@ public partial class TrayIcon : IDisposable
         }
     }
 
+    private void PauseNoteRecording()
+    {
+        if (_recording?.Pause() == true)
+        {
+            return;
+        }
+
+        System.Windows.Forms.MessageBox.Show(
+            "当前录音无法暂停；已采集的音频仍会保留。",
+            "PIM 录音",
+            System.Windows.Forms.MessageBoxButtons.OK,
+            System.Windows.Forms.MessageBoxIcon.Information);
+    }
+
+    private void ContinueNoteRecording()
+    {
+        if (_recording?.TryContinue() == true)
+        {
+            return;
+        }
+
+        System.Windows.Forms.MessageBox.Show(
+            "录音未能继续；已采集的音频仍会保留。",
+            "PIM 录音",
+            System.Windows.Forms.MessageBoxButtons.OK,
+            System.Windows.Forms.MessageBoxIcon.Warning);
+    }
+
     private static async Task StopNoteRecordingAsync()
     {
         try
@@ -254,7 +338,8 @@ public partial class TrayIcon : IDisposable
             }
 
             System.Windows.Forms.MessageBox.Show(
-                $"录音已保存到本机笔记固定版本。\n时长：{NativeNotePresentation.RecordingClock(result.Wave.Duration)}\n云端尚未提交。",
+                $"录音已保存到本机笔记。\n时长：{NativeNotePresentation.RecordingClock(result.Wave.Duration)}\n"
+                + "整篇结束后才会统一提交固定版本；云端尚未提交。",
                 "PIM 笔记",
                 System.Windows.Forms.MessageBoxButtons.OK,
                 System.Windows.Forms.MessageBoxIcon.Information);

@@ -878,7 +878,7 @@ public sealed class NativeNoteInteractionStateTests
     }
 
     [Fact]
-    public void WindowStateExposesRecordingSegmentAndClearsItWhenRecordingStops()
+    public void WindowStateExposesRecordingNumberAndClearsItWhenRecordingStops()
     {
         var state = new NativeNoteWindowState();
         state.OpenNote(Guid.NewGuid(), "补录");
@@ -886,7 +886,7 @@ public sealed class NativeNoteInteractionStateTests
         state.SetRecording(true, 3);
 
         Assert.Equal(3, state.RecordingSegment);
-        Assert.Equal("正在记录 · 第 3 段 · 本机草稿", state.EditorContext);
+        Assert.Equal("正在记录 · 录音 3 · 本机草稿", state.EditorContext);
 
         state.SetRecording(false);
 

@@ -200,6 +200,58 @@ public sealed class LocalNoteStore
         }
     }
 
+    /// <summary>
+    /// Updates the editable note without creating a fixed version. Used while a recording
+    /// session only needs a durable local draft anchor; the whole-note version is created
+    /// later by <see cref="FinalizeAsync"/>.
+    /// </summary>
+    public async Task<LocalNoteDocument> SaveDraftAsync(
+        Guid noteId,
+        string title,
+        string markdown,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            var normalizedTitle = NormalizeTitle(title);
+            var normalizedMarkdown = markdown ?? string.Empty;
+            if (note.IsServerSourceReadOnly
+                && (!string.Equals(note.Title, normalizedTitle, StringComparison.Ordinal)
+                    || !string.Equals(note.Markdown, normalizedMarkdown, StringComparison.Ordinal)))
+            {
+                throw new LocalNoteStoreException("该服务器混合材料版本在当前编辑器中只读；修改纯文本会丢失原始块顺序和身份。");
+            }
+
+            var normalizedMaterials = OrderMaterialsForNote(
+                note,
+                normalizedMarkdown,
+                note.Materials);
+            if (string.Equals(note.Title, normalizedTitle, StringComparison.Ordinal)
+                && string.Equals(note.Markdown, normalizedMarkdown, StringComparison.Ordinal)
+                && note.Materials.Select(material => material.MaterialId)
+                    .SequenceEqual(normalizedMaterials.Select(material => material.MaterialId)))
+            {
+                return note;
+            }
+
+            var updated = note with
+            {
+                UpdatedAt = DateTimeOffset.UtcNow,
+                Title = normalizedTitle,
+                Markdown = normalizedMarkdown,
+                Materials = normalizedMaterials.ToList(),
+            };
+            await WriteNoteLockedAsync(updated, cancellationToken);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<LocalNoteDocument> FinalizeAsync(
         Guid noteId,
         string title,
@@ -261,6 +313,57 @@ public sealed class LocalNoteStore
             checkpointReason,
             cancellationToken,
             expectedCurrentVersionId);
+
+    /// <summary>
+    /// Appends materials to the editable note without freezing a whole-note version.
+    /// The next explicit save or finalize carries these materials into a version.
+    /// </summary>
+    public async Task<LocalNoteDocument> AddMaterialsWithoutCheckpointAsync(
+        Guid noteId,
+        IReadOnlyList<LocalNoteMaterialInput> inputs,
+        CancellationToken cancellationToken = default,
+        Guid? expectedCurrentVersionId = null)
+    {
+        if (inputs.Count == 0)
+        {
+            return await LoadAsync(noteId, cancellationToken);
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            if (expectedCurrentVersionId is { } expectedVersionId
+                && note.CurrentVersionId != expectedVersionId)
+            {
+                throw new LocalNoteStoreException("笔记固定版本已变化；录音材料未写入，请重新打开后再编辑。");
+            }
+
+            if (note.IsServerSourceReadOnly)
+            {
+                throw new LocalNoteStoreException("该服务器混合材料版本在当前编辑器中只读；添加材料会丢失原始块结构。");
+            }
+
+            var materials = new List<LocalNoteMaterial>(note.Materials);
+            foreach (var input in inputs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                materials.Add(await AddMaterialLockedAsync(input, cancellationToken));
+            }
+
+            var updated = note with
+            {
+                UpdatedAt = DateTimeOffset.UtcNow,
+                Materials = OrderMaterialsForNote(note, note.Markdown, materials).ToList(),
+            };
+            await WriteNoteLockedAsync(updated, cancellationToken);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 
     private async Task<LocalNoteDocument> AddMaterialsWithCheckpointAsync(
         Guid noteId,

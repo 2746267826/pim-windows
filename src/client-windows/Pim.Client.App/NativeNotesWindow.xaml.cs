@@ -122,7 +122,7 @@ public partial class NativeNotesWindow : Window
 
             if (_recording.IsRecording)
             {
-                RecordButton.Content = "■ 停止本段";
+                RecordButton.Content = "■ 停止本次录音";
                 OnRecordingStateChanged(null, _recording.CurrentState);
             }
         }
@@ -1272,6 +1272,42 @@ public partial class NativeNotesWindow : Window
     }
 
     private async void OnToggleRecording(object sender, RoutedEventArgs e)
+        => await ToggleRecordingAsync();
+
+    internal async Task<bool> SaveCurrentDraftBeforeStopAsync()
+    {
+        if (_recording.IsRecording
+            && _recording.CurrentNoteId is { } recordingNoteId
+            && recordingNoteId != _current?.NoteId)
+        {
+            _saveTimer.Stop();
+            return await SavePendingCoreAsync();
+        }
+
+        return true;
+    }
+
+    internal async Task<bool> OpenNoteForTestAsync(Guid noteId)
+    {
+        var summary = _notes
+            .Concat(await _store.ListAsync())
+            .FirstOrDefault(note => note.NoteId == noteId);
+        if (summary is null)
+        {
+            return false;
+        }
+
+        var selectionGeneration = _cloudUi.BeginNoteSelection();
+        var artifactGeneration = _cloudUi.BeginArtifactSelection();
+        return await LoadNoteThroughBarrierAsync(
+            summary,
+            selectionGeneration,
+            artifactGeneration,
+            _current?.NoteId,
+            savePendingFirst: true);
+    }
+
+    internal async Task ToggleRecordingAsync()
     {
         if (_current is null)
         {
@@ -1305,75 +1341,67 @@ public partial class NativeNotesWindow : Window
                 var baselineIds = _recordingBaselineMaterialIds.Count > 0
                     ? _recordingBaselineMaterialIds
                     : _current.Materials.Select(material => material.MaterialId).ToHashSet();
+                var recordingNumber = _recording.CurrentState.SegmentNumber;
+                var boundToAnotherNote = _recording.CurrentNoteId != _current.NoteId;
+                if (boundToAnotherNote && !await SaveCurrentDraftBeforeStopAsync())
+                {
+                    return;
+                }
+
                 var recording = await _recording.StopAsync();
                 if (recording is null)
                 {
                     _recordingBaselineMaterialIds = [];
-                    SaveStateText.Text = "本段录音没有产生可用音频；正文仍保留在窗口中";
-                    RecordingStatusText.Text = "本段未生成音频，可以继续记录或结束整篇。";
+                    SaveStateText.Text = "本次录音没有产生可用音频；正文仍保留在窗口中";
+                    RecordingStatusText.Text = "本次录音未生成音频，可以继续记录或结束整篇。";
                     return;
                 }
 
-                if (_current.NoteId == recording.NoteId)
+                var newRecordingIds = NewRecordingMaterialIds(
+                    recording.Note,
+                    baselineIds,
+                    recording.RecordingId);
+                if (_current.NoteId != recording.NoteId)
                 {
-                    _current = recording.Note;
-                }
-                else
-                {
-                    _cloudUi.BeginNoteSelection();
-                    _cloudUi.BeginArtifactSelection();
-                    await RefreshNotesAsync();
-                    var recordingNote = _notes.FirstOrDefault(summary => summary.NoteId == recording.NoteId);
-                    if (recordingNote is null && !string.IsNullOrWhiteSpace(SearchBox.Text))
+                    var insertion = NativeNoteDocumentLayout.InsertMarkers(
+                        recording.Note.Markdown,
+                        recording.Note.Markdown.Length,
+                        recording.Note.Materials,
+                        newRecordingIds);
+                    if (!string.Equals(insertion.Markdown, recording.Note.Markdown, StringComparison.Ordinal))
                     {
-                        _loading = true;
-                        SearchBox.Text = string.Empty;
-                        _loading = false;
-                        await RefreshNotesAsync();
-                        recordingNote = _notes.FirstOrDefault(
-                            summary => summary.NoteId == recording.NoteId);
+                        await _store.SaveDraftAsync(
+                            recording.NoteId,
+                            recording.Note.Title,
+                            insertion.Markdown);
                     }
 
-                    _current = recording.Note;
-                    _loading = true;
-                    NotesList.SelectedItem = recordingNote;
-                    TitleBox.Text = _current.Title;
-                    SetDocumentFlow(_current.Markdown);
-                    _loading = false;
-                    UpdateWindowChrome();
-
-                    MessageBox.Show(
-                        this,
-                        "录音已保存到开始时绑定的另一篇笔记。窗口已切换到该笔记所在列表项。",
-                        "录音已保存",
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Information);
-                }
-
-                var marked = NativeNoteDocumentLayout.ReferencedMaterialIds(GetDocumentMarkdown());
-                var newRecordingIds = _current.Materials
-                    .Where(material => !baselineIds.Contains(material.MaterialId))
-                    .Where(material => material.Kind is LocalNoteMaterialKind.Recording
-                        or LocalNoteMaterialKind.RecordingSegment)
-                    .Where(material => !marked.Contains(material.MaterialId))
-                    .GroupBy(material => material.RecordingId ?? material.MaterialId)
-                    .Select(group => group
-                        .OrderBy(material => material.RecordingSegment ?? 1)
-                        .ThenBy(material => material.RecordingChunkIndex ?? 1)
-                        .First()
-                        .MaterialId)
-                    .ToArray();
-                SetMarkdownWithInsertedMarkers(newRecordingIds);
-                if (!await SavePendingCoreAsync())
-                {
+                    _recordingBaselineMaterialIds = [];
+                    RecordingStatusText.Text = recordingNumber > 0
+                        ? $"录音 {recordingNumber} 已保存到开始时的笔记；当前窗口草稿未改动"
+                        : "录音已保存到开始时的笔记；当前窗口草稿未改动";
+                    SaveStateText.Text = "录音已保存到开始时的笔记；当前窗口草稿保持不变";
                     return;
                 }
 
+                _current = recording.Note;
+                var marked = NativeNoteDocumentLayout.ReferencedMaterialIds(GetDocumentMarkdown());
+                var unmarkedRecordingIds = newRecordingIds
+                    .Where(materialId => !marked.Contains(materialId))
+                    .ToArray();
+                SetMarkdownWithInsertedMarkers(unmarkedRecordingIds);
+                _saveTimer.Stop();
+                _current = await _store.SaveDraftAsync(
+                    _current.NoteId,
+                    TitleBox.Text,
+                    GetDocumentMarkdown());
+
                 _recordingBaselineMaterialIds = [];
-                UpdateMaterials();
-                RecordingStatusText.Text =
-                    $"本段录音 {NativeNotePresentation.RecordingClock(recording.Wave.Duration)} 已保存；可继续写或补录。";
-                SaveStateText.Text = "本段原始 WAV 已保存到本机固定版本；云端尚未提交";
+                UpdateMaterials(rebuildFlow: false);
+                RecordingStatusText.Text = recordingNumber > 0
+                    ? $"录音 {recordingNumber} · {NativeNotePresentation.RecordingClock(recording.Wave.Duration)} 已保存；可继续写或补录。"
+                    : $"本次录音 {NativeNotePresentation.RecordingClock(recording.Wave.Duration)} 已保存；可继续写或补录。";
+                SaveStateText.Text = "本次录音已保存到本机笔记草稿；整篇结束才统一固定材料版本";
                 await RefreshNotesAsync(SearchBox.Text);
                 await RefreshVersionsAsync(_current.NoteId, _current.CurrentVersionId);
                 return;
@@ -1388,7 +1416,7 @@ public partial class NativeNotesWindow : Window
                 .Select(material => material.MaterialId)
                 .ToHashSet();
             await _recording.StartAsync(_current.NoteId);
-            RecordButton.Content = "■ 停止本段";
+            RecordButton.Content = "■ 停止本次录音";
         }
         catch (Exception ex)
         {
@@ -1402,46 +1430,131 @@ public partial class NativeNotesWindow : Window
         }
     }
 
+    private static Guid[] NewRecordingMaterialIds(
+        LocalNoteDocument note,
+        IReadOnlySet<Guid> baselineIds,
+        Guid? recordingId)
+        => note.Materials
+            .Where(material => !baselineIds.Contains(material.MaterialId))
+            .Where(material => material.Kind is LocalNoteMaterialKind.Recording
+                or LocalNoteMaterialKind.RecordingSegment)
+            .Where(material => recordingId is null || material.RecordingId == recordingId)
+            .GroupBy(material => material.RecordingId ?? material.MaterialId)
+            .Select(group => group
+                .OrderBy(material => material.RecordingSegment ?? 1)
+                .ThenBy(material => material.RecordingChunkIndex ?? 1)
+                .First()
+                .MaterialId)
+            .ToArray();
+
     private void OnRecordingStateChanged(object? sender, WindowsRecordingState state)
     {
-        Dispatcher.InvokeAsync(() =>
+        if (Dispatcher.CheckAccess())
         {
-            if (state.IsRecording)
-            {
-                var otherNote = _current is not null
-                    && state.NoteId is { } recordingNoteId
-                    && recordingNoteId != _current.NoteId;
-                var clock = NativeNotePresentation.RecordingClock(state.Elapsed);
-                RecordingStatusText.Text = otherNote
-                    ? $"另一篇笔记正在录音 · 第 {state.SegmentNumber} 段 {clock}；停止会保存回开始时的笔记"
-                    : state.Error is not null
-                        ? $"{state.Error} · 本段 {clock}"
-                        : state.SegmentNumber > 0
-                            ? $"第 {state.SegmentNumber} 段录音中 {clock} · 实际输入峰值 {state.PeakLevel:P0}"
-                            : $"本段录音中 {clock} · 实际输入峰值 {state.PeakLevel:P0}";
-                if (RecordButton is not null && state.SegmentNumber > 0)
-                {
-                    RecordButton.Content = $"■ 停止第 {state.SegmentNumber} 段";
-                }
+            ApplyRecordingState(state);
+            return;
+        }
 
-                ApplyEditorInteractionState();
-                UpdateWindowChrome();
-                return;
+        Dispatcher.InvokeAsync(() => ApplyRecordingState(state));
+    }
+
+    private void ApplyRecordingState(WindowsRecordingState state)
+    {
+        if (!string.IsNullOrWhiteSpace(state.Notice))
+        {
+            RecordingStatusText.Text = state.Notice;
+        }
+
+        var otherNote = _current is not null
+            && state.NoteId is { } recordingNoteId
+            && recordingNoteId != _current.NoteId;
+        var clock = NativeNotePresentation.RecordingClock(state.Elapsed);
+        if (state.IsRecording)
+        {
+            if (RecordButton is not null)
+            {
+                RecordButton.Content = state.SegmentNumber > 0
+                    ? $"■ 停止录音 {state.SegmentNumber}"
+                    : "■ 停止本次录音";
             }
 
+            if (ContinueRecordingButton is not null)
+            {
+                ContinueRecordingButton.Visibility =
+                    state.Phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted
+                        ? Visibility.Visible
+                        : Visibility.Collapsed;
+            }
+
+            if (string.IsNullOrWhiteSpace(state.Notice))
+            {
+                RecordingStatusText.Text = otherNote
+                    ? $"另一篇笔记正在录音 · {DescribeRecordingState(state)} {clock}；停止会保存回开始时的笔记"
+                    : $"{DescribeRecordingState(state)} {clock}"
+                        + (state.Phase is WindowsRecordingPhase.Recording
+                            or WindowsRecordingPhase.Resumed
+                                ? $" · 实际输入峰值 {state.PeakLevel:P0}"
+                                : string.Empty);
+            }
+        }
+        else
+        {
             if (RecordButton is not null)
             {
                 RecordButton.Content = "● 开始录音";
             }
 
-            if (state.Error is not null)
+            if (ContinueRecordingButton is not null)
             {
-                RecordingStatusText.Text = state.Error;
+                ContinueRecordingButton.Visibility = Visibility.Collapsed;
             }
 
-            ApplyEditorInteractionState();
-            UpdateWindowChrome();
-        });
+            if (string.IsNullOrWhiteSpace(state.Notice))
+            {
+                RecordingStatusText.Text = state.Phase == WindowsRecordingPhase.Completed
+                    ? $"录音已结束 · {clock}"
+                    : state.Error ?? string.Empty;
+            }
+        }
+
+        ApplyEditorInteractionState();
+        UpdateWindowChrome();
+    }
+
+    private static string DescribeRecordingState(WindowsRecordingState state)
+        => state.Phase switch
+        {
+            WindowsRecordingPhase.Suspended => "录音已暂停",
+            WindowsRecordingPhase.Resumed => "录音中（已自动续接）",
+            WindowsRecordingPhase.Interrupted => "录音已中断；可手动继续",
+            _ => state.SegmentNumber > 0
+                ? $"录音 {state.SegmentNumber} 中"
+                : "本次录音中",
+        };
+
+    private void OnContinueRecording(object sender, RoutedEventArgs e)
+    {
+        if (_current is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_recording.TryContinue())
+            {
+                RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
+            }
+            else if (_recording.CurrentNoteId != _current.NoteId)
+            {
+                RecordingStatusText.Text =
+                    $"已继续录音 {_recording.CurrentState.SegmentNumber}；录音仍保存在开始时绑定的笔记。";
+            }
+        }
+        catch
+        {
+            RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
+        }
     }
 
     private async Task ImportFilesAsync(IReadOnlyList<string> paths, LocalNoteMaterialKind kind)
@@ -3515,8 +3628,8 @@ public partial class NativeNotesWindow : Window
         {
             var keepRecording = MessageBox.Show(
                 this,
-                "录音仍在进行。关闭窗口会保留录音，可从托盘「停止并保存笔记录音」结束。\n\n是否继续关闭窗口？",
-                "本段录音仍在进行",
+                "录音仍在进行。关闭窗口会保留录音，可从托盘「停止并保存本次录音」结束。\n\n是否继续关闭窗口？",
+                "本次录音仍在进行",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning) == MessageBoxResult.Yes;
             if (!keepRecording)

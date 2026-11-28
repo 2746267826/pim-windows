@@ -43,6 +43,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         await service.StartAsync(note.NoteId);
         Assert.True(service.IsRecording);
         capture.Emit([0, 0, 0, 32, 0, 128, 0, 0]);
+        var versionBeforeStop = note.CurrentVersionId;
 
         var result = await service.StopAsync();
 
@@ -59,6 +60,10 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         Assert.Equal(52, material.Length);
         Assert.False(service.IsRecording);
         Assert.False(File.Exists(result.SourcePath));
+        Assert.Equal(versionBeforeStop, result.Note.CurrentVersionId);
+        Assert.Equal(
+            [versionBeforeStop],
+            (await store.ListVersionsAsync(note.NoteId)).Select(version => version.VersionId));
     }
 
     [Fact]
@@ -85,7 +90,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task SuspendKeepsRecordingBoundAndResumeContinuesSameSegment()
+    public async Task SuspendAndResumeAppendInternalSegmentWithinSameRecordingSession()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         var note = await store.CreateAsync("睡眠恢复");
@@ -94,54 +99,238 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             store,
             captures,
             Path.Combine(_root, "recordings"));
+        var states = new List<WindowsRecordingState>();
+        service.StateChanged += (_, state) => states.Add(state);
 
         await service.StartAsync(note.NoteId);
+        var recordingId = service.CurrentState.RecordingId;
+        Assert.NotNull(recordingId);
+        Assert.Equal(WindowsRecordingPhase.Recording, service.CurrentState.Phase);
+        Assert.Equal(1, service.CurrentState.SegmentNumber);
         var first = captures.Last;
         first.Emit([0, 0, 0, 32]);
 
         Assert.True(service.Suspend());
         Assert.True(service.IsRecording);
         Assert.Equal(note.NoteId, service.CurrentNoteId);
-        Assert.Contains("睡眠", service.CurrentState.Error);
+        Assert.Equal(WindowsRecordingPhase.Suspended, service.CurrentState.Phase);
+        Assert.Equal(recordingId, service.CurrentState.RecordingId);
+        var frozenElapsed = service.CurrentState.Elapsed;
+
+        await Task.Delay(200);
+
+        Assert.Equal(frozenElapsed, service.CurrentState.Elapsed);
 
         service.Resume();
 
         Assert.Equal(2, captures.CreatedCount);
+        Assert.Equal(WindowsRecordingPhase.Resumed, service.CurrentState.Phase);
+        Assert.Equal(recordingId, service.CurrentState.RecordingId);
+        Assert.Equal(1, service.CurrentState.SegmentNumber);
+        Assert.Single(states, state => state.Notice?.Contains(
+            "已自动续接",
+            StringComparison.Ordinal) == true);
         var resumed = captures.Last;
         resumed.Emit([0, 0, 0, 64, 0, 128, 0, 0]);
         var result = await service.StopAsync();
 
         Assert.NotNull(result);
+        Assert.Equal(recordingId, result.RecordingId);
         Assert.Equal(12, result.Wave.DataBytes);
-        Assert.Single(result.Note.Materials);
-        Assert.Equal(1, result.Note.Materials[0].RecordingSegment);
+        Assert.Equal(2, result.Note.Materials.Count);
+        Assert.All(result.Note.Materials, material => Assert.Equal(recordingId, material.RecordingId));
+        Assert.Equal(
+            [LocalNoteMaterialKind.Recording, LocalNoteMaterialKind.RecordingSegment],
+            result.Note.Materials.Select(material => material.Kind));
+        Assert.Equal([1, 2], result.Note.Materials.Select(material => material.RecordingSegment));
+        Assert.Equal(1, service.CurrentState.SegmentNumber);
+        Assert.Equal(WindowsRecordingPhase.Completed, service.CurrentState.Phase);
         Assert.False(service.IsRecording);
     }
 
     [Fact]
-    public async Task ResumeFailureKeepsCapturedAudioAndStopsDeterministically()
+    public async Task ResumeFailureEntersInterruptedStateAndAllowsManualContinuation()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         var note = await store.CreateAsync("恢复失败");
-        var captures = new SyntheticCaptureFactory(failAfter: 1);
+        var captures = new SyntheticCaptureFactory(failAfter: 1, failOnlyOnce: true);
         var service = new WindowsRecordingService(
             store,
             captures,
             Path.Combine(_root, "recordings"));
+        var states = new List<WindowsRecordingState>();
+        service.StateChanged += (_, state) => states.Add(state);
 
         await service.StartAsync(note.NoteId);
+        var recordingId = service.CurrentState.RecordingId;
         captures.Last.Emit([0, 0, 0, 32]);
         Assert.True(service.Suspend());
 
         service.Resume();
 
         Assert.True(service.IsRecording);
-        Assert.Contains("唤醒后无法继续录音", service.CurrentState.Error);
+        Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
+        Assert.Equal(recordingId, service.CurrentState.RecordingId);
+        Assert.Equal(1, service.CurrentState.SegmentNumber);
+        Assert.False(service.Pause());
+        Assert.Single(states, state => state.Notice?.Contains(
+            "已中断",
+            StringComparison.Ordinal) == true);
+
+        Assert.True(service.TryContinue());
+        Assert.Equal(WindowsRecordingPhase.Recording, service.CurrentState.Phase);
+        Assert.Equal(recordingId, service.CurrentState.RecordingId);
+        captures.Last.Emit([0, 0, 0, 64]);
         var result = await service.StopAsync();
 
         Assert.NotNull(result);
-        Assert.Equal(4, result.Wave.DataBytes);
-        Assert.Single(result.Note.Materials);
+        Assert.Equal(recordingId, result.RecordingId);
+        Assert.Equal(8, result.Wave.DataBytes);
+        Assert.Equal(2, result.Note.Materials.Count);
+        Assert.All(result.Note.Materials, material => Assert.Equal(recordingId, material.RecordingId));
+        Assert.Equal([1, 2], result.Note.Materials.Select(material => material.RecordingSegment));
+    }
+
+    [Fact]
+    public async Task PauseAndContinueAppendInternalSegmentWithinSameRecordingSession()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("手动暂停");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        await service.StartAsync(note.NoteId);
+        var recordingId = service.CurrentState.RecordingId;
+        captures.Last.Emit([0, 0, 0, 32]);
+        Assert.True(service.Pause());
+        Assert.Equal(WindowsRecordingPhase.Suspended, service.CurrentState.Phase);
+        var frozenElapsed = service.CurrentState.Elapsed;
+
+        await Task.Delay(200);
+
+        Assert.Equal(frozenElapsed, service.CurrentState.Elapsed);
+        Assert.True(service.TryContinue());
+        Assert.Equal(WindowsRecordingPhase.Recording, service.CurrentState.Phase);
+        Assert.Equal(recordingId, service.CurrentState.RecordingId);
+        captures.Last.Emit([0, 0, 0, 64]);
+        var result = await service.StopAsync();
+
+        Assert.NotNull(result);
+        Assert.Equal(recordingId, result.RecordingId);
+        Assert.Equal(12, result.Wave.DataBytes);
+        Assert.Equal(2, result.Note.Materials.Count);
+        Assert.Equal([1, 2], result.Note.Materials.Select(material => material.RecordingSegment));
+        Assert.Equal(1, service.CurrentState.SegmentNumber);
+    }
+
+    [Fact]
+    public async Task InterruptionNoticeIsPublishedOnlyOnceAcrossFailedContinueAttempts()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("中断提示只出现一次");
+        var captures = new SyntheticCaptureFactory(failAfter: 1);
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        var states = new List<WindowsRecordingState>();
+        service.StateChanged += (_, state) => states.Add(state);
+
+        await service.StartAsync(note.NoteId);
+        captures.Last.Emit([0, 0, 0, 32]);
+        Assert.True(service.Suspend());
+        service.Resume();
+
+        Assert.False(service.TryContinue());
+        Assert.False(service.TryContinue());
+
+        Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
+        Assert.True(service.IsRecording);
+        Assert.False(service.Pause());
+        Assert.Single(
+            states,
+            state => state.Notice?.Contains("已中断", StringComparison.Ordinal) == true);
+        await service.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task InterruptedSessionWithoutPreSleepAudioCanContinueManually()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("首段无音频后恢复失败");
+        var captures = new SyntheticCaptureFactory(failAfter: 1, failOnlyOnce: true);
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        await service.StartAsync(note.NoteId);
+        var recordingId = service.CurrentState.RecordingId;
+        Assert.True(service.Suspend());
+        service.Resume();
+
+        Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
+        Assert.True(service.IsRecording);
+        Assert.True(service.TryContinue());
+        captures.Last.Emit([0, 0, 0, 32]);
+        var result = await service.StopAsync();
+
+        Assert.NotNull(result);
+        Assert.Equal(recordingId, result.RecordingId);
+        var material = Assert.Single(result.Note.Materials);
+        Assert.Equal(LocalNoteMaterialKind.Recording, material.Kind);
+        Assert.Equal(2, material.RecordingSegment);
+        Assert.Equal(1, service.CurrentState.SegmentNumber);
+    }
+
+    [Fact]
+    public async Task StoppingTwoRecordingSessionsDoesNotCreateAPartialWholeNoteVersion()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("整篇结束后统一提交");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        var initialVersionId = note.CurrentVersionId;
+
+        await service.StartAsync(note.NoteId);
+        captures.Last.Emit([0, 0, 0, 32]);
+        var first = await service.StopAsync();
+        Assert.NotNull(first);
+        Assert.Equal(initialVersionId, first.Note.CurrentVersionId);
+
+        await service.StartAsync(note.NoteId);
+        captures.Last.Emit([0, 0, 0, 64]);
+        var second = await service.StopAsync();
+        Assert.NotNull(second);
+        Assert.Equal(initialVersionId, second.Note.CurrentVersionId);
+        Assert.Equal(2, second.Note.Materials.Count);
+        Assert.Equal(
+            2,
+            second.Note.Materials
+                .Select(material => material.RecordingId)
+                .Distinct()
+                .Count());
+        Assert.Equal(2, service.CurrentState.SegmentNumber);
+
+        var versionsBeforeFinalize = await store.ListVersionsAsync(note.NoteId);
+        Assert.Single(versionsBeforeFinalize);
+
+        var finished = await store.FinalizeAsync(
+            note.NoteId,
+            second.Note.Title,
+            second.Note.Markdown);
+        var finishedVersion = await store.LoadVersionAsync(note.NoteId, finished.CurrentVersionId);
+
+        Assert.Equal(LocalNoteCheckpointReason.Finished, finishedVersion.Reason);
+        Assert.Equal(2, finishedVersion.MaterialIds.Count);
+        Assert.NotEqual(initialVersionId, finished.CurrentVersionId);
+        await service.DisposeAsync();
     }
 
     [Fact]
@@ -266,6 +455,72 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             material => Assert.NotEqual(LocalNoteMaterialKind.Recording, material.Kind));
     }
 
+    [Fact]
+    public async Task StopWithoutResumeKeepsSuspendedAudioInTheSameRecordingSession()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("睡眠后直接停止");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        await service.StartAsync(note.NoteId);
+        var recordingId = service.CurrentState.RecordingId;
+        captures.Last.Emit([0, 0, 0, 32]);
+        Assert.True(service.Suspend());
+
+        var result = await service.StopAsync();
+
+        Assert.NotNull(result);
+        Assert.Equal(recordingId, result.RecordingId);
+        Assert.Equal(4, result.Wave.DataBytes);
+        var material = Assert.Single(result.Note.Materials);
+        Assert.Equal(recordingId, material.RecordingId);
+        Assert.Equal(1, material.RecordingSegment);
+        Assert.Equal(1, service.CurrentState.SegmentNumber);
+        Assert.Equal(WindowsRecordingPhase.Completed, service.CurrentState.Phase);
+    }
+
+    [Fact]
+    public async Task InternalContinuationDoesNotCreateAnotherUserVisibleRecordingNumber()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("内部续段编号");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        await service.StartAsync(note.NoteId);
+        var firstRecordingId = service.CurrentState.RecordingId;
+        captures.Last.Emit([0, 0, 0, 32]);
+        Assert.True(service.Suspend());
+        service.Resume();
+        captures.Last.Emit([0, 0, 0, 64]);
+        var first = await service.StopAsync();
+        Assert.NotNull(first);
+        await store.FinalizeAsync(note.NoteId, first.Note.Title, first.Note.Markdown);
+
+        await service.StartAsync(note.NoteId);
+        var secondRecordingId = service.CurrentState.RecordingId;
+        captures.Last.Emit([0, 0, 0, 96]);
+        var second = await service.StopAsync();
+
+        Assert.NotNull(second);
+        Assert.NotEqual(firstRecordingId, secondRecordingId);
+        Assert.Equal(2, service.CurrentState.SegmentNumber);
+        Assert.Equal(
+            [1, 2],
+            second.Note.Materials
+                .Select(material => material.RecordingId)
+                .Distinct()
+                .Select(id => id == firstRecordingId ? 1 : 2)
+                .Order());
+    }
+
     public void Dispose()
     {
         try
@@ -286,7 +541,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample) => create();
     }
 
-    private sealed class SyntheticCaptureFactory(int? failAfter = null)
+    private sealed class SyntheticCaptureFactory(int? failAfter = null, bool failOnlyOnce = false)
         : IAudioCaptureBackendFactory
     {
         public int CreatedCount { get; private set; }
@@ -296,7 +551,9 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample)
         {
             CreatedCount++;
-            if (failAfter is { } threshold && CreatedCount > threshold)
+            if (failAfter is { } threshold
+                && CreatedCount > threshold
+                && (!failOnlyOnce || CreatedCount == threshold + 1))
             {
                 throw new InvalidOperationException("唤醒后没有可用的录音设备。");
             }
