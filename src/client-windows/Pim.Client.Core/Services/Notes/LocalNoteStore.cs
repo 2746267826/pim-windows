@@ -501,7 +501,7 @@ public sealed class LocalNoteStore
                     replacedPreview.MaterialId,
                     currentMaterials);
                 var insertIndex = -1;
-                for (var index = 0; index < currentMaterials.Count; index++)
+                for (var index = 0; index < currentMaterials.Length; index++)
                 {
                     if (currentMaterials[index].MaterialId
                         == replacedPreview.MaterialId)
