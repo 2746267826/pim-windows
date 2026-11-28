@@ -406,7 +406,11 @@ public sealed class NativeNoteInteractionStateTests
             [second.BlockId!] = "第二段已追加",
         };
 
-        var offset = flow.ResolveOffset(second.BlockId, 2, currentTexts);
+        var visibleTextStart = second.Text.IndexOf("第二段", StringComparison.Ordinal);
+        var offset = flow.ResolveOffset(
+            second.BlockId,
+            visibleTextStart + 2,
+            currentTexts);
 
         Assert.Equal(
             markdown.Length - "第二段".Length + 2,
