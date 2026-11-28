@@ -14,6 +14,7 @@ using Microsoft.Win32;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
+using MediaBrush = System.Windows.Media.Brush;
 
 namespace Pim.Client.App;
 
@@ -2636,10 +2637,10 @@ public partial class NativeNotesWindow : Window
 
     private sealed class NativeNoteListRow : INotifyPropertyChanged
     {
-        private static readonly Brush NormalBrush = CreateBrush(100, 116, 139);
-        private static readonly Brush ActivityBrush = CreateBrush(20, 184, 166);
-        private static readonly Brush WarningBrush = CreateBrush(245, 158, 11);
-        private static readonly Brush ErrorBrush = CreateBrush(239, 68, 68);
+        private static readonly MediaBrush NormalBrush = CreateBrush(100, 116, 139);
+        private static readonly MediaBrush ActivityBrush = CreateBrush(20, 184, 166);
+        private static readonly MediaBrush WarningBrush = CreateBrush(245, 158, 11);
+        private static readonly MediaBrush ErrorBrush = CreateBrush(239, 68, 68);
         private readonly LocalNoteCloudBinding? _binding;
         private readonly bool _isAuthenticated;
         private readonly bool _bindingDataAvailable;
@@ -2695,7 +2696,7 @@ public partial class NativeNotesWindow : Window
             => Presentation.ProcessingTarget is not null
                && _statusLoadState == NativeNoteStatusLoadState.NotRequested;
 
-        public Brush SyncStatusBrush => Presentation.Attention switch
+        public MediaBrush SyncStatusBrush => Presentation.Attention switch
         {
             NativeNoteAttentionLevel.Activity => ActivityBrush,
             NativeNoteAttentionLevel.Warning => WarningBrush,
@@ -2770,7 +2771,7 @@ public partial class NativeNotesWindow : Window
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
         }
 
-        private static Brush CreateBrush(byte red, byte green, byte blue)
+        private static MediaBrush CreateBrush(byte red, byte green, byte blue)
         {
             var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
             brush.Freeze();
