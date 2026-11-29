@@ -859,9 +859,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         var chunks = recording.GetProperty("chunks").EnumerateArray().ToArray();
         Assert.Equal(expectedSegments[^1], recording.GetProperty("currentSegment").GetInt32());
         Assert.Equal(expectedSegments, chunks.Select(chunk => chunk.GetProperty("segment").GetInt32()));
-        Assert.Equal(
-            Enumerable.Range(1, expectedSegments.Count),
-            chunks.Select(chunk => chunk.GetProperty("index").GetInt32()));
+        Assert.Equal(expectedSegments.Count, chunks.Length);
+        Assert.All(chunks, chunk => Assert.Equal(1, chunk.GetProperty("index").GetInt32()));
         Assert.Equal(1, chunks[0].GetProperty("segment").GetInt32());
         Assert.Equal(1, chunks[0].GetProperty("index").GetInt32());
 
@@ -871,9 +870,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             .ThenBy(file => file.ChunkIndex)
             .ToArray();
         Assert.Equal(expectedSegments, audioFiles.Select(file => file.Segment!.Value));
-        Assert.Equal(
-            Enumerable.Range(1, expectedSegments.Count),
-            audioFiles.Select(file => file.ChunkIndex!.Value));
+        Assert.All(audioFiles, file => Assert.Equal(1, file.ChunkIndex!.Value));
         Assert.EndsWith("/s0001-c000001.wav", audioFiles[0].Path, StringComparison.Ordinal);
 
         var parsed = ServerNoteMaterialRestoreParser.Parse(bundle.InputJson, bundle.ManifestJson);
