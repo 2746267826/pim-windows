@@ -284,22 +284,20 @@ jobs:
             exit 1
           fi
 
-          IS_PRE="$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)"
+          IS_PRE="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)"
           # 必须用 databaseId（REST 数字 id）。`--json id` 给的是 GraphQL 节点 id
-          # （RE_kwDO...），拼进 REST 路径会 404 —— 真踩过，提升看起来成功、其实
-          # latest 没改，用户侧更新检查还指着上一个正式版。
-          RELEASE_ID="$(gh release view "$TAG" --json databaseId --jq .databaseId)"
+          # （RE_kwDO...），拼进 REST 路径会 404 —— 提升看起来成功、latest 却没改。
+          RELEASE_ID="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)"
           if ! [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]; then
             echo "::error::拿不到 release 的数字 id（收到 '${RELEASE_ID}'），无法设置 make_latest"
             exit 1
           fi
-
-          if [[ "$IS_PRE" != "true" ]]; then
-            # 幂等重跑：正文不再改，但仍确保 latest 指向它（上一次可能就是卡在这里）。
-            echo "::notice::${TAG} 已经是正式版；仍确认 make_latest 指向它"
-            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -f make_latest=true >/dev/null
-            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [[ "$IS_PRE" == "true" ]]; then
+            echo "提升 ${TAG}：pre-release → 正式版"
+          else
+            # 重入：上次可能已经改判成功、只是 make_latest 没跑完。不要提前退出，
+            # 继续把正文/title/latest 收敛到目标状态。
+            echo "::notice::${TAG} 已经是正式版，本次重入只收敛正文与 latest"
           fi
 
           printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
@@ -309,6 +307,7 @@ jobs:
             echo ""
             echo "---"
             echo ""
+            echo "显示版本 / display version: \`${V}\`"
             echo "内部版本 / internal: \`${TAG}\`"
             if [[ -n "$RUN_ID" ]]; then
               echo "构建运行 / build run: [${RUN_ID}](${RUN_URL})"
@@ -316,15 +315,33 @@ jobs:
             echo "构建产物即本正式版的全部资产（不是二次构建）。"
           } > "$RUNNER_TEMP/final-notes.md"
 
-          gh release edit "$TAG" \
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
             --prerelease=false \
             --title "PIM Windows v${V} (${TAG})" \
             --notes-file "$RUNNER_TEMP/final-notes.md"
 
           # make_latest 显式设置：/releases/latest 是客户端更新检查的入口，不能靠猜。
-          RELEASE_ID="$(gh release view "$TAG" --json id --jq .id)"
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -f make_latest=true >/dev/null
-          echo "✅ 正式版：${TAG}（显示版本 v${V}）"
+
+          # 不把「命令没报错」当成成功：重新读回 release 与 /releases/latest。
+          FINAL_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
+          FINAL_ID="$(jq -r '.id // empty' <<<"$FINAL_JSON")"
+          FINAL_PRE="$(jq -r 'if has("prerelease") then .prerelease else "missing" end' <<<"$FINAL_JSON")"
+          FINAL_DRAFT="$(jq -r 'if has("draft") then .draft else "missing" end' <<<"$FINAL_JSON")"
+          if [[ "$FINAL_ID" != "$RELEASE_ID" || "$FINAL_PRE" != "false" || "$FINAL_DRAFT" != "false" ]]; then
+            echo "::error::提升后回读不一致：id=${FINAL_ID}/${RELEASE_ID} prerelease=${FINAL_PRE} draft=${FINAL_DRAFT}"
+            exit 1
+          fi
+
+          LATEST_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest")"
+          LATEST_ID="$(jq -r '.id // empty' <<<"$LATEST_JSON")"
+          LATEST_TAG="$(jq -r '.tag_name // empty' <<<"$LATEST_JSON")"
+          if [[ "$LATEST_ID" != "$RELEASE_ID" || "$LATEST_TAG" != "$TAG" ]]; then
+            echo "::error::make_latest 未收敛：/releases/latest 是 ${LATEST_TAG}（id=${LATEST_ID}），期望 ${TAG}（id=${RELEASE_ID}）"
+            exit 1
+          fi
+          echo "✅ 正式版：${TAG}（显示版本 v${V}），/releases/latest 已确认指向它"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Write release summary
