@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using Pim.Client.App;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
@@ -282,7 +283,116 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         Assert.Equal(recordingId, result.RecordingId);
         var material = Assert.Single(result.Note.Materials);
         Assert.Equal(LocalNoteMaterialKind.Recording, material.Kind);
-        Assert.Equal(2, material.RecordingSegment);
+        Assert.Equal(1, material.RecordingSegment);
+        Assert.Equal(1, service.CurrentState.SegmentNumber);
+    }
+
+    [Fact]
+    public async Task WakeStartFailureWithoutPreSleepAudioUploadsContiguousSegmentOneManifest()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("首段无音频后唤醒失败并上传");
+        var captures = new SyntheticCaptureFactory(failAfter: 1, failOnlyOnce: true);
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        await service.StartAsync(note.NoteId);
+        var recordingId = service.CurrentState.RecordingId;
+        var versionBeforeStop = note.CurrentVersionId;
+        Assert.True(service.Suspend());
+        service.Resume();
+        Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
+
+        Assert.True(service.TryContinue());
+        captures.Last.Emit([0, 0, 0, 32]);
+        var result = await service.StopAsync();
+
+        Assert.NotNull(result);
+        Assert.Equal(recordingId, result.RecordingId);
+        var material = Assert.Single(result.Note.Materials);
+        Assert.Equal(LocalNoteMaterialKind.Recording, material.Kind);
+        Assert.Equal(1, material.RecordingSegment);
+        Assert.Equal(versionBeforeStop, result.Note.CurrentVersionId);
+        Assert.Single(await store.ListVersionsAsync(note.NoteId));
+
+        var finished = await store.FinalizeAsync(
+            note.NoteId,
+            result.Note.Title,
+            result.Note.Markdown);
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, finished.CurrentVersionId);
+
+        AssertRecordingManifestStartsAtOne(bundle, expectedSegments: [1]);
+    }
+
+    [Fact]
+    public async Task WakeStartFailurePreservesPartiallyWrittenAudioBeforeManualContinue()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("唤醒启动失败前收到部分音频");
+        var captures = new PartialStartFailureCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        await service.StartAsync(note.NoteId);
+        var recordingId = service.CurrentState.RecordingId;
+        Assert.True(service.Suspend());
+        service.Resume();
+        Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
+
+        Assert.True(service.TryContinue());
+        captures.Last.Emit([0, 0, 0, 64]);
+        var result = await service.StopAsync();
+
+        Assert.NotNull(result);
+        Assert.Equal(recordingId, result.RecordingId);
+        Assert.Equal(8, result.Wave.DataBytes);
+        Assert.Equal(
+            [LocalNoteMaterialKind.Recording, LocalNoteMaterialKind.RecordingSegment],
+            result.Note.Materials.Select(material => material.Kind));
+        Assert.Equal([1, 2], result.Note.Materials.Select(material => material.RecordingSegment));
+
+        var finished = await store.FinalizeAsync(
+            note.NoteId,
+            result.Note.Title,
+            result.Note.Markdown);
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, finished.CurrentVersionId);
+
+        AssertRecordingManifestStartsAtOne(bundle, expectedSegments: [1, 2]);
+    }
+
+    [Fact]
+    public async Task RepeatedEmptyContinuationsReuseSegmentOneWithoutNewVersion()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("重复空续录");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        await service.StartAsync(note.NoteId);
+        var recordingId = service.CurrentState.RecordingId;
+        var versionBeforeStop = note.CurrentVersionId;
+        Assert.True(service.Pause());
+        Assert.True(service.TryContinue());
+        Assert.True(service.Pause());
+        Assert.True(service.TryContinue());
+        captures.Last.Emit([0, 0, 0, 32]);
+        var result = await service.StopAsync();
+
+        Assert.NotNull(result);
+        Assert.Equal(recordingId, result.RecordingId);
+        var material = Assert.Single(result.Note.Materials);
+        Assert.Equal(1, material.RecordingSegment);
+        Assert.Equal(versionBeforeStop, result.Note.CurrentVersionId);
+        Assert.Single(await store.ListVersionsAsync(note.NoteId));
         Assert.Equal(1, service.CurrentState.SegmentNumber);
     }
 
@@ -739,6 +849,40 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         }
     }
 
+    private static void AssertRecordingManifestStartsAtOne(
+        ServerNoteMaterialBundle bundle,
+        IReadOnlyList<int> expectedSegments)
+    {
+        using var input = JsonDocument.Parse(bundle.InputJson);
+        var recording = Assert.Single(
+            input.RootElement.GetProperty("recordings").EnumerateArray());
+        var chunks = recording.GetProperty("chunks").EnumerateArray().ToArray();
+        Assert.Equal(expectedSegments[^1], recording.GetProperty("currentSegment").GetInt32());
+        Assert.Equal(expectedSegments, chunks.Select(chunk => chunk.GetProperty("segment").GetInt32()));
+        Assert.Equal(
+            Enumerable.Range(1, expectedSegments.Count),
+            chunks.Select(chunk => chunk.GetProperty("index").GetInt32()));
+        Assert.Equal(1, chunks[0].GetProperty("segment").GetInt32());
+        Assert.Equal(1, chunks[0].GetProperty("index").GetInt32());
+
+        var audioFiles = bundle.Files
+            .Where(file => file.Kind == "AudioChunk")
+            .OrderBy(file => file.Segment)
+            .ThenBy(file => file.ChunkIndex)
+            .ToArray();
+        Assert.Equal(expectedSegments, audioFiles.Select(file => file.Segment!.Value));
+        Assert.Equal(
+            Enumerable.Range(1, expectedSegments.Count),
+            audioFiles.Select(file => file.ChunkIndex!.Value));
+        Assert.EndsWith("/s0001-c000001.wav", audioFiles[0].Path, StringComparison.Ordinal);
+
+        var parsed = ServerNoteMaterialRestoreParser.Parse(bundle.InputJson, bundle.ManifestJson);
+        Assert.Contains(parsed.Files, file => file.Kind == "RecordingManifest");
+        Assert.Equal(
+            expectedSegments.Count,
+            parsed.Files.Count(file => file.Kind == "AudioChunk"));
+    }
+
     private sealed class SyntheticCaptureFactory(int? failAfter = null, bool failOnlyOnce = false)
         : IAudioCaptureBackendFactory
     {
@@ -758,6 +902,44 @@ public sealed class WindowsRecordingServiceTests : IDisposable
 
             Last = new SyntheticCapture();
             return Last;
+        }
+    }
+
+    private sealed class PartialStartFailureCaptureFactory : IAudioCaptureBackendFactory
+    {
+        public SyntheticCapture Last { get; private set; } = null!;
+
+        private int _created;
+
+        public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample)
+        {
+            _created++;
+            if (_created == 2)
+            {
+                return new PartialStartFailureCapture();
+            }
+
+            Last = new SyntheticCapture();
+            return Last;
+        }
+    }
+
+    private sealed class PartialStartFailureCapture : IAudioCaptureBackend
+    {
+        public event Action<byte[]>? DataAvailable;
+
+        public void Start()
+        {
+            DataAvailable?.Invoke([0, 0, 0, 32]);
+            throw new InvalidOperationException("唤醒后启动失败，但已收到部分音频。");
+        }
+
+        public void Stop()
+        {
+        }
+
+        public void Dispose()
+        {
         }
     }
 
