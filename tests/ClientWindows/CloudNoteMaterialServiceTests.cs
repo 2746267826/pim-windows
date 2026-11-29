@@ -247,7 +247,13 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         Assert.Equal("Uploaded", first.Upload.Phase);
         Assert.Equal(2, handler.PartUploads);
         Assert.All(handler.PartDigests, digest => Assert.Matches("^[0-9a-f]{64}$", digest));
-        Assert.True(File.Exists(Path.Combine(_root, "cloud-bindings.json")));
+        var persisted = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Uploaded", persisted.Phase);
+        Assert.Equal(note.CurrentVersionId, persisted.CurrentVersionId);
+        Assert.Null(persisted.UploadAttemptId);
+        Assert.Null(persisted.UploadError);
 
         handler.Reset(bundle, uploadedParts: true);
         var retry = await service.UploadVersionAsync(
@@ -256,6 +262,8 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
             userConfirmedStorage: true);
         Assert.Null(retry.Upload.BaseVersionId);
         Assert.Equal(0, handler.PartUploads);
+        Assert.Equal(0, handler.BeginUploads);
+        Assert.Equal(0, handler.CompleteUploads);
 
         note = await store.SaveAsync(note.NoteId, "云端", "第二版");
         bundle = await new ServerNoteMaterialBundleBuilder(store)
@@ -301,8 +309,306 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
             note.NoteId,
             note.CurrentVersionId,
             Path.Combine(_root, "binding.zip"));
-        Assert.DoesNotContain("cloud-bindings.json", File.ReadAllText(
-            Path.Combine(_root, "notes", note.NoteId.ToString("N"), "note.json")));
+        using (var archive = System.IO.Compression.ZipFile.OpenRead(
+                   Path.Combine(_root, "binding.zip")))
+        {
+            Assert.DoesNotContain(
+                archive.Entries,
+                entry => entry.FullName.Contains("cloud-bindings", StringComparison.OrdinalIgnoreCase));
+        }
+
+        var reloaded = Assert.Single(await store.ListCloudBindingsAsync(
+            "https://pim.example.test",
+            AccountId));
+        Assert.Equal(binding, reloaded);
+    }
+
+    [Fact]
+    public async Task UploadingIsPersistedBeforeBeginAndFailedAttemptIsRetryableAfterRestart()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("失败重试");
+        note = await store.SaveAsync(note.NoteId, "失败重试", "同一个固定版本");
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var handler = new NoteCloudHandler(bundle);
+        LocalNoteCloudBinding? persistedAtBegin = null;
+        handler.BeforeBeginResponse = async _ =>
+        {
+            persistedAtBegin = Assert.Single(await store.ListCloudBindingsAsync(
+                "http://127.0.0.1:5858",
+                AccountId));
+            throw new HttpRequestException("synthetic connection refused");
+        };
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        var service = new CloudNoteMaterialService(
+            api,
+            store,
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            service.UploadVersionAsync(
+                note.NoteId,
+                note.CurrentVersionId,
+                userConfirmedStorage: true));
+
+        Assert.NotNull(persistedAtBegin);
+        Assert.Equal("Uploading", persistedAtBegin.Phase);
+        Assert.NotEqual(Guid.Empty, persistedAtBegin.UploadAttemptId!.Value);
+        Assert.Equal(note.CurrentVersionId, persistedAtBegin.LastVersionId);
+        var failed = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Failed", failed.Phase);
+        Assert.NotEqual(Guid.Empty, failed.UploadAttemptId!.Value);
+        Assert.Equal(note.CurrentVersionId, failed.LastVersionId);
+        Assert.Contains("网络不可达", failed.UploadError, StringComparison.Ordinal);
+
+        handler.BeforeBeginResponse = null;
+        handler.Reset(bundle, uploadedParts: false);
+        var restartedService = new CloudNoteMaterialService(
+            api,
+            store,
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+        var retried = await restartedService.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+
+        Assert.Equal(note.CurrentVersionId, retried.Binding.CurrentVersionId);
+        Assert.Equal(1, handler.BeginUploads);
+        Assert.Equal(1, handler.CompleteUploads);
+        var completed = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Uploaded", completed.Phase);
+        Assert.Null(completed.UploadError);
+        Assert.Null(completed.UploadAttemptId);
+    }
+
+    [Fact]
+    public async Task UploadStateChangesAreReportedInOrderWithoutChangingTheDurableResult()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("状态事件");
+        note = await store.SaveAsync(note.NoteId, "状态事件", "事件只观察，不替代落盘");
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var handler = new NoteCloudHandler(bundle);
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        var service = new CloudNoteMaterialService(
+            api,
+            store,
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+        var observed = new List<string>();
+        service.UploadStateChanged += binding => observed.Add(binding.Phase);
+
+        await service.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+
+        Assert.Equal(["Uploading", "Uploaded"], observed);
+        var persisted = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Uploaded", persisted.Phase);
+        Assert.Equal(note.CurrentVersionId, persisted.CurrentVersionId);
+    }
+
+    [Fact]
+    public async Task CancelledUploadPersistsCancelledAndRetryReusesTheSameVersionWithoutCompletingTwice()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("取消");
+        note = await store.SaveAsync(note.NoteId, "取消", "同一版本重试");
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var handler = new NoteCloudHandler(bundle);
+        using var cts = new CancellationTokenSource();
+        handler.BeforeBeginResponse = cancellationToken =>
+        {
+            cts.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        var service = new CloudNoteMaterialService(
+            api,
+            store,
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.UploadVersionAsync(
+                note.NoteId,
+                note.CurrentVersionId,
+                userConfirmedStorage: true,
+                cts.Token));
+
+        var cancelled = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Cancelled", cancelled.Phase);
+        Assert.Equal(note.CurrentVersionId, cancelled.LastVersionId);
+        Assert.Contains("取消", cancelled.UploadError, StringComparison.Ordinal);
+        Assert.Equal(0, handler.CompleteUploads);
+
+        handler.Reset(bundle, uploadedParts: false);
+        var retried = await service.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+
+        Assert.Equal(note.CurrentVersionId.ToString("D"), retried.Upload.VersionId);
+        Assert.Equal(1, handler.BeginUploads);
+        Assert.Equal(1, handler.CompleteUploads);
+    }
+
+    [Fact]
+    public async Task LateFailureCannotOverwriteANewerUploadAttempt()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("竞态");
+        note = await store.SaveAsync(note.NoteId, "竞态", "旧任务失败不能覆盖新任务");
+        var newerAttempt = Guid.NewGuid();
+        var staleAttempt = Guid.NewGuid();
+        var uploading = new LocalNoteCloudBinding
+        {
+            NoteId = note.NoteId,
+            ServerUrl = "http://127.0.0.1:5858",
+            AccountId = AccountId,
+            CurrentVersionId = note.CurrentVersionId,
+            LastVersionId = note.CurrentVersionId,
+            Phase = "Uploading",
+            HasConflict = false,
+            UpdatedAt = DateTimeOffset.UtcNow,
+            UploadAttemptId = staleAttempt,
+        };
+        await store.SaveCloudBindingAsync(uploading);
+        await store.SaveCloudBindingAsync(uploading with
+        {
+            Phase = "Uploading",
+            UploadAttemptId = newerAttempt,
+            UpdatedAt = uploading.UpdatedAt.AddSeconds(1),
+        });
+
+        var applied = await store.SaveCloudBindingIfAttemptAsync(
+            uploading with
+            {
+                Phase = "Failed",
+                UploadAttemptId = staleAttempt,
+                UploadError = "旧任务迟到失败",
+                UpdatedAt = uploading.UpdatedAt.AddSeconds(2),
+            },
+            staleAttempt);
+
+        Assert.False(applied);
+        var current = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Uploading", current.Phase);
+        Assert.Equal(newerAttempt, current.UploadAttemptId);
+        Assert.Null(current.UploadError);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "登录状态已失效")]
+    [InlineData(HttpStatusCode.Forbidden, "没有访问")]
+    public void UploadPermissionFailuresMapToDistinctUserMessages(
+        HttpStatusCode statusCode,
+        string expected)
+    {
+        var exception = new HttpRequestException(
+            "synthetic response",
+            null,
+            statusCode);
+
+        var message = CloudNoteErrorMessage.Describe(exception);
+
+        Assert.Contains(expected, message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NetworkFailureMapsToUnreachableInsteadOfLoginOrPermission()
+    {
+        var message = CloudNoteErrorMessage.Describe(
+            new HttpRequestException("connection refused"));
+
+        Assert.Contains("网络不可达", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("登录", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("权限", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PermissionFailureIsPersistedForRetryAndMapsToTheSameUserMessage()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("无权限");
+        note = await store.SaveAsync(note.NoteId, "无权限", "服务端拒绝");
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var handler = new NoteCloudHandler(bundle);
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        var service = new CloudNoteMaterialService(
+            api,
+            store,
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+        handler.BeforeBeginResponse = _ => throw new HttpRequestException(
+            "synthetic forbidden",
+            null,
+            HttpStatusCode.Forbidden);
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            service.UploadVersionAsync(
+                note.NoteId,
+                note.CurrentVersionId,
+                userConfirmedStorage: true));
+
+        Assert.Contains("没有访问", CloudNoteErrorMessage.Describe(error), StringComparison.Ordinal);
+        var failed = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Failed", failed.Phase);
+        Assert.Equal(note.CurrentVersionId, failed.LastVersionId);
+        Assert.Contains("没有访问", failed.UploadError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UnauthorizedFailureIsPersistedAsLoginExpiredNotNetworkUnreachable()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("登录失效");
+        note = await store.SaveAsync(note.NoteId, "登录失效", "令牌过期");
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var handler = new NoteCloudHandler(bundle);
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        var service = new CloudNoteMaterialService(
+            api,
+            store,
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+        handler.BeforeBeginResponse = _ => throw new HttpRequestException(
+            "synthetic unauthorized",
+            null,
+            HttpStatusCode.Unauthorized);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            service.UploadVersionAsync(
+                note.NoteId,
+                note.CurrentVersionId,
+                userConfirmedStorage: true));
+
+        var failed = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Failed", failed.Phase);
+        Assert.Contains("登录状态已失效", failed.UploadError, StringComparison.Ordinal);
+        Assert.DoesNotContain("网络不可达", failed.UploadError, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -367,7 +673,15 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
 
         Assert.Contains("操作期间已切换", error.Message, StringComparison.Ordinal);
         Assert.Equal(1, handler.PartUploads);
-        Assert.False(File.Exists(Path.Combine(_root, "cloud-bindings.json")));
+        var failed = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Failed", failed.Phase);
+        Assert.False(string.IsNullOrWhiteSpace(failed.UploadError));
+        Assert.NotEqual(Guid.Empty, failed.UploadAttemptId);
+        Assert.Empty(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            activeAccount));
     }
 
     [Fact]
@@ -395,7 +709,12 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
 
         Assert.Contains("操作期间已切换", error.Message, StringComparison.Ordinal);
         Assert.Equal(1, handler.PartUploads);
-        Assert.False(File.Exists(Path.Combine(_root, "cloud-bindings.json")));
+        var failed = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Failed", failed.Phase);
+        Assert.False(string.IsNullOrWhiteSpace(failed.UploadError));
+        Assert.NotEqual(Guid.Empty, failed.UploadAttemptId);
     }
 
     [Fact]
@@ -424,7 +743,15 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
 
         Assert.Contains("操作期间已切换", error.Message, StringComparison.Ordinal);
         Assert.Equal(1, handler.PartUploads);
-        Assert.False(File.Exists(Path.Combine(_root, "cloud-bindings.json")));
+        var failed = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Failed", failed.Phase);
+        Assert.False(string.IsNullOrWhiteSpace(failed.UploadError));
+        Assert.NotEqual(Guid.Empty, failed.UploadAttemptId);
+        Assert.Empty(await store.ListCloudBindingsAsync(
+            activeServer,
+            AccountId));
     }
 
     [Fact]
@@ -673,8 +1000,11 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         private readonly List<string> _digests = [];
 
         public int PartUploads { get; private set; }
+        public int BeginUploads { get; private set; }
+        public int CompleteUploads { get; private set; }
         public IReadOnlyList<string> PartDigests => _digests;
         public int PartResponseCode { get; set; }
+        public Func<CancellationToken, Task>? BeforeBeginResponse { get; set; }
         public Action? AfterPartUploaded { get; set; }
         public string? LastAuthorization { get; private set; }
 
@@ -683,6 +1013,8 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
             _bundle = bundle;
             _uploadedParts = uploadedParts;
             PartUploads = 0;
+            BeginUploads = 0;
+            CompleteUploads = 0;
             _digests.Clear();
         }
 
@@ -695,6 +1027,11 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
             if (request.Method == HttpMethod.Post
                 && uri.AbsolutePath == "/api/v1/native-notes/versions")
             {
+                BeginUploads++;
+                if (BeforeBeginResponse is not null)
+                {
+                    await BeforeBeginResponse(cancellationToken);
+                }
                 using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
                 Assert.Equal(_bundle.InputJson, document.RootElement.GetProperty("inputJson").GetString());
                 Assert.Equal(_bundle.ManifestJson, document.RootElement.GetProperty("manifestJson").GetString());
@@ -729,6 +1066,7 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
 
             if (request.Method == HttpMethod.Post && uri.AbsolutePath.EndsWith("/complete", StringComparison.Ordinal))
             {
+                CompleteUploads++;
                 _uploadedParts = true;
                 _current = UploadDto(phase: "Uploaded");
                 return JsonResponse(new NoteMaterialUploadDtoApiResponse

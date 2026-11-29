@@ -18,6 +18,76 @@ public enum NativeNoteAttentionLevel
     Error,
 }
 
+public sealed record NativeNoteListStateView(
+    string Text,
+    bool Show,
+    bool ShowRetry)
+{
+    public static NativeNoteListStateView Build(
+        bool busy,
+        bool hasLoaded,
+        int noteCount,
+        string? query,
+        string? readError,
+        IReadOnlyList<LocalNoteReadFailure>? unreadableNotes,
+        int statusFailureCount)
+    {
+        if (busy)
+        {
+            var text = !string.IsNullOrWhiteSpace(query)
+                ? "正在搜索本机笔记…"
+                : noteCount == 0
+                    ? "正在读取本机笔记…"
+                    : "正在刷新本机笔记…";
+            return new NativeNoteListStateView(text, Show: true, ShowRetry: false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(readError))
+        {
+            return new NativeNoteListStateView(readError, Show: true, ShowRetry: true);
+        }
+
+        var unreadable = unreadableNotes ?? [];
+        if (unreadable.Count > 0)
+        {
+            var identity = unreadable[0].NoteId is { } noteId
+                ? $"（标识 {noteId.ToString("N")[..8]}）"
+                : string.Empty;
+            return new NativeNoteListStateView(
+                $"{unreadable.Count} 篇本机笔记读取失败{identity}；已跳过坏文件但保留可见提示，可重试。",
+                Show: true,
+                ShowRetry: true);
+        }
+
+        if (statusFailureCount > 0)
+        {
+            return new NativeNoteListStateView(
+                statusFailureCount == 1
+                    ? "1 篇笔记的云端状态未读取；本机列表仍可离线使用。"
+                    : $"{statusFailureCount} 篇笔记的云端状态未读取；本机列表仍可离线使用。",
+                Show: true,
+                ShowRetry: true);
+        }
+
+        if (hasLoaded && noteCount == 0)
+        {
+            return new NativeNoteListStateView(
+                string.IsNullOrWhiteSpace(query)
+                    ? "还没有笔记。新建后可离线编辑、录音并保存固定版本。"
+                    : "没有匹配的笔记。",
+                Show: true,
+                ShowRetry: false);
+        }
+
+        if (!hasLoaded)
+        {
+            return new NativeNoteListStateView("尚未读取本机笔记。", Show: true, ShowRetry: true);
+        }
+
+        return new NativeNoteListStateView(string.Empty, Show: false, ShowRetry: false);
+    }
+}
+
 /// <summary>Computes recording totals without treating a partial duration as complete.</summary>
 public static class NoteRecordingMetrics
 {
@@ -26,7 +96,10 @@ public static class NoteRecordingMetrics
     private const int ServerPcmSampleRate = 16_000;
 
     public static int CountRecordings(IReadOnlyList<LocalNoteMaterial> materials)
-        => GroupRecordings(materials).Count;
+    {
+        ArgumentNullException.ThrowIfNull(materials);
+        return GroupRecordings(materials).Values.Sum(CountSegments);
+    }
 
     public static long? GetTotalDurationMilliseconds(IReadOnlyList<LocalNoteMaterial> materials)
     {
@@ -89,6 +162,26 @@ public static class NoteRecordingMetrics
                 group => group.Key,
                 group => (IReadOnlyList<LocalNoteMaterial>)group.ToArray());
     }
+
+    private static int CountSegments(IReadOnlyList<LocalNoteMaterial> recordingGroup)
+    {
+        var segments = recordingGroup
+            .Where(material => material.Kind == LocalNoteMaterialKind.RecordingSegment)
+            .ToArray();
+        if (segments.Length > 0)
+        {
+            // Chunks of one segment share RecordingSegment; legacy segment rows
+            // without an index are one segment, never one per chunk.
+            return segments
+                .Select(material => material.RecordingSegment ?? 1)
+                .Distinct()
+                .Count();
+        }
+
+        return recordingGroup.Any(material => material.Kind == LocalNoteMaterialKind.Recording)
+            ? 1
+            : 0;
+    }
 }
 
 /// <summary>
@@ -133,7 +226,13 @@ public sealed record NativeNoteListPresentation(
     string AsrStatusText,
     string DerivedStatusText,
     NativeNoteAttentionLevel Attention,
-    NoteProcessingStatusTarget? ProcessingTarget)
+    NoteProcessingStatusTarget? ProcessingTarget,
+    bool CanRetryUpload,
+    Guid? RetryUploadVersionId,
+    bool CanCancelUpload,
+    string UploadErrorText,
+    bool IsReadFailure,
+    string ReadErrorText)
 {
     public static NativeNoteListPresentation Build(
         LocalNoteSummary note,
@@ -144,9 +243,34 @@ public sealed record NativeNoteListPresentation(
         bool isAuthenticated,
         bool isRecording = false,
         TimeSpan recordingElapsed = default,
-        bool bindingDataAvailable = true)
+        bool bindingDataAvailable = true,
+        bool isUploadActive = false)
     {
         ArgumentNullException.ThrowIfNull(note);
+        var readError = NoteProcessingStatusView.SanitizeUserVisibleText(note.ReadError);
+        if (!string.IsNullOrWhiteSpace(readError))
+        {
+            return new NativeNoteListPresentation(
+                note.Title,
+                $"创建 {FormatTimestamp(note.CreatedAt)}",
+                $"最后编辑 {FormatTimestamp(note.UpdatedAt)}",
+                "读取失败",
+                "本机笔记读取失败，可重试。",
+                "读取失败",
+                NativeNoteAttentionLevel.Error,
+                "上传：不可用",
+                "转写：不可用",
+                "整理：不可用",
+                NativeNoteAttentionLevel.Error,
+                null,
+                CanRetryUpload: false,
+                RetryUploadVersionId: null,
+                CanCancelUpload: false,
+                UploadErrorText: string.Empty,
+                IsReadFailure: true,
+                ReadErrorText: $"本机读取失败：{readError}");
+        }
+
         var target = ResolveTarget(note, binding, isAuthenticated, bindingDataAvailable);
         var statusMatchesTarget = IsMatchingStatus(target, processingStatus);
         var hasStatus = statusLoadState == NativeNoteStatusLoadState.Succeeded && statusMatchesTarget;
@@ -154,7 +278,8 @@ public sealed record NativeNoteListPresentation(
             note,
             binding,
             isAuthenticated,
-            bindingDataAvailable);
+            bindingDataAvailable,
+            isUploadActive);
         var (asrText, derivedText) = BuildProcessingTexts(
             note,
             binding,
@@ -164,7 +289,8 @@ public sealed record NativeNoteListPresentation(
             hasStatus,
             target,
             isAuthenticated,
-            bindingDataAvailable);
+            bindingDataAvailable,
+            isUploadActive);
         var (syncText, attention) = BuildSyncText(
             note,
             binding,
@@ -176,7 +302,8 @@ public sealed record NativeNoteListPresentation(
             statusError,
             isAuthenticated,
             isRecording,
-            bindingDataAvailable);
+            bindingDataAvailable,
+            isUploadActive);
         var (statusSummaryText, statusSummaryAttention) = BuildStatusSummary(
             note,
             binding,
@@ -188,7 +315,17 @@ public sealed record NativeNoteListPresentation(
             isAuthenticated,
             isRecording,
             bindingDataAvailable,
-            statusError);
+            statusError,
+            isUploadActive);
+        var canRetryUpload = isAuthenticated
+            && !isUploadActive
+            && binding is not null
+            && (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase));
+        var retryUploadVersionId = canRetryUpload ? binding!.LastVersionId : null;
+        var canCancelUpload = isUploadActive;
+        var uploadError = BuildUploadErrorText(binding, isUploadActive);
 
         return new NativeNoteListPresentation(
             note.Title,
@@ -202,7 +339,13 @@ public sealed record NativeNoteListPresentation(
             $"转写：{asrText}",
             $"整理：{derivedText}",
             attention,
-            target);
+            target,
+            canRetryUpload,
+            retryUploadVersionId,
+            canCancelUpload,
+            uploadError,
+            IsReadFailure: false,
+            ReadErrorText: string.Empty);
     }
 
     public static string FormatDuration(long milliseconds)
@@ -256,8 +399,13 @@ public sealed record NativeNoteListPresentation(
         LocalNoteSummary note,
         LocalNoteCloudBinding? binding,
         bool isAuthenticated,
-        bool bindingDataAvailable)
+        bool bindingDataAvailable,
+        bool isUploadActive)
     {
+        if (isUploadActive)
+        {
+            return "上传中";
+        }
         if (!isAuthenticated)
         {
             return "未登录";
@@ -279,9 +427,17 @@ public sealed record NativeNoteListPresentation(
         {
             return "版本冲突";
         }
+        if (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase))
+        {
+            return "上传失败";
+        }
+        if (string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            return "已取消";
+        }
         if (string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase))
         {
-            return "上传中";
+            return "上次上传中断";
         }
         if (string.Equals(binding.Phase, "Uploaded", StringComparison.OrdinalIgnoreCase))
         {
@@ -302,8 +458,14 @@ public sealed record NativeNoteListPresentation(
         bool hasStatus,
         NoteProcessingStatusTarget? target,
         bool isAuthenticated,
-        bool bindingDataAvailable)
+        bool bindingDataAvailable,
+        bool isUploadActive)
     {
+        if (isUploadActive)
+        {
+            return ("待上传完成", "待上传完成");
+        }
+
         if (!isAuthenticated)
         {
             return ("登录后读取", "登录后读取");
@@ -326,9 +488,14 @@ public sealed record NativeNoteListPresentation(
             {
                 return ("待核对版本", "待核对版本");
             }
+            if (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase))
+            {
+                return ("上传未完成", "上传未完成");
+            }
             if (string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase))
             {
-                return ("待上传完成", "待上传完成");
+                return ("上次上传中断", "上次上传中断");
             }
             if (binding.LastVersionId != note.CurrentVersionId)
             {
@@ -364,8 +531,14 @@ public sealed record NativeNoteListPresentation(
         string? statusError,
         bool isAuthenticated,
         bool isRecording,
-        bool bindingDataAvailable)
+        bool bindingDataAvailable,
+        bool isUploadActive)
     {
+        if (isUploadActive)
+        {
+            return ("正在上传当前固定版本…", NativeNoteAttentionLevel.Activity);
+        }
+
         if (target is not null
             && (statusLoadState == NativeNoteStatusLoadState.Failed
                 || !string.IsNullOrWhiteSpace(statusError)))
@@ -420,9 +593,22 @@ public sealed record NativeNoteListPresentation(
 
         if (!note.IsServerSource
             && binding is not null
+            && (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)))
+        {
+            var uploadError = NoteProcessingStatusView.SanitizeUserVisibleText(binding.UploadError);
+            return (
+                string.IsNullOrWhiteSpace(uploadError)
+                    ? "上次上传未完成，可在本篇重试。"
+                    : $"上次上传未完成：{uploadError}",
+                NativeNoteAttentionLevel.Error);
+        }
+
+        if (!note.IsServerSource
+            && binding is not null
             && string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase))
         {
-            return ("正在同步固定版本…", NativeNoteAttentionLevel.Activity);
+            return ("上次上传中断，可在本篇重试。", NativeNoteAttentionLevel.Warning);
         }
 
         if (hasStatus && status is not null)
@@ -570,11 +756,17 @@ public sealed record NativeNoteListPresentation(
         bool isAuthenticated,
         bool isRecording,
         bool bindingDataAvailable,
-        string? statusError)
+        string? statusError,
+        bool isUploadActive)
     {
         if (isRecording)
         {
             return ("正在录音", NativeNoteAttentionLevel.Activity);
+        }
+
+        if (isUploadActive)
+        {
+            return ("上传中", NativeNoteAttentionLevel.Activity);
         }
 
         if (target is not null
@@ -640,9 +832,21 @@ public sealed record NativeNoteListPresentation(
 
         if (!note.IsServerSource
             && binding is not null
+            && (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)))
+        {
+            return (
+                string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)
+                    ? "上传已取消"
+                    : "上传失败",
+                NativeNoteAttentionLevel.Error);
+        }
+
+        if (!note.IsServerSource
+            && binding is not null
             && string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase))
         {
-            return ("上传中", NativeNoteAttentionLevel.Activity);
+            return ("上次上传中断", NativeNoteAttentionLevel.Warning);
         }
 
         if (statusLoadState == NativeNoteStatusLoadState.Loading && target is not null)
@@ -683,6 +887,33 @@ public sealed record NativeNoteListPresentation(
         }
 
         return ("状态未知", NativeNoteAttentionLevel.Warning);
+    }
+
+    private static string BuildUploadErrorText(
+        LocalNoteCloudBinding? binding,
+        bool isUploadActive)
+    {
+        if (isUploadActive)
+        {
+            return "正在上传；可取消本次上传，已上传分片会保留供重试。";
+        }
+
+        if (binding is null)
+        {
+            return string.Empty;
+        }
+
+        return binding.Phase switch
+        {
+            "Failed" => string.IsNullOrWhiteSpace(binding.UploadError)
+                ? "上次上传失败，可重试。"
+                : $"上次上传失败：{NoteProcessingStatusView.SanitizeUserVisibleText(binding.UploadError)}",
+            "Cancelled" => string.IsNullOrWhiteSpace(binding.UploadError)
+                ? "上次上传已取消，可重试。"
+                : $"上次上传已取消：{NoteProcessingStatusView.SanitizeUserVisibleText(binding.UploadError)}",
+            "Uploading" => "上次上传在完成前中断，可重试续传。",
+            _ => string.Empty,
+        };
     }
 
     private static bool IsUnresolved(NoteProcessingChainState state)

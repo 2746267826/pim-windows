@@ -23,7 +23,7 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     private static readonly MediaBrush ActivitySummaryBorderBrush = CreateBrush(184, 208, 245);
     private static readonly MediaBrush WarningSummaryBorderBrush = CreateBrush(230, 211, 160);
     private static readonly MediaBrush ErrorSummaryBorderBrush = CreateBrush(232, 183, 178);
-    private readonly LocalNoteCloudBinding? _binding;
+    private LocalNoteCloudBinding? _binding;
     private readonly bool _isAuthenticated;
     private readonly bool _bindingDataAvailable;
     private NoteProcessingStatusDto? _processingStatus;
@@ -31,6 +31,7 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     private string? _statusError;
     private bool _isRecording;
     private TimeSpan _recordingElapsed;
+    private bool _isUploadActive;
     private bool _isStatusExpanded;
 
     public NativeNoteListRow(
@@ -39,7 +40,8 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         bool isAuthenticated,
         bool bindingDataAvailable,
         bool isRecording,
-        TimeSpan recordingElapsed)
+        TimeSpan recordingElapsed,
+        bool isUploadActive = false)
     {
         Note = note;
         _binding = binding;
@@ -47,6 +49,7 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         _bindingDataAvailable = bindingDataAvailable;
         _isRecording = isRecording;
         _recordingElapsed = recordingElapsed;
+        _isUploadActive = isUploadActive;
         Presentation = BuildPresentation();
     }
 
@@ -55,6 +58,10 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     public LocalNoteSummary Note { get; }
 
     public NativeNoteListPresentation Presentation { get; private set; }
+
+    public LocalNoteCloudBinding? Binding => _binding;
+
+    public Guid? RetryUploadVersionId => Presentation.RetryUploadVersionId;
 
     public string Title => Presentation.Title;
 
@@ -73,6 +80,19 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     public string AsrStatusText => Presentation.AsrStatusText;
 
     public string DerivedStatusText => Presentation.DerivedStatusText;
+
+    public string UploadErrorText => Presentation.UploadErrorText;
+
+    public string ReadErrorText => Presentation.ReadErrorText;
+
+    public Visibility UploadRetryVisibility
+        => Presentation.CanRetryUpload ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility UploadCancelVisibility
+        => Presentation.CanCancelUpload ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility ReadRetryVisibility
+        => Presentation.IsReadFailure ? Visibility.Visible : Visibility.Collapsed;
 
     public bool IsStatusExpanded => _isStatusExpanded;
 
@@ -169,6 +189,28 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         RebuildPresentation();
     }
 
+    public void SetCloudBinding(LocalNoteCloudBinding? binding)
+    {
+        if (_binding == binding)
+        {
+            return;
+        }
+
+        _binding = binding;
+        RebuildPresentation();
+    }
+
+    public void SetUploadActive(bool isUploadActive)
+    {
+        if (_isUploadActive == isUploadActive)
+        {
+            return;
+        }
+
+        _isUploadActive = isUploadActive;
+        RebuildPresentation();
+    }
+
     public void SetStatusExpanded(bool expanded)
     {
         if (_isStatusExpanded == expanded)
@@ -190,7 +232,8 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
             _isAuthenticated,
             _isRecording,
             _recordingElapsed,
-            _bindingDataAvailable);
+            _bindingDataAvailable,
+            _isUploadActive);
 
     private void RebuildPresentation()
     {

@@ -44,6 +44,16 @@ public sealed class NativeNoteListTests : IDisposable
             1_000L,
             NoteRecordingMetrics.GetTotalDurationMilliseconds(duplicatedManifestAndChunks));
 
+        var twoSegmentsInOneRecording = new[]
+        {
+            Material(LocalNoteMaterialKind.RecordingSegment, 400, first, segment: 1, chunk: 1),
+            Material(LocalNoteMaterialKind.RecordingSegment, 600, first, segment: 2, chunk: 1),
+        };
+        Assert.Equal(2, NoteRecordingMetrics.CountRecordings(twoSegmentsInOneRecording));
+        Assert.Equal(
+            1_000L,
+            NoteRecordingMetrics.GetTotalDurationMilliseconds(twoSegmentsInOneRecording));
+
         var incomplete = new[]
         {
             Material(LocalNoteMaterialKind.RecordingSegment, 700, first, segment: 1, chunk: 1),
@@ -162,10 +172,18 @@ public sealed class NativeNoteListTests : IDisposable
         Assert.Equal("上传：未上传", localOnly.UploadStatusText);
         Assert.Equal("转写：待上传", localOnly.AsrStatusText);
 
-        var uploading = Build(note, Binding("Uploading"));
-        Assert.Equal("上传：上传中", uploading.UploadStatusText);
-        Assert.Equal("转写：待上传完成", uploading.AsrStatusText);
-        Assert.Null(uploading.ProcessingTarget);
+        var interrupted = Build(note, Binding("Uploading"));
+        Assert.Equal("上传：上次上传中断", interrupted.UploadStatusText);
+        Assert.Equal("转写：上次上传中断", interrupted.AsrStatusText);
+        Assert.True(interrupted.CanRetryUpload);
+        Assert.Null(interrupted.ProcessingTarget);
+
+        var activeUpload = Build(note, Binding("Uploading"), isUploadActive: true);
+        Assert.Equal("上传：上传中", activeUpload.UploadStatusText);
+        Assert.Equal("转写：待上传完成", activeUpload.AsrStatusText);
+        Assert.True(activeUpload.CanCancelUpload);
+        Assert.False(activeUpload.CanRetryUpload);
+        Assert.Null(activeUpload.ProcessingTarget);
 
         var conflict = Build(note, Binding("Conflict", hasConflict: false));
         Assert.Equal("上传：版本冲突", conflict.UploadStatusText);
@@ -196,6 +214,99 @@ public sealed class NativeNoteListTests : IDisposable
             bindingDataAvailable: false);
         Assert.Equal("上传：同步状态未知", bindingsUnavailable.UploadStatusText);
         Assert.Contains("同步绑定读取失败", bindingsUnavailable.SyncStatusText);
+    }
+
+    [Fact]
+    public void FailedAndCancelledUploadsExposeThePinnedVersionAndPersistedError()
+    {
+        var note = Summary(recordingCount: 1, recordingDurationMilliseconds: 1_000);
+        var failedVersionId = Guid.NewGuid();
+        var failed = Build(
+            note,
+            Binding("Failed", lastVersionId: failedVersionId) with
+            {
+                UploadError = "网络不可达，请检查服务器地址与网络连接。",
+            });
+
+        Assert.Equal("上传：上传失败", failed.UploadStatusText);
+        Assert.Equal("转写：上传未完成", failed.AsrStatusText);
+        Assert.True(failed.CanRetryUpload);
+        Assert.Equal(failedVersionId, failed.RetryUploadVersionId);
+        Assert.False(failed.CanCancelUpload);
+        Assert.Contains("网络不可达", failed.UploadErrorText, StringComparison.Ordinal);
+
+        var cancelled = Build(
+            note,
+            Binding("Cancelled", lastVersionId: failedVersionId) with
+            {
+                UploadError = "上传已取消；服务器可能保留已上传分片。",
+            });
+
+        Assert.Equal("上传：已取消", cancelled.UploadStatusText);
+        Assert.Equal("转写：上传未完成", cancelled.AsrStatusText);
+        Assert.True(cancelled.CanRetryUpload);
+        Assert.Equal(failedVersionId, cancelled.RetryUploadVersionId);
+        Assert.Contains("取消", cancelled.UploadErrorText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReadFailureAndListStateViewsStayVisibleAndRetryable()
+    {
+        var broken = Summary() with { ReadError = "笔记文件损坏或无法读取。" };
+        var presentation = Build(broken, null);
+
+        Assert.True(presentation.IsReadFailure);
+        Assert.Contains("损坏", presentation.ReadErrorText, StringComparison.Ordinal);
+        Assert.Equal("上传：不可用", presentation.UploadStatusText);
+        Assert.Null(presentation.ProcessingTarget);
+
+        var unreadable = new[]
+        {
+            new LocalNoteReadFailure(NoteId, "笔记文件损坏或无法读取。"),
+        };
+        var initial = NativeNoteListStateView.Build(
+            busy: true,
+            hasLoaded: false,
+            noteCount: 0,
+            query: null,
+            readError: null,
+            unreadableNotes: unreadable,
+            statusFailureCount: 0);
+        Assert.Equal("正在读取本机笔记…", initial.Text);
+        Assert.False(initial.ShowRetry);
+
+        var searching = NativeNoteListStateView.Build(
+            busy: true,
+            hasLoaded: true,
+            noteCount: 4,
+            query: "课堂",
+            readError: null,
+            unreadableNotes: unreadable,
+            statusFailureCount: 0);
+        Assert.Equal("正在搜索本机笔记…", searching.Text);
+
+        var failed = NativeNoteListStateView.Build(
+            busy: false,
+            hasLoaded: true,
+            noteCount: 1,
+            query: null,
+            readError: null,
+            unreadableNotes: unreadable,
+            statusFailureCount: 0);
+        Assert.Contains("1 篇本机笔记读取失败", failed.Text, StringComparison.Ordinal);
+        Assert.True(failed.Show);
+        Assert.True(failed.ShowRetry);
+
+        var noResults = NativeNoteListStateView.Build(
+            busy: false,
+            hasLoaded: true,
+            noteCount: 0,
+            query: "不存在",
+            readError: null,
+            unreadableNotes: [],
+            statusFailureCount: 0);
+        Assert.Equal("没有匹配的笔记。", noResults.Text);
+        Assert.False(noResults.ShowRetry);
     }
 
     [Fact]
@@ -234,11 +345,17 @@ public sealed class NativeNoteListTests : IDisposable
         var localOnly = Build(note, null);
         Assert.Equal("未上传", localOnly.StatusSummaryText);
 
-        var uploading = Build(note, Binding("Uploading"));
+        var uploading = Build(note, Binding("Uploading"), isUploadActive: true);
         Assert.Equal("上传中", uploading.StatusSummaryText);
         Assert.Equal(
             NativeNoteAttentionLevel.Activity,
             uploading.StatusSummaryAttention);
+
+        var interrupted = Build(note, Binding("Uploading"));
+        Assert.Equal("上次上传中断", interrupted.StatusSummaryText);
+        Assert.Equal(
+            NativeNoteAttentionLevel.Warning,
+            interrupted.StatusSummaryAttention);
 
         var conflict = Build(note, Binding("Conflict", hasConflict: true));
         Assert.Equal("版本冲突", conflict.StatusSummaryText);
@@ -487,6 +604,9 @@ public sealed class NativeNoteListTests : IDisposable
             "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml");
         var code = ReadRepoFile(
             "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var presentationCode = ReadRepoFile(
+            "src", "client-windows", "Pim.Client.Core", "Services", "Notes",
+            "NativeNoteListPresentation.cs");
         var notesListStart = xaml.IndexOf("<ListBox x:Name=\"NotesList\"", StringComparison.Ordinal);
         Assert.True(notesListStart >= 0);
         var notesListEnd = xaml.IndexOf("</ListBox>", notesListStart, StringComparison.Ordinal);
@@ -518,11 +638,25 @@ public sealed class NativeNoteListTests : IDisposable
         Assert.True(summaryIndex < detailsIndex);
         Assert.DoesNotContain("DisplayMemberPath=\"Title\"", notesList, StringComparison.Ordinal);
         Assert.Contains("ListCloudBindingsAsync", code, StringComparison.Ordinal);
+        Assert.Contains("ListWithFailuresAsync", code, StringComparison.Ordinal);
+        Assert.Contains("NativeNoteListStateView", code, StringComparison.Ordinal);
         Assert.Contains("RefreshNoteStatusSummariesAsync", code, StringComparison.Ordinal);
         Assert.Contains("NativeNoteListStatusRequest", code, StringComparison.Ordinal);
-        Assert.Contains("正在读取本机笔记", code, StringComparison.Ordinal);
-        Assert.Contains("没有匹配的笔记", code, StringComparison.Ordinal);
+        Assert.Contains("正在读取本机笔记", presentationCode, StringComparison.Ordinal);
+        Assert.Contains("没有匹配的笔记", presentationCode, StringComparison.Ordinal);
         Assert.Contains("OnExternalScopeChanged", code, StringComparison.Ordinal);
+        Assert.Contains("_cloud.UploadStateChanged +=", code, StringComparison.Ordinal);
+        Assert.Contains("_cloud.UploadStateChanged -=", code, StringComparison.Ordinal);
+        Assert.Contains("OnRetryNoteRead", notesList, StringComparison.Ordinal);
+        Assert.Contains("OnRetryNoteUpload", notesList, StringComparison.Ordinal);
+        Assert.Contains("OnCancelNoteUpload", notesList, StringComparison.Ordinal);
+        Assert.Contains("{Binding ReadErrorText}", notesList, StringComparison.Ordinal);
+        Assert.Contains("{Binding UploadRetryVisibility}", notesList, StringComparison.Ordinal);
+        Assert.Contains("{Binding UploadCancelVisibility}", notesList, StringComparison.Ordinal);
+        Assert.Contains(
+            "NoteRecordingMetrics.CountRecordings(_current.Materials)",
+            code,
+            StringComparison.Ordinal);
         Assert.DoesNotContain("WebView", code, StringComparison.Ordinal);
     }
 
@@ -548,7 +682,8 @@ public sealed class NativeNoteListTests : IDisposable
         string? statusError = null,
         bool isAuthenticated = true,
         bool isRecording = false,
-        TimeSpan recordingElapsed = default)
+        TimeSpan recordingElapsed = default,
+        bool isUploadActive = false)
         => NativeNoteListPresentation.Build(
             note,
             binding,
@@ -557,7 +692,8 @@ public sealed class NativeNoteListTests : IDisposable
             statusError,
             isAuthenticated,
             isRecording,
-            recordingElapsed);
+            recordingElapsed,
+            isUploadActive: isUploadActive);
 
     private static LocalNoteSummary Summary(
         Guid? currentVersionId = null,

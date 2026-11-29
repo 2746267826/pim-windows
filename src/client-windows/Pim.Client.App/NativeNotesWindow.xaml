@@ -69,6 +69,12 @@
                                         <TextBlock Text="{Binding RecordingText}" FontSize="11" Margin="0,2,0,0"
                                                    TextWrapping="Wrap"
                                                    Foreground="{StaticResource PimMutedTextBrush}" />
+                                        <TextBlock Text="{Binding ReadErrorText}" FontSize="11" Margin="0,3,0,0"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{StaticResource PimDangerBrush}" />
+                                        <Button Content="重试读取" Visibility="{Binding ReadRetryVisibility}"
+                                                HorizontalAlignment="Left" Style="{StaticResource PimSecondaryButton}"
+                                                Padding="9,3" Margin="0,4,0,0" Click="OnRetryNoteRead" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" HorizontalAlignment="Stretch">
                                         <TextBlock Text="{Binding SyncStatusText}" FontSize="11"
@@ -101,6 +107,9 @@
                                                 BorderBrush="{StaticResource PimBorderBrush}"
                                                 BorderThickness="1" CornerRadius="7">
                                             <StackPanel>
+                                                <TextBlock Text="{Binding UploadErrorText}" FontSize="11"
+                                                           TextWrapping="Wrap" TextAlignment="Right"
+                                                           Foreground="{StaticResource PimDangerBrush}" />
                                                 <TextBlock Text="{Binding UploadStatusText}" FontSize="11"
                                                            TextWrapping="Wrap" TextAlignment="Right"
                                                            Foreground="{StaticResource PimMutedTextBrush}" />
@@ -114,6 +123,15 @@
                                                            Foreground="{StaticResource PimMutedTextBrush}" />
                                             </StackPanel>
                                         </Border>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                                                    Margin="0,5,0,0">
+                                            <Button Content="重试上传" Visibility="{Binding UploadRetryVisibility}"
+                                                    Style="{StaticResource PimSecondaryButton}" Padding="9,3"
+                                                    Margin="0,0,5,0" Click="OnRetryNoteUpload" />
+                                            <Button Content="取消上传" Visibility="{Binding UploadCancelVisibility}"
+                                                    Style="{StaticResource PimSecondaryButton}" Padding="9,3"
+                                                    Click="OnCancelNoteUpload" />
+                                        </StackPanel>
                                     </StackPanel>
                                 </Grid>
                             </Border>

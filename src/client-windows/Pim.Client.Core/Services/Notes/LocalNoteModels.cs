@@ -115,13 +115,20 @@ public sealed record LocalNoteSummary(
     long? RecordingDurationMilliseconds = null,
     bool IsServerSource = false,
     Guid? ServerSourceNoteId = null,
-    Guid? ServerSourceVersionId = null);
+    Guid? ServerSourceVersionId = null,
+    string? ReadError = null);
 
 public enum LocalNoteSort
 {
     UpdatedAtDescending,
     CreatedAtDescending,
 }
+
+public sealed record LocalNoteReadFailure(Guid? NoteId, string Message);
+
+public sealed record LocalNoteListResult(
+    IReadOnlyList<LocalNoteSummary> Notes,
+    IReadOnlyList<LocalNoteReadFailure> Failures);
 
 public sealed record LocalNoteMaterialInput(
     Stream Content,
@@ -197,6 +204,8 @@ public sealed record LocalNoteCloudBinding
     public required string Phase { get; init; }
     public bool HasConflict { get; init; }
     public required DateTimeOffset UpdatedAt { get; init; }
+    public Guid? UploadAttemptId { get; init; }
+    public string? UploadError { get; init; }
 }
 
 public sealed record LocalNoteImportLimits

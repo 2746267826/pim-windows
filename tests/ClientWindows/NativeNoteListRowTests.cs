@@ -148,6 +148,72 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
         });
     }
 
+    [Fact]
+    public void UploadFailureRetryAndCancellationStatesUpdateInPlace()
+    {
+        wpf.Run(() =>
+        {
+            var failedVersionId = Guid.NewGuid();
+            var row = new NativeNoteListRow(
+                Summary(),
+                Binding("Failed") with
+                {
+                    LastVersionId = failedVersionId,
+                    UploadError = "登录状态已失效，请重新登录后重试。",
+                },
+                isAuthenticated: true,
+                bindingDataAvailable: true,
+                isRecording: false,
+                recordingElapsed: default);
+
+            Assert.Equal("上传：上传失败", row.UploadStatusText);
+            Assert.Equal(System.Windows.Visibility.Visible, row.UploadRetryVisibility);
+            Assert.Equal(System.Windows.Visibility.Collapsed, row.UploadCancelVisibility);
+            Assert.Equal(failedVersionId, row.RetryUploadVersionId);
+            Assert.Contains("登录状态已失效", row.UploadErrorText, StringComparison.Ordinal);
+
+            row.SetUploadActive(true);
+            Assert.Equal("上传：上传中", row.UploadStatusText);
+            Assert.Equal(System.Windows.Visibility.Collapsed, row.UploadRetryVisibility);
+            Assert.Equal(System.Windows.Visibility.Visible, row.UploadCancelVisibility);
+
+            row.SetCloudBinding(Binding("Uploading") with
+            {
+                LastVersionId = failedVersionId,
+                UploadAttemptId = Guid.NewGuid(),
+            });
+            Assert.Equal("上传：上传中", row.UploadStatusText);
+
+            row.SetUploadActive(false);
+            Assert.Equal("上传：上次上传中断", row.UploadStatusText);
+            Assert.Equal(System.Windows.Visibility.Visible, row.UploadRetryVisibility);
+            Assert.Equal(failedVersionId, row.RetryUploadVersionId);
+        });
+    }
+
+    [Fact]
+    public void ReadFailureRowExposesRetryAndNoFakeProcessingTarget()
+    {
+        wpf.Run(() =>
+        {
+            var row = new NativeNoteListRow(
+                Summary() with { ReadError = "笔记文件损坏或无法读取。" },
+                binding: null,
+                isAuthenticated: true,
+                bindingDataAvailable: true,
+                isRecording: false,
+                recordingElapsed: default);
+
+            Assert.Equal(System.Windows.Visibility.Visible, row.ReadRetryVisibility);
+            Assert.Equal("上传：不可用", row.UploadStatusText);
+            Assert.Contains("损坏", row.ReadErrorText, StringComparison.Ordinal);
+            Assert.Null(row.CreateStatusRequest(
+                1,
+                new CloudNoteAccountScope("https://pim.example.test", AccountId),
+                1));
+        });
+    }
+
     private static LocalNoteSummary Summary(
         Guid? noteId = null,
         int recordingCount = 1,
