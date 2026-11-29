@@ -324,7 +324,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         var bundle = await new ServerNoteMaterialBundleBuilder(store)
             .BuildAsync(note.NoteId, finished.CurrentVersionId);
 
-        AssertRecordingManifestStartsAtOne(bundle, expectedSegments: [1]);
+        AssertRecordingManifestHasOneChunkPerSegmentStartingAtOne(bundle, expectedSegments: [1]);
     }
 
     [Fact]
@@ -363,7 +363,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         var bundle = await new ServerNoteMaterialBundleBuilder(store)
             .BuildAsync(note.NoteId, finished.CurrentVersionId);
 
-        AssertRecordingManifestStartsAtOne(bundle, expectedSegments: [1, 2]);
+        AssertRecordingManifestHasOneChunkPerSegmentStartingAtOne(bundle, expectedSegments: [1, 2]);
     }
 
     [Fact]
@@ -849,7 +849,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         }
     }
 
-    private static void AssertRecordingManifestStartsAtOne(
+    private static void AssertRecordingManifestHasOneChunkPerSegmentStartingAtOne(
         ServerNoteMaterialBundle bundle,
         IReadOnlyList<int> expectedSegments)
     {
@@ -858,8 +858,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             input.RootElement.GetProperty("recordings").EnumerateArray());
         var chunks = recording.GetProperty("chunks").EnumerateArray().ToArray();
         Assert.Equal(expectedSegments[^1], recording.GetProperty("currentSegment").GetInt32());
-        Assert.Equal(expectedSegments, chunks.Select(chunk => chunk.GetProperty("segment").GetInt32()));
         Assert.Equal(expectedSegments.Count, chunks.Length);
+        Assert.Equal(expectedSegments, chunks.Select(chunk => chunk.GetProperty("segment").GetInt32()));
         Assert.All(chunks, chunk => Assert.Equal(1, chunk.GetProperty("index").GetInt32()));
         Assert.Equal(1, chunks[0].GetProperty("segment").GetInt32());
         Assert.Equal(1, chunks[0].GetProperty("index").GetInt32());
@@ -869,9 +869,16 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             .OrderBy(file => file.Segment)
             .ThenBy(file => file.ChunkIndex)
             .ToArray();
+        Assert.Equal(expectedSegments.Count, audioFiles.Length);
         Assert.Equal(expectedSegments, audioFiles.Select(file => file.Segment!.Value));
         Assert.All(audioFiles, file => Assert.Equal(1, file.ChunkIndex!.Value));
-        Assert.EndsWith("/s0001-c000001.wav", audioFiles[0].Path, StringComparison.Ordinal);
+        for (var index = 0; index < audioFiles.Length; index++)
+        {
+            Assert.EndsWith(
+                $"/s{expectedSegments[index]:D4}-c000001.wav",
+                audioFiles[index].Path,
+                StringComparison.Ordinal);
+        }
 
         var parsed = ServerNoteMaterialRestoreParser.Parse(bundle.InputJson, bundle.ManifestJson);
         Assert.Contains(parsed.Files, file => file.Kind == "RecordingManifest");
