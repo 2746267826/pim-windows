@@ -605,8 +605,8 @@ public partial class NativeNotesWindow : Window
         BeginInsertInlineHandwriting(insertionPoint);
     }
 
-    private (InlineHandwritingEditor Editor, ContentControl Host)
-        BeginInsertInlineHandwriting(NativeNoteInsertionPoint insertionPoint)
+    private (InlineHandwritingEditor Editor, ContentControl Host) BeginInsertInlineHandwriting(
+        NativeNoteInsertionPoint insertionPoint)
     {
         var host = new ContentControl
         {

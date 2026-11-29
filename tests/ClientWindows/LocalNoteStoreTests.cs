@@ -943,9 +943,10 @@ public sealed class LocalNoteStoreTests : IDisposable
         var unchanged = await store.LoadAsync(note.NoteId);
         Assert.Equal(detached.CurrentVersionId, unchanged.CurrentVersionId);
         Assert.Equal(detached.Markdown, unchanged.Markdown);
-        Assert.Equal(
-            [preview.MaterialId],
-            NativeNoteDocumentLayout.ReferencedMaterialIds(unchanged.Markdown));
+        Assert.Empty(NativeNoteDocumentLayout.ReferencedMaterialIds(unchanged.Markdown));
+        Assert.Contains(
+            unchanged.Materials,
+            material => material.MaterialId == preview.MaterialId);
     }
 
     [Fact]
