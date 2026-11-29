@@ -7,6 +7,8 @@ using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using Button = System.Windows.Controls.Button;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
 

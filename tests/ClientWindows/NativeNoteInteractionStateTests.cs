@@ -391,13 +391,13 @@ public sealed class NativeNoteInteractionStateTests
                 LocalInkPalette.InkColor,
                 6),
         };
-        var minimum = NativeNoteBlockLayout.MinimumContentSize(strokes);
-        Assert.Equal(new NativeNoteBlockSize(215, 165), minimum);
+        var contentMinimum = NativeNoteBlockLayout.MinimumContentSize(strokes);
+        Assert.Equal(new NativeNoteBlockSize(215, 165), contentMinimum);
         Assert.Equal(
             new NativeNoteBlockSize(360, 270),
             NativeNoteBlockLayout.ResizeFromDrag(
                 new NativeNoteBlockSize(320, 240),
-                minimum,
+                contentMinimum,
                 40,
                 30,
                 760));
@@ -405,7 +405,7 @@ public sealed class NativeNoteInteractionStateTests
             new NativeNoteBlockSize(300, 240),
             NativeNoteBlockLayout.ResizeFromDrag(
                 new NativeNoteBlockSize(280, 240),
-                minimum,
+                contentMinimum,
                 20,
                 0,
                 300));
@@ -413,7 +413,7 @@ public sealed class NativeNoteInteractionStateTests
             new NativeNoteBlockSize(320, 4_096),
             NativeNoteBlockLayout.ResizeFromDrag(
                 new NativeNoteBlockSize(320, 3_900),
-                minimum,
+                contentMinimum,
                 0,
                 500,
                 760));
@@ -421,17 +421,17 @@ public sealed class NativeNoteInteractionStateTests
             new NativeNoteBlockSize(700, 270),
             NativeNoteBlockLayout.ResizeFromDrag(
                 new NativeNoteBlockSize(700, 240),
-                minimum,
+                contentMinimum,
                 0,
                 30,
                 500));
         Assert.True(NativeNoteBlockLayout.CanResizeTo(
             new NativeNoteBlockSize(360, 270),
-            minimum,
+            contentMinimum,
             700));
         Assert.False(NativeNoteBlockLayout.CanResizeTo(
             new NativeNoteBlockSize(700, 270),
-            minimum,
+            contentMinimum,
             400));
     }
 
