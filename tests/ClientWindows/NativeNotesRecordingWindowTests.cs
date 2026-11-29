@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,6 +9,7 @@ using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using Button = System.Windows.Controls.Button;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
@@ -91,6 +93,114 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                         "pim-material:",
                         savedFirst.Markdown,
                         StringComparison.Ordinal);
+                }
+                finally
+                {
+                    typeof(NativeNotesWindow)
+                        .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(window, true);
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+        }
+    }
+
+    [Fact]
+    public async Task StopFailureKeepsStopButtonRetryableAndRetryPersistsOneRecordingWithoutNewVersion()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("录音停止失败重试");
+        var captureFactory = new WindowCaptureFactory();
+        var recording = new WindowsRecordingService(
+            store,
+            captureFactory,
+            Path.Combine(_root, "recordings"));
+        var cloud = new CloudNoteMaterialService(
+            new ApiClient(() => new ThrowingHandler()),
+            store,
+            () => null);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    await window.ToggleRecordingAsync();
+                    Assert.True(recording.IsRecording);
+                    captureFactory.Last.Emit([0, 0, 0, 32]);
+                    var recordingId = recording.CurrentState.RecordingId;
+                    var versionCount = (await store.ListVersionsAsync(note.NoteId)).Count;
+                    var recordingsRoot = Path.Combine(_root, "recordings");
+                    var notePath = Path.Combine(
+                        store.Root,
+                        "notes",
+                        note.NoteId.ToString("N"),
+                        "note.json");
+                    var noteBackup = notePath + ".stop-failure";
+
+                    File.Move(notePath, noteBackup);
+                    try
+                    {
+                        await window.ToggleRecordingAsync();
+                    }
+                    finally
+                    {
+                        if (File.Exists(noteBackup) && !File.Exists(notePath))
+                        {
+                            File.Move(noteBackup, notePath);
+                        }
+                    }
+
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    Assert.Equal(WindowsRecordingPhase.StopFailed, recording.CurrentState.Phase);
+                    Assert.True(recording.IsRecording);
+                    var recordButton = Assert.IsType<Button>(window.FindName("RecordButton"));
+                    var continueButton = Assert.IsType<Button>(
+                        window.FindName("ContinueRecordingButton"));
+                    Assert.True(recordButton.IsEnabled);
+                    Assert.Contains(
+                        "重试保存录音",
+                        recordButton.Content?.ToString() ?? string.Empty,
+                        StringComparison.Ordinal);
+                    Assert.Equal(Visibility.Collapsed, continueButton.Visibility);
+                    Assert.Single(Directory.EnumerateFiles(recordingsRoot, "*.wav"));
+
+                    await window.ToggleRecordingAsync();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    Assert.False(recording.IsRecording);
+                    Assert.Equal(WindowsRecordingPhase.Completed, recording.CurrentState.Phase);
+                    var saved = await store.LoadAsync(note.NoteId);
+                    var material = Assert.Single(saved.Materials);
+                    Assert.Equal(recordingId, material.RecordingId);
+                    Assert.Contains("pim-material:", saved.Markdown, StringComparison.Ordinal);
+                    Assert.Equal(
+                        versionCount,
+                        (await store.ListVersionsAsync(note.NoteId)).Count);
+                    Assert.Empty(Directory.EnumerateFiles(recordingsRoot, "*.wav"));
+                    Assert.Equal("● 开始录音", recordButton.Content?.ToString());
                 }
                 finally
                 {

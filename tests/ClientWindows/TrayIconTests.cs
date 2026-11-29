@@ -34,6 +34,8 @@ public class TrayIconTests
     [InlineData(WindowsRecordingPhase.Suspended, true, 3, "00:00:09", "录音已暂停 · 录音 3 · 00:00:09")]
     [InlineData(WindowsRecordingPhase.Resumed, true, 2, "00:01:05", "录音中（已自动续接） · 录音 2 · 00:01:05")]
     [InlineData(WindowsRecordingPhase.Interrupted, true, 1, "00:00:09", "录音已中断 · 录音 1 · 00:00:09")]
+    [InlineData(WindowsRecordingPhase.Stopping, true, 2, "00:01:05", "正在保存录音 · 录音 2 · 00:01:05")]
+    [InlineData(WindowsRecordingPhase.StopFailed, true, 2, "00:01:05", "录音已停止，待重试保存 · 录音 2 · 00:01:05")]
     [InlineData(WindowsRecordingPhase.Completed, false, 4, "00:01:05", "录音已结束 · 录音 4 · 00:01:05")]
     [InlineData(WindowsRecordingPhase.Idle, false, 0, "00:00:00", "录音：未开始")]
     public void RecordingStatus_ShowsRecordingPhaseAndSessionNumber(
@@ -162,6 +164,38 @@ public class TrayIconTests
         Assert.True(stop.Enabled);
 
         tray.ApplyRecordingState(new WindowsRecordingState(
+            true,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            2,
+            TimeSpan.FromSeconds(12),
+            0.25,
+            null,
+            WindowsRecordingPhase.Stopping));
+
+        Assert.False(start.Enabled);
+        Assert.False(pause.Enabled);
+        Assert.False(resume.Enabled);
+        Assert.False(stop.Enabled);
+        Assert.Equal("停止并保存本次录音", stop.Text);
+
+        tray.ApplyRecordingState(new WindowsRecordingState(
+            true,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            2,
+            TimeSpan.FromSeconds(12),
+            0.25,
+            "录音已停止，但未能写入本机笔记库；已保留原始 WAV，可重试保存。",
+            WindowsRecordingPhase.StopFailed));
+
+        Assert.False(start.Enabled);
+        Assert.False(pause.Enabled);
+        Assert.False(resume.Enabled);
+        Assert.True(stop.Enabled);
+        Assert.Equal("重试保存本次录音", stop.Text);
+
+        tray.ApplyRecordingState(new WindowsRecordingState(
             false,
             null,
             null,
@@ -175,6 +209,7 @@ public class TrayIconTests
         Assert.False(pause.Enabled);
         Assert.False(resume.Enabled);
         Assert.False(stop.Enabled);
+        Assert.Equal("停止并保存本次录音", stop.Text);
     }
 
     [Fact]

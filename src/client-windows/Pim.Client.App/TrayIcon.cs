@@ -132,7 +132,11 @@ public partial class TrayIcon : IDisposable
 
         if (_stopRecordingItem is not null)
         {
-            _stopRecordingItem.Enabled = state.IsRecording;
+            _stopRecordingItem.Enabled = state.IsRecording
+                && state.Phase != WindowsRecordingPhase.Stopping;
+            _stopRecordingItem.Text = state.Phase == WindowsRecordingPhase.StopFailed
+                ? "重试保存本次录音"
+                : "停止并保存本次录音";
         }
 
         var status = RecordTrayStatus(state);
@@ -174,6 +178,10 @@ public partial class TrayIcon : IDisposable
                 => $"录音中（已自动续接） · {label} · {clock}",
             WindowsRecordingPhase.Interrupted
                 => $"录音已中断 · {label} · {clock}",
+            WindowsRecordingPhase.Stopping
+                => $"正在保存录音 · {label} · {clock}",
+            WindowsRecordingPhase.StopFailed
+                => $"录音已停止，待重试保存 · {label} · {clock}",
             WindowsRecordingPhase.Completed
                 => $"录音已结束 · {label} · {clock}",
             _ => state.IsRecording
