@@ -349,36 +349,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
                 if (writer is not null)
                 {
-                    WavePcmResult wave;
-                    try
-                    {
-                        wave = writer.Complete();
-                    }
-                    catch (Exception ex)
-                    {
-                        captureFailure ??= ex;
-                        wave = BuildWaveResult(writer.DataBytes, writer.PeakLevel);
-                    }
+                    captureFailure ??= SealWriter(writer, recordingSegment);
+                }
 
-                    try
-                    {
-                        writer.Dispose();
-                    }
-                    catch
-                    {
-                    }
-
-                    if (wave.DataBytes > 0)
-                    {
-                        segments.Add(new PendingRecordingSegment(
-                            recordingSegment,
-                            writer.Path,
-                            wave));
-                    }
-                    else
-                    {
-                        TryDelete(writer.Path);
-                    }
+                lock (_sync)
+                {
+                    segments = [.. _pendingSegments];
                 }
 
                 segments = segments
@@ -680,41 +656,25 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
             var previousWriter = _writer;
             WavePcmWriter? nextWriter = null;
+            string? nextPath = null;
             try
             {
                 if (previousWriter is not null)
                 {
-                    var previousWave = previousWriter.Complete();
-                    if (previousWave.DataBytes > 0)
-                    {
-                        _pendingSegments.Add(new PendingRecordingSegment(
-                            Math.Max(_recordingSegment, 1),
-                            previousWriter.Path,
-                            previousWave));
-                    }
-                    else
-                    {
-                        TryDelete(previousWriter.Path);
-                    }
-
-                    try
-                    {
-                        previousWriter.Dispose();
-                    }
-                    catch
-                    {
-                    }
+                    SealWriter(previousWriter, Math.Max(_recordingSegment, 1));
                 }
 
                 _writer = null;
                 Directory.CreateDirectory(_recordingsRoot);
-                var path = Path.Combine(
+                var nextSegment = NextRecordingSegmentLocked();
+                nextPath = Path.Combine(
                     _recordingsRoot,
                     $"{DateTimeOffset.Now:yyyyMMdd-HHmmss}-{_noteId:N}-"
-                    + $"s{Math.Max(_segmentNumber, 1):D4}-r{Math.Max(_recordingSegment, 1) + 1:D2}-"
+                    + $"s{Math.Max(_segmentNumber, 1):D4}-r{nextSegment:D2}-"
                     + $"{Guid.NewGuid():N}.wav");
-                nextWriter = new WavePcmWriter(path, SampleRate, Channels, BitsPerSample);
+                nextWriter = new WavePcmWriter(nextPath, SampleRate, Channels, BitsPerSample);
                 _writer = nextWriter;
+                _recordingSegment = nextSegment;
                 _continuationPhase = nextPhase;
                 _continuationNotice = notice;
                 _notice = null;
@@ -725,37 +685,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
             catch
             {
-                if (previousWriter is not null
-                    && !_pendingSegments.Any(segment =>
-                        string.Equals(segment.Path, previousWriter.Path, StringComparison.Ordinal)))
-                {
-                    var recovered = BuildWaveResult(
-                        previousWriter.DataBytes,
-                        previousWriter.PeakLevel);
-                    if (recovered.DataBytes > 0)
-                    {
-                        _pendingSegments.Add(new PendingRecordingSegment(
-                            Math.Max(_recordingSegment, 1),
-                            previousWriter.Path,
-                            recovered));
-                    }
-                    else
-                    {
-                        TryDelete(previousWriter.Path);
-                    }
-                }
-
-                if (previousWriter is not null)
-                {
-                    try
-                    {
-                        previousWriter.Dispose();
-                    }
-                    catch
-                    {
-                    }
-                }
-
                 if (nextWriter is not null)
                 {
                     try
@@ -767,6 +696,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     }
 
                     TryDelete(nextWriter.Path);
+                }
+                else if (nextPath is not null)
+                {
+                    TryDelete(nextPath);
                 }
 
                 _writer = null;
@@ -799,7 +732,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 }
 
                 _capture = capture;
-                _recordingSegment = Math.Max(_recordingSegment, 1) + 1;
                 _phase = _continuationPhase;
                 _suspendedForSleep = false;
                 _notice = _continuationNotice;
@@ -824,18 +756,20 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private void AbortContinuationLocked(WavePcmWriter writer)
     {
-        if (ReferenceEquals(_writer, writer))
+        var segmentNumber = 0;
+        lock (_sync)
         {
-            try
+            if (ReferenceEquals(_writer, writer))
             {
-                writer.Dispose();
+                segmentNumber = Math.Max(_recordingSegment, 1);
+                _writer = null;
+                Interlocked.Increment(ref _captureGeneration);
             }
-            catch
-            {
-            }
+        }
 
-            TryDelete(writer.Path);
-            _writer = null;
+        if (segmentNumber > 0)
+        {
+            SealWriter(writer, segmentNumber);
         }
 
         lock (_sync)
@@ -858,6 +792,56 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _elapsed.Stop();
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
+    }
+
+    private int NextRecordingSegmentLocked()
+        => (_pendingSegments.Count == 0
+                ? 0
+                : _pendingSegments.Max(segment => segment.SegmentNumber))
+            + 1;
+
+    private Exception? SealWriter(WavePcmWriter writer, int segmentNumber)
+    {
+        Exception? failure = null;
+        WavePcmResult wave;
+        try
+        {
+            wave = writer.Complete();
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+            wave = BuildWaveResult(writer.DataBytes, writer.PeakLevel);
+        }
+
+        try
+        {
+            writer.Dispose();
+        }
+        catch
+        {
+        }
+
+        if (wave.DataBytes > 0)
+        {
+            lock (_sync)
+            {
+                if (!_pendingSegments.Any(segment =>
+                        string.Equals(segment.Path, writer.Path, StringComparison.Ordinal)))
+                {
+                    _pendingSegments.Add(new PendingRecordingSegment(
+                        Math.Max(segmentNumber, 1),
+                        writer.Path,
+                        wave));
+                }
+            }
+        }
+        else
+        {
+            TryDelete(writer.Path);
+        }
+
+        return failure;
     }
 
     private async Task<LocalNoteDocument> PersistSegmentsAsync(
