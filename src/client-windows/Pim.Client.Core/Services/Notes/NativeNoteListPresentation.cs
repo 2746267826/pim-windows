@@ -127,6 +127,8 @@ public sealed record NativeNoteListPresentation(
     string UpdatedText,
     string RecordingText,
     string SyncStatusText,
+    string StatusSummaryText,
+    NativeNoteAttentionLevel StatusSummaryAttention,
     string UploadStatusText,
     string AsrStatusText,
     string DerivedStatusText,
@@ -175,6 +177,18 @@ public sealed record NativeNoteListPresentation(
             isAuthenticated,
             isRecording,
             bindingDataAvailable);
+        var (statusSummaryText, statusSummaryAttention) = BuildStatusSummary(
+            note,
+            binding,
+            processingStatus,
+            statusLoadState,
+            statusMatchesTarget,
+            hasStatus,
+            target,
+            isAuthenticated,
+            isRecording,
+            bindingDataAvailable,
+            statusError);
 
         return new NativeNoteListPresentation(
             note.Title,
@@ -182,6 +196,8 @@ public sealed record NativeNoteListPresentation(
             $"最后编辑 {FormatTimestamp(note.UpdatedAt)}",
             BuildRecordingText(note, isRecording, recordingElapsed),
             syncText,
+            statusSummaryText,
+            statusSummaryAttention,
             $"上传：{uploadText}",
             $"转写：{asrText}",
             $"整理：{derivedText}",
@@ -521,7 +537,10 @@ public sealed record NativeNoteListPresentation(
         }
 
         var elapsed = TimeSpan.FromMilliseconds(Math.Max(0, (long)recordingElapsed.TotalMilliseconds));
-        if (note.RecordingDurationMilliseconds is not { } known)
+        var baseDuration = note.RecordingCount == 0
+            ? (long?)0
+            : note.RecordingDurationMilliseconds;
+        if (baseDuration is not { } known)
         {
             return isRecording
                 ? $"录音时长未知 · 录音中 {FormatDuration((long)elapsed.TotalMilliseconds)}"
@@ -539,6 +558,136 @@ public sealed record NativeNoteListPresentation(
             ? $"累计录音 {FormatDuration(total)} · 录音中 {FormatDuration((long)elapsed.TotalMilliseconds)}{countText}"
             : $"累计录音 {FormatDuration(total)}{countText}";
     }
+
+    private static (string Text, NativeNoteAttentionLevel Attention) BuildStatusSummary(
+        LocalNoteSummary note,
+        LocalNoteCloudBinding? binding,
+        NoteProcessingStatusDto? status,
+        NativeNoteStatusLoadState statusLoadState,
+        bool statusMatchesTarget,
+        bool hasStatus,
+        NoteProcessingStatusTarget? target,
+        bool isAuthenticated,
+        bool isRecording,
+        bool bindingDataAvailable,
+        string? statusError)
+    {
+        if (isRecording)
+        {
+            return ("正在录音", NativeNoteAttentionLevel.Activity);
+        }
+
+        if (target is not null
+            && (statusLoadState == NativeNoteStatusLoadState.Failed
+                || !string.IsNullOrWhiteSpace(statusError)))
+        {
+            return ("状态读取失败", NativeNoteAttentionLevel.Error);
+        }
+
+        if (!note.IsServerSource && !bindingDataAvailable)
+        {
+            return ("同步状态未知", NativeNoteAttentionLevel.Error);
+        }
+
+        if (!note.IsServerSource
+            && binding is not null
+            && (binding.HasConflict
+                || string.Equals(binding.Phase, "Conflict", StringComparison.OrdinalIgnoreCase)))
+        {
+            return ("版本冲突", NativeNoteAttentionLevel.Error);
+        }
+
+        if (hasStatus && status is not null)
+        {
+            if (IsUnresolved(status.Asr.State) || IsUnresolved(status.Derived.State))
+            {
+                return ("处理需核对", NativeNoteAttentionLevel.Error);
+            }
+            if (status.Asr.State == NoteProcessingChainState.Running)
+            {
+                return ("正在转写", NativeNoteAttentionLevel.Activity);
+            }
+            if (status.Derived.State == NoteProcessingChainState.Running)
+            {
+                return ("正在整理", NativeNoteAttentionLevel.Activity);
+            }
+            if (status.Asr.State is NoteProcessingChainState.Queued
+                or NoteProcessingChainState.PendingStart
+                or NoteProcessingChainState.WaitingForMaterial)
+            {
+                return ("转写排队中", NativeNoteAttentionLevel.Activity);
+            }
+            if (status.Derived.State is NoteProcessingChainState.Queued
+                or NoteProcessingChainState.PendingStart
+                or NoteProcessingChainState.WaitingForAsr)
+            {
+                return ("整理排队中", NativeNoteAttentionLevel.Activity);
+            }
+            if (status.State == NoteProcessingState.Completed)
+            {
+                if (status.Derived.State == NoteProcessingChainState.Succeeded)
+                {
+                    return ("已整理", NativeNoteAttentionLevel.Normal);
+                }
+                if (status.Asr.State == NoteProcessingChainState.Succeeded)
+                {
+                    return ("转写完成", NativeNoteAttentionLevel.Normal);
+                }
+
+                return ("处理完成", NativeNoteAttentionLevel.Normal);
+            }
+        }
+
+        if (!note.IsServerSource
+            && binding is not null
+            && string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("上传中", NativeNoteAttentionLevel.Activity);
+        }
+
+        if (statusLoadState == NativeNoteStatusLoadState.Loading && target is not null)
+        {
+            return ("读取状态…", NativeNoteAttentionLevel.Activity);
+        }
+
+        if (!note.IsServerSource
+            && binding is not null
+            && binding.LastVersionId != note.CurrentVersionId)
+        {
+            return ("有未上传修改", NativeNoteAttentionLevel.Warning);
+        }
+
+        if (!isAuthenticated)
+        {
+            return ("仅本机", NativeNoteAttentionLevel.Normal);
+        }
+
+        if (!note.IsServerSource && binding is null)
+        {
+            return ("未上传", NativeNoteAttentionLevel.Normal);
+        }
+
+        if (note.IsServerSource)
+        {
+            return ("服务器来源", NativeNoteAttentionLevel.Normal);
+        }
+
+        if (statusLoadState == NativeNoteStatusLoadState.Succeeded && !statusMatchesTarget)
+        {
+            return ("状态未读取", NativeNoteAttentionLevel.Warning);
+        }
+
+        if (target is not null && statusLoadState == NativeNoteStatusLoadState.NotRequested)
+        {
+            return ("待读取状态", NativeNoteAttentionLevel.Normal);
+        }
+
+        return ("状态未知", NativeNoteAttentionLevel.Warning);
+    }
+
+    private static bool IsUnresolved(NoteProcessingChainState state)
+        => state is NoteProcessingChainState.NeedsAttention
+            or NoteProcessingChainState.Stopped;
 
     private static string FormatTimestamp(DateTimeOffset value)
         => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");

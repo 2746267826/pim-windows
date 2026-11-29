@@ -52,6 +52,7 @@ public partial class NativeNotesWindow : Window
     private int _notesStatusFailureCount;
     private Guid? _activeRecordingNoteId;
     private TimeSpan _activeRecordingElapsed;
+    private Guid? _expandedNoteStatusId;
 
     public NativeNotesWindow()
     {
@@ -995,6 +996,24 @@ public partial class NativeNotesWindow : Window
         });
     }
 
+    private void OnToggleNoteStatusDetails(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: NativeNoteListRow row })
+        {
+            return;
+        }
+
+        e.Handled = true;
+        var expand = !row.IsStatusExpanded;
+        foreach (var item in _notes)
+        {
+            item.SetStatusExpanded(false);
+        }
+
+        row.SetStatusExpanded(expand);
+        _expandedNoteStatusId = expand ? row.Note.NoteId : null;
+    }
+
     private async Task ImportFilesAsync(IReadOnlyList<string> paths, LocalNoteMaterialKind kind)
     {
         try
@@ -1151,6 +1170,7 @@ public partial class NativeNotesWindow : Window
                     bindingDataAvailable,
                     isRecording,
                     isRecording ? _activeRecordingElapsed : default);
+                row.SetStatusExpanded(summary.NoteId == _expandedNoteStatusId);
                 if (StatusCacheKeyFor(row, account, accountGeneration) is { } cacheKey
                     && _noteStatusCache.TryGetValue(cacheKey, out var cachedStatus))
                 {

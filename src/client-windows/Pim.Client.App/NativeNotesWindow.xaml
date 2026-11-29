@@ -70,20 +70,50 @@
                                                    TextWrapping="Wrap"
                                                    Foreground="{StaticResource PimMutedTextBrush}" />
                                     </StackPanel>
-                                    <StackPanel Grid.Column="1" Cursor="Hand"
-                                                ToolTip="选择该笔记后，在右侧查看本篇上传、转写与整理详情">
+                                    <StackPanel Grid.Column="1" HorizontalAlignment="Stretch">
                                         <TextBlock Text="{Binding SyncStatusText}" FontSize="11"
-                                                   TextWrapping="Wrap"
+                                                   TextWrapping="Wrap" TextAlignment="Right"
                                                    Foreground="{Binding SyncStatusBrush}" />
-                                        <TextBlock Text="{Binding UploadStatusText}" FontSize="11"
-                                                   Margin="0,3,0,0" TextWrapping="Wrap"
-                                                   Foreground="{StaticResource PimMutedTextBrush}" />
-                                        <TextBlock Text="{Binding AsrStatusText}" FontSize="11"
-                                                   Margin="0,2,0,0" TextWrapping="Wrap"
-                                                   Foreground="{StaticResource PimMutedTextBrush}" />
-                                        <TextBlock Text="{Binding DerivedStatusText}" FontSize="11"
-                                                   Margin="0,2,0,0" TextWrapping="Wrap"
-                                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                                        <Button Margin="0,5,0,0" Padding="0" BorderThickness="0"
+                                                Background="Transparent" Cursor="Hand"
+                                                HorizontalContentAlignment="Stretch"
+                                                ToolTip="展开或收起本篇上传、转写与整理状态"
+                                                Click="OnToggleNoteStatusDetails">
+                                            <Border Background="{Binding StatusSummaryBackgroundBrush}"
+                                                    BorderBrush="{Binding StatusSummaryBorderBrush}"
+                                                    BorderThickness="1" CornerRadius="9"
+                                                    Padding="8,4">
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right"
+                                                               Text="{Binding StatusChevronText}"
+                                                               Margin="5,0,0,0" FontSize="10"
+                                                               Foreground="{Binding StatusSummaryForegroundBrush}" />
+                                                    <TextBlock Text="{Binding StatusSummaryText}"
+                                                               FontSize="11" TextAlignment="Right"
+                                                               HorizontalAlignment="Stretch"
+                                                               Foreground="{Binding StatusSummaryForegroundBrush}" />
+                                                </DockPanel>
+                                            </Border>
+                                        </Button>
+                                        <Border Visibility="{Binding StatusDetailsVisibility}"
+                                                Margin="0,5,0,0" Padding="7,5"
+                                                Background="{StaticResource PimMutedSurfaceBrush}"
+                                                BorderBrush="{StaticResource PimBorderBrush}"
+                                                BorderThickness="1" CornerRadius="7">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding UploadStatusText}" FontSize="11"
+                                                           TextWrapping="Wrap" TextAlignment="Right"
+                                                           Foreground="{StaticResource PimMutedTextBrush}" />
+                                                <TextBlock Text="{Binding AsrStatusText}" FontSize="11"
+                                                           Margin="0,2,0,0" TextWrapping="Wrap"
+                                                           TextAlignment="Right"
+                                                           Foreground="{StaticResource PimMutedTextBrush}" />
+                                                <TextBlock Text="{Binding DerivedStatusText}" FontSize="11"
+                                                           Margin="0,2,0,0" TextWrapping="Wrap"
+                                                           TextAlignment="Right"
+                                                           Foreground="{StaticResource PimMutedTextBrush}" />
+                                            </StackPanel>
+                                        </Border>
                                     </StackPanel>
                                 </Grid>
                             </Border>

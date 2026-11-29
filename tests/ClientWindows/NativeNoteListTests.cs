@@ -226,6 +226,85 @@ public sealed class NativeNoteListTests : IDisposable
     }
 
     [Fact]
+    public void StatusSummaryPrioritizesUnresolvedFailureProgressAndCompletion()
+    {
+        var note = Summary(recordingCount: 1, recordingDurationMilliseconds: 1_000);
+        var binding = Binding("Uploaded");
+
+        var localOnly = Build(note, null);
+        Assert.Equal("未上传", localOnly.StatusSummaryText);
+
+        var uploading = Build(note, Binding("Uploading"));
+        Assert.Equal("上传中", uploading.StatusSummaryText);
+        Assert.Equal(
+            NativeNoteAttentionLevel.Activity,
+            uploading.StatusSummaryAttention);
+
+        var conflict = Build(note, Binding("Conflict", hasConflict: true));
+        Assert.Equal("版本冲突", conflict.StatusSummaryText);
+        Assert.Equal(
+            NativeNoteAttentionLevel.Error,
+            conflict.StatusSummaryAttention);
+
+        var failed = Build(
+            note,
+            binding,
+            null,
+            NativeNoteStatusLoadState.Failed,
+            "网络不可用");
+        Assert.Equal("状态读取失败", failed.StatusSummaryText);
+        Assert.Equal(
+            NativeNoteAttentionLevel.Error,
+            failed.StatusSummaryAttention);
+
+        var unresolved = Build(
+            note,
+            binding,
+            Status(asrState: NoteProcessingChainState.NeedsAttention),
+            NativeNoteStatusLoadState.Succeeded);
+        Assert.Equal("处理需核对", unresolved.StatusSummaryText);
+        Assert.Equal(
+            NativeNoteAttentionLevel.Error,
+            unresolved.StatusSummaryAttention);
+
+        var running = Build(
+            note,
+            binding,
+            Status(
+                asrState: NoteProcessingChainState.Running,
+                derivedState: NoteProcessingChainState.PendingStart,
+                state: NoteProcessingState.Processing),
+            NativeNoteStatusLoadState.Succeeded);
+        Assert.Equal("正在转写", running.StatusSummaryText);
+        Assert.Equal(
+            NativeNoteAttentionLevel.Activity,
+            running.StatusSummaryAttention);
+
+        var completed = Build(
+            note,
+            binding,
+            Status(),
+            NativeNoteStatusLoadState.Succeeded);
+        Assert.Equal("已整理", completed.StatusSummaryText);
+        Assert.Equal(
+            NativeNoteAttentionLevel.Normal,
+            completed.StatusSummaryAttention);
+
+        var activeRecording = Build(
+            note,
+            binding,
+            Status(asrState: NoteProcessingChainState.Stopped),
+            NativeNoteStatusLoadState.Succeeded,
+            isRecording: true,
+            recordingElapsed: TimeSpan.FromSeconds(5));
+        Assert.Equal("正在录音", activeRecording.StatusSummaryText);
+        Assert.Equal(
+            NativeNoteAttentionLevel.Activity,
+            activeRecording.StatusSummaryAttention);
+        Assert.Contains("处理未解决", activeRecording.SyncStatusText);
+    }
+
+    [Fact]
     public void OldVersionSuccessCannotPretendTheCurrentLocalVersionIsProcessed()
     {
         var oldVersionId = Guid.NewGuid();
@@ -356,6 +435,16 @@ public sealed class NativeNoteListTests : IDisposable
             isAuthenticated: false);
         Assert.Equal("录音时长未知", unknown.RecordingText);
 
+        var firstActive = Build(
+            Summary(recordingCount: 0, recordingDurationMilliseconds: null),
+            null,
+            isAuthenticated: false,
+            isRecording: true,
+            recordingElapsed: TimeSpan.FromSeconds(5));
+        Assert.Equal(
+            "累计录音 00:05 · 录音中 00:05",
+            firstActive.RecordingText);
+
         var active = Build(
             Summary(recordingCount: 2, recordingDurationMilliseconds: 125_000),
             null,
@@ -414,9 +503,19 @@ public sealed class NativeNoteListTests : IDisposable
         Assert.Contains("{Binding UpdatedText}", notesList, StringComparison.Ordinal);
         Assert.Contains("{Binding RecordingText}", notesList, StringComparison.Ordinal);
         Assert.Contains("{Binding SyncStatusText}", notesList, StringComparison.Ordinal);
+        Assert.Contains("{Binding StatusSummaryText}", notesList, StringComparison.Ordinal);
+        Assert.Contains("{Binding StatusSummaryBackgroundBrush}", notesList, StringComparison.Ordinal);
+        Assert.Contains("{Binding StatusDetailsVisibility}", notesList, StringComparison.Ordinal);
+        Assert.Contains("TextAlignment=\"Right\"", notesList, StringComparison.Ordinal);
+        Assert.Contains("OnToggleNoteStatusDetails", notesList, StringComparison.Ordinal);
         Assert.Contains("{Binding UploadStatusText}", notesList, StringComparison.Ordinal);
         Assert.Contains("{Binding AsrStatusText}", notesList, StringComparison.Ordinal);
         Assert.Contains("{Binding DerivedStatusText}", notesList, StringComparison.Ordinal);
+        var syncIndex = notesList.IndexOf("{Binding SyncStatusText}", StringComparison.Ordinal);
+        var summaryIndex = notesList.IndexOf("{Binding StatusSummaryText}", StringComparison.Ordinal);
+        var detailsIndex = notesList.IndexOf("{Binding UploadStatusText}", StringComparison.Ordinal);
+        Assert.True(syncIndex < summaryIndex);
+        Assert.True(summaryIndex < detailsIndex);
         Assert.DoesNotContain("DisplayMemberPath=\"Title\"", notesList, StringComparison.Ordinal);
         Assert.Contains("ListCloudBindingsAsync", code, StringComparison.Ordinal);
         Assert.Contains("RefreshNoteStatusSummariesAsync", code, StringComparison.Ordinal);

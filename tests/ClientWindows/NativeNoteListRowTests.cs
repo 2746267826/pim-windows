@@ -34,6 +34,7 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
             Assert.Equal("上传：已上传", row.UploadStatusText);
             Assert.Equal("转写：待读取", row.AsrStatusText);
             Assert.Equal("整理：待读取", row.DerivedStatusText);
+            Assert.Equal("待读取状态", row.StatusSummaryText);
             Assert.True(row.NeedsProcessingStatusLoad);
             Assert.NotNull(row.CreateStatusRequest(
                 1,
@@ -42,17 +43,20 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
 
             row.SetProcessingStatusLoading();
             Assert.Equal("转写：读取中", row.AsrStatusText);
+            Assert.Equal("读取状态…", row.StatusSummaryText);
             Assert.Equal(NativeNoteAttentionLevel.Activity, row.Presentation.Attention);
 
             row.SetProcessingStatusFailure("网络不可用");
             Assert.True(row.StatusLoadFailed);
             Assert.Equal("转写：状态未读取", row.AsrStatusText);
+            Assert.Equal("状态读取失败", row.StatusSummaryText);
             Assert.Equal(NativeNoteAttentionLevel.Error, row.Presentation.Attention);
 
             row.SetProcessingStatus(Status());
             Assert.False(row.StatusLoadFailed);
             Assert.Equal("转写：已完成", row.AsrStatusText);
             Assert.Equal("整理：已完成", row.DerivedStatusText);
+            Assert.Equal("已整理", row.StatusSummaryText);
             Assert.Equal(NativeNoteAttentionLevel.Normal, row.Presentation.Attention);
             Assert.True(propertyChanges >= 3);
         });
@@ -87,6 +91,60 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
             recording.SetRecording(false, default);
             Assert.Equal("累计录音 02:05 · 2 段", recording.RecordingText);
             Assert.DoesNotContain("录音中", recording.RecordingText, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void StatusPillExpandsAndCollapsesItsOwnDetails()
+    {
+        wpf.Run(() =>
+        {
+            var first = new NativeNoteListRow(
+                Summary(),
+                Binding("Uploaded"),
+                isAuthenticated: true,
+                bindingDataAvailable: true,
+                isRecording: false,
+                recordingElapsed: default);
+            var second = new NativeNoteListRow(
+                Summary(Guid.NewGuid()),
+                Binding("Uploaded"),
+                isAuthenticated: true,
+                bindingDataAvailable: true,
+                isRecording: false,
+                recordingElapsed: default);
+
+            Assert.False(first.IsStatusExpanded);
+            Assert.Equal(System.Windows.Visibility.Collapsed, first.StatusDetailsVisibility);
+            Assert.Equal("▾", first.StatusChevronText);
+
+            first.SetStatusExpanded(true);
+            Assert.True(first.IsStatusExpanded);
+            Assert.Equal(System.Windows.Visibility.Visible, first.StatusDetailsVisibility);
+            Assert.Equal("▴", first.StatusChevronText);
+
+            second.SetStatusExpanded(true);
+            first.SetStatusExpanded(false);
+            Assert.False(first.IsStatusExpanded);
+            Assert.True(second.IsStatusExpanded);
+        });
+    }
+
+    [Fact]
+    public void FirstRecordingSessionShowsElapsedFromZero()
+    {
+        wpf.Run(() =>
+        {
+            var row = new NativeNoteListRow(
+                Summary(recordingCount: 0, recordingDurationMilliseconds: null),
+                binding: null,
+                isAuthenticated: false,
+                bindingDataAvailable: true,
+                isRecording: true,
+                recordingElapsed: TimeSpan.FromSeconds(5));
+
+            Assert.Equal("累计录音 00:05 · 录音中 00:05", row.RecordingText);
+            Assert.Equal("正在录音", row.StatusSummaryText);
         });
     }
 

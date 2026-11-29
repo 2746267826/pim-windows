@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Windows;
 using System.Windows.Media;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services.Notes;
@@ -13,6 +14,15 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     private static readonly MediaBrush ActivityBrush = CreateBrush(20, 184, 166);
     private static readonly MediaBrush WarningBrush = CreateBrush(245, 158, 11);
     private static readonly MediaBrush ErrorBrush = CreateBrush(239, 68, 68);
+    private static readonly MediaBrush NormalSummaryBackgroundBrush = CreateBrush(237, 247, 240);
+    private static readonly MediaBrush NormalSummaryForegroundBrush = CreateBrush(37, 114, 78);
+    private static readonly MediaBrush ActivitySummaryBackgroundBrush = CreateBrush(237, 244, 255);
+    private static readonly MediaBrush WarningSummaryBackgroundBrush = CreateBrush(255, 245, 223);
+    private static readonly MediaBrush ErrorSummaryBackgroundBrush = CreateBrush(255, 240, 238);
+    private static readonly MediaBrush NormalSummaryBorderBrush = CreateBrush(183, 220, 196);
+    private static readonly MediaBrush ActivitySummaryBorderBrush = CreateBrush(184, 208, 245);
+    private static readonly MediaBrush WarningSummaryBorderBrush = CreateBrush(230, 211, 160);
+    private static readonly MediaBrush ErrorSummaryBorderBrush = CreateBrush(232, 183, 178);
     private readonly LocalNoteCloudBinding? _binding;
     private readonly bool _isAuthenticated;
     private readonly bool _bindingDataAvailable;
@@ -21,6 +31,7 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     private string? _statusError;
     private bool _isRecording;
     private TimeSpan _recordingElapsed;
+    private bool _isStatusExpanded;
 
     public NativeNoteListRow(
         LocalNoteSummary note,
@@ -55,11 +66,20 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
 
     public string SyncStatusText => Presentation.SyncStatusText;
 
+    public string StatusSummaryText => Presentation.StatusSummaryText;
+
     public string UploadStatusText => Presentation.UploadStatusText;
 
     public string AsrStatusText => Presentation.AsrStatusText;
 
     public string DerivedStatusText => Presentation.DerivedStatusText;
+
+    public bool IsStatusExpanded => _isStatusExpanded;
+
+    public Visibility StatusDetailsVisibility
+        => _isStatusExpanded ? Visibility.Visible : Visibility.Collapsed;
+
+    public string StatusChevronText => _isStatusExpanded ? "▴" : "▾";
 
     public bool StatusLoadFailed
         => _statusLoadState == NativeNoteStatusLoadState.Failed;
@@ -74,6 +94,30 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         NativeNoteAttentionLevel.Warning => WarningBrush,
         NativeNoteAttentionLevel.Error => ErrorBrush,
         _ => NormalBrush,
+    };
+
+    public MediaBrush StatusSummaryBackgroundBrush => Presentation.StatusSummaryAttention switch
+    {
+        NativeNoteAttentionLevel.Activity => ActivitySummaryBackgroundBrush,
+        NativeNoteAttentionLevel.Warning => WarningSummaryBackgroundBrush,
+        NativeNoteAttentionLevel.Error => ErrorSummaryBackgroundBrush,
+        _ => NormalSummaryBackgroundBrush,
+    };
+
+    public MediaBrush StatusSummaryBorderBrush => Presentation.StatusSummaryAttention switch
+    {
+        NativeNoteAttentionLevel.Activity => ActivitySummaryBorderBrush,
+        NativeNoteAttentionLevel.Warning => WarningSummaryBorderBrush,
+        NativeNoteAttentionLevel.Error => ErrorSummaryBorderBrush,
+        _ => NormalSummaryBorderBrush,
+    };
+
+    public MediaBrush StatusSummaryForegroundBrush => Presentation.StatusSummaryAttention switch
+    {
+        NativeNoteAttentionLevel.Activity => ActivityBrush,
+        NativeNoteAttentionLevel.Warning => WarningBrush,
+        NativeNoteAttentionLevel.Error => ErrorBrush,
+        _ => NormalSummaryForegroundBrush,
     };
 
     public NativeNoteListStatusRequest? CreateStatusRequest(
@@ -123,6 +167,17 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         _isRecording = isRecording;
         _recordingElapsed = elapsed;
         RebuildPresentation();
+    }
+
+    public void SetStatusExpanded(bool expanded)
+    {
+        if (_isStatusExpanded == expanded)
+        {
+            return;
+        }
+
+        _isStatusExpanded = expanded;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }
 
     private NativeNoteListPresentation BuildPresentation()
