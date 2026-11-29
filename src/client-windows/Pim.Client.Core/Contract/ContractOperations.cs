@@ -898,4 +898,20 @@ public sealed class ContractOperation
             null,
             "application/json",
             new ContractHeader[] {  });
+    public static readonly ContractOperation Search =
+        new("GET", "/api/v1/search", "search",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] { new("q", "plain-string", false), new("type", "plain-string", false), new("limit", "int32", false), new("scope", "plain-string", false), new("match", "plain-string", false), new("sort", "plain-string", false), new("page", "int32", false), new("pageSize", "int32", false) },
+            new ContractHeader[] {  },
+            null,
+            "application/json",
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteCurrent =
+        new("GET", "/api/v1/native-notes/{noteId}/current", "native-notes/{noteId}/current",
+            new ContractHeader[] { new("noteId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            "application/json",
+            new ContractHeader[] {  });
 }

@@ -36,6 +36,9 @@ public sealed class NoteMaterialRestoreTests : IDisposable
         Assert.Equal(fixture.NoteId, result.Import.SourceNoteId);
         Assert.Equal(fixture.VersionId, result.Import.SourceVersionId);
         Assert.Equal("恢复材料", result.Import.Title);
+        Assert.Equal(
+            result.Import.NoteId,
+            await store.FindLocalNoteIdByServerNoteIdAsync(fixture.NoteId));
         var restored = await store.LoadAsync(result.Import.NoteId);
         Assert.Equal(fixture.Markdown, restored.Markdown);
         var restoredMaterial = Assert.Single(restored.Materials);
