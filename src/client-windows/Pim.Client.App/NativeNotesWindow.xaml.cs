@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
@@ -8,6 +9,7 @@ using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
 using Pim.Client.Core.Contract;
+using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
@@ -17,7 +19,10 @@ public partial class NativeNotesWindow : Window
     private readonly LocalNoteStore _store;
     private readonly WindowsRecordingService _recording;
     private readonly CloudNoteMaterialService _cloud;
+    private readonly ApiClient _api;
     private readonly ObservableCollection<LocalNoteSummary> _notes = [];
+    private readonly ObservableCollection<ServerSearchResultRow> _serverSearchRows = [];
+    private readonly NoteSearchState _noteSearch = new();
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
     private readonly CloudNotesUiState _cloudUi = new();
     private readonly HandwritingMaterialSelectionState _materialSelection = new();
@@ -38,6 +43,7 @@ public partial class NativeNotesWindow : Window
     private long _taskSourceSelectionGeneration;
     private long _processingStatusGeneration;
     private NoteProcessingStatusTarget? _processingStatusTarget;
+    private SearchOpenTarget? _pendingSearchTarget;
 
     public NativeNotesWindow()
     {
@@ -47,7 +53,10 @@ public partial class NativeNotesWindow : Window
         _store = App.Services.GetRequiredService<LocalNoteStore>();
         _recording = App.Services.GetRequiredService<WindowsRecordingService>();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
+        _api = App.Services.GetRequiredService<ApiClient>();
+        _api.ExternalScopeChanged += OnExternalScopeChanged;
         NotesList.ItemsSource = _notes;
+        ServerSearchResultsList.ItemsSource = _serverSearchRows;
         _saveTimer.Tick += OnSaveTimer;
         _recording.StateChanged += OnRecordingStateChanged;
     }
@@ -116,6 +125,545 @@ public partial class NativeNotesWindow : Window
         await RefreshNotesAsync(SearchBox.Text);
     }
 
+    private async void OnServerSearchClick(object sender, RoutedEventArgs e)
+        => await StartServerSearchAsync();
+
+    private async void OnServerSearchKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != System.Windows.Input.Key.Enter)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        await StartServerSearchAsync();
+    }
+
+    private async void OnServerSearchMoreClick(object sender, RoutedEventArgs e)
+    {
+        if (_noteSearch.Criteria is not { } criteria)
+        {
+            return;
+        }
+        if (_noteSearch.IsLoading || !_noteSearch.HasMore)
+        {
+            return;
+        }
+
+        var request = _noteSearch.BeginLoadMore();
+        await ExecuteServerSearchAsync(
+            request,
+            criteria,
+            _noteSearch.LastLoadedPage + 1);
+    }
+
+    private async void OnServerSearchRetryClick(object sender, RoutedEventArgs e)
+    {
+        if (_noteSearch.Criteria is not { } criteria || _noteSearch.IsLoading)
+        {
+            return;
+        }
+
+        var request = _noteSearch.Retry();
+        await ExecuteServerSearchAsync(
+            request,
+            criteria,
+            _noteSearch.LastLoadedPage + 1);
+    }
+
+    private void OnServerSearchResultSelectionChanged(
+        object sender,
+        SelectionChangedEventArgs e)
+        => UpdateServerSearchActions();
+
+    private async void OnOpenServerSearchResultClick(object sender, RoutedEventArgs e)
+        => await OpenSelectedServerSearchResultAsync();
+
+    private async void OnServerSearchResultDoubleClick(
+        object sender,
+        System.Windows.Input.MouseButtonEventArgs e)
+        => await OpenSelectedServerSearchResultAsync();
+
+    private async Task StartServerSearchAsync()
+    {
+        var query = ServerSearchBox.Text.Trim();
+        if (query.Length == 0)
+        {
+            ServerSearchStatusText.Text = "请输入搜索关键词。";
+            return;
+        }
+        if (query.Length > 200)
+        {
+            ServerSearchStatusText.Text = "搜索关键词最多 200 个字符。";
+            return;
+        }
+        if (_cloud.CurrentAccountScope is not { } account || !_cloud.IsAvailable)
+        {
+            _noteSearch.Invalidate();
+            _serverSearchRows.Clear();
+            ServerSearchStatusText.Text = "全文搜索需要先登录服务器；本机笔记仍可离线使用。";
+            UpdateServerSearchActions();
+            return;
+        }
+
+        var criteria = new NoteSearchCriteria(
+            query,
+            SelectedComboTag(ServerSearchMatchBox, "all"),
+            SelectedComboTag(ServerSearchSortBox, "relevance"));
+        var request = _noteSearch.Begin(
+            criteria,
+            account,
+            _cloud.AccountGeneration);
+        await ExecuteServerSearchAsync(request, criteria, page: 1);
+    }
+
+    private async Task ExecuteServerSearchAsync(
+        long request,
+        NoteSearchCriteria criteria,
+        int page)
+    {
+        RenderServerSearch();
+        try
+        {
+            var result = await _cloud.SearchNotesAsync(
+                criteria.Query,
+                criteria.Match,
+                criteria.Sort,
+                page,
+                pageSize: 20);
+            if (!_noteSearch.IsAccountCurrent(
+                    _cloud.CurrentAccountScope,
+                    _cloud.AccountGeneration))
+            {
+                _noteSearch.Invalidate();
+                _serverSearchRows.Clear();
+                ServerSearchStatusText.Text =
+                    "账号、服务器或登录凭据已切换；旧搜索结果已丢弃。";
+                UpdateServerSearchActions();
+                return;
+            }
+            _noteSearch.Apply(request, result);
+        }
+        catch (Exception ex) when (!_closed)
+        {
+            if (!_noteSearch.IsCurrent(request))
+            {
+                return;
+            }
+            if (!_noteSearch.IsAccountCurrent(
+                    _cloud.CurrentAccountScope,
+                    _cloud.AccountGeneration))
+            {
+                _noteSearch.Invalidate();
+                _serverSearchRows.Clear();
+                ServerSearchStatusText.Text =
+                    "账号、服务器或登录凭据已切换；旧搜索结果已丢弃。";
+                UpdateServerSearchActions();
+                return;
+            }
+
+            var error = DescribeSearchFailure(ex);
+            _noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId);
+        }
+
+        if (!_closed)
+        {
+            RenderServerSearch();
+        }
+    }
+
+    private void RenderServerSearch()
+    {
+        _serverSearchRows.Clear();
+        foreach (var item in _noteSearch.Items)
+        {
+            _serverSearchRows.Add(new ServerSearchResultRow(item, ServerSearchResultLabel(item)));
+        }
+
+        if (_noteSearch.Failure is { } failure)
+        {
+            ServerSearchStatusText.Text = string.Join(
+                " · ",
+                new[]
+                {
+                    failure.Message,
+                    $"错误码 {failure.Code}",
+                    $"关联编号 {failure.CorrelationId}",
+                    failure.Retryable ? "可重试" : "当前错误不可直接重试",
+                    _noteSearch.Items.Count > 0 ? "已加载结果仍保留" : null,
+                }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        }
+        else if (_noteSearch.ErrorMessage is { } errorMessage)
+        {
+            ServerSearchStatusText.Text = string.Join(
+                " · ",
+                new[]
+                {
+                    errorMessage,
+                    _noteSearch.ErrorCode,
+                    string.IsNullOrWhiteSpace(_noteSearch.CorrelationId)
+                        ? "未收到可解析关联编号"
+                        : $"关联编号 {_noteSearch.CorrelationId}",
+                    _noteSearch.Items.Count > 0 ? "已加载结果仍保留" : null,
+                }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        }
+        else if (_noteSearch.Criteria is null)
+        {
+            ServerSearchStatusText.Text =
+                "检索服务器上的六类有效文字；图片与手写识别文字尚未由服务端索引。";
+        }
+        else if (_noteSearch.IsLoading)
+        {
+            ServerSearchStatusText.Text = _noteSearch.LastLoadedPage == 0
+                ? "正在搜索服务器…"
+                : $"正在加载第 {_noteSearch.LastLoadedPage + 1} 页，已加载结果仍可用…";
+        }
+        else if (_noteSearch.Items.Count == 0)
+        {
+            ServerSearchStatusText.Text = "没有找到匹配内容；可尝试“任一包含”或调整关键词。";
+        }
+        else
+        {
+            ServerSearchStatusText.Text = string.Join(
+                " · ",
+                new[]
+                {
+                    $"已加载 {_noteSearch.Items.Count} / {_noteSearch.TotalCount} 条",
+                    _noteSearch.HasMore ? $"第 {_noteSearch.LastLoadedPage} 页" : "已全部加载",
+                    "命中字段与摘录均由服务器返回",
+                });
+        }
+
+        UpdateServerSearchActions();
+    }
+
+    private void UpdateServerSearchActions()
+    {
+        ServerSearchButton.IsEnabled = !_noteSearch.IsLoading;
+        ServerSearchMoreButton.IsEnabled = !_noteSearch.IsLoading;
+        ServerSearchMoreButton.Visibility =
+            !_noteSearch.IsLoading
+            && _noteSearch.HasMore
+            && _noteSearch.Failure is null
+            && _noteSearch.ErrorMessage is null
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        ServerSearchRetryButton.Visibility =
+            !_noteSearch.IsLoading
+            && (_noteSearch.ErrorMessage is not null
+                || _noteSearch.Failure?.Retryable == true)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        ServerSearchOpenButton.IsEnabled =
+            !_noteSearch.IsLoading
+            && ServerSearchResultsList.SelectedItem is ServerSearchResultRow;
+    }
+
+    private async Task OpenSelectedServerSearchResultAsync()
+    {
+        if (ServerSearchResultsList.SelectedItem is not ServerSearchResultRow row)
+        {
+            return;
+        }
+
+        if (_noteSearch.Account is not { } searchAccount
+            || !_noteSearch.IsAccountCurrent(
+                _cloud.CurrentAccountScope,
+                _cloud.AccountGeneration))
+        {
+            MessageBox.Show(
+                this,
+                "该结果来自已切换的账号或服务器。请重新搜索后再打开。",
+                "PIM 全文搜索",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+        if (!Guid.TryParse(row.Item.Id, out var serverNoteId))
+        {
+            MessageBox.Show(
+                this,
+                "搜索结果缺少有效的笔记身份，未打开内容。",
+                "PIM 全文搜索",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        var target = new SearchOpenTarget(
+            serverNoteId,
+            _noteSearch.Criteria?.Query ?? string.Empty,
+            PreferredServerSearchField(row.Item),
+            PreferredServerSearchIndex(row.Item));
+        try
+        {
+            var localNoteId = await _store.FindLocalNoteIdByServerNoteIdAsync(serverNoteId);
+            if (localNoteId is { } existingNoteId)
+            {
+                await OpenLocalSearchResultAsync(
+                    existingNoteId,
+                    target with { ExistingLocalCopy = true });
+                return;
+            }
+
+            if (MessageBox.Show(
+                    this,
+                    "这篇云端笔记还没有本机副本。\n\n是否读取服务器当前版本并生成本机副本？"
+                    + "生成本机副本不会覆盖或替换服务器内容。",
+                    "打开云端笔记",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question) != MessageBoxResult.Yes)
+            {
+                return;
+            }
+
+            var current = await _cloud.GetCurrentSearchTargetAsync(
+                serverNoteId,
+                expectedAccountScope: searchAccount,
+                expectedAccountGeneration: _noteSearch.AccountGeneration);
+            if (!_noteSearch.IsAccountCurrent(
+                    _cloud.CurrentAccountScope,
+                    _cloud.AccountGeneration))
+            {
+                throw new InvalidOperationException(
+                    "搜索结果的账号或服务器已切换；本次打开已中止。");
+            }
+
+            var restored = await _cloud.RestoreVersionAsync(
+                current.VersionId,
+                userConfirmedLocalCopy: true,
+                expectedAccountScope: current.Account,
+                expectedAccountGeneration: current.AccountGeneration);
+            await OpenLocalSearchResultAsync(restored.Import.NoteId, target);
+        }
+        catch (Exception ex)
+        {
+            ShowFailure("打开全文搜索结果失败；本机内容未切换", ex);
+        }
+    }
+
+    private async Task OpenLocalSearchResultAsync(
+        Guid localNoteId,
+        SearchOpenTarget target)
+    {
+        if (!string.IsNullOrEmpty(SearchBox.Text))
+        {
+            SearchBox.Text = string.Empty;
+        }
+        await RefreshNotesAsync();
+        var summary = _notes.FirstOrDefault(item => item.NoteId == localNoteId)
+            ?? throw new InvalidDataException("本机笔记列表中没有找到搜索结果对应的笔记。");
+        _pendingSearchTarget = target;
+        if (_current?.NoteId == localNoteId)
+        {
+            ApplyPendingSearchTarget(_current);
+            return;
+        }
+
+        NotesList.SelectedItem = summary;
+    }
+
+    private void ApplyPendingSearchTarget(LocalNoteDocument note)
+    {
+        var target = _pendingSearchTarget;
+        if (target is null || target.NoteId != note.NoteId)
+        {
+            return;
+        }
+
+        _pendingSearchTarget = null;
+        var label = ServerSearchFieldLabel(target.Field);
+        if (target.Field == "title")
+        {
+            TitleBox.Focus();
+            var match = FirstServerSearchTerm(TitleBox.Text, target.Query);
+            if (match is { } location)
+            {
+                TitleBox.Select(location.Index, location.Length);
+            }
+            else
+            {
+                TitleBox.SelectAll();
+            }
+            SearchTargetNotice.Text =
+                $"来自服务器全文搜索，命中“{label}”。已定位到标题；返回后搜索条件仍保留。";
+        }
+        else if (target.Field == "body")
+        {
+            MarkdownBox.Focus();
+            var match = FirstServerSearchTerm(MarkdownBox.Text, target.Query);
+            if (match is { } location)
+            {
+                MarkdownBox.Select(location.Index, location.Length);
+                MarkdownBox.ScrollToLine(
+                    MarkdownBox.GetLineIndexFromCharacterIndex(location.Index));
+            }
+            var blockLabel = target.Index is { } block
+                ? $"服务端第 {block} 块"
+                : "正文";
+            SearchTargetNotice.Text =
+                $"来自服务器全文搜索，命中“{label}”（{blockLabel}）。"
+                + (match is not null
+                    ? "已在本机整篇正文中定位并选中首个关键词。"
+                    : "本机正文中未找到精确关键词，请人工核对。");
+        }
+        else
+        {
+            SearchTargetNotice.Text =
+                $"来自服务器全文搜索，命中“{label}”"
+                + (target.Index is { } block ? $"，服务端第 {block} 块" : string.Empty)
+                + "。当前本机编辑页不展示该内容；可到右侧“云端记录与分析”查看服务器结果。";
+        }
+        if (target.ExistingLocalCopy)
+        {
+            SearchTargetNotice.Text +=
+                " 本机已有这篇笔记的副本，本次直接打开本机内容，不会自动覆盖服务器最新版本。";
+        }
+
+        SearchTargetNotice.Visibility = Visibility.Visible;
+    }
+
+    private void OnExternalScopeChanged()
+    {
+        if (_closed)
+        {
+            return;
+        }
+
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (_closed)
+            {
+                return;
+            }
+
+            _noteSearch.Invalidate();
+            _serverSearchRows.Clear();
+            _pendingSearchTarget = null;
+            SearchTargetNotice.Visibility = Visibility.Collapsed;
+            ServerSearchStatusText.Text =
+                "账号、服务器或登录凭据已切换；旧搜索结果已清空，请重新搜索。";
+            UpdateServerSearchActions();
+        });
+    }
+
+    private static string SelectedComboTag(ComboBox combo, string fallback)
+        => (combo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? fallback;
+
+    private static (string Message, string? Code, string? CorrelationId) DescribeSearchFailure(
+        Exception error)
+    {
+        if (error is HttpRequestException http)
+        {
+            var status = http.StatusCode is { } code
+                ? $"HTTP {(int)code}"
+                : null;
+            return (
+                http.StatusCode is { } statusCode
+                    ? $"搜索服务请求失败（{(int)statusCode} {statusCode}）。"
+                    : "未收到服务器响应，请检查网络后重试。",
+                status,
+                null);
+        }
+        if (error is TaskCanceledException)
+        {
+            return ("搜索请求超时；已加载结果仍保留。", null, null);
+        }
+        if (error is InvalidDataException or System.Text.Json.JsonException)
+        {
+            return ("服务器响应无法解析，未采用本次结果。", null, null);
+        }
+        if (error is InvalidOperationException)
+        {
+            return (error.Message, null, null);
+        }
+
+        return (string.IsNullOrWhiteSpace(error.Message) ? "搜索请求失败。" : error.Message, null, null);
+    }
+
+    private static string PreferredServerSearchField(SearchResult item)
+    {
+        var locations = item.FieldLocations;
+        if (locations is null || locations.Count == 0)
+        {
+            return item.MatchedFields?.FirstOrDefault() ?? "note";
+        }
+
+        string[] priority =
+        [
+            "title", "tags", "body", "summary", "overview",
+            "record", "analysis", "transcript",
+        ];
+        foreach (var field in priority)
+        {
+            var found = locations.FirstOrDefault(location =>
+                string.Equals(location.Field, field, StringComparison.Ordinal));
+            if (found is not null)
+            {
+                return found.Field;
+            }
+        }
+
+        return locations[0].Field;
+    }
+
+    private static int? PreferredServerSearchIndex(SearchResult item)
+    {
+        var field = PreferredServerSearchField(item);
+        return item.FieldLocations?
+            .FirstOrDefault(location =>
+                string.Equals(location.Field, field, StringComparison.Ordinal))
+            ?.Index;
+    }
+
+    private static string ServerSearchFieldLabel(string field) => field switch
+    {
+        "title" => "标题",
+        "tags" => "标签",
+        "body" => "正文",
+        "summary" => "总结",
+        "overview" => "概览",
+        "record" => "完整记录",
+        "analysis" => "独立分析",
+        "transcript" => "转写",
+        "image" => "图片文字",
+        "handwriting" => "手写文字",
+        _ => "笔记",
+    };
+
+    private static string ServerSearchResultLabel(SearchResult item)
+    {
+        var fields = item.FieldLocations?
+            .Select(location => location.Index is { } index && index > 0
+                ? $"{location.Label} · 第 {index} 块"
+                : location.Label)
+            .ToArray()
+            ?? item.MatchedFields?.ToArray()
+            ?? [];
+        var snippet = (item.Snippet ?? string.Empty)
+            .Replace('\r', ' ')
+            .Replace('\n', ' ');
+        if (snippet.Length > 180)
+        {
+            snippet = snippet[..180] + "…";
+        }
+        var fieldText = fields.Length == 0 ? "未标注字段" : string.Join("、", fields);
+        return $"{item.Title}\n{snippet}\n命中：{fieldText}";
+    }
+
+    private static (int Index, int Length)? FirstServerSearchTerm(
+        string text,
+        string query)
+        => query
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(value => (Index: text.IndexOf(
+                value, StringComparison.OrdinalIgnoreCase), Length: value.Length))
+            .Where(value => value.Index >= 0)
+            .OrderBy(value => value.Index)
+            .Select(value => ((int Index, int Length)?)value)
+            .FirstOrDefault();
+
     private async void OnNoteSelected(object sender, SelectionChangedEventArgs e)
     {
         if (NotesList.SelectedItem is not LocalNoteSummary summary || _loading)
@@ -123,8 +671,14 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        if (_pendingSearchTarget is null || _pendingSearchTarget.NoteId != summary.NoteId)
+        {
+            SearchTargetNotice.Visibility = Visibility.Collapsed;
+        }
+
         if (_current?.NoteId == summary.NoteId)
         {
+            ApplyPendingSearchTarget(_current);
             return;
         }
 
@@ -174,6 +728,7 @@ public partial class NativeNotesWindow : Window
                 await RefreshCloudResultsAsync(showErrors: false, selectionGeneration);
             }
             SaveStateText.Text = "已加载固定版本";
+            ApplyPendingSearchTarget(note);
         }
         catch (Exception ex)
         {
@@ -1181,6 +1736,7 @@ public partial class NativeNotesWindow : Window
     {
         _closed = true;
         Interlocked.Increment(ref _processingStatusGeneration);
+        _api.ExternalScopeChanged -= OnExternalScopeChanged;
         _recording.StateChanged -= OnRecordingStateChanged;
     }
 
@@ -2152,6 +2708,15 @@ public partial class NativeNotesWindow : Window
     };
 
     private sealed record LocalNoteVersionRow(Guid VersionId, string Label);
+
+    private sealed record ServerSearchResultRow(SearchResult Item, string Label);
+
+    private sealed record SearchOpenTarget(
+        Guid NoteId,
+        string Query,
+        string Field,
+        int? Index,
+        bool ExistingLocalCopy = false);
 
     private sealed record CloudVersionRow(NoteMaterialUploadDto Version, string Label);
 

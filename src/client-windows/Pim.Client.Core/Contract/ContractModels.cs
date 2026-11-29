@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // 本文件由工具生成，请勿手工修改 / GENERATED FILE — DO NOT EDIT BY HAND.
 //
-//   契约快照      : contract/openapi.json (sha256 5f5bffc67f26d70a15507d093d526c62c27270f4627a5feaba97b79be6eb73e7)
+//   契约快照      : contract/openapi.json (sha256 6fed0a41ff1c1451553fa62be850d5f79336f039d51db0690b0f73b498d5cdf6)
 //   operation 清单: scripts/contract/client-operations.json
 //   生成器        : scripts/contract/generate-csharp.py
 //   重新生成      : bash scripts/ci/generate-contract-csharp.sh
@@ -34,6 +34,18 @@ public sealed class AiAsrDestinationConsent
     /// <summary>契约字段 <c>presetVersion</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("presetVersion")]
     public required string PresetVersion { get; set; }
+}
+
+/// <summary>契约 <c>components.schemas.AiPurpose</c>（response）。</summary>
+/// <summary>
+/// 契约枚举 <c>AiPurpose</c>：wire 值由生成 converter 精确往返。
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum AiPurpose
+{
+    NoteOrganization,
+    NoteTodo,
+    CalendarPlanning,
 }
 
 /// <summary>契约 <c>components.schemas.AppKnowledgeAppDto</c>（response）。</summary>
@@ -1027,6 +1039,9 @@ public sealed class EventResponse
     /// <summary>契约字段 <c>categories</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("categories")]
     public System.Collections.Generic.List<string>? Categories { get; set; }
+    /// <summary>契约字段 <c>clientOperationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("clientOperationId")]
+    public string? ClientOperationId { get; set; }
     /// <summary>契约字段 <c>description</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("description")]
     public string? Description { get; set; }
@@ -1129,6 +1144,12 @@ public sealed class EventResponse
     /// <summary>契约字段 <c>reminderMinutesBeforeStart</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("reminderMinutesBeforeStart")]
     public int? ReminderMinutesBeforeStart { get; set; }
+    /// <summary>契约字段 <c>replayed</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("replayed")]
+    public bool Replayed { get; set; }
+    /// <summary>契约字段 <c>requiresConfirmation</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("requiresConfirmation")]
+    public bool RequiresConfirmation { get; set; }
     /// <summary>契约字段 <c>sensitivity</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sensitivity")]
     public string? Sensitivity { get; set; }
@@ -1168,6 +1189,12 @@ public sealed class EventResponse
     /// <summary>契约字段 <c>uid</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("uid")]
     public required string Uid { get; set; }
+    /// <summary>契约字段 <c>undoAvailable</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("undoAvailable")]
+    public bool UndoAvailable { get; set; }
+    /// <summary>契约字段 <c>userMessage</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("userMessage")]
+    public string? UserMessage { get; set; }
 }
 
 /// <summary>契约 <c>components.schemas.EventResponseApiResponse</c>（response）。</summary>
@@ -1216,6 +1243,61 @@ public sealed class EventResponsePagedResultApiResponse
     /// <summary>契约字段 <c>data</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("data")]
     public EventResponsePagedResult? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>契约 <c>components.schemas.GlobalSearchResult</c>（response）。</summary>
+public sealed class GlobalSearchResult
+{
+    /// <summary>契约字段 <c>generatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("generatedAt")]
+    public required System.DateTimeOffset GeneratedAt { get; set; }
+    /// <summary>契约字段 <c>groups</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("groups")]
+    public required System.Collections.Generic.List<SearchGroup> Groups { get; set; }
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<SearchResult> Items { get; set; }
+    /// <summary>契约字段 <c>match</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("match")]
+    public required string Match { get; set; }
+    /// <summary>契约字段 <c>page</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("page")]
+    public required int Page { get; set; }
+    /// <summary>契约字段 <c>pageSize</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pageSize")]
+    public required int PageSize { get; set; }
+    /// <summary>契约字段 <c>query</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("query")]
+    public required string Query { get; set; }
+    /// <summary>契约字段 <c>scope</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("scope")]
+    public required string Scope { get; set; }
+    /// <summary>契约字段 <c>sort</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sort")]
+    public required string Sort { get; set; }
+    /// <summary>契约字段 <c>totalCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("totalCount")]
+    public required int TotalCount { get; set; }
+    /// <summary>契约字段 <c>totalPages</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("totalPages")]
+    public required int TotalPages { get; set; }
+}
+
+/// <summary>契约 <c>components.schemas.GlobalSearchResultApiResponse</c>（response）。</summary>
+public sealed class GlobalSearchResultApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public GlobalSearchResult? Data { get; set; }
     /// <summary>契约字段 <c>message</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("message")]
     public required string Message { get; set; }
@@ -2231,9 +2313,15 @@ public sealed class NoteDerivedDestinationDto
 /// <summary>契约 <c>components.schemas.NoteDerivedDestinationsDto</c>（response）。</summary>
 public sealed class NoteDerivedDestinationsDto
 {
+    /// <summary>契约字段 <c>defaultModelId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("defaultModelId")]
+    public string? DefaultModelId { get; set; }
     /// <summary>契约字段 <c>items</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("items")]
     public required System.Collections.Generic.List<NoteDerivedDestinationDto> Items { get; set; }
+    /// <summary>契约字段 <c>purpose</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("purpose")]
+    public AiPurpose? Purpose { get; set; }
     /// <summary>契约字段 <c>total</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("total")]
     public required int Total { get; set; }
@@ -3547,6 +3635,124 @@ public sealed class SaveNoteDerivedManualRevisionRequest
     /// <summary>契约字段 <c>revisionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("revisionId")]
     public required string RevisionId { get; set; }
+}
+
+/// <summary>契约 <c>components.schemas.SearchEventOccurrence</c>（response）。</summary>
+public sealed class SearchEventOccurrence
+{
+    /// <summary>契约字段 <c>eventId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("eventId")]
+    public required string EventId { get; set; }
+    /// <summary>契约字段 <c>recurrenceId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recurrenceId")]
+    public string? RecurrenceId { get; set; }
+    /// <summary>契约字段 <c>seriesMasterId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("seriesMasterId")]
+    public string? SeriesMasterId { get; set; }
+    /// <summary>契约字段 <c>startsAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("startsAt")]
+    public required System.DateTimeOffset StartsAt { get; set; }
+}
+
+/// <summary>契约 <c>components.schemas.SearchFieldLocation</c>（response）。</summary>
+public sealed class SearchFieldLocation
+{
+    /// <summary>契约字段 <c>field</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("field")]
+    public required string Field { get; set; }
+    /// <summary>契约字段 <c>index</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("index")]
+    public int? Index { get; set; }
+    /// <summary>契约字段 <c>label</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("label")]
+    public required string Label { get; set; }
+}
+
+/// <summary>契约 <c>components.schemas.SearchGroup</c>（response）。</summary>
+public sealed class SearchGroup
+{
+    /// <summary>契约字段 <c>domain</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("domain")]
+    public required string Domain { get; set; }
+    /// <summary>契约字段 <c>failure</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("failure")]
+    public SearchGroupFailure? Failure { get; set; }
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<SearchResult> Items { get; set; }
+    /// <summary>契约字段 <c>label</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("label")]
+    public required string Label { get; set; }
+    /// <summary>契约字段 <c>totalCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("totalCount")]
+    public required int TotalCount { get; set; }
+}
+
+/// <summary>契约 <c>components.schemas.SearchGroupFailure</c>（response）。</summary>
+public sealed class SearchGroupFailure
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required string Code { get; set; }
+    /// <summary>契约字段 <c>correlationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("correlationId")]
+    public required string CorrelationId { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>retryable</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("retryable")]
+    public required bool Retryable { get; set; }
+}
+
+/// <summary>契约 <c>components.schemas.SearchResult</c>（response）。</summary>
+public sealed class SearchResult
+{
+    /// <summary>契约字段 <c>createdAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+    public System.DateTimeOffset? CreatedAt { get; set; }
+    /// <summary>契约字段 <c>domain</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("domain")]
+    public string? Domain { get; set; }
+    /// <summary>契约字段 <c>eventOccurrence</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("eventOccurrence")]
+    public SearchEventOccurrence? EventOccurrence { get; set; }
+    /// <summary>契约字段 <c>fieldLocations</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("fieldLocations")]
+    public System.Collections.Generic.List<SearchFieldLocation>? FieldLocations { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>matchedFields</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("matchedFields")]
+    public System.Collections.Generic.List<string>? MatchedFields { get; set; }
+    /// <summary>契约字段 <c>moduleName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("moduleName")]
+    public required string ModuleName { get; set; }
+    /// <summary>契约字段 <c>score</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("score")]
+    public double Score { get; set; }
+    /// <summary>契约字段 <c>snippet</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("snippet")]
+    public required string Snippet { get; set; }
+    /// <summary>契约字段 <c>sortKey</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sortKey")]
+    public string? SortKey { get; set; }
+    /// <summary>契约字段 <c>sourceState</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceState")]
+    public string? SourceState { get; set; }
+    /// <summary>契约字段 <c>title</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("title")]
+    public required string Title { get; set; }
+    /// <summary>契约字段 <c>type</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("type")]
+    public required string Type { get; set; }
+    /// <summary>契约字段 <c>updatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("updatedAt")]
+    public System.DateTimeOffset? UpdatedAt { get; set; }
+    /// <summary>契约字段 <c>url</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("url")]
+    public required string Url { get; set; }
 }
 
 /// <summary>契约 <c>components.schemas.SelectNoteDerivedVersionRequest</c>（request）。</summary>

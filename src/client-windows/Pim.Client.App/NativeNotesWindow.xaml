@@ -6,7 +6,7 @@
         Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed">
     <Grid Margin="18">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="300" />
+            <ColumnDefinition Width="340" />
             <ColumnDefinition Width="16" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
@@ -17,8 +17,53 @@
                     <TextBlock Text="我的笔记" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource PimTextBrush}" />
                     <TextBlock Text="内容优先 · 离线保存 · 固定材料版本" Margin="0,4,0,12" FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
                     <TextBox x:Name="SearchBox" Height="34" Padding="9,5" VerticalContentAlignment="Center"
-                             TextChanged="OnSearchChanged" ToolTip="搜索标题和正文" />
+                             TextChanged="OnSearchChanged" ToolTip="筛选本机标题和正文" />
                     <Button Content="＋ 新建笔记" Style="{StaticResource PimPrimaryButton}" Margin="0,10,0,12" Height="38" Click="OnNewNote" />
+                    <Expander Header="服务器全文搜索" Margin="0,0,0,10">
+                        <StackPanel Margin="0,8,0,0">
+                            <TextBox x:Name="ServerSearchBox" Height="34" Padding="9,5"
+                                     VerticalContentAlignment="Center"
+                                     KeyDown="OnServerSearchKeyDown"
+                                     ToolTip="搜索服务器上的标题、正文、转写、总结、概览和标签" />
+                            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                <ComboBox x:Name="ServerSearchMatchBox" Width="112"
+                                          SelectedIndex="0" Margin="0,0,6,0">
+                                    <ComboBoxItem Content="全部包含" Tag="all" />
+                                    <ComboBoxItem Content="任一包含" Tag="any" />
+                                </ComboBox>
+                                <ComboBox x:Name="ServerSearchSortBox" Width="142"
+                                          SelectedIndex="0">
+                                    <ComboBoxItem Content="相关程度" Tag="relevance" />
+                                    <ComboBoxItem Content="最近编辑" Tag="recent_edited" />
+                                    <ComboBoxItem Content="最近创建" Tag="recent_created" />
+                                </ComboBox>
+                            </StackPanel>
+                            <Button x:Name="ServerSearchButton" Content="搜索服务器"
+                                    Style="{StaticResource PimPrimaryButton}"
+                                    Margin="0,6,0,6" Click="OnServerSearchClick" />
+                            <TextBlock x:Name="ServerSearchStatusText" TextWrapping="Wrap"
+                                       FontSize="11" Foreground="{StaticResource PimMutedTextBrush}"
+                                       Text="检索服务器上的六类有效文字；图片与手写识别文字尚未由服务端索引。" />
+                            <Button x:Name="ServerSearchRetryButton" Content="重试搜索"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" Visibility="Collapsed"
+                                    Click="OnServerSearchRetryClick" />
+                            <ListBox x:Name="ServerSearchResultsList" Height="210"
+                                     Margin="0,6,0,0"
+                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                     DisplayMemberPath="Label"
+                                     SelectionChanged="OnServerSearchResultSelectionChanged"
+                                     MouseDoubleClick="OnServerSearchResultDoubleClick" />
+                            <Button x:Name="ServerSearchOpenButton" Content="打开所选结果"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" IsEnabled="False"
+                                    Click="OnOpenServerSearchResultClick" />
+                            <Button x:Name="ServerSearchMoreButton" Content="加载更多搜索结果"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" Visibility="Collapsed"
+                                    Click="OnServerSearchMoreClick" />
+                        </StackPanel>
+                    </Expander>
                 </StackPanel>
                 <ListBox x:Name="NotesList" BorderThickness="0" Background="Transparent"
                          SelectionChanged="OnNoteSelected" DisplayMemberPath="Title" />
@@ -52,8 +97,12 @@
                     <TextBox x:Name="TitleBox" FontSize="25" FontWeight="SemiBold" BorderThickness="0"
                              Padding="0,0,8,8" TextChanged="OnEditorChanged" />
                 </DockPanel>
-                <TextBlock Grid.Row="1" Text="Markdown 正文" FontSize="12" Foreground="{StaticResource PimMutedTextBrush}"
-                           Margin="0,0,0,8" />
+                <StackPanel Grid.Row="1" Margin="0,0,0,8">
+                    <TextBlock Text="Markdown 正文" FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
+                    <TextBlock x:Name="SearchTargetNotice" Margin="0,5,0,0" TextWrapping="Wrap"
+                               FontSize="11" Foreground="{StaticResource PimActivityBrush}"
+                               Visibility="Collapsed" />
+                </StackPanel>
                 <TextBox x:Name="MarkdownBox" Grid.Row="2" AcceptsReturn="True" AcceptsTab="True"
                          TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                          FontFamily="Consolas" FontSize="15" Padding="16" BorderBrush="{StaticResource PimBorderBrush}"
