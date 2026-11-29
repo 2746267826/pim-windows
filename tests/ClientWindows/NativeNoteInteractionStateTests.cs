@@ -343,7 +343,7 @@ public sealed class NativeNoteInteractionStateTests
     }
 
     [Fact]
-    public void DisplaySizingClampsBoundsAndScalesWithoutChangingTheAnchor()
+    public void DisplaySizingUsesIndependentAxesAndContentBounds()
     {
         Assert.True(NativeNoteBlockLayout.TryNormalizeMarkerSize(
             NativeNoteBlockLayout.MinWidth,
@@ -359,32 +359,80 @@ public sealed class NativeNoteInteractionStateTests
             NativeNoteBlockLayout.MinHeight,
             out _));
 
-        var shrunk = NativeNoteBlockLayout.Scale(800, 450, 0.8);
-        Assert.Equal(new NativeNoteBlockSize(640, 360), shrunk);
-        Assert.False(NativeNoteBlockLayout.CanShrink(
-            NativeNoteBlockLayout.MinWidth));
-        Assert.False(NativeNoteBlockLayout.CanGrow(
-            NativeNoteBlockLayout.MaxWidth));
         Assert.Equal(
-            NativeNoteBlockLayout.MinWidth,
-            NativeNoteBlockLayout.Scale(
-                NativeNoteBlockLayout.MinWidth,
-                NativeNoteBlockLayout.MinHeight,
-                NativeNoteBlockLayout.ShrinkFactor).Width);
+            new NativeNoteBlockSize(
+                NativeNoteBlockLayout.DefaultWidth,
+                NativeNoteBlockLayout.DefaultHeight),
+            NativeNoteBlockLayout.ResolveDisplaySize(null, null, null, null));
         Assert.Equal(
-            NativeNoteBlockLayout.MaxWidth,
-            NativeNoteBlockLayout.Scale(
+            new NativeNoteBlockSize(
                 NativeNoteBlockLayout.MaxWidth,
-                NativeNoteBlockLayout.MaxHeight,
-                NativeNoteBlockLayout.GrowFactor).Width);
+                NativeNoteBlockLayout.MaxHeight),
+            NativeNoteBlockLayout.OriginalSize(2_048, 4_096));
+        Assert.Equal(
+            new NativeNoteBlockSize(640, 900),
+            NativeNoteBlockLayout.ResolveDisplaySize(640, 900, 320, 180));
         Assert.Equal(320, NativeNoteBlockLayout.FitWidth(560, 320));
         Assert.Equal(560, NativeNoteBlockLayout.FitWidth(560, 0));
         Assert.Equal(
             183,
             NativeNoteBlockLayout.FitHeight(560, 321, 320));
         Assert.Equal(
-            new NativeNoteBlockSize(960, 540),
-            NativeNoteBlockLayout.OriginalSize(1_280, 720));
+            new NativeNoteBlockSize(300, 197),
+            NativeNoteBlockLayout.FitPreviewSize(
+                new NativeNoteBlockSize(760, 500),
+                300));
+
+        var strokes = new[]
+        {
+            new LocalInkStroke(
+                Guid.NewGuid(),
+                [new LocalInkPoint(20, 30, 0.5), new LocalInkPoint(200, 150, 0.5)],
+                LocalInkPalette.InkColor,
+                6),
+        };
+        var minimum = NativeNoteBlockLayout.MinimumContentSize(strokes);
+        Assert.Equal(new NativeNoteBlockSize(215, 165), minimum);
+        Assert.Equal(
+            new NativeNoteBlockSize(360, 270),
+            NativeNoteBlockLayout.ResizeFromDrag(
+                new NativeNoteBlockSize(320, 240),
+                minimum,
+                40,
+                30,
+                760));
+        Assert.Equal(
+            new NativeNoteBlockSize(300, 240),
+            NativeNoteBlockLayout.ResizeFromDrag(
+                new NativeNoteBlockSize(280, 240),
+                minimum,
+                20,
+                0,
+                300));
+        Assert.Equal(
+            new NativeNoteBlockSize(320, 4_096),
+            NativeNoteBlockLayout.ResizeFromDrag(
+                new NativeNoteBlockSize(320, 3_900),
+                minimum,
+                0,
+                500,
+                760));
+        Assert.Equal(
+            new NativeNoteBlockSize(700, 270),
+            NativeNoteBlockLayout.ResizeFromDrag(
+                new NativeNoteBlockSize(700, 240),
+                minimum,
+                0,
+                30,
+                500));
+        Assert.True(NativeNoteBlockLayout.CanResizeTo(
+            new NativeNoteBlockSize(360, 270),
+            minimum,
+            700));
+        Assert.False(NativeNoteBlockLayout.CanResizeTo(
+            new NativeNoteBlockSize(700, 270),
+            minimum,
+            400));
     }
 
     [Fact]

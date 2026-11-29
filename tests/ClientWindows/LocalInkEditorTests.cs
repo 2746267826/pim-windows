@@ -445,6 +445,81 @@ public sealed class LocalInkEditorTests : IDisposable
     }
 
     [Fact]
+    public void ResizeCanvasIsOneUndoStepAndReopensAtTheAuthoredSize()
+    {
+        var editor = new LocalInkEditor(320, 240);
+        DrawStroke(editor, 20, 30, 120, 90);
+        var originalPoints = editor.Strokes.Single().Points
+            .Select(point => (point.X, point.Y))
+            .ToArray();
+
+        Assert.True(editor.ResizeCanvas(400, 260));
+        Assert.Equal(400, editor.Width);
+        Assert.Equal(260, editor.Height);
+        Assert.Equal(
+            originalPoints,
+            editor.Strokes.Single().Points.Select(point => (point.X, point.Y)));
+
+        Assert.True(editor.Undo());
+        Assert.Equal(320, editor.Width);
+        Assert.Equal(240, editor.Height);
+        Assert.Single(editor.Strokes);
+
+        Assert.True(editor.Redo());
+        Assert.Equal(400, editor.Width);
+        Assert.Equal(260, editor.Height);
+        var reopened = new LocalInkEditor(
+            LocalInkDocumentCodec.Parse(
+                LocalInkDocumentCodec.Serialize(editor.CreateDocument())));
+        Assert.Equal(400, reopened.Width);
+        Assert.Equal(260, reopened.Height);
+        Assert.Equal(
+            originalPoints,
+            reopened.Strokes.Single().Points.Select(point => (point.X, point.Y)));
+    }
+
+    [Fact]
+    public void ResizeCanvasRejectsShrinkingBelowFullStrokeWidthAndPadding()
+    {
+        var editor = new LocalInkEditor(320, 240)
+        {
+            Brush = new LocalInkStyle(
+                LocalInkPalette.InkColor,
+                LocalInkPalette.ThickWidth),
+        };
+        DrawStroke(editor, 20, 20, 300, 200);
+
+        Assert.Throws<InvalidDataException>(() =>
+            editor.ResizeCanvas(250, 240));
+        Assert.Equal(320, editor.Width);
+        Assert.Equal(240, editor.Height);
+        Assert.Single(editor.Strokes);
+        Assert.Equal(320, editor.CreateDocument().Width);
+    }
+
+    [Fact]
+    public void ResizeCanvasKeepsAxesIndependentWhenOneAxisIsAlreadyTight()
+    {
+        var editor = new LocalInkEditor(320, 240)
+        {
+            Brush = new LocalInkStyle(
+                LocalInkPalette.InkColor,
+                LocalInkPalette.ThickWidth),
+        };
+        DrawStroke(editor, 300, 40, 319, 90);
+
+        Assert.True(editor.ResizeCanvas(320, 300));
+        Assert.Equal(320, editor.Width);
+        Assert.Equal(300, editor.Height);
+        Assert.Single(editor.Strokes);
+
+        Assert.Throws<InvalidDataException>(() =>
+            editor.ResizeCanvas(300, 300));
+        Assert.Equal(320, editor.Width);
+        Assert.Equal(300, editor.Height);
+    }
+
+    [Fact]
     public void InvalidOrOutOfBoundsInputIsRejectedWithoutChangingTheDocument()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new LocalInkEditor(0, 420));
