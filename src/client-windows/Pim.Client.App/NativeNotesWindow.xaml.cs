@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
@@ -497,11 +498,11 @@ public partial class NativeNotesWindow : Window
                 MarkdownBox.ScrollToLine(
                     MarkdownBox.GetLineIndexFromCharacterIndex(location.Index));
             }
-            var location = target.Index is { } block
+            var blockLabel = target.Index is { } block
                 ? $"服务端第 {block} 块"
                 : "正文";
             SearchTargetNotice.Text =
-                $"来自服务器全文搜索，命中“{label}”（{location}）。"
+                $"来自服务器全文搜索，命中“{label}”（{blockLabel}）。"
                 + (match is not null
                     ? "已在本机整篇正文中定位并选中首个关键词。"
                     : "本机正文中未找到精确关键词，请人工核对。");

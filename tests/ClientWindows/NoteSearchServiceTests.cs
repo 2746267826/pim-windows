@@ -53,6 +53,7 @@ public sealed class NoteSearchServiceTests : IDisposable
                         },
                     ]),
             ],
+            query: "梯度 学习率",
             match: "any",
             sort: "recent_edited")));
         var api = new ApiClient(() => handler);
@@ -304,11 +305,13 @@ public sealed class NoteSearchServiceTests : IDisposable
             first,
             SearchPage(
                 page: 1,
+                accountGeneration: 4,
                 items: [NoteHit(NoteA, "旧结果", "旧摘要", [])])));
         Assert.True(state.Apply(
             second,
             SearchPage(
                 page: 1,
+                accountGeneration: 4,
                 items: [NoteHit(NoteB, "新结果", "新摘要", [])])));
         Assert.Equal("新结果", Assert.Single(state.Items).Title);
 
@@ -342,7 +345,8 @@ public sealed class NoteSearchServiceTests : IDisposable
     private static CloudNoteSearchPage SearchPage(
         int page,
         IReadOnlyList<SearchResult> items,
-        CloudNoteAccountScope? account = null)
+        CloudNoteAccountScope? account = null,
+        long accountGeneration = 7)
         => new(
             "梯度",
             "all",
@@ -355,7 +359,7 @@ public sealed class NoteSearchServiceTests : IDisposable
             items,
             null,
             account ?? new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA),
-            7);
+            accountGeneration);
 
     private static GlobalSearchResultApiResponse SearchEnvelope(
         int page,
