@@ -323,7 +323,7 @@ public sealed record NativeNoteListPresentation(
             && (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase));
-        var retryUploadVersionId = canRetryUpload ? binding!.LastVersionId : null;
+        Guid? retryUploadVersionId = canRetryUpload ? binding!.LastVersionId : null;
         var canCancelUpload = isUploadActive;
         var uploadError = BuildUploadErrorText(binding, isUploadActive);
 
