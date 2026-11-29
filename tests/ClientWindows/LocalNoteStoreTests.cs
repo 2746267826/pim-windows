@@ -59,6 +59,114 @@ public sealed class LocalNoteStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task FinalizeCreatesDurableCheckpointEvenWhenContentIsUnchanged()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("课堂记录");
+        var saved = await store.SaveAsync(note.NoteId, "课堂记录", "# 连续正文\n第一段。");
+
+        var finished = await store.FinalizeAsync(note.NoteId, "课堂记录", saved.Markdown);
+
+        Assert.NotEqual(saved.CurrentVersionId, finished.CurrentVersionId);
+        Assert.Equal(saved.Title, finished.Title);
+        Assert.Equal(saved.Markdown, finished.Markdown);
+        var finishedVersion = await store.LoadVersionAsync(note.NoteId, finished.CurrentVersionId);
+        Assert.Equal(LocalNoteCheckpointReason.Finished, finishedVersion.Reason);
+        Assert.Equal(saved.CurrentVersionId, finishedVersion.ParentVersionId);
+        Assert.Equal(saved.Markdown, finishedVersion.Markdown);
+
+        var previous = await store.LoadVersionAsync(note.NoteId, saved.CurrentVersionId);
+        Assert.Equal("# 连续正文\n第一段。", previous.Markdown);
+        var reloaded = await store.LoadAsync(note.NoteId);
+        Assert.Equal(finished.CurrentVersionId, reloaded.CurrentVersionId);
+
+        var unchangedSave = await store.SaveAsync(note.NoteId, finished.Title, finished.Markdown);
+        Assert.Equal(finished.CurrentVersionId, unchangedSave.CurrentVersionId);
+    }
+
+    [Fact]
+    public async Task FinalizeSavesLatestTextAsTheFinishedVersion()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("草稿");
+
+        var finished = await store.FinalizeAsync(note.NoteId, "最终标题", "结束前最后一段");
+
+        var version = await store.LoadVersionAsync(note.NoteId, finished.CurrentVersionId);
+        Assert.Equal(LocalNoteCheckpointReason.Finished, version.Reason);
+        Assert.Equal("最终标题", version.Title);
+        Assert.Equal("结束前最后一段", version.Markdown);
+        Assert.Equal(note.CurrentVersionId, version.ParentVersionId);
+    }
+
+    [Fact]
+    public async Task MarkerOrderIsPersistedThroughSaveExportImportAndFinish()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("混排顺序");
+        var first = await store.AddMaterialsAsync(note.NoteId,
+        [
+            new LocalNoteMaterialInput(
+                new MemoryStream(Encoding.UTF8.GetBytes("first")),
+                "第一张.png",
+                LocalNoteMaterialKind.Photo,
+                "image/png"),
+            new LocalNoteMaterialInput(
+                new MemoryStream(Encoding.UTF8.GetBytes("second")),
+                "第二张.png",
+                LocalNoteMaterialKind.Photo,
+                "image/png"),
+        ]);
+        var firstPhoto = first.Materials[0];
+        var secondPhoto = first.Materials[1];
+        var markdown = string.Join(
+            "\n\n",
+            "开头",
+            NativeNoteDocumentLayout.CreateMarker(secondPhoto.MaterialId),
+            "中间",
+            NativeNoteDocumentLayout.CreateMarker(firstPhoto.MaterialId),
+            "结尾");
+
+        var saved = await store.SaveAsync(note.NoteId, "混排顺序", markdown);
+        Assert.Equal(
+            [secondPhoto.MaterialId, firstPhoto.MaterialId],
+            saved.Materials.Select(material => material.MaterialId));
+
+        var exportPath = Path.Combine(_root, "exports", "ordered.pimnote.zip");
+        await store.ExportAsync(note.NoteId, saved.CurrentVersionId, exportPath);
+        using (var archive = ZipFile.OpenRead(exportPath))
+        {
+            var noteEntry = archive.GetEntry("note.md")
+                ?? throw new InvalidDataException("missing note.md");
+            await using var noteStream = noteEntry.Open();
+            using var reader = new StreamReader(noteStream, Encoding.UTF8);
+            Assert.Equal(markdown, await reader.ReadToEndAsync());
+        }
+
+        var imported = await store.ImportAsync(exportPath);
+        var importedNote = await store.LoadAsync(imported.NoteId);
+        Assert.Equal(
+            [secondPhoto.DisplayName, firstPhoto.DisplayName],
+            importedNote.Materials.Select(material => material.DisplayName));
+        Assert.Equal(
+            [secondPhoto.MaterialId, firstPhoto.MaterialId],
+            NativeNoteDocumentLayout.Parse(importedNote.Markdown, importedNote.Materials)
+                .Segments
+                .Where(segment => segment.Kind == NativeNoteDocumentSegmentKind.Material)
+                .Select(segment => segment.MaterialId!.Value));
+
+        var finished = await store.FinalizeAsync(note.NoteId, "最终混排", importedNote.Markdown);
+        Assert.Equal(
+            [secondPhoto.MaterialId, firstPhoto.MaterialId],
+            finished.Materials.Select(material => material.MaterialId));
+        var finishedVersion = await store.LoadVersionAsync(note.NoteId, finished.CurrentVersionId);
+        Assert.Equal(LocalNoteCheckpointReason.Finished, finishedVersion.Reason);
+        Assert.Equal(
+            [secondPhoto.MaterialId, firstPhoto.MaterialId],
+            finishedVersion.MaterialIds);
+    }
+
+    [Fact]
     public async Task ContentAddressedMaterialIsSharedWithoutChangingOldSnapshot()
     {
         var store = new LocalNoteStore(_root);
@@ -127,6 +235,96 @@ public sealed class LocalNoteStoreTests : IDisposable
         using var memory = new MemoryStream();
         await recordingStream.CopyToAsync(memory);
         Assert.Equal(wavBytes, memory.ToArray());
+    }
+
+    [Fact]
+    public async Task RecordingCheckpointKeepsOneRecordingIdentityAcrossSameNoteSegments()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("补录");
+        var recordingId = Guid.NewGuid();
+
+        var first = await store.AddMaterialsAsync(
+            note.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    new MemoryStream(CreateSyntheticWave(sampleCount: 1600)),
+                    "补录 1.wav",
+                    LocalNoteMaterialKind.Recording,
+                    "audio/wav",
+                    DurationMilliseconds: 100,
+                    RecordingId: recordingId,
+                    RecordingSegment: 1,
+                    RecordingChunkIndex: 1),
+            ],
+            LocalNoteCheckpointReason.RecordingAdded);
+        var second = await store.AddMaterialsAsync(
+            note.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    new MemoryStream(CreateSyntheticWave(sampleCount: 3200)),
+                    "补录 2.wav",
+                    LocalNoteMaterialKind.Recording,
+                    "audio/wav",
+                    DurationMilliseconds: 200,
+                    RecordingId: recordingId,
+                    RecordingSegment: 2,
+                    RecordingChunkIndex: 1),
+            ],
+            LocalNoteCheckpointReason.RecordingAdded);
+
+        Assert.Equal(recordingId, Assert.Single(first.Materials).RecordingId);
+        Assert.Equal(2, second.Materials.Count);
+        Assert.Equal([recordingId, recordingId], second.Materials.Select(material => material.RecordingId));
+        Assert.Equal([1, 2], second.Materials.Select(material => material.RecordingSegment));
+        var version = await store.LoadVersionAsync(note.NoteId, second.CurrentVersionId);
+        Assert.Equal(LocalNoteCheckpointReason.RecordingAdded, version.Reason);
+    }
+
+    [Fact]
+    public async Task RecordingDraftAndMaterialsWaitForWholeNoteFinalize()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("整篇结束");
+        var initialVersionId = note.CurrentVersionId;
+        var recordingId = Guid.NewGuid();
+
+        var draft = await store.SaveDraftAsync(note.NoteId, note.Title, "录音期间的正文");
+        var withRecording = await store.AddMaterialsWithoutCheckpointAsync(
+            note.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    new MemoryStream(CreateSyntheticWave(sampleCount: 1600)),
+                    "录音 1.wav",
+                    LocalNoteMaterialKind.Recording,
+                    "audio/wav",
+                    DurationMilliseconds: 100,
+                    RecordingId: recordingId,
+                    RecordingSegment: 1,
+                    RecordingChunkIndex: 1),
+            ]);
+
+        Assert.Equal(initialVersionId, draft.CurrentVersionId);
+        Assert.Equal(initialVersionId, withRecording.CurrentVersionId);
+        Assert.Equal("录音期间的正文", withRecording.Markdown);
+        Assert.Equal(recordingId, Assert.Single(withRecording.Materials).RecordingId);
+        Assert.Equal(
+            [initialVersionId],
+            (await store.ListVersionsAsync(note.NoteId)).Select(version => version.VersionId));
+
+        var finished = await store.FinalizeAsync(
+            note.NoteId,
+            withRecording.Title,
+            withRecording.Markdown);
+        var finishedVersion = await store.LoadVersionAsync(note.NoteId, finished.CurrentVersionId);
+
+        Assert.NotEqual(initialVersionId, finished.CurrentVersionId);
+        Assert.Equal(LocalNoteCheckpointReason.Finished, finishedVersion.Reason);
+        Assert.Equal("录音期间的正文", finishedVersion.Markdown);
+        Assert.Equal(
+            withRecording.Materials.Select(material => material.MaterialId),
+            finishedVersion.MaterialIds);
+        Assert.Equal(2, (await store.ListVersionsAsync(note.NoteId)).Count);
     }
 
     [Fact]
@@ -299,6 +497,350 @@ public sealed class LocalNoteStoreTests : IDisposable
         Assert.Equal(reopenedInk.Strokes.Select(stroke => stroke.Id), saved.Strokes.Select(stroke => stroke.Id));
         Assert.Equal(17d, saved.Strokes[0].Points[0].X);
         Assert.Equal(0.25d, saved.Strokes[0].Points[0].Pressure);
+    }
+
+    [Fact]
+    public async Task HandwritingInsertionKeepsTheCapturedBodyPositionAndDisplaySize()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("定位手写");
+        var seeded = await store.SaveAsync(
+            note.NoteId,
+            "定位手写",
+            "开头正文\n\n结尾正文");
+        const string ink =
+            """{"SchemaVersion":1,"Width":320,"Height":180,"Strokes":[[{"X":12,"Y":24,"Pressure":0.25}]]}""";
+
+        var inserted = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream([0x89, 0x50, 0x4E, 0x47, 1]),
+            ink,
+            "板书",
+            320,
+            180,
+            expectedCurrentVersionId: seeded.CurrentVersionId,
+            insertMarkerAtIndex: "开头正文".Length,
+            markerWidth: 480,
+            markerHeight: 270);
+
+        var preview = inserted.Materials.Single(material =>
+            material.Kind == LocalNoteMaterialKind.Handwriting);
+        Assert.True(
+            inserted.Markdown.IndexOf("开头正文", StringComparison.Ordinal)
+            < inserted.Markdown.IndexOf(
+                NativeNoteDocumentLayout.CreateMarker(
+                    preview.MaterialId,
+                    480,
+                    270),
+                StringComparison.Ordinal));
+        Assert.True(
+            inserted.Markdown.IndexOf(
+                NativeNoteDocumentLayout.CreateMarker(
+                    preview.MaterialId,
+                    480,
+                    270),
+                StringComparison.Ordinal)
+            < inserted.Markdown.IndexOf("结尾正文", StringComparison.Ordinal));
+        Assert.Equal(
+            [preview.MaterialId],
+            NativeNoteDocumentLayout.ReferencedMaterialIds(inserted.Markdown));
+        var orderedIds = NativeNoteDocumentLayout.OrderMaterials(
+                inserted.Markdown,
+                inserted.Materials)
+            .Select(material => material.MaterialId);
+        Assert.Equal([preview.MaterialId], orderedIds.Take(1));
+        Assert.Equal(
+            LocalNoteMaterialKind.HandwritingSource,
+            LocalInkMaterialPairing.ResolveSource(
+                preview.MaterialId,
+                inserted.Materials).Kind);
+    }
+
+    [Fact]
+    public async Task ReplacingHandwritingSnapshotIsAtomicAndKeepsHistoryAndSize()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("重开原始笔迹");
+        var seeded = await store.SaveAsync(
+            note.NoteId,
+            "重开原始笔迹",
+            "开头正文\n\n结尾正文");
+        const string originalInk =
+            """{"SchemaVersion":1,"Width":320,"Height":180,"Strokes":[[{"X":12,"Y":24,"Pressure":0.25}]]}""";
+        var initial = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream([0x89, 0x50, 0x4E, 0x47, 1]),
+            originalInk,
+            "板书",
+            320,
+            180,
+            expectedCurrentVersionId: seeded.CurrentVersionId,
+            insertMarkerAtIndex: "开头正文".Length,
+            markerWidth: 480,
+            markerHeight: 270);
+        var oldPreview = initial.Materials.Single(material =>
+            material.Kind == LocalNoteMaterialKind.Handwriting);
+        var oldSource = LocalInkMaterialPairing.ResolveSource(
+            oldPreview.MaterialId,
+            initial.Materials);
+        var oldSourcePath = Path.Combine(_root, oldSource.RelativePath);
+        var oldSourceBytes = await File.ReadAllBytesAsync(oldSourcePath);
+        var oldVersionId = initial.CurrentVersionId;
+        var oldMaterialIds = initial.Materials
+            .Select(material => material.MaterialId)
+            .ToArray();
+        var reopened = LocalInkDocumentCodec.Parse(originalInk);
+        var editedInk = LocalInkDocumentCodec.Serialize(reopened with
+        {
+            Strokes = reopened.Strokes.Select(stroke => stroke with
+            {
+                Points = stroke.Points.Select(point => point with
+                {
+                    X = point.X + 9,
+                }).ToArray(),
+            }).ToArray(),
+        });
+
+        var edited = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream([0x89, 0x50, 0x4E, 0x47, 2]),
+            editedInk,
+            "板书",
+            320,
+            180,
+            expectedCurrentVersionId: oldVersionId,
+            replaceHandwritingMaterialId: oldPreview.MaterialId);
+
+        Assert.NotEqual(oldVersionId, edited.CurrentVersionId);
+        Assert.Equal(2, edited.Materials.Count);
+        var newPreview = edited.Materials.Single(material =>
+            material.Kind == LocalNoteMaterialKind.Handwriting);
+        var newSource = LocalInkMaterialPairing.ResolveSource(
+            newPreview.MaterialId,
+            edited.Materials);
+        Assert.NotEqual(oldPreview.MaterialId, newPreview.MaterialId);
+        Assert.DoesNotContain(
+            edited.Materials,
+            material => oldMaterialIds.Contains(material.MaterialId));
+        Assert.Equal(
+            [newPreview.MaterialId],
+            NativeNoteDocumentLayout.ReferencedMaterialIds(edited.Markdown));
+        Assert.Contains(
+            NativeNoteDocumentLayout.CreateMarker(
+                newPreview.MaterialId,
+                480,
+                270),
+            edited.Markdown,
+            StringComparison.Ordinal);
+        Assert.True(
+            edited.Markdown.IndexOf("开头正文", StringComparison.Ordinal)
+            < edited.Markdown.IndexOf(
+                NativeNoteDocumentLayout.CreateMarker(
+                    newPreview.MaterialId,
+                    480,
+                    270),
+                StringComparison.Ordinal));
+        Assert.True(
+            edited.Markdown.IndexOf(
+                NativeNoteDocumentLayout.CreateMarker(
+                    newPreview.MaterialId,
+                    480,
+                    270),
+                StringComparison.Ordinal)
+            < edited.Markdown.IndexOf("结尾正文", StringComparison.Ordinal));
+
+        var historical = await store.LoadVersionAsync(note.NoteId, oldVersionId);
+        Assert.Equal(oldMaterialIds, historical.MaterialIds);
+        Assert.Equal(oldSourceBytes, await File.ReadAllBytesAsync(oldSourcePath));
+
+        var currentFiles = await store.ResolveVersionMaterialsAsync(
+            note.NoteId,
+            edited.CurrentVersionId);
+        var currentSourceFile = currentFiles.Single(file =>
+            file.Material.MaterialId == newSource.MaterialId);
+        var readBack = LocalInkDocumentCodec.Parse(
+            await File.ReadAllTextAsync(currentSourceFile.AbsolutePath));
+        Assert.Equal(
+            reopened.Strokes.Select(stroke => stroke.Id),
+            readBack.Strokes.Select(stroke => stroke.Id));
+        Assert.Equal(21d, readBack.Strokes[0].Points[0].X);
+        Assert.Equal(0.25d, readBack.Strokes[0].Points[0].Pressure);
+
+        var reloaded = await store.LoadAsync(note.NoteId);
+        Assert.Equal(edited.CurrentVersionId, reloaded.CurrentVersionId);
+        Assert.Equal(
+            [newPreview.MaterialId],
+            NativeNoteDocumentLayout.ReferencedMaterialIds(reloaded.Markdown));
+    }
+
+    [Fact]
+    public async Task StaleHandwritingReplacementDoesNotMutateTheCurrentVersion()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("过期替换");
+        var seeded = await store.SaveAsync(
+            note.NoteId,
+            "过期替换",
+            "唯一正文");
+        const string ink =
+            """{"SchemaVersion":1,"Width":320,"Height":180,"Strokes":[[{"X":10,"Y":20,"Pressure":0.5}]]}""";
+        var current = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream([0x89, 0x50, 0x4E, 0x47, 1]),
+            ink,
+            "手写",
+            320,
+            180,
+            expectedCurrentVersionId: seeded.CurrentVersionId,
+            insertMarkerAtIndex: 0);
+        var preview = current.Materials.Single(material =>
+            material.Kind == LocalNoteMaterialKind.Handwriting);
+
+        await Assert.ThrowsAsync<LocalNoteStoreException>(() =>
+            store.AddHandwritingAsync(
+                note.NoteId,
+                new MemoryStream([0x89, 0x50, 0x4E, 0x47, 2]),
+                ink,
+                "手写",
+                320,
+                180,
+                expectedCurrentVersionId: seeded.CurrentVersionId,
+                replaceHandwritingMaterialId: preview.MaterialId));
+
+        var unchanged = await store.LoadAsync(note.NoteId);
+        Assert.Equal(current.CurrentVersionId, unchanged.CurrentVersionId);
+        Assert.Equal(
+            current.Materials.Select(material => material.MaterialId),
+            unchanged.Materials.Select(material => material.MaterialId));
+        Assert.Equal(current.Markdown, unchanged.Markdown);
+    }
+
+    [Fact]
+    public async Task HandwritingDisplaySizePersistsWithoutChangingIdentityOrOrder()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("尺寸调整");
+        var seeded = await store.SaveAsync(
+            note.NoteId,
+            "尺寸调整",
+            "开头正文\n\n结尾正文");
+        const string ink =
+            """{"SchemaVersion":1,"Width":320,"Height":180,"Strokes":[[{"X":12,"Y":24,"Pressure":0.25}]]}""";
+        var inserted = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream([0x89, 0x50, 0x4E, 0x47, 1]),
+            ink,
+            "板书",
+            320,
+            180,
+            expectedCurrentVersionId: seeded.CurrentVersionId,
+            insertMarkerAtIndex: "开头正文".Length,
+            markerWidth: 480,
+            markerHeight: 270);
+        var preview = inserted.Materials.Single(material =>
+            material.Kind == LocalNoteMaterialKind.Handwriting);
+
+        var resized = await store.SetHandwritingDisplaySizeAsync(
+            note.NoteId,
+            preview.MaterialId,
+            640,
+            360,
+            expectedCurrentVersionId: inserted.CurrentVersionId);
+
+        Assert.NotEqual(inserted.CurrentVersionId, resized.CurrentVersionId);
+        Assert.Equal(
+            [preview.MaterialId],
+            NativeNoteDocumentLayout.ReferencedMaterialIds(resized.Markdown));
+        Assert.Contains(
+            NativeNoteDocumentLayout.CreateMarker(
+                preview.MaterialId,
+                640,
+                360),
+            resized.Markdown,
+            StringComparison.Ordinal);
+        Assert.True(
+            resized.Markdown.IndexOf("开头正文", StringComparison.Ordinal)
+            < resized.Markdown.IndexOf(
+                NativeNoteDocumentLayout.CreateMarker(
+                    preview.MaterialId,
+                    640,
+                    360),
+                StringComparison.Ordinal));
+        Assert.True(
+            resized.Markdown.IndexOf(
+                NativeNoteDocumentLayout.CreateMarker(
+                    preview.MaterialId,
+                    640,
+                    360),
+                StringComparison.Ordinal)
+            < resized.Markdown.IndexOf("结尾正文", StringComparison.Ordinal));
+        Assert.Equal(
+            inserted.Materials.Select(material => material.MaterialId),
+            resized.Materials.Select(material => material.MaterialId));
+
+        var retried = await store.SetHandwritingDisplaySizeAsync(
+            note.NoteId,
+            preview.MaterialId,
+            640,
+            360,
+            expectedCurrentVersionId: resized.CurrentVersionId);
+        Assert.Equal(resized.CurrentVersionId, retried.CurrentVersionId);
+        Assert.Equal(resized.Markdown, retried.Markdown);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            store.SetHandwritingDisplaySizeAsync(
+                note.NoteId,
+                preview.MaterialId,
+                NativeNoteBlockLayout.MinWidth - 1,
+                360,
+                expectedCurrentVersionId: resized.CurrentVersionId));
+        var reloaded = await store.LoadAsync(note.NoteId);
+        Assert.Equal(resized.CurrentVersionId, reloaded.CurrentVersionId);
+        Assert.Equal(resized.Markdown, reloaded.Markdown);
+    }
+
+    [Fact]
+    public async Task HandwritingDisplaySizeRejectsAStaleOrDetachedPreview()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("尺寸边界");
+        var seeded = await store.SaveAsync(note.NoteId, "尺寸边界", "正文");
+        const string ink =
+            """{"SchemaVersion":1,"Width":320,"Height":180,"Strokes":[[{"X":12,"Y":24,"Pressure":0.25}]]}""";
+        var inserted = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream([0x89, 0x50, 0x4E, 0x47, 1]),
+            ink,
+            "板书",
+            320,
+            180,
+            expectedCurrentVersionId: seeded.CurrentVersionId,
+            insertMarkerAtIndex: 0);
+        var preview = inserted.Materials.Single(material =>
+            material.Kind == LocalNoteMaterialKind.Handwriting);
+        var detached = await store.SaveAsync(
+            note.NoteId,
+            "尺寸边界",
+            "正文已移除材料锚点");
+
+        await Assert.ThrowsAsync<LocalNoteStoreException>(() =>
+            store.SetHandwritingDisplaySizeAsync(
+                note.NoteId,
+                preview.MaterialId,
+                640,
+                360,
+                expectedCurrentVersionId: detached.CurrentVersionId));
+        await Assert.ThrowsAsync<LocalNoteStoreException>(() =>
+            store.SetHandwritingDisplaySizeAsync(
+                note.NoteId,
+                preview.MaterialId,
+                480,
+                270,
+                expectedCurrentVersionId: inserted.CurrentVersionId));
+
+        var unchanged = await store.LoadAsync(note.NoteId);
+        Assert.Equal(detached.CurrentVersionId, unchanged.CurrentVersionId);
+        Assert.Equal(detached.Markdown, unchanged.Markdown);
     }
 
     [Fact]

@@ -14,6 +14,7 @@ namespace Pim.Client.App;
 public partial class App : Application
 {
     public static IServiceProvider Services { get; private set; } = null!;
+    private readonly AppLaunchAction _launchAction;
     private TrayIcon? _trayIcon;
     private GlobalHotKeyHost? _globalHotKeyHost;
     private readonly CancellationTokenSource _shutdown = new();
@@ -26,6 +27,16 @@ public partial class App : Application
 
     /// <summary>最近一次「计划内下线」请求是否真的被服务端接受（1 = 已送达）。</summary>
     private int _plannedOfflineDelivered;
+
+    public App()
+        : this(AppLaunchAction.None)
+    {
+    }
+
+    public App(AppLaunchAction launchAction)
+    {
+        _launchAction = launchAction;
+    }
 
     /// <summary>最近一次「计划内下线」声明的时刻（= 休眠起点），用于唤醒后按原时刻补发。</summary>
     private DateTimeOffset? _plannedOfflineOccurredAt;
@@ -85,6 +96,8 @@ public partial class App : Application
             Services = Pim.Client.App.Startup.ConfigureServices();
             Logger.Info("DI configured");
             BootstrapLog.Write("DI configured");
+            SingleInstanceCommandChannel.StartServer(
+                () => Dispatcher.Invoke(new Action(ShowNotesWindow)));
 
             // Fire-once best-effort report of planned offline before shutdown/suspend/logoff.
             SystemEvents.SessionEnding += (_, e) =>
@@ -106,10 +119,12 @@ public partial class App : Application
                     // OccurredAt 取钩子入口时刻：它就是"休眠起点"（最后一条事件的时间戳就在此刻附近）。
                     var suspendAt = DateTimeOffset.UtcNow;
                     TryReportPlannedOffline("suspend", wait: true, occurredAt: suspendAt);
+                    try { Services.GetService<WindowsRecordingService>()?.Suspend(); } catch { }
                     try { Services.GetService<NativeTrackerService>()?.HandleSuspend(); } catch { }
                 }
                 else if (e.Mode == PowerModes.Resume)
                 {
+                    try { Services.GetService<WindowsRecordingService>()?.Resume(); } catch { }
                     try { Services.GetService<NativeTrackerService>()?.HandleResume(); } catch { }
 
                     // 等待在途 suspend 上报 ≤3s 结束或超时，再重置防重。
@@ -261,6 +276,10 @@ public partial class App : Application
             _heartbeatTask = Task.Run(() => RunHeartbeatLoopAsync(_shutdown.Token));
             Logger.Info("Daemon heartbeat loop started");
             BootstrapLog.Write("Heartbeat loop started");
+            if (_launchAction == AppLaunchAction.OpenNotes)
+            {
+                ShowNotesWindow();
+            }
         }
         catch (Exception ex)
         {

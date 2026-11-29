@@ -72,6 +72,12 @@ $StatusShortcut.TargetPath = $ExePath
 $StatusShortcut.Description = "启动 PIM 数据采集守护程序"
 $StatusShortcut.Save()
 
+$NotesShortcut = $WScriptShell.CreateShortcut((Join-Path $StartMenuDir "PIM 笔记.lnk"))
+$NotesShortcut.TargetPath = $ExePath
+$NotesShortcut.Arguments = "--notes"
+$NotesShortcut.Description = "打开 PIM 原生笔记手写编辑"
+$NotesShortcut.Save()
+
 $UninstallShortcut = $WScriptShell.CreateShortcut((Join-Path $StartMenuDir "卸载 PIM 数据采集守护程序.lnk"))
 $UninstallShortcut.TargetPath = "powershell.exe"
 $UninstallShortcut.Arguments = "-ExecutionPolicy Bypass -File `"$AppDir\uninstall.ps1`" -Uninstall"

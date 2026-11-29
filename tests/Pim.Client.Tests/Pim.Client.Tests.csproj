@@ -20,6 +20,7 @@
   <ItemGroup>
     <!-- 显式列出用例文件：清单即范围，新增文件时必须显式加入（避免"悄悄不被执行"） -->
     <Compile Include="../ClientWindows/ApiClientDefaultsTests.cs" />
+    <Compile Include="../ClientWindows/AppLaunchCommandTests.cs" />
     <Compile Include="../ClientWindows/ApiContentEndpointPolicyTests.cs" />
     <Compile Include="../ClientWindows/ApiContentIntegrityValidatorTests.cs" />
     <Compile Include="../ClientWindows/ArtifactDownloaderSecurityTests.cs" />
@@ -47,6 +48,7 @@
     <Compile Include="../ClientWindows/ControlledProcessRunnerCoreTests.cs" />
     <Compile Include="../ClientWindows/CpuLoadSamplerTests.cs" />
     <Compile Include="../ClientWindows/CalendarTaskServiceTests.cs" />
+    <Compile Include="../ClientWindows/CalendarEventDraftKeyTests.cs" />
     <Compile Include="../ClientWindows/DeviceCenterServiceTests.cs" />
     <Compile Include="../ClientWindows/RemoteComputerHistoryServiceTests.cs" />
     <Compile Include="../ClientWindows/LocalRuntimeCatalogTests.cs" />
@@ -55,6 +57,11 @@
     <Compile Include="../ClientWindows/LocalAsrApiTransportTests.cs" />
     <Compile Include="../ClientWindows/LocalRuntimeResourceBackoffTests.cs" />
     <Compile Include="../ClientWindows/LocalNoteStoreTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteFlowDocumentTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteFailureTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteReviewGapTests.cs" />
+    <Compile Include="../ClientWindows/NativeNotePresentationTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteInteractionStateTests.cs" />
     <Compile Include="../ClientWindows/LocalInkEditorTests.cs" />
     <Compile Include="../ClientWindows/LocalInkDocumentCodecTests.cs" />
     <Compile Include="../ClientWindows/LocalInkPreferenceStoreTests.cs" />
