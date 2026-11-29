@@ -1289,9 +1289,12 @@ public partial class NativeNotesWindow : Window
 
     internal async Task<bool> OpenNoteForTestAsync(Guid noteId)
     {
-        var summary = _notes
-            .Concat(await _store.ListAsync())
-            .FirstOrDefault(note => note.NoteId == noteId);
+        if (!await RefreshNotesAsync())
+        {
+            return false;
+        }
+
+        var summary = _notes.FirstOrDefault(note => note.NoteId == noteId);
         if (summary is null)
         {
             return false;
@@ -1299,6 +1302,17 @@ public partial class NativeNotesWindow : Window
 
         var selectionGeneration = _cloudUi.BeginNoteSelection();
         var artifactGeneration = _cloudUi.BeginArtifactSelection();
+        var previousLoading = _loading;
+        _loading = true;
+        try
+        {
+            NotesList.SelectedItem = summary;
+        }
+        finally
+        {
+            _loading = previousLoading;
+        }
+
         return await LoadNoteThroughBarrierAsync(
             summary,
             selectionGeneration,

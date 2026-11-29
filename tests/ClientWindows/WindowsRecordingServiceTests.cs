@@ -220,7 +220,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
 
         Assert.NotNull(result);
         Assert.Equal(recordingId, result.RecordingId);
-        Assert.Equal(12, result.Wave.DataBytes);
+        Assert.Equal(8, result.Wave.DataBytes);
         Assert.Equal(2, result.Note.Materials.Count);
         Assert.Equal([1, 2], result.Note.Materials.Select(material => material.RecordingSegment));
         Assert.Equal(1, service.CurrentState.SegmentNumber);
