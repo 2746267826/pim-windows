@@ -13,6 +13,7 @@ using Xunit;
 using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
 using ListBox = System.Windows.Controls.ListBox;
+using Point = System.Windows.Point;
 
 namespace Pim.Client.App.Tests;
 
