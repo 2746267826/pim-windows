@@ -1279,6 +1279,68 @@ public sealed class LocalNoteStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task CorruptNoteStaysVisibleWithReadFailureAndRecoversAfterRetry()
+    {
+        var store = new LocalNoteStore(_root);
+        var healthy = await store.CreateAsync("完好笔记");
+        var damaged = await store.CreateAsync("损坏笔记");
+        var notePath = Path.Combine(
+            _root,
+            "notes",
+            damaged.NoteId.ToString("N"),
+            "note.json");
+        var original = await File.ReadAllTextAsync(notePath);
+        await File.WriteAllTextAsync(notePath, "{ not valid json");
+
+        var failed = await store.ListWithFailuresAsync(
+            null,
+            LocalNoteSort.UpdatedAtDescending);
+
+        Assert.Equal(2, failed.Notes.Count);
+        var failure = Assert.Single(failed.Failures);
+        Assert.Equal(damaged.NoteId, failure.NoteId);
+        var damagedRow = failed.Notes.Single(summary => summary.NoteId == damaged.NoteId);
+        Assert.NotNull(damagedRow.ReadError);
+        Assert.Contains("损坏", damagedRow.ReadError, StringComparison.Ordinal);
+        Assert.Contains(healthy.NoteId, failed.Notes.Select(summary => summary.NoteId));
+
+        await File.WriteAllTextAsync(notePath, original);
+        var recovered = await store.ListWithFailuresAsync(
+            null,
+            LocalNoteSort.UpdatedAtDescending);
+
+        Assert.Empty(recovered.Failures);
+        Assert.Equal(2, recovered.Notes.Count);
+        Assert.All(recovered.Notes, summary => Assert.Null(summary.ReadError));
+    }
+
+    [Fact]
+    public async Task MissingFixedVersionStaysVisibleWithAReadFailure()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("缺失固定版本");
+        var versionPath = Path.Combine(
+            _root,
+            "notes",
+            note.NoteId.ToString("N"),
+            "versions",
+            note.CurrentVersionId.ToString("N") + ".json");
+        File.Delete(versionPath);
+
+        var listed = await store.ListWithFailuresAsync(
+            null,
+            LocalNoteSort.UpdatedAtDescending);
+
+        var summary = Assert.Single(listed.Notes);
+        Assert.Equal(note.NoteId, summary.NoteId);
+        Assert.NotNull(summary.ReadError);
+        Assert.Contains("固定版本缺失", summary.ReadError, StringComparison.Ordinal);
+        var failure = Assert.Single(listed.Failures);
+        Assert.Equal(note.NoteId, failure.NoteId);
+        await Assert.ThrowsAsync<LocalNoteStoreException>(() => store.LoadAsync(note.NoteId));
+    }
+
+    [Fact]
     public void WaveWriterFinalizesHeaderDurationAndPeakFromActualPcm()
     {
         var path = Path.Combine(_root, "recording.wav");

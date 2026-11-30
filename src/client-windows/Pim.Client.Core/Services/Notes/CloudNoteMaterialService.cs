@@ -73,6 +73,13 @@ public sealed class CloudNoteMaterialService
         }
     }
 
+    /// <summary>
+    /// Raised after a binding write that belongs to the current local store.
+    /// The event never changes the operation result; the persisted file is the
+    /// source of truth.
+    /// </summary>
+    public event Action<LocalNoteCloudBinding>? UploadStateChanged;
+
     public async Task<CloudNoteMaterialSyncResult> UploadVersionAsync(
         Guid noteId,
         Guid versionId,
@@ -86,6 +93,7 @@ public sealed class CloudNoteMaterialService
 
         using var operation = BeginOperation();
         var account = operation.Account;
+        var attemptId = Guid.NewGuid();
         var bundle = await _builder.BuildAsync(noteId, versionId, cancellationToken);
         RequireOperationCurrent(operation);
         var binding = await _store.LoadCloudBindingAsync(
@@ -94,7 +102,51 @@ public sealed class CloudNoteMaterialService
             account.AccountId,
             cancellationToken);
         RequireOperationCurrent(operation);
+        if (binding is not null
+            && binding.LastVersionId == bundle.VersionId
+            && !binding.HasConflict)
+        {
+            var existingVersions = await LoadVersionsAsync(noteId, operation, cancellationToken)
+                .ConfigureAwait(false);
+            var completed = existingVersions.FirstOrDefault(item =>
+                string.Equals(item.VersionId, versionId.ToString("D"), StringComparison.Ordinal)
+                && !string.Equals(item.Phase, "Uploading", StringComparison.OrdinalIgnoreCase));
+            if (completed is not null)
+            {
+                var completedBinding = binding with
+                {
+                    BaseVersionId = ParseOptionalGuid(completed.BaseVersionId),
+                    CurrentVersionId = ParseOptionalGuid(completed.CurrentVersionId),
+                    Phase = completed.Phase,
+                    HasConflict = completed.HasConflict,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    UploadAttemptId = null,
+                    UploadError = null,
+                };
+                if (binding.UploadAttemptId is { } uploadAttemptId
+                    && uploadAttemptId != Guid.Empty)
+                {
+                    if (await _store.SaveCloudBindingIfAttemptAsync(
+                            completedBinding,
+                            uploadAttemptId,
+                            cancellationToken).ConfigureAwait(false))
+                    {
+                        NotifyUploadState(completedBinding);
+                    }
+                }
+                else if (!string.Equals(binding.Phase, "Uploaded", StringComparison.OrdinalIgnoreCase)
+                    || binding.CurrentVersionId != completedBinding.CurrentVersionId)
+                {
+                    await _store.SaveCloudBindingAsync(completedBinding, cancellationToken);
+                    NotifyUploadState(completedBinding);
+                }
+
+                return new CloudNoteMaterialSyncResult(completed, completedBinding, existingVersions);
+            }
+        }
+
         Guid? baseVersionId;
+        Guid? currentVersionId = binding?.CurrentVersionId;
         if (binding?.LastVersionId == versionId)
         {
             baseVersionId = binding.BaseVersionId;
@@ -113,6 +165,8 @@ public sealed class CloudNoteMaterialService
             baseVersionId = sameVersion is not null
                 ? ParseOptionalGuid(sameVersion.BaseVersionId)
                 : ParseOptionalGuid(existing.SingleOrDefault(item => item.IsCurrent)?.VersionId);
+            currentVersionId = ParseOptionalGuid(
+                existing.SingleOrDefault(item => item.IsCurrent)?.VersionId);
         }
         var request = new BeginNoteMaterialUploadRequest
         {
@@ -123,137 +177,199 @@ public sealed class CloudNoteMaterialService
             StorageConsent = true,
             VersionId = bundle.VersionId.ToString("D"),
         };
-        RequireOperationCurrent(operation);
-        var response = await _api.BeginNoteMaterialUploadAsync(request, cancellationToken)
-            .ConfigureAwait(false)
-            ?? throw new InvalidDataException("服务器没有返回材料上传状态。");
-        RequireOperationCurrent(operation);
-        var upload = RequireResponse(response.Code, response.Message, response.Data);
-        RequireUploadIdentity(upload, bundle.NoteId, bundle.VersionId);
-
-        var partSize = upload.Limits.PartSizeBytes;
-        if (partSize is < 1 or > 1_048_576)
-        {
-            throw new InvalidDataException("服务器返回了不受支持的材料分片大小；本机固定版本保持不变。");
-        }
-
-        if (upload.Files.Count != bundle.Files.Count
-            || upload.Files.Select(file => file.Index).Distinct().Count() != bundle.Files.Count)
-        {
-            throw new InvalidDataException("服务器材料文件数量或索引与本机固定清单不一致。");
-        }
-
-        foreach (var serverFile in upload.Files.OrderBy(file => file.Index))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (serverFile.Index < 0 || serverFile.Index >= bundle.Files.Count)
-            {
-                throw new InvalidDataException("服务器材料文件索引与固定清单不匹配。");
-            }
-
-            var localFile = bundle.Files[serverFile.Index];
-            if (!string.Equals(localFile.Path, serverFile.Path, StringComparison.Ordinal)
-                || !string.Equals(localFile.Kind, serverFile.Kind, StringComparison.Ordinal)
-                || !string.Equals(localFile.Sha256, serverFile.Sha256, StringComparison.Ordinal)
-                || localFile.SizeBytes != serverFile.SizeBytes)
-            {
-                throw new InvalidDataException("服务器材料索引与本机固定清单不一致；没有覆盖服务器内容。");
-            }
-
-            var expectedParts = localFile.SizeBytes == 0
-                ? 0
-                : checked((int)((localFile.SizeBytes + partSize - 1) / partSize));
-            if (expectedParts != serverFile.PartCount)
-            {
-                throw new InvalidDataException("服务器材料分片数量与本机固定清单不一致。");
-            }
-
-            var uploaded = serverFile.UploadedParts.ToHashSet();
-            if (uploaded.Any(part => part < 0 || part >= expectedParts)
-                || uploaded.Count != serverFile.UploadedParts.Count)
-            {
-                throw new InvalidDataException("服务器返回了无效或重复的已完成分片索引。");
-            }
-
-            for (var partIndex = 0; partIndex < expectedParts; partIndex++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (uploaded.Contains(partIndex))
-                {
-                    continue;
-                }
-
-                var offset = checked((long)partIndex * partSize);
-                var length = checked((int)Math.Min(partSize, localFile.SizeBytes - offset));
-                await using var source = localFile.OpenRead();
-                source.Position = offset;
-                var bytes = new byte[length];
-                await source.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
-                RequireOperationCurrent(operation);
-                var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-                await using var part = new MemoryStream(bytes, writable: false);
-                var partResponse = await _api.UploadNoteMaterialPartAsync(
-                        bundle.VersionId,
-                        serverFile.Index,
-                        partIndex,
-                        digest,
-                        part,
-                        cancellationToken)
-                    .ConfigureAwait(false)
-                    ?? throw new InvalidDataException("服务器没有返回材料分片状态。");
-                RequireOperationCurrent(operation);
-                RequireSuccess(partResponse.Code, partResponse.Message);
-            }
-        }
-
-        var completeResponse = await _api.CompleteNoteMaterialUploadAsync(
-                bundle.VersionId,
-                cancellationToken)
-            .ConfigureAwait(false)
-            ?? throw new InvalidDataException("服务器没有返回材料完成状态。");
-        RequireOperationCurrent(operation);
-        upload = RequireResponse(completeResponse.Code, completeResponse.Message, completeResponse.Data);
-        RequireUploadIdentity(upload, bundle.NoteId, bundle.VersionId);
-        if (string.Equals(upload.Phase, "Uploading", StringComparison.Ordinal))
-        {
-            throw new InvalidDataException("服务器仍将材料版本标记为上传中；本机未生成完成绑定。");
-        }
-
-        var versions = await LoadVersionsAsync(noteId, operation, cancellationToken)
-            .ConfigureAwait(false);
-        var updatedBinding = new LocalNoteCloudBinding
+        var uploadingBinding = new LocalNoteCloudBinding
         {
             NoteId = noteId,
             ServerUrl = account.ServerUrl,
             AccountId = account.AccountId,
             BaseVersionId = baseVersionId,
-            CurrentVersionId = ParseOptionalGuid(upload.CurrentVersionId),
+            CurrentVersionId = currentVersionId,
             LastVersionId = bundle.VersionId,
-            Phase = upload.Phase,
-            HasConflict = upload.HasConflict,
+            Phase = "Uploading",
+            HasConflict = false,
             UpdatedAt = DateTimeOffset.UtcNow,
+            UploadAttemptId = attemptId,
+            UploadError = null,
         };
-        RequireOperationCurrent(operation);
-        await _store.SaveCloudBindingAsync(updatedBinding, cancellationToken);
+        await SaveUploadStateAsync(
+            uploadingBinding,
+            cancellationToken);
         try
         {
             RequireOperationCurrent(operation);
-        }
-        catch
-        {
+            var response = await _api.BeginNoteMaterialUploadAsync(request, cancellationToken)
+                .ConfigureAwait(false)
+                ?? throw new InvalidDataException("服务器没有返回材料上传状态。");
+            RequireOperationCurrent(operation);
+            var upload = RequireResponse(response.Code, response.Message, response.Data);
+            RequireUploadIdentity(upload, bundle.NoteId, bundle.VersionId);
+
+            var partSize = upload.Limits.PartSizeBytes;
+            if (partSize is < 1 or > 1_048_576)
+            {
+                throw new InvalidDataException("服务器返回了不受支持的材料分片大小；本机固定版本保持不变。");
+            }
+
+            if (upload.Files.Count != bundle.Files.Count
+                || upload.Files.Select(file => file.Index).Distinct().Count() != bundle.Files.Count)
+            {
+                throw new InvalidDataException("服务器材料文件数量或索引与本机固定清单不一致。");
+            }
+
+            foreach (var serverFile in upload.Files.OrderBy(file => file.Index))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (serverFile.Index < 0 || serverFile.Index >= bundle.Files.Count)
+                {
+                    throw new InvalidDataException("服务器材料文件索引与固定清单不匹配。");
+                }
+
+                var localFile = bundle.Files[serverFile.Index];
+                if (!string.Equals(localFile.Path, serverFile.Path, StringComparison.Ordinal)
+                    || !string.Equals(localFile.Kind, serverFile.Kind, StringComparison.Ordinal)
+                    || !string.Equals(localFile.Sha256, serverFile.Sha256, StringComparison.Ordinal)
+                    || localFile.SizeBytes != serverFile.SizeBytes)
+                {
+                    throw new InvalidDataException("服务器材料索引与本机固定清单不一致；没有覆盖服务器内容。");
+                }
+
+                var expectedParts = localFile.SizeBytes == 0
+                    ? 0
+                    : checked((int)((localFile.SizeBytes + partSize - 1) / partSize));
+                if (expectedParts != serverFile.PartCount)
+                {
+                    throw new InvalidDataException("服务器材料分片数量与本机固定清单不一致。");
+                }
+
+                var uploaded = serverFile.UploadedParts.ToHashSet();
+                if (uploaded.Any(part => part < 0 || part >= expectedParts)
+                    || uploaded.Count != serverFile.UploadedParts.Count)
+                {
+                    throw new InvalidDataException("服务器返回了无效或重复的已完成分片索引。");
+                }
+
+                for (var partIndex = 0; partIndex < expectedParts; partIndex++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (uploaded.Contains(partIndex))
+                    {
+                        continue;
+                    }
+
+                    var offset = checked((long)partIndex * partSize);
+                    var length = checked((int)Math.Min(partSize, localFile.SizeBytes - offset));
+                    await using var source = localFile.OpenRead();
+                    source.Position = offset;
+                    var bytes = new byte[length];
+                    await source.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+                    RequireOperationCurrent(operation);
+                    var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                    await using var part = new MemoryStream(bytes, writable: false);
+                    var partResponse = await _api.UploadNoteMaterialPartAsync(
+                            bundle.VersionId,
+                            serverFile.Index,
+                            partIndex,
+                            digest,
+                            part,
+                            cancellationToken)
+                        .ConfigureAwait(false)
+                        ?? throw new InvalidDataException("服务器没有返回材料分片状态。");
+                    RequireOperationCurrent(operation);
+                    RequireSuccess(partResponse.Code, partResponse.Message);
+                }
+            }
+
+            var completeResponse = await _api.CompleteNoteMaterialUploadAsync(
+                    bundle.VersionId,
+                    cancellationToken)
+                .ConfigureAwait(false)
+                ?? throw new InvalidDataException("服务器没有返回材料完成状态。");
+            RequireOperationCurrent(operation);
+            upload = RequireResponse(completeResponse.Code, completeResponse.Message, completeResponse.Data);
+            RequireUploadIdentity(upload, bundle.NoteId, bundle.VersionId);
+            if (string.Equals(upload.Phase, "Uploading", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("服务器仍将材料版本标记为上传中；本机未生成完成绑定。");
+            }
+
+            var updatedBinding = new LocalNoteCloudBinding
+            {
+                NoteId = noteId,
+                ServerUrl = account.ServerUrl,
+                AccountId = account.AccountId,
+                BaseVersionId = baseVersionId,
+                CurrentVersionId = ParseOptionalGuid(upload.CurrentVersionId),
+                LastVersionId = bundle.VersionId,
+                Phase = upload.Phase,
+                HasConflict = upload.HasConflict,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                UploadAttemptId = null,
+                UploadError = null,
+            };
+            if (!await _store.SaveCloudBindingIfAttemptAsync(
+                    updatedBinding,
+                    attemptId,
+                    cancellationToken).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException(
+                    "上传期间已有新的上传任务；本次旧任务结果没有覆盖新的本机状态。");
+            }
+            NotifyUploadState(updatedBinding);
             try
             {
-                await _store.RemoveCloudBindingAsync(updatedBinding, CancellationToken.None);
+                RequireOperationCurrent(operation);
             }
             catch
             {
-                // The binding is still scoped to the original owner/server, never the new session.
+                try
+                {
+                    await _store.RemoveCloudBindingAsync(updatedBinding, CancellationToken.None);
+                }
+                catch
+                {
+                    // The binding is still scoped to the original owner/server, never the new session.
+                }
+
+                throw;
             }
 
+            IReadOnlyList<NoteMaterialUploadDto> versions;
+            try
+            {
+                versions = await LoadVersionsAsync(noteId, operation, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                versions = [];
+            }
+            catch (HttpRequestException)
+            {
+                versions = [];
+            }
+
+            return new CloudNoteMaterialSyncResult(upload, updatedBinding, versions);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await SaveUploadFailureAsync(
+                uploadingBinding,
+                attemptId,
+                "Cancelled",
+                "上传已取消；服务器可能保留已上传分片，可在同一固定版本上重试。",
+                CancellationToken.None);
             throw;
         }
-
-        return new CloudNoteMaterialSyncResult(upload, updatedBinding, versions);
+        catch (Exception ex)
+        {
+            await SaveUploadFailureAsync(
+                uploadingBinding,
+                attemptId,
+                "Failed",
+                CloudNoteErrorMessage.Describe(ex),
+                CancellationToken.None);
+            throw;
+        }
     }
 
     public async Task<IReadOnlyList<NoteMaterialUploadDto>> GetVersionsAsync(
@@ -725,6 +841,57 @@ public sealed class CloudNoteMaterialService
             ?? throw new InvalidDataException("服务器没有返回固定版本列表。");
         RequireOperationCurrent(operation);
         return RequireResponse(response.Code, response.Message, response.Data);
+    }
+
+    private async Task SaveUploadStateAsync(
+        LocalNoteCloudBinding binding,
+        CancellationToken cancellationToken)
+    {
+        await _store.SaveCloudBindingAsync(binding, cancellationToken);
+        NotifyUploadState(binding);
+    }
+
+    private async Task SaveUploadFailureAsync(
+        LocalNoteCloudBinding uploading,
+        Guid attemptId,
+        string phase,
+        string error,
+        CancellationToken cancellationToken)
+    {
+        var failed = uploading with
+        {
+            Phase = phase,
+            UploadAttemptId = attemptId,
+            UploadError = NoteProcessingStatusView.SanitizeUserVisibleText(error),
+            UpdatedAt = DateTimeOffset.UtcNow,
+        };
+        try
+        {
+            if (await _store.SaveCloudBindingIfAttemptAsync(
+                    failed,
+                    attemptId,
+                    cancellationToken).ConfigureAwait(false))
+            {
+                NotifyUploadState(failed);
+            }
+        }
+        catch
+        {
+            // The upload error must reach the caller even if writing the local
+            // failure state is itself interrupted.
+        }
+    }
+
+    private void NotifyUploadState(LocalNoteCloudBinding binding)
+    {
+        try
+        {
+            UploadStateChanged?.Invoke(binding);
+        }
+        catch
+        {
+            // UI observers cannot turn a durable local write into an upload failure.
+        }
     }
 
     private static void ValidateServerVersion(NoteMaterialVersionDto version, Guid versionId)

@@ -46,6 +46,7 @@
     <Compile Include="../ClientWindows/LocalRuntimeExecutionAdapterTests.cs" />
     <Compile Include="../ClientWindows/NativePlannerUiStateTests.cs" />
     <Compile Include="../ClientWindows/NativePlannerTrayEntryBehaviorTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteListRowTests.cs" />
     <Compile Include="../ClientWindows/NativeTodayWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeWorkbenchBehaviorTests.cs" />
     <Compile Include="../ClientWindows/NativeNotesRecordingWindowTests.cs" />
