@@ -172,6 +172,10 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
 
                     var retryButton = FindRowRetryButton(list, failedRow);
                     Assert.NotNull(retryButton);
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    var scrollBeforeRetry = listScroll.VerticalOffset;
                     retryButton.RaiseEvent(
                         new RoutedEventArgs(
                             System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
@@ -205,7 +209,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         Visibility.Collapsed,
                         statePanel.Visibility);
                     Assert.InRange(
-                        Math.Abs(listScroll.VerticalOffset - scrollBefore),
+                        Math.Abs(listScroll.VerticalOffset - scrollBeforeRetry),
                         0,
                         1);
                 }
@@ -288,6 +292,8 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
 
     private static Button? FindRowRetryButton(ListBox list, NativeNoteListRow row)
     {
+        list.ScrollIntoView(row);
+        list.UpdateLayout();
         if (list.ItemContainerGenerator.ContainerFromItem(row) is not DependencyObject container)
         {
             return null;

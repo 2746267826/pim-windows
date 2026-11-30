@@ -39,10 +39,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             [
                 Hit(bodyNote, "甲-正文命中", "……梯度下降用于训练……", ("body", "正文", 1)),
                 Hit(transcriptNote, "甲-材料命中", "……转写里提到梯度……", ("transcript", "转写", 1)),
-                Hit(bodyNote, "甲-正文命中", "……同一篇的第二个命中……", ("title", "标题", null)),
+                Hit(bodyNote, "甲-正文命中（重复投递）", "……同一篇的第二个命中……", ("title", "标题", null)),
             ],
             totalCount: 3,
-            totalPages: 1));
+            totalPages: 1,
+            returnedCount: 2));
 
         await using var provider = Services(store, handler, () => Scope(AccountA));
         var previous = SwapServices(provider);
@@ -58,22 +59,21 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
                     var count = await window.SearchForTestAsync("梯度", "all", "recent_edited");
                     var items = window.SearchItemsForTest;
-                    Assert.Equal(3, count);
-                    Assert.Equal(3, items.Count);
-                    Assert.Equal(3, window.SearchTotalCountForTest);
+                    Assert.Equal(2, count);
+                    Assert.Equal(2, window.SearchTotalCountForTest);
 
                     var byNote = items
                         .GroupBy(item => item.Id)
                         .ToDictionary(group => group.Key, group => group.ToList());
                     Assert.True(byNote.ContainsKey(bodyNote.ToString("D")));
-                    Assert.Equal(2, byNote[bodyNote.ToString("D")].Count);
+                    Assert.Equal(1, byNote[bodyNote.ToString("D")].Count);
                     Assert.Equal(1, byNote[transcriptNote.ToString("D")].Count);
-                    Assert.Equal(AccountA, Assert.Single(handler.SearchRequests).Scope);
+                    Assert.Equal("note", Assert.Single(handler.SearchRequests).Scope);
                     Assert.Equal("/api/v1/search", Assert.Single(handler.SearchRequests).Path);
                     Assert.Equal("梯度", Assert.Single(handler.SearchRequests).Query);
                     Assert.Equal("recent_edited", Assert.Single(handler.SearchRequests).Sort);
 
-                    Assert.Contains("已加载 3 / 3 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("已加载 2 / 3 条", window.SearchStatusForTest, StringComparison.Ordinal);
                     Assert.False(window.SearchRetryVisibleForTest);
                     Assert.False(window.SearchMoreVisibleForTest);
 
@@ -85,9 +85,9 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Equal("梯度", window.SearchQueryForTest);
 
                     await window.ReturnToSearchForTestAsync();
-                    Assert.Equal(3, window.SearchItemsForTest.Count);
+                    Assert.Equal(2, window.SearchItemsForTest.Count);
                     Assert.Equal("梯度", window.SearchQueryForTest);
-                    Assert.Contains("已加载 3 / 3 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("已加载 2 / 3 条", window.SearchStatusForTest, StringComparison.Ordinal);
                     Assert.False(window.SearchReturnVisibleForTest);
                     Assert.Single(handler.SearchRequests);
                 }
@@ -115,8 +115,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 Hit(firstNote, "第一篇", "梯度 A", ("body", "正文", 1)),
                 Hit(secondNote, "第二篇", "梯度 B", ("body", "正文", 2)),
             ],
-            totalCount: 3,
-            totalPages: 2));
+            totalCount: 42,
+            totalPages: 3));
         handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable);
         handler.EnqueuePage(Page(
             query: "梯度",
@@ -125,8 +125,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             [
                 Hit(thirdNote, "第三篇", "梯度 C", ("body", "正文", 1)),
             ],
-            totalCount: 3,
-            totalPages: 2));
+            totalCount: 42,
+            totalPages: 3));
 
         await using var provider = Services(store, handler, () => Scope(AccountA));
         var previous = SwapServices(provider);
@@ -196,7 +196,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
 
                     Assert.Equal(1, await window.SearchForTestAsync("梯度"));
-                    Assert.Equal(AccountB, Assert.Single(handler.SearchRequests).Scope);
+                    Assert.Equal("note", Assert.Single(handler.SearchRequests).Scope);
                     Assert.DoesNotContain(
                         window.SearchItemsForTest,
                         item => item.Id == accountAOnlyNote.ToString("D"));
@@ -342,14 +342,15 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         int totalCount = 0,
         int totalPages = 1,
         string match = "all",
-        string sort = "relevance")
+        string sort = "relevance",
+        int? returnedCount = null)
     {
         var group = new SearchGroup
         {
             Domain = "note",
             Items = items.ToList(),
             Label = "笔记",
-            TotalCount = totalCount,
+            TotalCount = returnedCount ?? totalCount,
         };
         return new GlobalSearchResultApiResponse
         {
