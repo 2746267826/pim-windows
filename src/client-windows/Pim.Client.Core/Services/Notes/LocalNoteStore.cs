@@ -11,6 +11,7 @@ public sealed class LocalNoteStore
     private const int SchemaVersion = 1;
     private readonly string _root;
     private readonly LocalNoteImportLimits _importLimits;
+    private readonly Func<DateTimeOffset> _clock;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -18,7 +19,10 @@ public sealed class LocalNoteStore
         Converters = { new JsonStringEnumConverter() },
     };
 
-    public LocalNoteStore(string root, LocalNoteImportLimits? importLimits = null)
+    public LocalNoteStore(
+        string root,
+        LocalNoteImportLimits? importLimits = null,
+        Func<DateTimeOffset>? clock = null)
     {
         if (string.IsNullOrWhiteSpace(root))
         {
@@ -28,6 +32,7 @@ public sealed class LocalNoteStore
         _root = Path.GetFullPath(root);
         _importLimits = importLimits ?? LocalNoteImportLimits.Default;
         _importLimits.Validate();
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
     public string Root => _root;
@@ -53,7 +58,7 @@ public sealed class LocalNoteStore
         try
         {
             EnsureDirectoriesLocked();
-            var now = DateTimeOffset.UtcNow;
+            var now = _clock();
             var noteId = Guid.NewGuid();
             var versionId = Guid.NewGuid();
             var normalizedTitle = NormalizeTitle(title);
@@ -372,7 +377,7 @@ public sealed class LocalNoteStore
 
             var updated = note with
             {
-                UpdatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = _clock(),
                 Title = normalizedTitle,
                 Markdown = normalizedMarkdown,
                 Materials = normalizedMaterials.ToList(),
@@ -487,7 +492,7 @@ public sealed class LocalNoteStore
 
             var updated = note with
             {
-                UpdatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = _clock(),
                 Materials = OrderMaterialsForNote(note, note.Markdown, materials).ToList(),
             };
             await WriteNoteLockedAsync(updated, cancellationToken);
@@ -982,7 +987,7 @@ public sealed class LocalNoteStore
                     restoredMaterials);
                 var restored = note with
                 {
-                    UpdatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = _clock(),
                     CurrentVersionId = source.VersionId,
                     Title = source.Title,
                     Markdown = source.Markdown,
@@ -1562,7 +1567,7 @@ public sealed class LocalNoteStore
                         ? InferMediaType(extension)
                         : manifestMaterial.MediaType,
                     Length = imported.Length,
-                    AddedAt = DateTimeOffset.UtcNow,
+                    AddedAt = _clock(),
                     Width = manifestMaterial.Width,
                     Height = manifestMaterial.Height,
                     DurationMilliseconds = manifestMaterial.DurationMilliseconds,
@@ -1573,7 +1578,7 @@ public sealed class LocalNoteStore
                 });
             }
 
-            var now = DateTimeOffset.UtcNow;
+            var now = _clock();
             var noteId = Guid.NewGuid();
             importingNoteId = noteId;
             var versionId = Guid.NewGuid();
@@ -1830,7 +1835,7 @@ public sealed class LocalNoteStore
                         ? InferMediaType(extension)
                         : input.MediaType,
                     Length = copied.Length,
-                    AddedAt = DateTimeOffset.UtcNow,
+                    AddedAt = _clock(),
                     Width = input.Width,
                     Height = input.Height,
                     DurationMilliseconds = input.DurationMilliseconds,
@@ -1850,7 +1855,7 @@ public sealed class LocalNoteStore
             var orderedMaterials = NativeNoteDocumentLayout.OrderServerSourceMaterials(
                 package.ServerSource,
                 materials);
-            var now = DateTimeOffset.UtcNow;
+            var now = _clock();
             var noteId = Guid.NewGuid();
             importingNoteId = noteId;
             var versionId = Guid.NewGuid();
@@ -1943,7 +1948,7 @@ public sealed class LocalNoteStore
         LocalNoteCheckpointReason reason,
         CancellationToken cancellationToken)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock();
         var versionId = Guid.NewGuid();
         var updated = note with
         {
@@ -2074,7 +2079,7 @@ public sealed class LocalNoteStore
                     ? InferMediaType(extension)
                     : input.MediaType,
                 Length = length,
-                AddedAt = DateTimeOffset.UtcNow,
+                AddedAt = _clock(),
                 Width = input.Width,
                 Height = input.Height,
                 DurationMilliseconds = input.DurationMilliseconds,
