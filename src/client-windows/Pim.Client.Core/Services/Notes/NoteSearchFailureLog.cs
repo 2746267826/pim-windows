@@ -48,7 +48,8 @@ public sealed class NoteSearchFailureLog
             throw new ArgumentException("搜索失败日志路径不能为空。", nameof(path));
         }
 
-        _path = Path.GetFullPath(path);
+        // The instance member `Path` shadows System.IO.Path here.
+        _path = System.IO.Path.GetFullPath(path);
     }
 
     public string Path => _path;
