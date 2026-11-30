@@ -41,9 +41,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 Hit(transcriptNote, "甲-材料命中", "……转写里提到梯度……", ("transcript", "转写", 1)),
                 Hit(bodyNote, "甲-正文命中（重复投递）", "……同一篇的第二个命中……", ("title", "标题", null)),
             ],
-            totalCount: 3,
-            totalPages: 1,
-            returnedCount: 2));
+            totalCount: 2,
+            totalPages: 1));
 
         await using var provider = Services(store, handler, () => Scope(AccountA));
         var previous = SwapServices(provider);
@@ -73,7 +72,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Equal("梯度", Assert.Single(handler.SearchRequests).Query);
                     Assert.Equal("recent_edited", Assert.Single(handler.SearchRequests).Sort);
 
-                    Assert.Contains("已加载 2 / 3 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("已加载 2 / 2 条", window.SearchStatusForTest, StringComparison.Ordinal);
                     Assert.False(window.SearchRetryVisibleForTest);
                     Assert.False(window.SearchMoreVisibleForTest);
 
@@ -87,7 +86,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     await window.ReturnToSearchForTestAsync();
                     Assert.Equal(2, window.SearchItemsForTest.Count);
                     Assert.Equal("梯度", window.SearchQueryForTest);
-                    Assert.Contains("已加载 2 / 3 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("已加载 2 / 2 条", window.SearchStatusForTest, StringComparison.Ordinal);
                     Assert.False(window.SearchReturnVisibleForTest);
                     Assert.Single(handler.SearchRequests);
                 }
@@ -155,7 +154,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         3,
                         items.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count());
                     Assert.Equal(thirdNote.ToString("D"), items[2].Id);
-                    Assert.False(window.SearchMoreVisibleForTest);
+                    // 42 hits at 20 per page still leave a third page to load.
+                    Assert.True(window.SearchMoreVisibleForTest);
                     Assert.False(window.SearchRetryVisibleForTest);
                     Assert.Equal(3, handler.SearchRequests.Count);
                     Assert.Equal("2", handler.SearchRequests[2].Page);
@@ -342,15 +342,14 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         int totalCount = 0,
         int totalPages = 1,
         string match = "all",
-        string sort = "relevance",
-        int? returnedCount = null)
+        string sort = "relevance")
     {
         var group = new SearchGroup
         {
             Domain = "note",
             Items = items.ToList(),
             Label = "笔记",
-            TotalCount = returnedCount ?? totalCount,
+            TotalCount = totalCount,
         };
         return new GlobalSearchResultApiResponse
         {

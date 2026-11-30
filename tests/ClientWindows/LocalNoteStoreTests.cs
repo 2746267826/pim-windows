@@ -1377,6 +1377,19 @@ public sealed class LocalNoteStoreTests : IDisposable
         Assert.Empty(recovered.Failures);
         Assert.All(recovered.Notes, note => Assert.Null(note.ReadError));
         Assert.Equal(2, recovered.Notes.Count);
+
+        // A removed note directory is a deliberate deletion, so it must not come
+        // back as a phantom read-failure row.
+        Directory.Delete(
+            Path.Combine(_root, "notes", damaged.NoteId.ToString("N")),
+            recursive: true);
+        var afterDelete = await store.ListWithFailuresAsync(
+            null,
+            LocalNoteSort.UpdatedAtDescending);
+
+        Assert.Empty(afterDelete.Failures);
+        var remaining = Assert.Single(afterDelete.Notes);
+        Assert.Equal(healthy.NoteId, remaining.NoteId);
     }
 
     [Fact]

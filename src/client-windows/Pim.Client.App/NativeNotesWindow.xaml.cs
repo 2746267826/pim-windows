@@ -313,10 +313,10 @@ public partial class NativeNotesWindow : Window
     internal async Task RetryNoteReadAsync(Guid noteId)
     {
         _noteStatusCache.Clear();
-        if (await RefreshNotesAsync(SearchBox.Text) && !_closed)
-        {
-            NotesList.SelectedItem = FindNoteRow(noteId);
-        }
+        // The refresh keeps the current note selected and restores the viewport,
+        // so retrying an unreadable row must not switch the open note or scroll
+        // the list to the retried row.
+        await RefreshNotesAsync(SearchBox.Text);
     }
 
     private async void OnRetryNoteUpload(object sender, RoutedEventArgs e)
