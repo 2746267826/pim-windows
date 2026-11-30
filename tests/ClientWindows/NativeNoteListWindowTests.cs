@@ -10,6 +10,7 @@ using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using ComboBox = System.Windows.Controls.ComboBox;
 using ListBox = System.Windows.Controls.ListBox;
 
 namespace Pim.Client.App.Tests;
