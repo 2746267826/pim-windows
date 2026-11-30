@@ -296,17 +296,20 @@ public partial class NativeNotesWindow : Window
         if (sender is FrameworkElement { DataContext: NativeNoteListRow row }
             && row.Note.NoteId != Guid.Empty)
         {
-            _noteStatusCache.Clear();
-            var noteId = row.Note.NoteId;
-            if (await RefreshNotesAsync(SearchBox.Text) && !_closed)
-            {
-                NotesList.SelectedItem = FindNoteRow(noteId);
-            }
-
+            await RetryNoteReadAsync(row.Note.NoteId);
             return;
         }
 
         await RefreshNotesAsync(SearchBox.Text);
+    }
+
+    internal async Task RetryNoteReadAsync(Guid noteId)
+    {
+        _noteStatusCache.Clear();
+        if (await RefreshNotesAsync(SearchBox.Text) && !_closed)
+        {
+            NotesList.SelectedItem = FindNoteRow(noteId);
+        }
     }
 
     private async void OnRetryNoteUpload(object sender, RoutedEventArgs e)
