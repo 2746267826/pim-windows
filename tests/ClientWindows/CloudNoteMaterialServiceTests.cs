@@ -277,6 +277,83 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         Assert.Equal(2, handler.PartUploads);
     }
 
+    /// <summary>
+    /// A02-02/A02-08：延后上传一个已存在的本机版本时，组包只取该版本的时钟，
+    /// note.json / 版本 JSON 在整次上传前后逐字节不变；上传与处理回执只写
+    /// cloud-bindings.json。服务端处理结果（Phase/CurrentVersionId）由
+    /// <c>UploadVersionAsync</c> 的响应阶段回填，回执 UpdatedAt 取服务端调用时刻，
+    /// 不写回笔记正文时间。
+    /// </summary>
+    [Fact]
+    public async Task UploadingAnExistingVersionLaterKeepsNoteClockAndWritesOnlyBindings()
+    {
+        var createdAt = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+        var bodyEditedAt = new DateTimeOffset(2026, 11, 3, 2, 0, 0, TimeSpan.Zero);
+        var uploadStartedAt = new DateTimeOffset(2026, 11, 25, 9, 0, 0, TimeSpan.Zero);
+        var store = new LocalNoteStore(_root, clock: () => createdAt);
+        var note = await store.CreateAsync("延后上传");
+        store = new LocalNoteStore(_root, clock: () => bodyEditedAt);
+        note = await store.SaveAsync(note.NoteId, "延后上传", "正文版本");
+
+        var notePath = Path.Combine(_root, "notes", note.NoteId.ToString("N"), "note.json");
+        var versionPath = Path.Combine(
+            _root,
+            "notes",
+            note.NoteId.ToString("N"),
+            "versions",
+            note.CurrentVersionId.ToString("N") + ".json");
+        var noteJsonBefore = await File.ReadAllTextAsync(notePath);
+        var versionJsonBefore = await File.ReadAllTextAsync(versionPath);
+
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var handler = new NoteCloudHandler(bundle);
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        // 更晚的 store 时钟模拟“同一天之后才点上传”。
+        var uploadStore = new LocalNoteStore(_root, clock: () => uploadStartedAt);
+        var service = new CloudNoteMaterialService(
+            api,
+            uploadStore,
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+
+        var before = DateTimeOffset.UtcNow;
+        var result = await service.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+        var after = DateTimeOffset.UtcNow;
+
+        // Handler 断言 begin 请求里的 inputJson 与上传前组包逐字节相同。
+        Assert.Equal(1, handler.BeginUploads);
+        Assert.Equal("Uploaded", result.Upload.Phase);
+
+        // 整次上传不写笔记与版本文件。
+        Assert.Equal(noteJsonBefore, await File.ReadAllTextAsync(notePath));
+        Assert.Equal(versionJsonBefore, await File.ReadAllTextAsync(versionPath));
+
+        var binding = Assert.Single(await uploadStore.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            AccountId));
+        Assert.Equal("Uploaded", binding.Phase);
+        Assert.Equal(note.CurrentVersionId, binding.LastVersionId);
+        Assert.Equal(note.CurrentVersionId, binding.CurrentVersionId);
+        Assert.Null(binding.UploadAttemptId);
+        // 回执时钟取服务端调用时刻，不取 note.updatedAt。
+        Assert.True(binding.UpdatedAt >= before && binding.UpdatedAt <= after);
+        Assert.NotEqual(bodyEditedAt, binding.UpdatedAt);
+
+        // 重开后列表与正文时间仍是 11-03，上传没有推进最后编辑。
+        var reopened = new LocalNoteStore(_root);
+        var reloaded = await reopened.LoadAsync(note.NoteId);
+        Assert.Equal(createdAt, reloaded.CreatedAt);
+        Assert.Equal(bodyEditedAt, reloaded.UpdatedAt);
+        var rows = await reopened.ListWithFailuresAsync(null, LocalNoteSort.UpdatedAtDescending);
+        var row = Assert.Single(rows.Notes);
+        Assert.Equal(createdAt, row.CreatedAt);
+        Assert.Equal(bodyEditedAt, row.UpdatedAt);
+    }
+
     [Fact]
     public async Task OwnerServerBindingIsPersistedSeparatelyFromNoteContent()
     {

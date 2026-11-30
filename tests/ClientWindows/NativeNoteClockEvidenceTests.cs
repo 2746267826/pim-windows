@@ -157,8 +157,16 @@ public sealed class NativeNoteClockEvidenceTests : IDisposable
             note.GetProperty("createdAtMillis").GetInt64());
     }
 
+    /// <summary>
+    /// 普通本机版本走 <c>BuildAsync</c> 的重建路径，输出固定六字段。
+    /// 注意输入侧从来没有 <c>updatedAtMillis</c>/未知字段：本机
+    /// <see cref="LocalNoteDocument"/> 不含这些属性，<c>note.json</c> 也从不写它们，
+    /// 所以本用例只证明「重建输出形状」，「加载后再删除候选字段」需要
+    /// 服务器来源夹具（<c>ServerSourceRebuildKeepsCandidateTimeAndUnknownNoteFields</c>）
+    /// 才有输入/输出对照。
+    /// </summary>
     [Fact]
-    public async Task RebuildPathDropsCandidateAndUnknownNoteFieldsAtBuildTime()
+    public async Task RebuildPathEmitsOnlyFixedSixNoteFields()
     {
         var now = CreatedAt;
         var store = new LocalNoteStore(_root, clock: () => now);
@@ -170,17 +178,25 @@ public sealed class NativeNoteClockEvidenceTests : IDisposable
             .BuildAsync(note.NoteId, note.CurrentVersionId);
         using var input = JsonDocument.Parse(bundle.InputJson);
         var noteNode = input.RootElement.GetProperty("note");
+        // 输入侧事实：本机 note.json 自始至终没有这两个键。
+        using var stored = JsonDocument.Parse(await File.ReadAllTextAsync(
+            Path.Combine(_root, "notes", note.NoteId.ToString("N"), "note.json")));
+        Assert.False(stored.RootElement.TryGetProperty("updatedAtMillis", out _));
+        Assert.False(stored.RootElement.TryGetProperty("futureNoteField", out _));
         Assert.Equal(
             new[] { "schemaVersion", "id", "revision", "createdAtMillis", "title", "blocks" },
             noteNode.EnumerateObject().Select(property => property.Name).ToArray());
-        Assert.False(noteNode.TryGetProperty("updatedAtMillis", out _));
-        Assert.False(noteNode.TryGetProperty("futureNoteField", out _));
     }
 
     /// <summary>
-    /// 按已发行版 <c>windows-v26.11.1262</c>（<c>cae736c19e24654a6e09b704db4e04143b61182c</c>）
-    /// 实际写出的 note.json 形状构造旧数据：同样的 camelCase 字段名、同样的
-    /// ISO-8601 offset 时间格式，没有 <c>updatedAtMillis</c>。
+    /// 按已发行标签 <c>windows-v26.11.1262</c> 的提交
+    /// <c>92521e584afae8e65418590af4fd6ac4b5c657fa</c>（合并 #61）实际写出的
+    /// note.json 形状构造旧数据：同样的 camelCase 字段名、同样的 ISO-8601 offset
+    /// 时间格式，没有 <c>updatedAtMillis</c>。该标签的
+    /// <c>LocalNoteStore</c> 序列化选项仍是 <c>JsonSerializerDefaults.Web</c> +
+    /// <c>WriteIndented = true</c> + <c>JsonStringEnumConverter</c>，
+    /// <c>ServerNoteMaterialBundle.cs</c> 与当前提交同 blob
+    /// <c>7dbfda5e66b2d492e60e3432b9fd7ac3356abb4c</c>。
     /// 当前代码读回后应保持双时间语义，并且材料包沿用原 created/revision 规则。
     /// </summary>
     [Fact]
@@ -248,6 +264,205 @@ public sealed class NativeNoteClockEvidenceTests : IDisposable
             loaded.UpdatedAt.ToUnixTimeMilliseconds(),
             note.GetProperty("revision").GetInt64());
         Assert.False(note.TryGetProperty("updatedAtMillis", out _));
+    }
+
+    /// <summary>
+    /// A02-02：同一离线正文版本延后上传时，组包只取版本自身的时钟。
+    /// 创建、保存正文后隔一段时间才上传（重建 store 模拟重开），
+    /// note.json 与材料包都不得带上「上传时刻」，否则列表的最后编辑时间会被
+    /// 上传动作推进。
+    /// </summary>
+    [Fact]
+    public async Task DelayedUploadOfSameOfflineVersionRepackagesIdenticalBundle()
+    {
+        var now = CreatedAt;
+        var store = new LocalNoteStore(_root, clock: () => now);
+        var created = await store.CreateAsync("甲·正文定位");
+        now = BodyEditedAt;
+        var edited = await store.SaveAsync(created.NoteId, "甲·正文定位", "梯度下降 学习率");
+
+        var beforeBundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(edited.NoteId, edited.CurrentVersionId);
+        var notePath = Path.Combine(
+            _root,
+            "notes",
+            edited.NoteId.ToString("N"),
+            "note.json");
+        var noteJsonBefore = await File.ReadAllTextAsync(notePath);
+
+        // 重开资料库并在更晚的时刻上传同一固定版本。
+        now = MaterialAddedAt;
+        var reopened = new LocalNoteStore(_root, clock: () => now);
+        var reloaded = await reopened.LoadAsync(edited.NoteId);
+        var afterBundle = await new ServerNoteMaterialBundleBuilder(reopened)
+            .BuildAsync(reloaded.NoteId, reloaded.CurrentVersionId);
+
+        Assert.Equal(beforeBundle.InputJson, afterBundle.InputJson);
+        Assert.Equal(beforeBundle.ManifestJson, afterBundle.ManifestJson);
+
+        using var input = JsonDocument.Parse(afterBundle.InputJson);
+        var root = input.RootElement;
+        var note = root.GetProperty("note");
+        // 根 createdAtMillis 与 note.revision 都取正文版本时钟 11-03，取不到 11-20。
+        Assert.Equal(
+            BodyEditedAt.ToUnixTimeMilliseconds(),
+            root.GetProperty("createdAtMillis").GetInt64());
+        Assert.Equal(
+            BodyEditedAt.ToUnixTimeMilliseconds(),
+            note.GetProperty("revision").GetInt64());
+        Assert.Equal(
+            CreatedAt.ToUnixTimeMilliseconds(),
+            note.GetProperty("createdAtMillis").GetInt64());
+        Assert.NotEqual(
+            MaterialAddedAt.ToUnixTimeMilliseconds(),
+            root.GetProperty("createdAtMillis").GetInt64());
+
+        // 组包本身不落盘，note.json 与重开后的列表时间都保持正文编辑时刻。
+        Assert.Equal(noteJsonBefore, await File.ReadAllTextAsync(notePath));
+        Assert.Equal(BodyEditedAt, reloaded.UpdatedAt);
+        Assert.Equal(CreatedAt, reloaded.CreatedAt);
+        var rows = await reopened.ListWithFailuresAsync(null, LocalNoteSort.UpdatedAtDescending);
+        var row = Assert.Single(rows.Notes);
+        Assert.Equal(CreatedAt, row.CreatedAt);
+        Assert.Equal(BodyEditedAt, row.UpdatedAt);
+    }
+
+    /// <summary>
+    /// A02-02 / A02-08：只写材料的检查点走 <c>AddMaterialsWithCheckpointAsync</c>，
+    /// 版本 <c>Reason</c> 为 <c>MaterialAdded</c>；带录音材料时改写为
+    /// <c>RecordingAdded</c>。上传回执按实际代码只落 <c>cloud-bindings.json</c>
+    /// 的 <c>Phase</c>/<c>LastVersionId</c>/<c>UpdatedAt</c>，服务端处理结果由
+    /// <c>UploadVersionAsync</c> 的响应阶段写回绑定，两者都不碰 <c>note.json</c>。
+    /// </summary>
+    [Fact]
+    public async Task MaterialOnlyCheckpointAdvancesUpdatedAtButUploadReceiptOnlyTouchesBindings()
+    {
+        var now = CreatedAt;
+        var store = new LocalNoteStore(_root, clock: () => now);
+        var created = await store.CreateAsync("甲·材料定位");
+        now = BodyEditedAt;
+        var edited = await store.SaveAsync(created.NoteId, "甲·材料定位", "梯度下降 学习率");
+
+        now = MaterialAddedAt;
+        var withPhoto = await store.AddMaterialsAsync(edited.NoteId,
+        [
+            new LocalNoteMaterialInput(
+                new MemoryStream(OnePixelPng),
+                "板书.png",
+                LocalNoteMaterialKind.Photo,
+                "image/png"),
+        ]);
+        var photoVersion = await store.LoadVersionAsync(
+            withPhoto.NoteId,
+            withPhoto.CurrentVersionId);
+        Assert.Equal(LocalNoteCheckpointReason.MaterialAdded, photoVersion.Reason);
+        Assert.Equal(MaterialAddedAt, photoVersion.CreatedAt);
+        Assert.Equal("梯度下降 学习率", photoVersion.Markdown);
+        AssertNoteClock(withPhoto.NoteId, CreatedAt, MaterialAddedAt);
+
+        // 录音材料把同一检查点标记为 RecordingAdded。
+        var recordedAt = MaterialAddedAt.AddMinutes(5);
+        now = recordedAt;
+        var withRecording = await store.AddMaterialsAsync(
+            withPhoto.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    new MemoryStream(SyntheticWave()),
+                    "录音 1.wav",
+                    LocalNoteMaterialKind.Recording,
+                    "audio/wav",
+                    DurationMilliseconds: 65 * 60 * 1000),
+            ],
+            LocalNoteCheckpointReason.MaterialAdded);
+        var recordingVersion = await store.LoadVersionAsync(
+            withRecording.NoteId,
+            withRecording.CurrentVersionId);
+        Assert.Equal(LocalNoteCheckpointReason.RecordingAdded, recordingVersion.Reason);
+        Assert.Equal(recordedAt, recordingVersion.CreatedAt);
+        AssertNoteClock(withRecording.NoteId, CreatedAt, recordedAt);
+
+        // 上传回执与服务端处理结果只写 cloud-bindings.json。
+        var notePath = NotePath(withRecording.NoteId);
+        var noteJsonBefore = await File.ReadAllTextAsync(notePath);
+        now = UploadReceiptAt;
+        await store.SaveCloudBindingAsync(new LocalNoteCloudBinding
+        {
+            NoteId = withRecording.NoteId,
+            ServerUrl = "http://127.0.0.1:5858",
+            AccountId = "11111111-1111-1111-1111-111111111111",
+            BaseVersionId = null,
+            CurrentVersionId = withRecording.CurrentVersionId,
+            LastVersionId = withRecording.CurrentVersionId,
+            Phase = "Uploading",
+            HasConflict = false,
+            UpdatedAt = now,
+            UploadAttemptId = Guid.Parse("99999999-9999-4999-8999-999999999999"),
+        });
+        Assert.Equal(noteJsonBefore, await File.ReadAllTextAsync(notePath));
+        var uploading = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            "11111111-1111-1111-1111-111111111111"));
+        Assert.Equal("Uploading", uploading.Phase);
+        Assert.Equal(UploadReceiptAt, uploading.UpdatedAt);
+
+        // 服务端受理后写回的完成回执仍不改 note.json，只是替换绑定阶段。
+        var acceptedAt = UploadReceiptAt.AddMinutes(1);
+        now = acceptedAt;
+        var completed = uploading with
+        {
+            Phase = "Uploaded",
+            UpdatedAt = acceptedAt,
+            UploadAttemptId = null,
+        };
+        Assert.True(await store.SaveCloudBindingIfAttemptAsync(
+            completed,
+            uploading.UploadAttemptId!.Value));
+        Assert.Equal(noteJsonBefore, await File.ReadAllTextAsync(notePath));
+        var receipt = Assert.Single(await store.ListCloudBindingsAsync(
+            "http://127.0.0.1:5858",
+            "11111111-1111-1111-1111-111111111111"));
+        Assert.Equal("Uploaded", receipt.Phase);
+        Assert.Equal(acceptedAt, receipt.UpdatedAt);
+        Assert.Equal(withRecording.CurrentVersionId, receipt.LastVersionId);
+
+        // 重开后列表的最后编辑仍是材料检查点，不是上传时刻。
+        var reopened = new LocalNoteStore(_root);
+        var rows = await reopened.ListWithFailuresAsync(null, LocalNoteSort.UpdatedAtDescending);
+        var row = Assert.Single(rows.Notes);
+        Assert.Equal(CreatedAt, row.CreatedAt);
+        Assert.Equal(recordedAt, row.UpdatedAt);
+    }
+
+    private string NotePath(Guid noteId) =>
+        Path.Combine(_root, "notes", noteId.ToString("N"), "note.json");
+
+    private static byte[] SyntheticWave(int sampleCount = 1600)
+    {
+        const int sampleRate = 16000;
+        const short channels = 1;
+        const short bits = 16;
+        var dataLength = sampleCount * channels * bits / 8;
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true);
+        writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+        writer.Write(36 + dataLength);
+        writer.Write(Encoding.ASCII.GetBytes("WAVE"));
+        writer.Write(Encoding.ASCII.GetBytes("fmt "));
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write(channels);
+        writer.Write(sampleRate);
+        writer.Write(sampleRate * channels * bits / 8);
+        writer.Write((short)(channels * bits / 8));
+        writer.Write(bits);
+        writer.Write(Encoding.ASCII.GetBytes("data"));
+        writer.Write(dataLength);
+        for (var index = 0; index < sampleCount; index++)
+        {
+            writer.Write((short)(Math.Sin(index * 2 * Math.PI * 440 / sampleRate) * 8000));
+        }
+
+        return stream.ToArray();
     }
 
     private (LocalNoteServerRestorePackage Package, long CandidateUpdatedAtMillis, long NoteCreatedAtMillis)
