@@ -26,6 +26,7 @@ public partial class NativeNotesWindow : Window
     private readonly ObservableCollection<NativeNoteListRow> _notes = [];
     private readonly ObservableCollection<ServerSearchResultRow> _serverSearchRows = [];
     private readonly NoteSearchState _noteSearch = new();
+    private readonly NoteSearchFailureLog _searchFailures;
     private readonly Dictionary<NativeNoteStatusCacheKey, NoteProcessingStatusDto> _noteStatusCache = [];
     private readonly Dictionary<Guid, UploadOperation> _uploadOperations = [];
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
@@ -138,6 +139,8 @@ public partial class NativeNotesWindow : Window
         _recording = App.Services.GetRequiredService<WindowsRecordingService>();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
         _api = App.Services.GetRequiredService<ApiClient>();
+        _searchFailures = new NoteSearchFailureLog(
+            Path.Combine(_store.Root, "search-failures.jsonl"));
         NotesList.ItemsSource = _notes;
         ServerSearchResultsList.ItemsSource = _serverSearchRows;
         _saveTimer.Tick += OnSaveTimer;
@@ -517,7 +520,11 @@ public partial class NativeNotesWindow : Window
         }
 
         var request = _noteSearch.BeginLoadMore();
-        await ExecuteServerSearchAsync(request, criteria, _noteSearch.LastLoadedPage + 1);
+        await ExecuteServerSearchAsync(
+            request,
+            criteria,
+            _noteSearch.LastLoadedPage + 1,
+            stage: "load-more");
     }
 
     private async void OnServerSearchRetryClick(object sender, RoutedEventArgs e)
@@ -528,7 +535,11 @@ public partial class NativeNotesWindow : Window
         }
 
         var request = _noteSearch.Retry();
-        await ExecuteServerSearchAsync(request, criteria, _noteSearch.LastLoadedPage + 1);
+        await ExecuteServerSearchAsync(
+            request,
+            criteria,
+            _noteSearch.LastLoadedPage + 1,
+            stage: "retry");
     }
 
     private void OnServerSearchResultSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -572,13 +583,14 @@ public partial class NativeNotesWindow : Window
             SelectedComboTag(ServerSearchMatchBox, "all"),
             SelectedComboTag(ServerSearchSortBox, "relevance"));
         var request = _noteSearch.Begin(criteria, account, _cloud.AccountGeneration);
-        await ExecuteServerSearchAsync(request, criteria, page: 1);
+        await ExecuteServerSearchAsync(request, criteria, page: 1, stage: "search");
     }
 
     private async Task ExecuteServerSearchAsync(
         long request,
         NoteSearchCriteria criteria,
-        int page)
+        int page,
+        string stage)
     {
         RenderServerSearch();
         try
@@ -596,6 +608,19 @@ public partial class NativeNotesWindow : Window
             }
 
             _noteSearch.Apply(request, result);
+            if (result.Failure is { } domainFailure)
+            {
+                await RecordSearchFailureAsync(
+                    stage,
+                    "domain",
+                    domainFailure.Message,
+                    domainFailure.Code,
+                    httpStatus: null,
+                    domainFailure.CorrelationId,
+                    domainFailure.Retryable,
+                    criteria.Query,
+                    _noteSearch.Items.Count);
+            }
         }
         catch (Exception ex) when (!_closed)
         {
@@ -610,6 +635,17 @@ public partial class NativeNotesWindow : Window
             }
 
             var error = DescribeSearchFailure(ex);
+            await RecordSearchFailureAsync(
+                stage,
+                error.Kind,
+                error.Message,
+                error.Code,
+                error.HttpStatus,
+                error.CorrelationId,
+                error.Retryable,
+                criteria.Query,
+                _noteSearch.Items.Count,
+                ex);
             _noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId);
         }
 
@@ -617,6 +653,46 @@ public partial class NativeNotesWindow : Window
         {
             RenderServerSearch();
         }
+    }
+
+    /// <summary>
+    /// A04-11: every actually observed search failure leaves a durable record,
+    /// including client-side failures that never received a server response.
+    /// Records are append-only, so a successful retry keeps the original entry.
+    /// </summary>
+    private async Task RecordSearchFailureAsync(
+        string stage,
+        string kind,
+        string message,
+        string? code,
+        string? httpStatus,
+        string? correlationId,
+        bool retryable,
+        string query,
+        int loadedItems,
+        Exception? exception = null)
+    {
+        Services.Logger.Error(
+            $"Native note search failure: surface=windows stage={stage} kind={kind}"
+                + $" code={code ?? "-"} http={httpStatus ?? "-"}"
+                + $" correlationId={correlationId ?? "-"} retryable={retryable.ToString().ToLowerInvariant()}"
+                + $" loadedItems={loadedItems}",
+            exception);
+
+        await _searchFailures.AppendAsync(new NoteSearchFailureRecord
+        {
+            OccurredAt = DateTimeOffset.UtcNow,
+            Surface = "windows",
+            Stage = stage,
+            Kind = kind,
+            Message = message,
+            Code = code,
+            HttpStatus = httpStatus,
+            CorrelationId = correlationId,
+            Retryable = retryable,
+            QueryLength = query.Length,
+            QueryHash = NoteSearchFailureLog.HashQuery(query),
+        });
     }
 
     private bool IsSearchScopeCurrent()
@@ -1029,8 +1105,13 @@ public partial class NativeNotesWindow : Window
     private static string SelectedComboTag(ComboBox combo, string fallback)
         => (combo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? fallback;
 
-    private static (string Message, string? Code, string? CorrelationId) DescribeSearchFailure(
-        Exception error)
+    private static (
+        string Message,
+        string? Code,
+        string? CorrelationId,
+        string Kind,
+        string? HttpStatus,
+        bool Retryable) DescribeSearchFailure(Exception error)
     {
         if (error is System.Net.Http.HttpRequestException http)
         {
@@ -1040,22 +1121,31 @@ public partial class NativeNotesWindow : Window
                     ? $"搜索服务请求失败（{(int)statusCode} {statusCode}）。"
                     : "未收到服务器响应，请检查网络后重试。",
                 status,
-                null);
+                null,
+                http.StatusCode is null ? "network" : "http",
+                status,
+                true);
         }
         if (error is TaskCanceledException)
         {
-            return ("搜索请求超时；已加载结果仍保留。", null, null);
+            return ("搜索请求超时；已加载结果仍保留。", null, null, "timeout", null, true);
         }
         if (error is InvalidDataException or System.Text.Json.JsonException)
         {
-            return ("服务器响应无法解析，未采用本次结果。", null, null);
+            return ("服务器响应无法解析，未采用本次结果。", null, null, "parse", null, true);
         }
         if (error is InvalidOperationException)
         {
-            return (error.Message, null, null);
+            return (error.Message, null, null, "invalid", null, true);
         }
 
-        return (string.IsNullOrWhiteSpace(error.Message) ? "搜索请求失败。" : error.Message, null, null);
+        return (
+            string.IsNullOrWhiteSpace(error.Message) ? "搜索请求失败。" : error.Message,
+            null,
+            null,
+            "unexpected",
+            null,
+            true);
     }
 
     private static string PreferredServerSearchField(SearchResult item)
@@ -2319,7 +2409,11 @@ public partial class NativeNotesWindow : Window
         }
 
         var request = _noteSearch.Retry();
-        await ExecuteServerSearchAsync(request, criteria, _noteSearch.LastLoadedPage + 1);
+        await ExecuteServerSearchAsync(
+            request,
+            criteria,
+            _noteSearch.LastLoadedPage + 1,
+            stage: "retry");
         await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
         return _noteSearch.ErrorMessage is null && _noteSearch.Failure is null;
     }
@@ -2334,7 +2428,11 @@ public partial class NativeNotesWindow : Window
         }
 
         var request = _noteSearch.BeginLoadMore();
-        await ExecuteServerSearchAsync(request, criteria, _noteSearch.LastLoadedPage + 1);
+        await ExecuteServerSearchAsync(
+            request,
+            criteria,
+            _noteSearch.LastLoadedPage + 1,
+            stage: "load-more");
         await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
         return _noteSearch.ErrorMessage is null && _noteSearch.Failure is null;
     }

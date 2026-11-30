@@ -12,6 +12,7 @@ using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using ListBox = System.Windows.Controls.ListBox;
 
 namespace Pim.Client.App.Tests;
 
@@ -78,8 +79,18 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
                     var opened = await window.OpenSearchResultForTestAsync(transcriptNote);
                     Assert.True(opened);
-                    Assert.Contains("转写", window.SearchNoticeForTest, StringComparison.Ordinal);
-                    Assert.Contains("材料卡片", window.SearchNoticeForTest, StringComparison.Ordinal);
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("转写", notice, StringComparison.Ordinal);
+                    // A04-04 判别性断言：未找到分支不含“已定位并滚动到”，
+                    // 所以定位失效时这两条必须失败。
+                    Assert.Contains(
+                        "已定位并滚动到本机材料卡片：录音 · 录音-001.wav",
+                        notice,
+                        StringComparison.Ordinal);
+                    var materialsList = Assert.IsType<ListBox>(window.FindName("MaterialsList"));
+                    var selectedMaterial = Assert.IsType<LocalNoteMaterial>(materialsList.SelectedItem);
+                    Assert.Equal("录音-001.wav", selectedMaterial.DisplayName);
+                    Assert.Equal(LocalNoteMaterialKind.Recording, selectedMaterial.Kind);
                     Assert.True(window.SearchReturnVisibleForTest);
                     Assert.Equal("梯度", window.SearchQueryForTest);
 
@@ -89,6 +100,136 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Contains("已加载 2 / 2 条", window.SearchStatusForTest, StringComparison.Ordinal);
                     Assert.False(window.SearchReturnVisibleForTest);
                     Assert.Single(handler.SearchRequests);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    [Fact]
+    public async Task MaterialHitWithoutACardSaysItDidNotLocateOne()
+    {
+        var (store, bodyNote, _, _) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "照片",
+            items:
+            [
+                // 本篇没有任何照片材料，定位必须落到“没有找到对应条目”。
+                Hit(bodyNote, "甲-正文命中", "……照片……", ("photo", "图片", null)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    Assert.Equal(1, await window.SearchForTestAsync("照片"));
+                    Assert.True(await window.OpenSearchResultForTestAsync(bodyNote));
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("本机材料卡片中没有找到对应条目", notice, StringComparison.Ordinal);
+                    Assert.DoesNotContain("已定位并滚动到本机材料卡片", notice, StringComparison.Ordinal);
+                    var materialsList = Assert.IsType<ListBox>(window.FindName("MaterialsList"));
+                    Assert.Null(materialsList.SelectedItem);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-11：HTTP 503 与响应解析失败都必须留下可查的客户端记录，
+    /// 且重试成功后原失败记录仍可读。
+    /// </summary>
+    [Fact]
+    public async Task SearchFailuresAreLoggedWithCauseAndSurviveASuccessfulRetry()
+    {
+        var (store, bodyNote, transcriptNote, _) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable);
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                Hit(bodyNote, "甲-正文命中", "……梯度下降……", ("body", "正文", 1)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+        handler.EnqueueRaw("{not-json");
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        var journal = new NoteSearchFailureLog(
+            Path.Combine(store.Root, "search-failures.jsonl"));
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    // 1) HTTP 503：可见原因、错误码与“未收到可解析关联编号”。
+                    Assert.Equal(0, await window.SearchForTestAsync("梯度"));
+                    Assert.Contains("搜索服务请求失败（503", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("HTTP 503", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("未收到可解析关联编号", window.SearchStatusForTest, StringComparison.Ordinal);
+
+                    var after503 = Assert.Single(await journal.ReadAsync());
+                    Assert.Equal("windows", after503.Surface);
+                    Assert.Equal("search", after503.Stage);
+                    Assert.Equal("http", after503.Kind);
+                    Assert.Equal("HTTP 503", after503.Code);
+                    Assert.Equal("HTTP 503", after503.HttpStatus);
+                    Assert.Null(after503.CorrelationId);
+                    Assert.True(after503.Retryable);
+                    Assert.Equal(2, after503.QueryLength);
+                    Assert.Equal(NoteSearchFailureLog.HashQuery("梯度"), after503.QueryHash);
+                    Assert.Contains("503", after503.Message, StringComparison.Ordinal);
+
+                    // 2) 重试成功：原失败记录仍在，且只追加不重写。
+                    Assert.True(await window.RetrySearchForTestAsync());
+                    Assert.Equal(1, window.SearchItemsForTest.Count);
+                    var afterRetry = Assert.Single(await journal.ReadAsync());
+                    Assert.Equal(after503.OccurredAt, afterRetry.OccurredAt);
+                    Assert.Equal(after503.Message, afterRetry.Message);
+
+                    // 3) 响应解析失败：另一条可选区的记录。
+                    Assert.Equal(0, await window.SearchForTestAsync("解析失败"));
+                    Assert.Contains("服务器响应无法解析", window.SearchStatusForTest, StringComparison.Ordinal);
+                    var records = await journal.ReadAsync();
+                    Assert.Equal(2, records.Count);
+                    Assert.Equal("parse", records[1].Kind);
+                    Assert.Null(records[1].Code);
+                    Assert.Equal(4, records[1].QueryLength);
+                    // 第一条（503）在新增解析失败后仍原样可读。
+                    Assert.Equal(after503.OccurredAt, records[0].OccurredAt);
+                    Assert.Equal("HTTP 503", records[0].Code);
                 }
                 finally
                 {
@@ -392,6 +533,16 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
         public void EnqueueFailure(HttpStatusCode status)
             => _responses.Enqueue(() => new HttpResponseMessage(status));
+
+        /// <summary>
+        /// A malformed JSON body: exercises the client-side parse failure path
+        /// (HTTP 200 but the payload cannot be read).
+        /// </summary>
+        public void EnqueueRaw(string body)
+            => _responses.Enqueue(() => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            });
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
