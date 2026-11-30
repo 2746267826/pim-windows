@@ -70,6 +70,7 @@
     <Compile Include="../ClientWindows/NativeTrackerTimelineTests.cs" />
     <Compile Include="../ClientWindows/NativePlannerTrayEntryTests.cs" />
     <Compile Include="../ClientWindows/NoteMaterialFileDownloadTests.cs" />
+    <Compile Include="../ClientWindows/NoteSearchServiceTests.cs" />
     <Compile Include="../ClientWindows/SiteChannelEndToEndTests.cs" />
     <Compile Include="../ClientWindows/SiteChannelTests.cs" />
     <Compile Include="../ClientWindows/SiteChannelStatusTests.cs" />

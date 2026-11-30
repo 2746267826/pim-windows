@@ -231,6 +231,61 @@ public sealed class LocalNoteStore
         }
     }
 
+    /// <summary>
+    /// Finds the newest local projection for a server note. Uploaded notes keep
+    /// their server identity; restored copies keep it in <see cref="LocalNoteDocument.ServerSource"/>.
+    /// </summary>
+    public async Task<Guid?> FindLocalNoteIdByServerNoteIdAsync(
+        Guid serverNoteId,
+        CancellationToken cancellationToken = default)
+    {
+        if (serverNoteId == Guid.Empty)
+        {
+            throw new ArgumentException("服务器笔记身份不能为空。", nameof(serverNoteId));
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            Guid? result = null;
+            DateTimeOffset? newest = null;
+            foreach (var notePath in Directory.EnumerateFiles(
+                         NotesRootLocked(),
+                         "note.json",
+                         SearchOption.AllDirectories))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                LocalNoteDocument note;
+                try
+                {
+                    note = await ReadJsonAsync<LocalNoteDocument>(notePath, cancellationToken);
+                }
+                catch (Exception ex) when (ex is IOException or JsonException or LocalNoteStoreException)
+                {
+                    continue;
+                }
+
+                if (note.NoteId != serverNoteId
+                    && note.ServerSource?.SourceNoteId != serverNoteId)
+                {
+                    continue;
+                }
+                if (newest is null || note.UpdatedAt > newest)
+                {
+                    newest = note.UpdatedAt;
+                    result = note.NoteId;
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<LocalNoteDocument> SaveAsync(
         Guid noteId,
         string title,

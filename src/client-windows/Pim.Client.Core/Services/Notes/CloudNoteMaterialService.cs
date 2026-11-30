@@ -16,6 +16,32 @@ public sealed record CloudNoteMaterialRestoreResult(
 
 public sealed record CloudNoteAccountScope(string ServerUrl, string AccountId);
 
+public sealed record CloudNoteSearchFailure(
+    string Code,
+    string Message,
+    string CorrelationId,
+    bool Retryable);
+
+public sealed record CloudNoteSearchPage(
+    string Query,
+    string Match,
+    string Sort,
+    int Page,
+    int PageSize,
+    int TotalCount,
+    int TotalPages,
+    DateTimeOffset GeneratedAt,
+    IReadOnlyList<SearchResult> Items,
+    CloudNoteSearchFailure? Failure,
+    CloudNoteAccountScope Account,
+    long AccountGeneration);
+
+public sealed record CloudNoteCurrentSearchTarget(
+    Guid NoteId,
+    Guid VersionId,
+    CloudNoteAccountScope Account,
+    long AccountGeneration);
+
 /// <summary>Uploads immutable local versions and reads owner-bound server versions and results.</summary>
 public sealed class CloudNoteMaterialService
 {
@@ -599,6 +625,183 @@ public sealed class CloudNoteMaterialService
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Reads one page of the server-owned note search. The service validates the
+    /// response identity and carries the account/generation snapshot so callers
+    /// cannot open an old account's hit after a switch.
+    /// </summary>
+    public async Task<CloudNoteSearchPage> SearchNotesAsync(
+        string query,
+        string match = "all",
+        string sort = "relevance",
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedQuery = query?.Trim() ?? string.Empty;
+        if (normalizedQuery.Length == 0)
+        {
+            throw new ArgumentException("搜索关键词不能为空。", nameof(query));
+        }
+        if (normalizedQuery.Length > 200)
+        {
+            throw new ArgumentException("搜索关键词最多 200 个字符。", nameof(query));
+        }
+        if (match is not ("all" or "any"))
+        {
+            throw new ArgumentOutOfRangeException(nameof(match));
+        }
+        if (sort is not ("relevance" or "recent_edited" or "recent_created"))
+        {
+            throw new ArgumentOutOfRangeException(nameof(sort));
+        }
+        if (page < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(page));
+        }
+        if (pageSize is < 1 or > 100)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pageSize));
+        }
+
+        using var operation = BeginOperation();
+        var response = await _api.SearchAsync(
+                normalizedQuery,
+                "note",
+                match,
+                sort,
+                page,
+                pageSize,
+                cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidDataException("服务器没有返回笔记搜索响应。");
+        RequireOperationCurrent(operation);
+        var data = RequireResponse(response.Code, response.Message, response.Data);
+        var expectedTotalPages = data.TotalCount <= 0
+            ? 0
+            : (int)Math.Ceiling(data.TotalCount / (double)pageSize);
+        if (data.Page != page
+            || data.PageSize != pageSize
+            || !string.Equals(data.Query, normalizedQuery, StringComparison.Ordinal)
+            || !string.Equals(data.Match, match, StringComparison.Ordinal)
+            || !string.Equals(data.Sort, sort, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("服务器返回的搜索条件与请求不一致。");
+        }
+        if (!string.Equals(data.Scope, "note", StringComparison.Ordinal)
+            || data.TotalCount < 0
+            || data.TotalPages < 0
+            || data.TotalPages != expectedTotalPages
+            || data.Items is null
+            || data.Groups is null)
+        {
+            throw new InvalidDataException("服务器返回的笔记搜索元数据无效。");
+        }
+
+        var noteGroup = data.Groups.SingleOrDefault(group =>
+            string.Equals(group.Domain, "note", StringComparison.Ordinal));
+        if (noteGroup is null)
+        {
+            throw new InvalidDataException("服务器搜索响应缺少笔记领域。");
+        }
+        if (noteGroup.TotalCount != data.TotalCount
+            || !noteGroup.Items.Select(item => item.Id)
+                .SequenceEqual(data.Items.Select(item => item.Id), StringComparer.Ordinal))
+        {
+            throw new InvalidDataException("服务器返回的笔记分页信息不一致。");
+        }
+        CloudNoteSearchFailure? failure = null;
+        if (noteGroup.Failure is { } groupFailure)
+        {
+            if (string.IsNullOrWhiteSpace(groupFailure.Code)
+                || string.IsNullOrWhiteSpace(groupFailure.Message)
+                || string.IsNullOrWhiteSpace(groupFailure.CorrelationId))
+            {
+                throw new InvalidDataException("服务器返回的搜索失败信息不完整。");
+            }
+            if (data.Items.Count > 0
+                || noteGroup.Items.Count > 0
+                || noteGroup.TotalCount != 0)
+            {
+                throw new InvalidDataException("服务器返回的搜索失败与命中互相矛盾。");
+            }
+
+            failure = new CloudNoteSearchFailure(
+                groupFailure.Code,
+                groupFailure.Message,
+                groupFailure.CorrelationId,
+                groupFailure.Retryable);
+        }
+
+        var items = new List<SearchResult>(data.Items.Count);
+        foreach (var item in data.Items)
+        {
+            if (!string.Equals(item.Domain, "note", StringComparison.Ordinal)
+                || !Guid.TryParse(item.Id, out var noteId)
+                || noteId == Guid.Empty)
+            {
+                throw new InvalidDataException("服务器返回了无效的笔记搜索命中。");
+            }
+
+            items.Add(item);
+        }
+
+        return new CloudNoteSearchPage(
+            data.Query,
+            data.Match,
+            data.Sort,
+            data.Page,
+            data.PageSize,
+            data.TotalCount,
+            data.TotalPages,
+            data.GeneratedAt,
+            items,
+            failure,
+            operation.Account,
+            operation.Generation);
+    }
+
+    /// <summary>
+    /// Resolves the current immutable version of a search hit without writing a
+    /// local copy. The caller must obtain explicit confirmation before passing
+    /// this version to <see cref="RestoreVersionAsync"/>.
+    /// </summary>
+    public async Task<CloudNoteCurrentSearchTarget> GetCurrentSearchTargetAsync(
+        Guid noteId,
+        CancellationToken cancellationToken = default,
+        CloudNoteAccountScope? expectedAccountScope = null,
+        long? expectedAccountGeneration = null)
+    {
+        if (noteId == Guid.Empty)
+        {
+            throw new ArgumentException("笔记身份不能为空。", nameof(noteId));
+        }
+
+        using var operation = BeginOperation();
+        RequireExpectedScope(operation, expectedAccountScope, expectedAccountGeneration);
+        var response = await _api.GetNativeNoteCurrentAsync(noteId, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidDataException("服务器没有返回当前笔记版本。");
+        RequireOperationCurrent(operation);
+        var version = RequireResponse(response.Code, response.Message, response.Data);
+        if (version.Upload is null
+            || !Guid.TryParse(version.Upload.NoteId, out var returnedNoteId)
+            || returnedNoteId != noteId
+            || !Guid.TryParse(version.Upload.VersionId, out var versionId)
+            || versionId == Guid.Empty
+            || !version.Upload.IsCurrent
+            || string.Equals(version.Upload.Phase, "Uploading", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("服务器返回的当前笔记版本身份无效。");
+        }
+
+        return new CloudNoteCurrentSearchTarget(
+            noteId,
+            versionId,
+            operation.Account,
+            operation.Generation);
     }
 
     public async Task<NoteMaterialUploadDto> PromoteVersionAsync(
@@ -1389,7 +1592,7 @@ public sealed class CloudNoteMaterialService
     private CloudOperation BeginOperation()
     {
         var account = RequireAccount();
-        return new CloudOperation(account, _api.BeginOperationScope());
+        return new CloudOperation(account, AccountGeneration, _api.BeginOperationScope());
     }
 
     private void OnExternalScopeChanged()
@@ -1424,6 +1627,30 @@ public sealed class CloudNoteMaterialService
             throw new InvalidOperationException(
                 "云端笔记账号或服务器在操作期间已切换；本次操作已中止，未写入旧账号回执。",
                 ex);
+        }
+    }
+
+    private void RequireExpectedScope(
+        CloudOperation operation,
+        CloudNoteAccountScope? expectedAccountScope,
+        long? expectedAccountGeneration)
+    {
+        var scopeMismatch = expectedAccountScope is not null
+            && (!string.Equals(
+                    expectedAccountScope.ServerUrl,
+                    operation.Account.ServerUrl,
+                    StringComparison.Ordinal)
+                || !string.Equals(
+                    expectedAccountScope.AccountId,
+                    operation.Account.AccountId,
+                    StringComparison.Ordinal));
+        var generationMismatch = expectedAccountGeneration is { } generation
+            && (generation != operation.Generation
+                || generation != AccountGeneration);
+        if (scopeMismatch || generationMismatch)
+        {
+            throw new InvalidOperationException(
+                "所选服务器笔记来自已切换的账号或服务器；请刷新搜索结果后重试。");
         }
     }
 
@@ -1469,9 +1696,11 @@ public sealed class CloudNoteMaterialService
 
     private sealed class CloudOperation(
         CloudNoteAccountScope account,
+        long generation,
         ApiClient.ApiOperationScope apiScope) : IDisposable
     {
         public CloudNoteAccountScope Account { get; } = account;
+        public long Generation { get; } = generation;
         public void Dispose() => apiScope.Dispose();
     }
 }
