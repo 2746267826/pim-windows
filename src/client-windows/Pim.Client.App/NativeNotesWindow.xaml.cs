@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,6 +11,7 @@ using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
 using Pim.Client.Core.Contract;
+using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Point = System.Windows.Point;
 
@@ -20,7 +22,10 @@ public partial class NativeNotesWindow : Window
     private readonly LocalNoteStore _store;
     private readonly WindowsRecordingService _recording;
     private readonly CloudNoteMaterialService _cloud;
-    private readonly ObservableCollection<LocalNoteSummary> _notes = [];
+    private readonly ApiClient _api;
+    private readonly ObservableCollection<NativeNoteListRow> _notes = [];
+    private readonly Dictionary<NativeNoteStatusCacheKey, NoteProcessingStatusDto> _noteStatusCache = [];
+    private readonly Dictionary<Guid, UploadOperation> _uploadOperations = [];
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
     private readonly HandwritingMaterialSelectionState _materialSelection = new();
     private readonly MaterialSelectionBinding _materialBinding;
@@ -45,6 +50,17 @@ public partial class NativeNotesWindow : Window
     private PendingRecordingCommit? _pendingRecordingCommit;
     private Func<Task>? _noticeRetry;
     private Func<Task>? _editorStateRetry;
+    private CancellationTokenSource? _noteStatusCts;
+    private long _notesLoadGeneration;
+    private bool _notesBusy;
+    private bool _hasLoadedNotes;
+    private string? _notesReadError;
+    private IReadOnlyList<LocalNoteReadFailure> _notesReadFailures = [];
+    private string _lastNotesQuery = string.Empty;
+    private int _notesStatusFailureCount;
+    private Guid? _activeRecordingNoteId;
+    private TimeSpan _activeRecordingElapsed;
+    private Guid? _expandedNoteStatusId;
     private bool _loadingCloudResult;
     private bool _restoringCloudSelection;
     private bool _refreshingCloudResults;
@@ -67,6 +83,45 @@ public partial class NativeNotesWindow : Window
         Guid[] NewMaterialIds,
         bool BoundToAnotherNote);
 
+    private sealed record NativeNoteStatusJob(
+        NativeNoteListRow Row,
+        NativeNoteListStatusRequest? Request);
+
+    private readonly record struct NativeNoteStatusCacheKey(
+        Guid LocalNoteId,
+        Guid LocalVersionId,
+        NoteProcessingStatusTarget Target,
+        CloudNoteAccountScope Account,
+        long AccountGeneration);
+
+    private sealed record NativeNoteStatusResult(
+        NativeNoteListStatusRequest Request,
+        NoteProcessingStatusDto? Status,
+        Exception? Exception);
+
+    private sealed class UploadOperation : IDisposable
+    {
+        private readonly CancellationTokenSource _cts = new();
+
+        public CancellationToken Token => _cts.Token;
+
+        public void Cancel()
+        {
+            try
+            {
+                _cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public void Dispose()
+        {
+            _cts.Dispose();
+        }
+    }
+
     public NativeNotesWindow()
     {
         InitializeComponent();
@@ -76,9 +131,12 @@ public partial class NativeNotesWindow : Window
         _store = App.Services.GetRequiredService<LocalNoteStore>();
         _recording = App.Services.GetRequiredService<WindowsRecordingService>();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
+        _api = App.Services.GetRequiredService<ApiClient>();
         NotesList.ItemsSource = _notes;
         _saveTimer.Tick += OnSaveTimer;
         _recording.StateChanged += OnRecordingStateChanged;
+        _api.ExternalScopeChanged += OnExternalScopeChanged;
+        _cloud.UploadStateChanged += OnCloudUploadStateChanged;
         DocumentFlowPanel.SizeChanged += (_, _) => ApplyInlineHandwritingPreviewSizes();
         ApplyResponsiveLayout();
     }
@@ -182,8 +240,7 @@ public partial class NativeNotesWindow : Window
                         }
 
                         await RefreshNotesAsync();
-                        NotesList.SelectedItem = _notes.FirstOrDefault(
-                            summary => summary.NoteId == note.NoteId);
+                        NotesList.SelectedItem = FindNoteRow(note.NoteId);
                     },
                     "正在结束并保存当前笔记，新建未开始。"))
             {
@@ -206,13 +263,244 @@ public partial class NativeNotesWindow : Window
         await RefreshNotesAsync(SearchBox.Text);
     }
 
-    private async void OnNoteSelected(object sender, SelectionChangedEventArgs e)
+    private async void OnNotesSortChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (NotesList.SelectedItem is not LocalNoteSummary summary || _loading)
+        if (!IsLoaded || NotesSortBox.SelectedIndex < 0)
         {
             return;
         }
 
+        await RefreshNotesAsync(SearchBox.Text);
+    }
+
+    private void OnToggleNoteStatusDetails(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: NativeNoteListRow row })
+        {
+            return;
+        }
+
+        e.Handled = true;
+        var expand = !row.IsStatusExpanded;
+        foreach (var item in _notes)
+        {
+            item.SetStatusExpanded(false);
+        }
+
+        row.SetStatusExpanded(expand);
+        _expandedNoteStatusId = expand ? row.Note.NoteId : null;
+    }
+
+    private async void OnRetryNoteRead(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: NativeNoteListRow row }
+            && row.Note.NoteId != Guid.Empty)
+        {
+            _noteStatusCache.Clear();
+            var noteId = row.Note.NoteId;
+            if (await RefreshNotesAsync(SearchBox.Text) && !_closed)
+            {
+                NotesList.SelectedItem = FindNoteRow(noteId);
+            }
+
+            return;
+        }
+
+        await RefreshNotesAsync(SearchBox.Text);
+    }
+
+    private async void OnRetryNoteUpload(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: NativeNoteListRow row })
+        {
+            return;
+        }
+
+        var versionId = row.RetryUploadVersionId ?? row.Note.CurrentVersionId;
+        await UploadNoteAsync(row.Note.NoteId, versionId);
+    }
+
+    private void OnCancelNoteUpload(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: NativeNoteListRow row }
+            && _uploadOperations.TryGetValue(row.Note.NoteId, out var operation))
+        {
+            operation.Cancel();
+            CloudStatusText.Text = "正在取消上传；已上传分片仍保留，可在本篇重试。";
+        }
+    }
+
+    private async Task UploadNoteAsync(Guid noteId, Guid versionId)
+    {
+        if (versionId == Guid.Empty)
+        {
+            return;
+        }
+
+        if (_uploadOperations.ContainsKey(noteId))
+        {
+            var active = FindNoteRow(noteId);
+            if (active is not null)
+            {
+                NotesList.SelectedItem = active;
+            }
+
+            CloudStatusText.Text = "这篇笔记已有上传任务；可先取消当前任务再重试。";
+            return;
+        }
+
+        if (_cloud.CurrentAccountScope is null)
+        {
+            CloudStatusText.Text = "登录状态已失效，请重新登录后重试。";
+            return;
+        }
+
+        var operation = new UploadOperation();
+        _uploadOperations[noteId] = operation;
+        FindNoteRow(noteId)?.SetUploadActive(true);
+        CloudStatusText.Text = "已记录本地上传状态；正在校验并上传固定版本…";
+        try
+        {
+            var result = await _cloud.UploadVersionAsync(
+                noteId,
+                versionId,
+                userConfirmedStorage: true,
+                operation.Token);
+            CloudStatusText.Text = result.Upload.HasConflict
+                ? $"已上传 {result.Upload.VersionId[..8]}，但服务器当前版本已被另一端更新；双方版本均保留。"
+                : $"已上传并完成固定版本 {result.Upload.VersionId[..8]}。";
+            if (_current?.NoteId == noteId)
+            {
+                await RefreshCloudVersionsAsync(showErrors: false);
+                await RefreshProcessingStatusAsync(showErrors: false);
+                await RefreshCloudResultsAsync(showErrors: false);
+            }
+        }
+        catch (OperationCanceledException) when (operation.Token.IsCancellationRequested)
+        {
+            CloudStatusText.Text = "上传已取消；已上传分片仍保留，可在同一固定版本上重试。";
+        }
+        catch (Exception ex)
+        {
+            var message = CloudNoteErrorMessage.Describe(ex);
+            CloudStatusText.Text = $"云端上传未完成；本机固定版本未修改。{message}";
+        }
+        finally
+        {
+            _uploadOperations.Remove(noteId);
+            operation.Dispose();
+            FindNoteRow(noteId)?.SetUploadActive(false);
+            if (!_closed)
+            {
+                _noteStatusCache.Clear();
+                await RefreshNotesAsync(SearchBox.Text);
+            }
+        }
+    }
+
+    private void CancelAllUploads()
+    {
+        foreach (var operation in _uploadOperations.Values)
+        {
+            operation.Cancel();
+        }
+    }
+
+    private void OnCloudUploadStateChanged(LocalNoteCloudBinding binding)
+    {
+        if (_closed)
+        {
+            return;
+        }
+
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => OnCloudUploadStateChanged(binding)));
+            return;
+        }
+
+        var account = _cloud.CurrentAccountScope;
+        if (account is null
+            || !string.Equals(binding.ServerUrl, account.ServerUrl, StringComparison.Ordinal)
+            || !string.Equals(binding.AccountId, account.AccountId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var row = FindNoteRow(binding.NoteId);
+        if (row is null)
+        {
+            return;
+        }
+
+        row.SetCloudBinding(binding);
+        row.SetUploadActive(_uploadOperations.ContainsKey(binding.NoteId));
+        if (_current?.NoteId != binding.NoteId)
+        {
+            return;
+        }
+
+        var error = NoteProcessingStatusView.SanitizeUserVisibleText(binding.UploadError);
+        if (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase))
+        {
+            CloudStatusText.Text = string.IsNullOrWhiteSpace(error)
+                ? "上次上传失败；可在列表中的本篇重试。"
+                : $"上次上传失败：{error}";
+        }
+        else if (string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            CloudStatusText.Text = string.IsNullOrWhiteSpace(error)
+                ? "上次上传已取消；已上传分片仍保留，可在本篇重试。"
+                : $"上次上传已取消：{error}";
+        }
+    }
+
+    private void OnExternalScopeChanged()
+    {
+        if (_closed)
+        {
+            return;
+        }
+
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(OnExternalScopeChanged));
+            return;
+        }
+
+        CancelAllUploads();
+        _noteStatusCache.Clear();
+        _expandedNoteStatusId = null;
+        _ = RefreshNotesAfterScopeChangeAsync();
+    }
+
+    private async Task RefreshNotesAfterScopeChangeAsync()
+    {
+        if (_closed)
+        {
+            return;
+        }
+
+        await RefreshNotesAsync(SearchBox.Text);
+    }
+
+    private async void OnNoteSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (NotesList.SelectedItem is not NativeNoteListRow row || _loading)
+        {
+            return;
+        }
+
+        if (row.Presentation.IsReadFailure)
+        {
+            NotesListStatePanel.Visibility = Visibility.Visible;
+            NotesListStateText.Text = row.Presentation.ReadErrorText
+                + " 当前版本没有切换；修复文件或重试读取后再打开。";
+            RestoreSelectedNote(_current?.NoteId);
+            return;
+        }
+
+        var summary = row.Note;
         if (_finishing)
         {
             RestoreSelectedNote(_current?.NoteId);
@@ -302,7 +590,7 @@ public partial class NativeNotesWindow : Window
         try
         {
             NotesList.SelectedItem = noteId is { } id
-                ? _notes.FirstOrDefault(note => note.NoteId == id)
+                ? FindNoteRow(id)
                 : null;
         }
         finally
@@ -381,7 +669,7 @@ public partial class NativeNotesWindow : Window
         TitleBox.IsEnabled = true;
         TitleBox.Text = note.Title;
         SetDocumentFlow(note.Markdown);
-        NotesList.SelectedItem = _notes.FirstOrDefault(item => item.NoteId == note.NoteId);
+        NotesList.SelectedItem = FindNoteRow(note.NoteId);
         UpdateMaterials();
         ShowDocument();
         UpdateWindowChrome();
@@ -459,7 +747,7 @@ public partial class NativeNotesWindow : Window
 
     private async Task RetryOpenNoteAsync(Guid noteId)
     {
-        var summary = _notes.FirstOrDefault(note => note.NoteId == noteId);
+        var summary = FindNoteRow(noteId);
         if (summary is null)
         {
             await RefreshNotesAsync(SearchBox.Text);
@@ -469,9 +757,9 @@ public partial class NativeNotesWindow : Window
         var selectionGeneration = _cloudUi.BeginNoteSelection();
         var artifactGeneration = _cloudUi.BeginArtifactSelection();
         var previousNoteId = _current?.NoteId;
-        RestoreSelectedNote(summary.NoteId);
+        RestoreSelectedNote(summary.Note.NoteId);
         await LoadNoteThroughBarrierAsync(
-            summary,
+            summary.Note,
             selectionGeneration,
             artifactGeneration,
             previousNoteId,
@@ -568,8 +856,7 @@ public partial class NativeNotesWindow : Window
 
                     var imported = await _store.ImportAsync(dialog.FileName);
                     await RefreshNotesAsync();
-                    NotesList.SelectedItem = _notes.FirstOrDefault(
-                        summary => summary.NoteId == imported.NoteId);
+                    NotesList.SelectedItem = FindNoteRow(imported.NoteId);
                     SaveStateText.Text =
                         $"已导入固定版本，{imported.Materials.Count} 项材料已校验 SHA-256";
                 },
@@ -1303,7 +1590,7 @@ public partial class NativeNotesWindow : Window
             return false;
         }
 
-        var summary = _notes.FirstOrDefault(note => note.NoteId == noteId);
+        var summary = FindNoteRow(noteId);
         if (summary is null)
         {
             return false;
@@ -1323,7 +1610,7 @@ public partial class NativeNotesWindow : Window
         }
 
         return await LoadNoteThroughBarrierAsync(
-            summary,
+            summary.Note,
             selectionGeneration,
             artifactGeneration,
             _current?.NoteId,
@@ -1688,8 +1975,20 @@ public partial class NativeNotesWindow : Window
             }
         }
 
+        ApplyRecordingToRows(state);
         ApplyEditorInteractionState();
         UpdateWindowChrome();
+    }
+
+    private void ApplyRecordingToRows(WindowsRecordingState state)
+    {
+        _activeRecordingNoteId = state.IsRecording ? state.NoteId : null;
+        _activeRecordingElapsed = state.IsRecording ? state.Elapsed : default;
+        foreach (var row in _notes)
+        {
+            var isRecording = state.IsRecording && state.NoteId == row.Note.NoteId;
+            row.SetRecording(isRecording, isRecording ? state.Elapsed : default);
+        }
     }
 
     private static string DescribeRecordingState(WindowsRecordingState state)
@@ -1944,6 +2243,14 @@ public partial class NativeNotesWindow : Window
             return false;
         }
 
+        var listGeneration = Interlocked.Increment(ref _notesLoadGeneration);
+        CancelNoteStatusLoading();
+        var account = _cloud.CurrentAccountScope;
+        var accountGeneration = _cloud.AccountGeneration;
+        _lastNotesQuery = querySnapshot;
+        _notesBusy = true;
+        UpdateNotesState();
+
         var cancellation = new CancellationTokenSource();
         var previousCancellation = Interlocked.Exchange(
             ref _notesRefreshCancellation,
@@ -1952,33 +2259,127 @@ public partial class NativeNotesWindow : Window
         ApplyNotesPresentation();
         try
         {
-            var rows = await _store.ListAsync(querySnapshot, cancellation.Token);
+            LocalNoteListResult listResult;
+            try
+            {
+                listResult = await _store.ListWithFailuresAsync(
+                    querySnapshot.Length == 0 ? null : querySnapshot,
+                    SelectedNoteSort,
+                    cancellation.Token);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (_closed
+                    || applyGuard is not null && !applyGuard()
+                    || !IsNotesListContextCurrent(listGeneration, account, accountGeneration))
+                {
+                    return false;
+                }
+
+                _library.TryFail(generation, ex.Message);
+                _notesBusy = false;
+                _hasLoadedNotes = true;
+                _notesReadError = $"读取本机笔记失败：{FriendlyStatusError(ex)}";
+                _notesReadFailures = [];
+                UpdateNotesState();
+                ApplyNotesPresentation();
+                return false;
+            }
+
             if (_closed)
             {
                 _library.TryAbandon(generation);
                 return false;
             }
 
-            if (applyGuard is not null && !applyGuard())
+            if (applyGuard is not null && !applyGuard()
+                || !IsNotesListContextCurrent(listGeneration, account, accountGeneration))
             {
                 _library.TryAbandon(generation);
                 return false;
             }
 
-            if (!_library.TryApply(generation, rows))
+            if (!_library.TryApply(generation, listResult.Notes))
             {
                 return false;
             }
 
             var selectedAtApply = _current?.NoteId
-                ?? (NotesList.SelectedItem as LocalNoteSummary)?.NoteId;
+                ?? (NotesList.SelectedItem as NativeNoteListRow)?.Note.NoteId;
             var viewport = CaptureNotesViewport(selectedAtApply);
             _libraryView.Capture(
-                _notes.Select(note => note.NoteId).ToArray(),
+                _notes.Select(row => row.Note.NoteId).ToArray(),
                 selectedAtApply,
                 viewport.AnchorNoteId,
                 viewport.AnchorOffsetPixels,
                 viewport.SelectedVisible);
+
+            IReadOnlyList<LocalNoteCloudBinding> bindings = [];
+            var bindingDataAvailable = true;
+            string? bindingError = null;
+            if (account is not null)
+            {
+                try
+                {
+                    bindings = await _store.ListCloudBindingsAsync(
+                        account.ServerUrl,
+                        account.AccountId,
+                        cancellation.Token);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    if (!IsNotesListContextCurrent(listGeneration, account, accountGeneration))
+                    {
+                        return false;
+                    }
+
+                    bindingDataAvailable = false;
+                    bindingError = FriendlyStatusError(ex);
+                }
+            }
+
+            if (applyGuard is not null && !applyGuard()
+                || !IsNotesListContextCurrent(listGeneration, account, accountGeneration))
+            {
+                return false;
+            }
+
+            var bindingByNote = bindings
+                .GroupBy(binding => binding.NoteId)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.OrderByDescending(binding => binding.UpdatedAt).First());
+            var rows = listResult.Notes.Select(summary =>
+            {
+                LocalNoteCloudBinding? binding = null;
+                if (summary.NoteId != Guid.Empty)
+                {
+                    bindingByNote.TryGetValue(summary.NoteId, out binding);
+                }
+
+                var isRecording = _activeRecordingNoteId == summary.NoteId
+                    && _recording.IsRecording;
+                var isUploadActive = summary.NoteId != Guid.Empty
+                    && _uploadOperations.ContainsKey(summary.NoteId);
+                var row = new NativeNoteListRow(
+                    summary,
+                    binding,
+                    account is not null,
+                    bindingDataAvailable,
+                    isRecording,
+                    isRecording ? _activeRecordingElapsed : default,
+                    isUploadActive);
+                row.SetStatusExpanded(summary.NoteId == _expandedNoteStatusId);
+                if (StatusCacheKeyFor(row, account, accountGeneration) is { } cacheKey
+                    && _noteStatusCache.TryGetValue(cacheKey, out var cachedStatus))
+                {
+                    row.SetProcessingStatus(cachedStatus);
+                }
+
+                return row;
+            }).ToArray();
+            PruneNoteStatusCache(rows, account, accountGeneration);
+
             _notes.Clear();
             foreach (var row in rows)
             {
@@ -1988,10 +2389,26 @@ public partial class NativeNotesWindow : Window
             RestoreSelectedNote(selectedAtApply);
 
             if (_libraryView.CreateRestorePlan(
-                    rows.Select(note => note.NoteId).ToArray(),
+                    rows.Select(row => row.Note.NoteId).ToArray(),
                     selectedAtApply) is { } restorePlan)
             {
                 await RestoreNotesViewportAsync(restorePlan, generation);
+            }
+
+            _hasLoadedNotes = true;
+            _notesBusy = false;
+            _notesReadFailures = listResult.Failures;
+            _notesReadError = bindingError is null
+                ? null
+                : $"读取本机云端绑定失败：{bindingError}";
+            UpdateNotesState();
+
+            if (_notes.Count > 0)
+            {
+                await RefreshNoteStatusSummariesAsync(
+                    listGeneration,
+                    account,
+                    accountGeneration);
             }
 
             if (wasShowingLoadError && _library.IsCurrent(generation))
@@ -2026,6 +2443,12 @@ public partial class NativeNotesWindow : Window
                 null,
                 cancellation);
             cancellation.Dispose();
+
+            if (listGeneration == Interlocked.Read(ref _notesLoadGeneration))
+            {
+                _notesBusy = false;
+                UpdateNotesState();
+            }
 
             if (!_closed && _library.IsCurrent(generation))
             {
@@ -2069,11 +2492,11 @@ public partial class NativeNotesWindow : Window
 
             if (anchorNoteId is null || top < anchorOffset)
             {
-                anchorNoteId = _notes[index].NoteId;
+                anchorNoteId = _notes[index].Note.NoteId;
                 anchorOffset = top;
             }
 
-            if (_notes[index].NoteId == selectedNoteId)
+            if (_notes[index].Note.NoteId == selectedNoteId)
             {
                 selectedVisible = true;
             }
@@ -2110,7 +2533,7 @@ public partial class NativeNotesWindow : Window
                 }
 
                 if (plan.ScrollTargetNoteId is { } targetId
-                    && _notes.FirstOrDefault(note => note.NoteId == targetId) is { } target)
+                    && FindNoteRow(targetId) is { } target)
                 {
                     NotesList.ScrollIntoView(target);
                     NotesList.UpdateLayout();
@@ -2127,7 +2550,7 @@ public partial class NativeNotesWindow : Window
                 }
 
                 if (plan.EnsureVisibleNoteId is { } selectedId
-                    && _notes.FirstOrDefault(note => note.NoteId == selectedId) is { } selected)
+                    && FindNoteRow(selectedId) is { } selected)
                 {
                     var selectedContainer =
                         NotesList.ItemContainerGenerator.ContainerFromItem(selected)
@@ -2234,6 +2657,198 @@ public partial class NativeNotesWindow : Window
         };
     }
 
+    private LocalNoteSort SelectedNoteSort
+        => NotesSortBox.SelectedIndex == 1
+            ? LocalNoteSort.CreatedAtDescending
+            : LocalNoteSort.UpdatedAtDescending;
+
+    private bool IsNotesListContextCurrent(
+        long listGeneration,
+        CloudNoteAccountScope? account,
+        long accountGeneration)
+        => !_closed
+           && listGeneration == Interlocked.Read(ref _notesLoadGeneration)
+           && account == _cloud.CurrentAccountScope
+           && accountGeneration == _cloud.AccountGeneration;
+
+    private NativeNoteListRow? FindNoteRow(Guid? noteId)
+        => noteId is { } id && id != Guid.Empty
+            ? _notes.FirstOrDefault(row => row.Note.NoteId == id)
+            : null;
+
+    private void UpdateNotesState()
+    {
+        var state = NativeNoteListStateView.Build(
+            _notesBusy,
+            _hasLoadedNotes,
+            _notes.Count,
+            _lastNotesQuery,
+            _notesReadError,
+            _notesReadFailures,
+            _notesStatusFailureCount);
+        NotesListStatePanel.Visibility = state.Show ? Visibility.Visible : Visibility.Collapsed;
+        NotesListStateText.Text = state.Text;
+        RetryNotesButton.Visibility = state.ShowRetry ? Visibility.Visible : Visibility.Collapsed;
+        RetryNotesButton.IsEnabled = !_notesBusy;
+    }
+
+    private static string FriendlyStatusError(Exception exception)
+        => CloudNoteErrorMessage.Describe(exception);
+
+    private static NativeNoteStatusCacheKey? StatusCacheKeyFor(
+        NativeNoteListRow row,
+        CloudNoteAccountScope? account,
+        long accountGeneration)
+        => row.Presentation.ProcessingTarget is { } target && account is not null
+            ? new NativeNoteStatusCacheKey(
+                row.Note.NoteId,
+                row.Note.CurrentVersionId,
+                target,
+                account,
+                accountGeneration)
+            : null;
+
+    private void PruneNoteStatusCache(
+        IReadOnlyList<NativeNoteListRow> rows,
+        CloudNoteAccountScope? account,
+        long accountGeneration)
+    {
+        var keep = rows
+            .Select(row => StatusCacheKeyFor(row, account, accountGeneration))
+            .OfType<NativeNoteStatusCacheKey>()
+            .ToHashSet();
+        foreach (var key in _noteStatusCache.Keys
+                     .Where(key =>
+                         !keep.Contains(key)
+                         || key.Account != account
+                         || key.AccountGeneration != accountGeneration)
+                     .ToArray())
+        {
+            _noteStatusCache.Remove(key);
+        }
+    }
+
+    private void CancelNoteStatusLoading()
+    {
+        var cts = Interlocked.Exchange(ref _noteStatusCts, null);
+        cts?.Cancel();
+    }
+
+    private async Task RefreshNoteStatusSummariesAsync(
+        long listGeneration,
+        CloudNoteAccountScope? account,
+        long accountGeneration)
+    {
+        CancelNoteStatusLoading();
+        var cts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _noteStatusCts, cts);
+        if (account is null)
+        {
+            _notesStatusFailureCount = 0;
+            UpdateNotesState();
+            return;
+        }
+
+        var jobs = _notes
+            .Where(row => row.NeedsProcessingStatusLoad)
+            .Select(row => new NativeNoteStatusJob(
+                row,
+                row.CreateStatusRequest(listGeneration, account, accountGeneration)))
+            .Where(job => job.Request is not null)
+            .ToArray();
+        if (jobs.Length == 0)
+        {
+            _notesStatusFailureCount = 0;
+            UpdateNotesState();
+            return;
+        }
+
+        foreach (var job in jobs)
+        {
+            job.Row.SetProcessingStatusLoading();
+        }
+
+        var results = new ConcurrentBag<NativeNoteStatusResult>();
+        try
+        {
+            await Parallel.ForEachAsync(
+                jobs,
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = 4,
+                    CancellationToken = cts.Token,
+                },
+                async (job, cancellationToken) =>
+                {
+                    var request = job.Request!;
+                    try
+                    {
+                        var status = await _cloud.GetProcessingStatusAsync(
+                            request.Target.NoteId,
+                            request.Target.VersionId,
+                            cancellationToken);
+                        results.Add(new NativeNoteStatusResult(request, status, null));
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        results.Add(new NativeNoteStatusResult(request, null, ex));
+                    }
+                });
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (_closed
+            || !IsNotesListContextCurrent(listGeneration, account, accountGeneration))
+        {
+            return;
+        }
+
+        foreach (var result in results)
+        {
+            var row = FindNoteRow(result.Request.LocalNoteId);
+            if (row is null
+                || row.Note.CurrentVersionId != result.Request.LocalVersionId
+                || !result.Request.IsCurrent(
+                    Interlocked.Read(ref _notesLoadGeneration),
+                    row.Note.NoteId,
+                    row.Note.CurrentVersionId,
+                    row.Presentation.ProcessingTarget,
+                    account,
+                    accountGeneration,
+                    _closed))
+            {
+                continue;
+            }
+
+            if (result.Status is not null)
+            {
+                row.SetProcessingStatus(result.Status);
+                if (StatusCacheKeyFor(row, account, accountGeneration) is { } cacheKey)
+                {
+                    _noteStatusCache[cacheKey] = result.Status;
+                }
+            }
+            else
+            {
+                row.SetProcessingStatusFailure(
+                    FriendlyStatusError(result.Exception ?? new InvalidOperationException()));
+                if (StatusCacheKeyFor(row, account, accountGeneration) is { } cacheKey)
+                {
+                    _noteStatusCache.Remove(cacheKey);
+                }
+            }
+        }
+
+        _notesStatusFailureCount = _notes.Count(row => row.StatusLoadFailed);
+        UpdateNotesState();
+    }
+
     private void UpdateMaterials(bool rebuildFlow = true)
     {
         if (_current is null)
@@ -2257,11 +2872,7 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        var recordings = _current.Materials
-            .Where(item => item.Kind is LocalNoteMaterialKind.Recording or LocalNoteMaterialKind.RecordingSegment)
-            .Select(item => item.RecordingId ?? item.MaterialId)
-            .Distinct()
-            .Count();
+        var recordings = NoteRecordingMetrics.CountRecordings(_current.Materials);
         var photos = _current.Materials.Count(item => item.Kind == LocalNoteMaterialKind.Photo);
         var handwriting = _current.Materials.Count(item => item.Kind == LocalNoteMaterialKind.Handwriting);
         MaterialsText.Text = $"固定版本 {_current.CurrentVersionId.ToString("N")[..8]} · 照片 {photos} · 手写 {handwriting} · 音频 {recordings}";
@@ -3623,6 +4234,7 @@ public partial class NativeNotesWindow : Window
 
     private async void OnRetryNotes(object sender, RoutedEventArgs e)
     {
+        _noteStatusCache.Clear();
         var refreshed = await RefreshNotesAsync(SearchBox.Text);
         if (!refreshed)
         {
@@ -3859,8 +4471,14 @@ public partial class NativeNotesWindow : Window
     {
         _closed = true;
         Interlocked.Increment(ref _processingStatusGeneration);
+        Interlocked.Increment(ref _notesLoadGeneration);
         _saveTimer.Stop();
         _notesRefreshCancellation?.Cancel();
+        _noteStatusCache.Clear();
+        CancelNoteStatusLoading();
+        CancelAllUploads();
+        _cloud.UploadStateChanged -= OnCloudUploadStateChanged;
+        _api.ExternalScopeChanged -= OnExternalScopeChanged;
         _recording.StateChanged -= OnRecordingStateChanged;
     }
 
@@ -4070,8 +4688,7 @@ public partial class NativeNotesWindow : Window
                     SearchBox.Text = string.Empty;
                     _loading = false;
                     await RefreshNotesAsync();
-                    NotesList.SelectedItem = _notes.FirstOrDefault(
-                        item => item.NoteId == noteId);
+                    NotesList.SelectedItem = FindNoteRow(noteId);
                 },
                 "正在结束并保存当前笔记，云端来源切换未生效。");
         }
@@ -4912,12 +5529,12 @@ public partial class NativeNotesWindow : Window
             generation,
             noteId,
             _current?.NoteId,
-            (NotesList.SelectedItem as LocalNoteSummary)?.NoteId);
+            (NotesList.SelectedItem as NativeNoteListRow)?.Note.NoteId);
 
     private bool IsSelectedNoteRequest(long generation, Guid noteId)
         => generation == _cloudUi.NoteGeneration
-           && NotesList.SelectedItem is LocalNoteSummary selected
-           && selected.NoteId == noteId;
+           && NotesList.SelectedItem is NativeNoteListRow selected
+           && selected.Note.NoteId == noteId;
 
     private bool IsCurrentCloudRequest(
         long? expectedGeneration,
