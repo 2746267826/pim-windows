@@ -177,6 +177,79 @@ public sealed class NativeNoteClockEvidenceTests : IDisposable
         Assert.False(noteNode.TryGetProperty("futureNoteField", out _));
     }
 
+    /// <summary>
+    /// 按已发行版 <c>windows-v26.11.1262</c>（<c>cae736c19e24654a6e09b704db4e04143b61182c</c>）
+    /// 实际写出的 note.json 形状构造旧数据：同样的 camelCase 字段名、同样的
+    /// ISO-8601 offset 时间格式，没有 <c>updatedAtMillis</c>。
+    /// 当前代码读回后应保持双时间语义，并且材料包沿用原 created/revision 规则。
+    /// </summary>
+    [Fact]
+    public async Task NoteJsonWrittenByReleasedVersionLoadsWithBothTimesAndRepackages()
+    {
+        var noteId = Guid.Parse("dddddddd-4444-4444-8444-dddddddddddd");
+        var versionId = Guid.Parse("eeeeeeee-5555-4555-8555-eeeeeeeeeeee");
+        var noteDirectory = Path.Combine(_root, "notes", noteId.ToString("N"));
+        Directory.CreateDirectory(Path.Combine(noteDirectory, "versions"));
+        var legacyNoteJson = $$"""
+        {
+          "schemaVersion": 1,
+          "noteId": "{{noteId:D}}",
+          "createdAt": "2026-09-01T08:00:00+00:00",
+          "updatedAt": "2026-09-12T10:00:00+00:00",
+          "currentVersionId": "{{versionId:D}}",
+          "title": "旧版笔记",
+          "markdown": "旧版正文",
+          "materials": []
+        }
+        """;
+        await File.WriteAllTextAsync(Path.Combine(noteDirectory, "note.json"), legacyNoteJson);
+        var legacyVersionJson = $$"""
+        {
+          "schemaVersion": 1,
+          "noteId": "{{noteId:D}}",
+          "versionId": "{{versionId:D}}",
+          "parentVersionId": null,
+          "createdAt": "2026-09-12T10:00:00+00:00",
+          "reason": "ManualSave",
+          "title": "旧版笔记",
+          "markdown": "旧版正文",
+          "documentSha256": "{{Hash(Encoding.UTF8.GetBytes("旧版笔记\n旧版正文"))}}",
+          "materialIds": [],
+          "materials": []
+        }
+        """;
+        await File.WriteAllTextAsync(
+            Path.Combine(noteDirectory, "versions", versionId.ToString("N") + ".json"),
+            legacyVersionJson);
+
+        var store = new LocalNoteStore(_root);
+        var loaded = await store.LoadAsync(noteId);
+        Assert.Equal(
+            DateTimeOffset.Parse("2026-09-01T08:00:00+00:00"),
+            loaded.CreatedAt);
+        Assert.Equal(
+            DateTimeOffset.Parse("2026-09-12T10:00:00+00:00"),
+            loaded.UpdatedAt);
+
+        var rows = await store.ListWithFailuresAsync(null, LocalNoteSort.UpdatedAtDescending);
+        var row = Assert.Single(rows.Notes);
+        Assert.Equal(loaded.CreatedAt, row.CreatedAt);
+        Assert.Equal(loaded.UpdatedAt, row.UpdatedAt);
+
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(loaded.NoteId, loaded.CurrentVersionId);
+        using var input = JsonDocument.Parse(bundle.InputJson);
+        var note = input.RootElement.GetProperty("note");
+        // 旧版没有单独的编辑时间字段，材料包只能带创建时间与服务端版本时钟。
+        Assert.Equal(
+            loaded.CreatedAt.ToUnixTimeMilliseconds(),
+            note.GetProperty("createdAtMillis").GetInt64());
+        Assert.Equal(
+            loaded.UpdatedAt.ToUnixTimeMilliseconds(),
+            note.GetProperty("revision").GetInt64());
+        Assert.False(note.TryGetProperty("updatedAtMillis", out _));
+    }
+
     private (LocalNoteServerRestorePackage Package, long CandidateUpdatedAtMillis, long NoteCreatedAtMillis)
         CreateServerSourceFixture()
     {
