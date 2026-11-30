@@ -319,7 +319,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
         {
             if (list.ItemContainerGenerator.ContainerFromIndex(index)
                     is not FrameworkElement container
-                || !container.IsVisible)
+                || container.ActualHeight <= 0)
             {
                 continue;
             }
