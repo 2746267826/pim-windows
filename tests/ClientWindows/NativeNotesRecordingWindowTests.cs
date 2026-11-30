@@ -34,14 +34,16 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             store,
             captureFactory,
             Path.Combine(_root, "recordings"));
+        var api = new ApiClient(() => new ThrowingHandler());
         var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
+            api,
             store,
             () => null);
         await using var provider = new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(api)
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
@@ -119,14 +121,16 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             store,
             captureFactory,
             Path.Combine(_root, "recordings"));
+        var api = new ApiClient(() => new ThrowingHandler());
         var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
+            api,
             store,
             () => null);
         await using var provider = new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(api)
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
