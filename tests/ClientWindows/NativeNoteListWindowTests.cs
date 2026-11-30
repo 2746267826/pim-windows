@@ -97,16 +97,22 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
     public async Task UnreadableNoteKeepsReadableRowsAndRetriesInPlace()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
-        var readable = await store.CreateAsync("可读笔记");
-        readable = await store.SaveAsync(readable.NoteId, readable.Title, "正文");
         var broken = await store.CreateAsync("损坏笔记");
-        broken = await store.SaveAsync(broken.NoteId, broken.Title, "正文");
+        broken = await store.SaveAsync(broken.NoteId, broken.Title, "损坏笔记的正文");
+        var readable = await store.CreateAsync("可读笔记");
+        readable = await store.SaveAsync(readable.NoteId, readable.Title, "可读笔记的正文");
+        for (var index = 1; index <= 12; index++)
+        {
+            var filler = await store.CreateAsync($"填充笔记 {index:D2}");
+            await store.SaveAsync(filler.NoteId, filler.Title, $"填充正文 {index}");
+        }
+
         var brokenPath = Path.Combine(
             store.Root,
             "notes",
             broken.NoteId.ToString("N"),
             "note.json");
-        var backup = brokenPath + ".bak";
+        var original = File.ReadAllText(brokenPath);
 
         await using var provider = Services(store);
         var previous = SwapServices(provider);
@@ -124,23 +130,28 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     Assert.True(await window.OpenNoteForTestAsync(readable.NoteId));
 
                     var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
-                    Assert.Equal(2, Rows(list).Count);
+                    Assert.Equal(14, Rows(list).Count);
+                    var listScroll = FindVisualChild<ScrollViewer>(list)
+                        ?? throw new Xunit.Sdk.XunitException("笔记列表缺少滚动容器。");
+                    listScroll.ScrollToEnd();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    var scrollBefore = listScroll.VerticalOffset;
+                    Assert.True(scrollBefore > 0, "需要可滚动的笔记列表以验证浏览位置保留。");
 
-                    File.Move(brokenPath, backup);
+                    File.WriteAllText(brokenPath, "{ 这不是有效的笔记 JSON");
                     try
                     {
                         await window.RetryNoteReadAsync(broken.NoteId);
                     }
                     finally
                     {
-                        if (File.Exists(backup) && !File.Exists(brokenPath))
-                        {
-                            File.Move(backup, brokenPath);
-                        }
+                        File.WriteAllText(brokenPath, original);
                     }
 
                     var failedRows = Rows(list);
-                    Assert.Equal(2, failedRows.Count);
+                    Assert.Equal(14, failedRows.Count);
                     var failedRow = Assert.Single(
                         failedRows,
                         row => row.Note.NoteId == broken.NoteId);
@@ -153,22 +164,49 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         window.FindName("NotesListStateText"));
                     Assert.Contains("读取失败", stateText.Text, StringComparison.Ordinal);
                     Assert.Single(Rows(list), row => row.Note.NoteId == readable.NoteId);
+                    Assert.InRange(
+                        Math.Abs(listScroll.VerticalOffset - scrollBefore),
+                        0,
+                        1);
 
-                    await window.RetryNoteReadAsync(broken.NoteId);
-                    await window.Dispatcher.InvokeAsync(
-                        () => { },
-                        DispatcherPriority.ApplicationIdle);
+                    var retryButton = FindRowRetryButton(list, failedRow);
+                    Assert.NotNull(retryButton);
+                    retryButton.RaiseEvent(
+                        new RoutedEventArgs(
+                            System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    for (var attempt = 0; attempt < 80; attempt++)
+                    {
+                        await window.Dispatcher.InvokeAsync(
+                            () => { },
+                            DispatcherPriority.ApplicationIdle);
+                        var current = Rows(list).FirstOrDefault(
+                            row => row.Note.NoteId == broken.NoteId);
+                        if (current is not null && !current.Presentation.IsReadFailure)
+                        {
+                            break;
+                        }
+
+                        await Task.Delay(50);
+                    }
 
                     var recovered = Rows(list);
-                    Assert.Equal(2, recovered.Count);
+                    Assert.Equal(14, recovered.Count);
                     var recoveredRow = Assert.Single(
                         recovered,
                         row => row.Note.NoteId == broken.NoteId);
                     Assert.False(recoveredRow.Presentation.IsReadFailure);
+                    Assert.Equal("损坏笔记", recoveredRow.Note.Title);
+                    Assert.Equal(broken.CurrentVersionId, recoveredRow.Note.CurrentVersionId);
                     Assert.Equal(Visibility.Collapsed, recoveredRow.ReadRetryVisibility);
+                    Assert.Contains("创建 ", recoveredRow.CreatedText, StringComparison.Ordinal);
+                    Assert.Contains("最后编辑 ", recoveredRow.UpdatedText, StringComparison.Ordinal);
                     Assert.Equal(
                         Visibility.Collapsed,
                         statePanel.Visibility);
+                    Assert.InRange(
+                        Math.Abs(listScroll.VerticalOffset - scrollBefore),
+                        0,
+                        1);
                 }
                 finally
                 {
@@ -245,6 +283,41 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
             .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(window, true);
         window.Close();
+    }
+
+    private static Button? FindRowRetryButton(ListBox list, NativeNoteListRow row)
+    {
+        if (list.ItemContainerGenerator.ContainerFromItem(row) is not DependencyObject container)
+        {
+            return null;
+        }
+
+        return FindVisualChildren<Button>(container)
+            .FirstOrDefault(button =>
+                string.Equals(button.Content as string, "重试读取", StringComparison.Ordinal));
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent)
+        where T : DependencyObject
+        => FindVisualChildren<T>(parent).FirstOrDefault();
+
+    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject parent)
+        where T : DependencyObject
+    {
+        var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+        for (var index = 0; index < count; index++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, index);
+            if (child is T match)
+            {
+                yield return match;
+            }
+
+            foreach (var nested in FindVisualChildren<T>(child))
+            {
+                yield return nested;
+            }
+        }
     }
 
     private sealed class ThrowingHandler : HttpMessageHandler

@@ -107,7 +107,10 @@ public sealed class LocalNoteStore
             EnsureDirectoriesLocked();
             var result = new List<LocalNoteSummary>();
             var failures = new List<LocalNoteReadFailure>();
-            foreach (var notePath in Directory.EnumerateFiles(NotesRootLocked(), "note.json", SearchOption.AllDirectories))
+            // The note directory name carries the local identity, so a note whose
+            // metadata file is missing or unreadable must stay visible instead of
+            // silently disappearing from the list.
+            foreach (var notePath in EnumerateNoteMetadataPathsLocked())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 LocalNoteDocument note;
@@ -2699,6 +2702,26 @@ public sealed class LocalNoteStore
     private string VersionDirectoryLocked(Guid noteId) => Path.Combine(NoteDirectoryLocked(noteId), "versions");
     private string VersionPathLocked(Guid noteId, Guid versionId) =>
         Path.Combine(VersionDirectoryLocked(noteId), versionId.ToString("N") + ".json");
+
+    private IEnumerable<string> EnumerateNoteMetadataPathsLocked()
+    {
+        var root = NotesRootLocked();
+        if (!Directory.Exists(root))
+        {
+            yield break;
+        }
+
+        foreach (var directory in Directory.EnumerateDirectories(root))
+        {
+            var name = Path.GetFileName(directory);
+            if (!Guid.TryParseExact(name, "N", out var noteId) || noteId == Guid.Empty)
+            {
+                continue;
+            }
+
+            yield return Path.Combine(directory, "note.json");
+        }
+    }
 
     private static string MaterialRelativePath(string sha, string extension) =>
         Path.Combine("materials", sha[..2], sha + extension);

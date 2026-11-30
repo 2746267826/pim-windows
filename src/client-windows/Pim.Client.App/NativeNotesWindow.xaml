@@ -39,6 +39,51 @@
                     </Grid>
                     <Button x:Name="NewNoteButton" Content="＋ 新建笔记" Style="{StaticResource PimPrimaryButton}"
                             Margin="0,10,0,10" Height="38" Click="OnNewNote" />
+                    <Expander x:Name="ServerSearchExpander" Header="服务器全文搜索" Margin="0,0,0,10">
+                        <StackPanel x:Name="ServerSearchPanel" Margin="0,8,0,0">
+                            <TextBox x:Name="ServerSearchBox" Height="34" Padding="9,5"
+                                     VerticalContentAlignment="Center"
+                                     KeyDown="OnServerSearchKeyDown"
+                                     ToolTip="搜索服务器上的标题、正文、转写、总结、概览和标签" />
+                            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                <ComboBox x:Name="ServerSearchMatchBox" Width="108"
+                                          SelectedIndex="0" Margin="0,0,6,0">
+                                    <ComboBoxItem Content="全部包含" Tag="all" />
+                                    <ComboBoxItem Content="任一包含" Tag="any" />
+                                </ComboBox>
+                                <ComboBox x:Name="ServerSearchSortBox" Width="132"
+                                          SelectedIndex="0">
+                                    <ComboBoxItem Content="相关程度" Tag="relevance" />
+                                    <ComboBoxItem Content="最近编辑" Tag="recent_edited" />
+                                    <ComboBoxItem Content="最近创建" Tag="recent_created" />
+                                </ComboBox>
+                            </StackPanel>
+                            <Button x:Name="ServerSearchButton" Content="搜索服务器"
+                                    Style="{StaticResource PimPrimaryButton}"
+                                    Margin="0,6,0,6" Click="OnServerSearchClick" />
+                            <TextBlock x:Name="ServerSearchStatusText" TextWrapping="Wrap"
+                                       FontSize="11" Foreground="{StaticResource PimMutedTextBrush}"
+                                       Text="检索服务器上的六类有效文字；图片与手写识别文字尚未由服务端索引。" />
+                            <Button x:Name="ServerSearchRetryButton" Content="重试搜索"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" Visibility="Collapsed"
+                                    Click="OnServerSearchRetryClick" />
+                            <ListBox x:Name="ServerSearchResultsList" Height="200"
+                                     Margin="0,6,0,0"
+                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                     DisplayMemberPath="Label"
+                                     SelectionChanged="OnServerSearchResultSelectionChanged"
+                                     MouseDoubleClick="OnServerSearchResultDoubleClick" />
+                            <Button x:Name="ServerSearchOpenButton" Content="打开所选结果"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" IsEnabled="False"
+                                    Click="OnOpenServerSearchResultClick" />
+                            <Button x:Name="ServerSearchMoreButton" Content="加载更多搜索结果"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" Visibility="Collapsed"
+                                    Click="OnServerSearchMoreClick" />
+                        </StackPanel>
+                    </Expander>
                     <ProgressBar x:Name="NotesRefreshBar" Height="3" IsIndeterminate="True"
                                  Margin="0,0,0,6" Visibility="Collapsed" />
                     <Border x:Name="NotesListStatePanel" Margin="0,0,0,6" Padding="9,6"
@@ -313,6 +358,10 @@
                                     <Button x:Name="RecordButton" Content="● 开始录音"
                                             Style="{StaticResource PimPrimaryButton}"
                                             Margin="0,0,6,6" Click="OnToggleRecording" />
+                                    <Button x:Name="SearchReturnButton" Content="返回搜索"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Visibility="Collapsed"
+                                            Click="OnReturnToSearch" />
                                     <Button x:Name="ContinueRecordingButton" Content="继续本次录音"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Visibility="Collapsed"
@@ -345,6 +394,15 @@
                                            Foreground="{StaticResource PimMutedTextBrush}"
                                            TextWrapping="Wrap"
                                            Margin="0,0,0,10" />
+                                <Border x:Name="SearchTargetNotice" Margin="0,0,0,10" Padding="10,7"
+                                        CornerRadius="8"
+                                        Background="{StaticResource PimMutedSurfaceBrush}"
+                                        BorderBrush="{StaticResource PimBorderBrush}"
+                                        BorderThickness="1" Visibility="Collapsed">
+                                    <TextBlock x:Name="SearchTargetNoticeText" TextWrapping="Wrap"
+                                               FontSize="12"
+                                               Foreground="{StaticResource PimActivityBrush}" />
+                                </Border>
                                 <StackPanel x:Name="DocumentFlowPanel" />
 
                                 <Expander Header="材料索引（独立文件与操作）"

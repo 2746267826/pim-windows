@@ -1,0 +1,472 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using Pim.Client.App;
+using Pim.Client.Core.Contract;
+using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.Notes;
+using Xunit;
+
+namespace Pim.Client.App.Tests;
+
+[Collection(WpfApplicationCollection.Name)]
+public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDisposable
+{
+    private const string AccountA =
+        "11111111-1111-4111-8111-111111111111";
+    private const string AccountB =
+        "22222222-2222-4222-8222-222222222222";
+
+    private readonly string _root = Path.Combine(
+        Path.GetTempPath(),
+        "pim-native-note-search-window-tests-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task SearchFromNoteListGroupsByNoteKeepsSourceAndReturnsToSameResults()
+    {
+        var (store, bodyNote, transcriptNote, _) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            sort: "recent_edited",
+            items:
+            [
+                Hit(bodyNote, "甲-正文命中", "……梯度下降用于训练……", ("body", "正文", 1)),
+                Hit(transcriptNote, "甲-材料命中", "……转写里提到梯度……", ("transcript", "转写", 1)),
+                Hit(bodyNote, "甲-正文命中", "……同一篇的第二个命中……", ("title", "标题", null)),
+            ],
+            totalCount: 3,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    var count = await window.SearchForTestAsync("梯度", "all", "recent_edited");
+                    var items = window.SearchItemsForTest;
+                    Assert.Equal(3, count);
+                    Assert.Equal(3, items.Count);
+                    Assert.Equal(3, window.SearchTotalCountForTest);
+
+                    var byNote = items
+                        .GroupBy(item => item.Id)
+                        .ToDictionary(group => group.Key, group => group.ToList());
+                    Assert.True(byNote.ContainsKey(bodyNote.ToString("D")));
+                    Assert.Equal(2, byNote[bodyNote.ToString("D")].Count);
+                    Assert.Equal(1, byNote[transcriptNote.ToString("D")].Count);
+                    Assert.Equal(AccountA, Assert.Single(handler.SearchRequests).Scope);
+                    Assert.Equal("/api/v1/search", Assert.Single(handler.SearchRequests).Path);
+                    Assert.Equal("梯度", Assert.Single(handler.SearchRequests).Query);
+                    Assert.Equal("recent_edited", Assert.Single(handler.SearchRequests).Sort);
+
+                    Assert.Contains("已加载 3 / 3 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.False(window.SearchRetryVisibleForTest);
+                    Assert.False(window.SearchMoreVisibleForTest);
+
+                    var opened = await window.OpenSearchResultForTestAsync(transcriptNote);
+                    Assert.True(opened);
+                    Assert.Contains("转写", window.SearchNoticeForTest, StringComparison.Ordinal);
+                    Assert.Contains("材料卡片", window.SearchNoticeForTest, StringComparison.Ordinal);
+                    Assert.True(window.SearchReturnVisibleForTest);
+                    Assert.Equal("梯度", window.SearchQueryForTest);
+
+                    await window.ReturnToSearchForTestAsync();
+                    Assert.Equal(3, window.SearchItemsForTest.Count);
+                    Assert.Equal("梯度", window.SearchQueryForTest);
+                    Assert.Contains("已加载 3 / 3 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.False(window.SearchReturnVisibleForTest);
+                    Assert.Single(handler.SearchRequests);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    [Fact]
+    public async Task NextPageFailureKeepsLoadedResultsAndRetriesWithoutDuplicatesOrGaps()
+    {
+        var (store, firstNote, secondNote, thirdNote) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                Hit(firstNote, "第一篇", "梯度 A", ("body", "正文", 1)),
+                Hit(secondNote, "第二篇", "梯度 B", ("body", "正文", 2)),
+            ],
+            totalCount: 3,
+            totalPages: 2));
+        handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable);
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            page: 2,
+            items:
+            [
+                Hit(thirdNote, "第三篇", "梯度 C", ("body", "正文", 1)),
+            ],
+            totalCount: 3,
+            totalPages: 2));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    Assert.Equal(2, await window.SearchForTestAsync("梯度"));
+                    Assert.True(window.SearchMoreVisibleForTest);
+
+                    Assert.False(await window.LoadMoreSearchForTestAsync());
+                    Assert.Equal(2, window.SearchItemsForTest.Count);
+                    Assert.Contains("已加载结果仍保留", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.True(window.SearchRetryVisibleForTest);
+
+                    Assert.True(await window.RetrySearchForTestAsync());
+                    var items = window.SearchItemsForTest;
+                    Assert.Equal(3, items.Count);
+                    Assert.Equal(
+                        3,
+                        items.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count());
+                    Assert.Equal(thirdNote.ToString("D"), items[2].Id);
+                    Assert.False(window.SearchMoreVisibleForTest);
+                    Assert.False(window.SearchRetryVisibleForTest);
+                    Assert.Equal(3, handler.SearchRequests.Count);
+                    Assert.Equal("2", handler.SearchRequests[2].Page);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    [Fact]
+    public async Task AnotherAccountsPrivateNoteNeverAppearsInThisAccountsResults()
+    {
+        var (store, accountBNote, accountAOnlyNote, _) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items: [Hit(accountBNote, "乙的私有笔记", "梯度 B", ("body", "正文", 1))],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountB));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    Assert.Equal(AccountB, Assert.Single(handler.SearchRequests).Scope);
+                    Assert.DoesNotContain(
+                        window.SearchItemsForTest,
+                        item => item.Id == accountAOnlyNote.ToString("D"));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Creates real local notes and returns their local ids; the search hits use
+    /// these ids because an already-uploaded note keeps its server identity locally.
+    /// The transcription note also carries a recording material so a transcript
+    /// hit can land on a real material card.
+    /// </summary>
+    private async Task<(LocalNoteStore Store, Guid BodyNote, Guid TranscriptNote, Guid SpareNote)>
+        StoreWithLocalCopiesAsync()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+
+        var body = await store.CreateAsync("甲-正文命中");
+        body = await store.SaveAsync(body.NoteId, body.Title, "梯度下降用于训练");
+
+        var transcript = await store.CreateAsync("甲-材料命中");
+        transcript = await store.SaveAsync(transcript.NoteId, transcript.Title, "见录音转写");
+        await using (var audio = new MemoryStream(RecordingBytes()))
+        {
+            transcript = await store.AddMaterialsAsync(
+                transcript.NoteId,
+                [
+                    new LocalNoteMaterialInput(
+                        audio,
+                        "录音-001.wav",
+                        LocalNoteMaterialKind.Recording,
+                        "audio/wav",
+                        DurationMilliseconds: 600_000),
+                ]);
+        }
+
+        var spare = await store.CreateAsync("甲-第三篇");
+        spare = await store.SaveAsync(spare.NoteId, spare.Title, "梯度准备");
+
+        return (store, body.NoteId, transcript.NoteId, spare.NoteId);
+    }
+
+    private static byte[] RecordingBytes()
+    {
+        var bytes = new byte[3200];
+        bytes[0] = (byte)'R';
+        bytes[1] = (byte)'I';
+        bytes[2] = (byte)'F';
+        bytes[3] = (byte)'F';
+        return bytes;
+    }
+
+    private ServiceProvider Services(
+        LocalNoteStore store,
+        SearchHandler handler,
+        Func<CloudNoteAccountScope?> account)
+    {
+        var api = new ApiClient(() => handler);
+        var recording = new WindowsRecordingService(
+            store,
+            new NoopCaptureFactory(),
+            Path.Combine(_root, "recordings"));
+        var cloud = new CloudNoteMaterialService(api, store, account);
+        return new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .AddSingleton(api)
+            .BuildServiceProvider();
+    }
+
+    private static CloudNoteAccountScope Scope(string accountId)
+        => new("http://127.0.0.1:5858", accountId);
+
+    private static IServiceProvider? SwapServices(IServiceProvider? provider)
+    {
+        var property = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)property.GetValue(null);
+        property.SetValue(null, provider);
+        return previous;
+    }
+
+    private static void Close(Window window)
+    {
+        typeof(NativeNotesWindow)
+            .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(window, true);
+        window.Close();
+    }
+
+    private static SearchResult Hit(
+        Guid id,
+        string title,
+        string snippet,
+        (string Field, string Label, int? Index) location)
+        => new()
+        {
+            Domain = "note",
+            FieldLocations =
+            [
+                new SearchFieldLocation
+                {
+                    Field = location.Field,
+                    Index = location.Index,
+                    Label = location.Label,
+                },
+            ],
+            Id = id.ToString("D"),
+            MatchedFields = [location.Field],
+            ModuleName = "notes",
+            Snippet = snippet,
+            Title = title,
+            Type = "note",
+            Url = $"/native-notes?note={id:D}",
+        };
+
+    private static GlobalSearchResultApiResponse Page(
+        string query,
+        IReadOnlyList<SearchResult> items,
+        int page = 1,
+        int pageSize = 20,
+        int totalCount = 0,
+        int totalPages = 1,
+        string match = "all",
+        string sort = "relevance")
+    {
+        var group = new SearchGroup
+        {
+            Domain = "note",
+            Items = items.ToList(),
+            Label = "笔记",
+            TotalCount = totalCount,
+        };
+        return new GlobalSearchResultApiResponse
+        {
+            Code = 0,
+            Data = new GlobalSearchResult
+            {
+                GeneratedAt = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+                Groups = [group],
+                Items = items.ToList(),
+                Match = match,
+                Page = page,
+                PageSize = pageSize,
+                Query = query,
+                Scope = "note",
+                Sort = sort,
+                TotalCount = totalCount,
+                TotalPages = totalPages,
+            },
+            Message = "ok",
+            Timestamp = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+        };
+    }
+
+    private sealed class SearchHandler : HttpMessageHandler
+    {
+        private readonly Queue<Func<HttpResponseMessage>> _responses = new();
+
+        public List<(string Path, string Scope, string Query, string Sort, string Page)> Requests
+        {
+            get;
+        } = [];
+
+        public List<(string Path, string Scope, string Query, string Sort, string Page)> SearchRequests
+            => Requests
+                .Where(request => request.Path == "/api/v1/search")
+                .ToList();
+
+        public void EnqueuePage(GlobalSearchResultApiResponse response)
+            => _responses.Enqueue(() => Json(response));
+
+        public void EnqueueFailure(HttpStatusCode status)
+            => _responses.Enqueue(() => new HttpResponseMessage(status));
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.AbsolutePath != "/api/v1/search")
+            {
+                // Only the note search is scripted here; other daemon calls must
+                // fail fast instead of consuming a queued search response.
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented));
+            }
+
+            var query = ParseQuery(request.RequestUri!.Query);
+            Requests.Add((
+                request.RequestUri.AbsolutePath,
+                query.GetValueOrDefault("scope", string.Empty),
+                query.GetValueOrDefault("q", string.Empty),
+                query.GetValueOrDefault("sort", string.Empty),
+                query.GetValueOrDefault("page", string.Empty)));
+            var factory = _responses.Count > 0
+                ? _responses.Dequeue()
+                : () => new HttpResponseMessage(HttpStatusCode.NotImplemented);
+            return Task.FromResult(factory());
+        }
+
+        private static Dictionary<string, string> ParseQuery(string query)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = pair.Split('=', 2);
+                values[parts[0]] = parts.Length == 2
+                    ? Uri.UnescapeDataString(parts[1])
+                    : string.Empty;
+            }
+
+            return values;
+        }
+
+        private static HttpResponseMessage Json<T>(T value)
+            => new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(
+                        value,
+                        new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+    }
+
+    private sealed class NoopCaptureFactory : IAudioCaptureBackendFactory
+    {
+        public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample)
+            => new NoopCapture();
+    }
+
+    private sealed class NoopCapture : IAudioCaptureBackend
+    {
+        public event Action<byte[]>? DataAvailable
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start()
+        {
+        }
+
+        public void Stop()
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+}

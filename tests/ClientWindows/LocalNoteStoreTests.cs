@@ -1341,6 +1341,45 @@ public sealed class LocalNoteStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task MissingNoteMetadataFileStaysVisibleWithAReadFailure()
+    {
+        var store = new LocalNoteStore(_root);
+        var healthy = await store.CreateAsync("完好笔记");
+        var damaged = await store.CreateAsync("元数据缺失");
+        var notePath = Path.Combine(
+            _root,
+            "notes",
+            damaged.NoteId.ToString("N"),
+            "note.json");
+        var original = await File.ReadAllTextAsync(notePath);
+        File.Delete(notePath);
+
+        var listed = await store.ListWithFailuresAsync(
+            null,
+            LocalNoteSort.UpdatedAtDescending);
+
+        Assert.Equal(2, listed.Notes.Count);
+        var summary = Assert.Single(
+            listed.Notes,
+            note => note.NoteId == damaged.NoteId);
+        Assert.NotNull(summary.ReadError);
+        var failure = Assert.Single(listed.Failures);
+        Assert.Equal(damaged.NoteId, failure.NoteId);
+        Assert.Contains(
+            healthy.NoteId,
+            listed.Notes.Select(note => note.NoteId));
+
+        await File.WriteAllTextAsync(notePath, original);
+        var recovered = await store.ListWithFailuresAsync(
+            null,
+            LocalNoteSort.UpdatedAtDescending);
+
+        Assert.Empty(recovered.Failures);
+        Assert.All(recovered.Notes, note => Assert.Null(note.ReadError));
+        Assert.Equal(2, recovered.Notes.Count);
+    }
+
+    [Fact]
     public void WaveWriterFinalizesHeaderDurationAndPeakFromActualPcm()
     {
         var path = Path.Combine(_root, "recording.wav");
