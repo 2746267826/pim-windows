@@ -136,12 +136,12 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     var listScroll = FindVisualChild<ScrollViewer>(list)
                         ?? throw new Xunit.Sdk.XunitException("笔记列表缺少滚动容器。");
                     listScroll.ScrollToEnd();
-                    await window.Dispatcher.InvokeAsync(
-                        () => { },
-                        DispatcherPriority.ApplicationIdle);
+                    var visibleBefore = await WaitForVisibleRowsAsync(
+                        window,
+                        list,
+                        listScroll);
                     var scrollBefore = listScroll.VerticalOffset;
                     Assert.True(scrollBefore > 0, "需要可滚动的笔记列表以验证浏览位置保留。");
-                    var visibleBefore = VisibleRowTitles(list, listScroll);
                     Assert.NotEmpty(visibleBefore);
 
                     File.WriteAllText(brokenPath, "{ 这不是有效的笔记 JSON");
@@ -168,8 +168,12 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         window.FindName("NotesListStateText"));
                     Assert.Contains("读取失败", stateText.Text, StringComparison.Ordinal);
                     Assert.Single(Rows(list), row => row.Note.NoteId == readable.NoteId);
+                    var visibleAfterFailure = await WaitForVisibleRowsAsync(
+                        window,
+                        list,
+                        listScroll);
                     Assert.True(
-                        VisibleRowTitles(list, listScroll).Overlaps(visibleBefore),
+                        visibleAfterFailure.Overlaps(visibleBefore),
                         "读取失败后原可见笔记不在浏览位置内。");
 
                     var retryButton = FindRowRetryButton(list, failedRow);
@@ -209,8 +213,12 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     Assert.Equal(
                         Visibility.Collapsed,
                         statePanel.Visibility);
+                    var visibleAfterRecovery = await WaitForVisibleRowsAsync(
+                        window,
+                        list,
+                        listScroll);
                     Assert.True(
-                        VisibleRowTitles(list, listScroll).Overlaps(visibleBefore),
+                        visibleAfterRecovery.Overlaps(visibleBefore),
                         "恢复后原可见笔记不在浏览位置内。");
                 }
                 finally
@@ -323,6 +331,30 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
             }
 
             visible.Add(((NativeNoteListRow)list.Items[index]).Note.NoteId);
+        }
+
+        return visible;
+    }
+
+    private static async Task<HashSet<Guid>> WaitForVisibleRowsAsync(
+        Window window,
+        ListBox list,
+        ScrollViewer scrollViewer)
+    {
+        var visible = new HashSet<Guid>();
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.ApplicationIdle);
+            list.UpdateLayout();
+            visible = VisibleRowTitles(list, scrollViewer);
+            if (visible.Count > 0)
+            {
+                return visible;
+            }
+
+            await Task.Delay(50);
         }
 
         return visible;
