@@ -286,6 +286,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                         "暂停按钮应进入暂停状态");
                     var frozenElapsed = recording.CurrentState.Elapsed;
                     Assert.Equal(TimeSpan.FromMilliseconds(100), frozenElapsed);
+                    Assert.Equal(1, firstCapture.StopCount);
                     Assert.Equal(Visibility.Collapsed, pauseButton.Visibility);
                     Assert.Equal(Visibility.Visible, continueButton.Visibility);
                     Assert.Contains("已暂停", statusText.Text, StringComparison.Ordinal);
@@ -306,6 +307,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                     Assert.Equal(recordingId, recording.CurrentState.RecordingId);
                     Assert.Equal(note.NoteId, recording.CurrentNoteId);
                     Assert.Equal(frozenElapsed, recording.CurrentState.Elapsed);
+                    Assert.Equal(0, captures.Last.StopCount);
                     Assert.Equal(Visibility.Visible, pauseButton.Visibility);
                     Assert.Equal(Visibility.Collapsed, continueButton.Visibility);
 
@@ -438,6 +440,8 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
     {
         public event Action<byte[]>? DataAvailable;
 
+        public int StopCount { get; private set; }
+
         public void Start()
         {
         }
@@ -446,6 +450,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
 
         public void Stop()
         {
+            StopCount++;
         }
 
         public void Dispose()

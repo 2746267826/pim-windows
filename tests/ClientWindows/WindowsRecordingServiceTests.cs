@@ -246,21 +246,23 @@ public sealed class WindowsRecordingServiceTests : IDisposable
 
         Assert.Equal(TimeSpan.Zero, service.CurrentState.Elapsed);
 
-        captures.Last.Emit(PcmSamples(1_600));
+        var firstCapture = captures.Last;
+        firstCapture.Emit(PcmSamples(1_600));
 
         Assert.Equal(TimeSpan.FromMilliseconds(100), service.CurrentState.Elapsed);
         Assert.True(service.CurrentState.PeakLevel > 0);
         Assert.True(service.Pause());
+        Assert.Equal(1, firstCapture.StopCount);
         var frozenElapsed = service.CurrentState.Elapsed;
-        var pausedCapture = captures.Last;
 
         await Task.Delay(300);
-        pausedCapture.Emit(PcmSamples(1_600));
+        firstCapture.Emit(PcmSamples(1_600));
 
         Assert.Equal(frozenElapsed, service.CurrentState.Elapsed);
         Assert.Equal(recordingId, service.CurrentState.RecordingId);
         Assert.Equal(note.NoteId, service.CurrentNoteId);
         Assert.Equal(0, service.CurrentState.PeakLevel);
+        Assert.Equal(0, captures.Last.StopCount);
 
         Assert.True(service.TryContinue());
 
@@ -1062,6 +1064,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
     {
         public event Action<byte[]>? DataAvailable;
 
+        public int StopCount { get; private set; }
+
         public void Start()
         {
         }
@@ -1070,6 +1074,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
 
         public void Stop()
         {
+            StopCount++;
         }
 
         public void Dispose()
