@@ -308,10 +308,23 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     try
                     {
                         File.WriteAllText(notesPath, "阻止本轮读取目录");
+                        var storageFailure = await Assert.ThrowsAnyAsync<IOException>(async () =>
+                            await store.ListWithFailuresAsync(query, LocalNoteSort.CreatedAtDescending));
+                        var stateText = Assert.IsType<TextBlock>(window.FindName("NotesListStateText"));
+                        Assert.Equal(0, sort.SelectedIndex);
                         sort.SelectedIndex = 1;
-                        await WaitForLibraryAsync(window, () => failure.IsVisible && retry.IsEnabled, "读取失败后就地提示");
-                        Assert.True(retry.IsVisible);
-                        Assert.NotEmpty(error.Text);
+                        await WaitForLibraryAsync(
+                            window,
+                            () => failure.Visibility == Visibility.Visible
+                                && retry.Visibility == Visibility.Visible
+                                && !string.IsNullOrWhiteSpace(error.Text),
+                            "读取失败后就地提示",
+                            () => $"sort={sort.SelectedIndex}, loaded={window.IsLoaded}, listVisible={list.IsVisible}, "
+                                + $"inline={failure.Visibility}/{retry.Visibility}, inlineText={error.Text}, listText={stateText.Text}, "
+                                + $"storage={storageFailure.Message}");
+                        Assert.Equal(Visibility.Visible, failure.Visibility);
+                        Assert.Equal(Visibility.Visible, retry.Visibility);
+                        Assert.True(retry.IsEnabled);
                         Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
                         AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
                     }
@@ -344,7 +357,11 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
         }
     }
 
-    private static async Task WaitForLibraryAsync(Window window, Func<bool> ready, string action)
+    private static async Task WaitForLibraryAsync(
+        Window window,
+        Func<bool> ready,
+        string action,
+        Func<string>? details = null)
     {
         for (var attempt = 0; attempt < 120; attempt++)
         {
@@ -357,7 +374,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
             await Task.Delay(50);
         }
 
-        throw new Xunit.Sdk.XunitException($"等待笔记列表超时：{action}。");
+        throw new Xunit.Sdk.XunitException($"等待笔记列表超时：{action}。{details?.Invoke()}");
     }
 
     private static (Guid NoteId, double Top)[] ViewportRows(ListBox list, ScrollViewer scroll)
