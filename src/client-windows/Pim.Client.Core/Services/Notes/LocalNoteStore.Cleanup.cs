@@ -196,11 +196,13 @@ public sealed partial class LocalNoteStore
             var missing = materialReceipts.Count(item =>
                 item.Outcome == LocalNoteCleanupMaterialOutcome.AlreadyMissing);
             var retained = materialReceipts.Count - deleted - missing;
+            var wasPartlyCleaned =
+                version.PayloadState == LocalNotePayloadState.PartlyCleaned;
             var outcome = retained == 0
                 ? deleted == 0
                     ? LocalNotePayloadCleanupOutcome.AlreadyCleaned
                     : LocalNotePayloadCleanupOutcome.Cleaned
-                : deleted == 0
+                : deleted == 0 && missing == 0 && !wasPartlyCleaned
                     ? LocalNotePayloadCleanupOutcome.Retained
                     : LocalNotePayloadCleanupOutcome.PartlyCleaned;
             var state = outcome switch
