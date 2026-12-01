@@ -275,9 +275,9 @@ public sealed class WindowsRecordingRecoveryTests : IDisposable
         var stopped = await service.StopAsync();
 
         Assert.NotNull(stopped);
-        var appended = Assert.Single(stopped.Note.Materials.Where(material =>
+        var appended = Assert.Single(stopped.Note.Materials, material =>
             material.RecordingId == recordingId
-            && material.RecordingSegment == 3));
+            && material.RecordingSegment == 3);
         Assert.Equal(continuedPcm.Length / 2, appended.RecordingSamples);
 
         File.Move(heldPath, delayedWav);

@@ -1640,8 +1640,19 @@ public partial class NativeNotesWindow : Window
 
         ContinueRecordingButton.Visibility = Visibility.Visible;
         ContinueRecordingButton.IsEnabled = !_finishing;
-        RecordingStatusText.Text =
-            $"录音 {interrupted.RecordingNumber} 已中断；已恢复本机材料，可回放或手动继续。";
+        RecordingStatusText.Text = DescribeInterruptedRecording(interrupted);
+    }
+
+    private string DescribeInterruptedRecording(
+        LocalNoteInterruptedRecording interrupted)
+    {
+        var hasRecoveredMaterial = _current?.Materials.Any(material =>
+            material.RecordingId == interrupted.RecordingId
+            && material.Kind is LocalNoteMaterialKind.Recording
+                or LocalNoteMaterialKind.RecordingSegment) == true;
+        return hasRecoveredMaterial
+            ? $"录音 {interrupted.RecordingNumber} 已中断；已恢复本机材料，可回放或手动继续。"
+            : $"录音 {interrupted.RecordingNumber} 已中断；已保留原件，尚未恢复，可稍后重试或手动继续。";
     }
 
     private void ApplyRecordingState(WindowsRecordingState state)
@@ -1722,8 +1733,7 @@ public partial class NativeNotesWindow : Window
             {
                 if (interrupted is not null && state.RecordingId is null)
                 {
-                    RecordingStatusText.Text =
-                        $"录音 {interrupted.RecordingNumber} 已中断；已恢复本机材料，可回放或手动继续。";
+                    RecordingStatusText.Text = DescribeInterruptedRecording(interrupted);
                 }
                 else
                 {

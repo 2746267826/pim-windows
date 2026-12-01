@@ -282,6 +282,33 @@ public sealed class LocalNoteStore
         }
     }
 
+    public async Task<LocalNoteDocument> ClearInterruptedRecordingIfMatchesAsync(
+        Guid noteId,
+        Guid recordingId,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            if (note.InterruptedRecording?.RecordingId != recordingId)
+            {
+                return note;
+            }
+
+            var updated = note with
+            {
+                InterruptedRecording = null,
+            };
+            await WriteNoteLockedAsync(updated, cancellationToken);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<LocalNoteDocument> FinalizeAsync(
         Guid noteId,
         string title,
