@@ -240,7 +240,9 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
 
     private async Task<StartedRecording> StartRecordingAndKillAsync(Guid noteId)
     {
-        var readyPath = Path.Combine(_root, "start.json");
+        var readyPath = Path.Combine(
+            _root,
+            "start-" + Guid.NewGuid().ToString("N") + ".json");
         using var process = StartHost(
             "start",
             [
