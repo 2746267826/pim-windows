@@ -65,6 +65,8 @@ public partial class NativeNotesWindow : Window
     private TimeSpan _activeRecordingElapsed;
     private Guid? _expandedNoteStatusId;
     private SearchOpenTarget? _pendingSearchTarget;
+    private int _settledSearchRequests;
+    private int _discardedSearchResponses;
     private bool _searchReturnPending;
     private double _searchResultsScrollOffset;
     private double _notesListScrollOffsetBeforeSearchOpen;
@@ -592,6 +594,7 @@ public partial class NativeNotesWindow : Window
         int page,
         string stage)
     {
+        var discarded = false;
         RenderServerSearch();
         try
         {
@@ -603,11 +606,18 @@ public partial class NativeNotesWindow : Window
                 pageSize: 20);
             if (!IsSearchScopeCurrent())
             {
+                discarded = true;
                 DiscardSearchAsScopeChanged();
                 return;
             }
 
-            _noteSearch.Apply(request, result);
+            if (!_noteSearch.Apply(request, result))
+            {
+                // A late page from an abandoned query must not re-render the
+                // current list or leave a failure record for the old query.
+                discarded = true;
+                return;
+            }
             if (result.Failure is { } domainFailure)
             {
                 await RecordSearchFailureAsync(
@@ -626,10 +636,12 @@ public partial class NativeNotesWindow : Window
         {
             if (!_noteSearch.IsCurrent(request))
             {
+                discarded = true;
                 return;
             }
             if (!IsSearchScopeCurrent())
             {
+                discarded = true;
                 DiscardSearchAsScopeChanged();
                 return;
             }
@@ -648,10 +660,17 @@ public partial class NativeNotesWindow : Window
                 ex);
             _noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId);
         }
-
-        if (!_closed)
+        finally
         {
-            RenderServerSearch();
+            if (!_closed && !discarded)
+            {
+                RenderServerSearch();
+            }
+            Interlocked.Increment(ref _settledSearchRequests);
+            if (discarded)
+            {
+                Interlocked.Increment(ref _discardedSearchResponses);
+            }
         }
     }
 
@@ -706,11 +725,11 @@ public partial class NativeNotesWindow : Window
         UpdateServerSearchActions();
     }
 
-    private void RenderServerSearch()
+    private void RenderServerSearch(bool preserveScrollOffset = false)
     {
         var selectedId = (ServerSearchResultsList.SelectedItem as ServerSearchResultRow)?.Item.Id;
         var scrollViewer = FindVisualChild<ScrollViewer>(ServerSearchResultsList);
-        if (scrollViewer is not null)
+        if (!preserveScrollOffset && scrollViewer is not null)
         {
             _searchResultsScrollOffset = scrollViewer.VerticalOffset;
         }
@@ -947,11 +966,13 @@ public partial class NativeNotesWindow : Window
         SearchReturnButton.Visibility = Visibility.Collapsed;
         SearchTargetNotice.Visibility = Visibility.Collapsed;
         ServerSearchExpander.IsExpanded = true;
-        RenderServerSearch();
+        RenderServerSearch(preserveScrollOffset: true);
         await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
 
+        ServerSearchResultsList.UpdateLayout();
         var results = FindVisualChild<ScrollViewer>(ServerSearchResultsList);
         results?.ScrollToVerticalOffset(_searchResultsScrollOffset);
+        NotesList.UpdateLayout();
         var notes = FindVisualChild<ScrollViewer>(NotesList);
         notes?.ScrollToVerticalOffset(_notesListScrollOffsetBeforeSearchOpen);
     }
@@ -2472,6 +2493,20 @@ public partial class NativeNotesWindow : Window
     internal bool SearchRetryVisibleForTest => ServerSearchRetryButton.Visibility == Visibility.Visible;
     internal bool SearchMoreVisibleForTest => ServerSearchMoreButton.Visibility == Visibility.Visible;
     internal string SearchQueryForTest => ServerSearchBox.Text;
+    internal string? SelectedSearchResultIdForTest
+        => (ServerSearchResultsList.SelectedItem as ServerSearchResultRow)?.Item.Id;
+    internal IReadOnlyList<string> SearchResultRowIdsForTest
+        => _serverSearchRows.Select(row => row.Item.Id).ToArray();
+    internal double SearchResultsScrollOffsetForTest
+        => FindVisualChild<ScrollViewer>(ServerSearchResultsList)?.VerticalOffset ?? 0;
+    internal double NotesListScrollOffsetForTest
+        => FindVisualChild<ScrollViewer>(NotesList)?.VerticalOffset ?? 0;
+    internal double DocumentScrollOffsetForTest => DocumentScroll.VerticalOffset;
+    internal Guid? CurrentNoteIdForTest => _current?.NoteId;
+    internal int SettledSearchRequestsForTest
+        => Volatile.Read(ref _settledSearchRequests);
+    internal int DiscardedSearchResponsesForTest
+        => Volatile.Read(ref _discardedSearchResponses);
 
     internal async Task ReturnToSearchForTestAsync()
         => await ReturnToSearchAsync();
