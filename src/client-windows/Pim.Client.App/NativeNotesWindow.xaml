@@ -17,8 +17,19 @@
                 CornerRadius="12" Padding="14" Width="296" HorizontalAlignment="Left">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top">
-                    <TextBlock Text="我的笔记" FontSize="22" FontWeight="SemiBold"
-                               Foreground="{StaticResource PimTextBrush}" />
+                    <DockPanel>
+                        <Button x:Name="NoteLibraryMoreButton" DockPanel.Dock="Right" Content="更多"
+                                Style="{StaticResource PimSecondaryButton}" Padding="8,2"
+                                VerticalAlignment="Center" Click="OnOpenNoteLibraryMenu">
+                            <Button.ContextMenu>
+                                <ContextMenu Placement="Bottom">
+                                    <MenuItem Header="上传记录" Click="OnOpenNoteUploadHistory" />
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                        </Button>
+                        <TextBlock Text="我的笔记" FontSize="22" FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}" />
+                    </DockPanel>
                     <TextBlock Text="内容优先 · 离线保存 · 固定材料版本" Margin="0,4,0,12"
                                FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
                     <TextBox x:Name="SearchBox" Height="34" Padding="9,5"
@@ -116,8 +127,6 @@
                                     Click="OnServerSearchRetryClick" />
                         </StackPanel>
                     </Expander>
-                    <ProgressBar x:Name="NotesRefreshBar" Height="3" IsIndeterminate="True"
-                                 Margin="0,0,0,6" Visibility="Collapsed" />
                     <Border x:Name="NotesListStatePanel" Margin="0,0,0,6" Padding="9,6"
                             Background="{StaticResource PimMutedSurfaceBrush}"
                             BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
@@ -139,15 +148,21 @@
                         Background="{StaticResource PimMutedSurfaceBrush}"
                         BorderBrush="{StaticResource PimDangerBrush}"
                         BorderThickness="1" Visibility="Collapsed">
-                    <DockPanel>
-                        <Button x:Name="NotesInlineRetryButton" DockPanel.Dock="Right"
-                                Content="重试" Style="{StaticResource PimSecondaryButton}"
-                                Padding="9,4" Margin="8,0,0,0" Click="OnRetryNotes" />
-                        <TextBlock x:Name="NotesInlineErrorText" Text="" FontSize="12"
-                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                                   Foreground="{StaticResource PimDangerBrush}" />
-                    </DockPanel>
+                    <StackPanel>
+                        <DockPanel>
+                            <Button x:Name="NotesInlineRetryButton" DockPanel.Dock="Right"
+                                    Content="重试" Style="{StaticResource PimSecondaryButton}"
+                                    Padding="9,4" Margin="8,0,0,0" Click="OnRetryNotes" />
+                            <TextBlock x:Name="NotesInlineErrorText" Text="" FontSize="12"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                       Foreground="{StaticResource PimDangerBrush}" />
+                        </DockPanel>
+                        <Expander x:Name="NotesInlineErrorDetails" Header="错误详情" FontSize="11">
+                            <TextBox x:Name="NotesInlineErrorDetailsText" IsReadOnly="True" TextWrapping="Wrap"
+                                     MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                        </Expander>
+                    </StackPanel>
                 </Border>
 
                 <Grid>
@@ -234,6 +249,11 @@
                                                                Margin="0,1,0,0" TextWrapping="Wrap"
                                                                TextAlignment="Right"
                                                                Foreground="{StaticResource PimMutedTextBrush}" />
+                                                    <Button Content="查看上传记录"
+                                                            Visibility="{Binding UploadHistoryLinkVisibility}"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="0,4,0,0" Padding="4,2" FontSize="11"
+                                                            Click="OnOpenNoteUploadHistoryForRow" />
                                                 </StackPanel>
                                             </Border>
                                             <StackPanel Orientation="Horizontal"
@@ -255,6 +275,8 @@
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
+                    <ProgressBar x:Name="NotesRefreshBar" Height="3" IsIndeterminate="True"
+                                 VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed" />
                     <Border x:Name="NotesStatePanel" Background="{StaticResource PimSurfaceBrush}"
                             BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
                             CornerRadius="9" Padding="18" Visibility="Visible">
@@ -273,6 +295,11 @@
                                        Foreground="{StaticResource PimMutedTextBrush}" />
                             <ProgressBar x:Name="NotesLoadingBar" IsIndeterminate="True"
                                          Height="4" Margin="0,16,0,0" Visibility="Visible" />
+                            <Expander x:Name="NotesStateErrorDetails" Header="错误详情" FontSize="11"
+                                      Margin="0,8,0,0" Visibility="Collapsed">
+                                <TextBox x:Name="NotesStateErrorDetailsText" IsReadOnly="True" TextWrapping="Wrap"
+                                         MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                            </Expander>
                             <Button x:Name="NotesStateCreateButton" Content="＋ 新建笔记"
                                     Style="{StaticResource PimPrimaryButton}" Margin="0,16,0,0"
                                     HorizontalAlignment="Center" Visibility="Collapsed"
@@ -286,6 +313,39 @@
                                     HorizontalAlignment="Center" Visibility="Collapsed"
                                     Click="OnRetryNotes" />
                         </StackPanel>
+                    </Border>
+                    <Border x:Name="NoteUploadHistoryPanel" Background="{StaticResource PimSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                            CornerRadius="9" Padding="10" Visibility="Collapsed">
+                        <DockPanel>
+                            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                <Button x:Name="NoteUploadHistoryBackButton" DockPanel.Dock="Right"
+                                        Content="返回笔记列表" Padding="5,2"
+                                        Style="{StaticResource PimSecondaryButton}"
+                                        Click="OnCloseNoteUploadHistory" />
+                                <TextBlock Text="上传记录" FontSize="14" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" Foreground="{StaticResource PimTextBrush}" />
+                            </DockPanel>
+                            <TextBlock x:Name="NoteUploadHistoryState" DockPanel.Dock="Top"
+                                       Foreground="{StaticResource PimMutedTextBrush}" TextWrapping="Wrap" />
+                            <ListBox x:Name="NoteUploadHistoryList" BorderThickness="0"
+                                     HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     AutomationProperties.Name="上传记录">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="2,5">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding VersionText}" ToolTip="{Binding VersionId}"
+                                                       FontSize="11" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Status}" FontSize="11" />
+                                            <TextBlock Text="{Binding ErrorText}" FontSize="11" TextWrapping="Wrap"
+                                                       Foreground="{StaticResource PimDangerBrush}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
                     </Border>
                 </Grid>
             </DockPanel>

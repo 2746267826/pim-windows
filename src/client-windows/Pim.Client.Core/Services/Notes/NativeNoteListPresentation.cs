@@ -330,7 +330,7 @@ public sealed record NativeNoteListPresentation(
                 || string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase));
         Guid? retryUploadVersionId = canRetryUpload ? binding!.LastVersionId : null;
         var canCancelUpload = isUploadActive;
-        var uploadError = BuildUploadErrorText(binding, isUploadActive);
+        var uploadError = DescribeUploadError(binding, isUploadActive);
 
         return new NativeNoteListPresentation(
             note.Title,
@@ -427,6 +427,18 @@ public sealed record NativeNoteListPresentation(
         {
             return "未上传";
         }
+        var status = DescribeUploadRecordStatus(binding, isUploadActive: false);
+        return status == "已上传" && binding.LastVersionId != note.CurrentVersionId
+            ? "有未上传修改"
+            : status;
+    }
+
+    public static string DescribeUploadRecordStatus(LocalNoteCloudBinding binding, bool isUploadActive)
+    {
+        if (isUploadActive)
+        {
+            return "上传中";
+        }
         if (binding.HasConflict
             || string.Equals(binding.Phase, "Conflict", StringComparison.OrdinalIgnoreCase))
         {
@@ -446,9 +458,7 @@ public sealed record NativeNoteListPresentation(
         }
         if (string.Equals(binding.Phase, "Uploaded", StringComparison.OrdinalIgnoreCase))
         {
-            return binding.LastVersionId == note.CurrentVersionId
-                ? "已上传"
-                : "有未上传修改";
+            return "已上传";
         }
 
         return "上传状态未知";
@@ -896,7 +906,7 @@ public sealed record NativeNoteListPresentation(
         return ("状态未知", NativeNoteAttentionLevel.Warning);
     }
 
-    private static string BuildUploadErrorText(
+    public static string DescribeUploadError(
         LocalNoteCloudBinding? binding,
         bool isUploadActive)
     {

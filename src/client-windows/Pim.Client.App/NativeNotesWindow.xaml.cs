@@ -58,6 +58,7 @@ public partial class NativeNotesWindow : Window
     private bool _notesBusy;
     private bool _hasLoadedNotes;
     private string? _notesReadError;
+    private string? _notesErrorDetails;
     private IReadOnlyList<LocalNoteReadFailure> _notesReadFailures = [];
     private string _lastNotesQuery = string.Empty;
     private int _notesStatusFailureCount;
@@ -176,7 +177,6 @@ public partial class NativeNotesWindow : Window
 
         try
         {
-            await _store.EnsureInitializedAsync();
             if (!await RefreshNotesAsync(
                     SearchBox.Text,
                     requestGeneration: initialRequest))
@@ -218,7 +218,7 @@ public partial class NativeNotesWindow : Window
                 return;
             }
 
-            if (_library.TryFail(initialRequest, ex.Message))
+            if (RecordNotesReadFailure(initialRequest, ex))
             {
                 ApplyNotesPresentation();
             }
@@ -229,7 +229,6 @@ public partial class NativeNotesWindow : Window
                 "原有笔记没有被改动。检查磁盘权限后可以重试。",
                 InitializeLibraryAsync,
                 ex.Message);
-            ShowFailure("打开本机笔记库失败", ex, InitializeLibraryAsync);
         }
     }
 
@@ -457,6 +456,7 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        RefreshOpenUploadHistory();
         var row = FindNoteRow(binding.NoteId);
         if (row is null)
         {
@@ -498,6 +498,7 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        CloseUploadHistory();
         CancelAllUploads();
         _noteStatusCache.Clear();
         _expandedNoteStatusId = null;
@@ -3417,6 +3418,7 @@ public partial class NativeNotesWindow : Window
         var accountGeneration = _cloud.AccountGeneration;
         _lastNotesQuery = querySnapshot;
         _notesBusy = true;
+        _notesErrorDetails = null;
         UpdateNotesState();
 
         var cancellation = new CancellationTokenSource();
@@ -3427,32 +3429,10 @@ public partial class NativeNotesWindow : Window
         ApplyNotesPresentation();
         try
         {
-            LocalNoteListResult listResult;
-            try
-            {
-                listResult = await _store.ListWithFailuresAsync(
-                    querySnapshot.Length == 0 ? null : querySnapshot,
-                    SelectedNoteSort,
-                    cancellation.Token);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                if (_closed
-                    || applyGuard is not null && !applyGuard()
-                    || !IsNotesListContextCurrent(listGeneration, account, accountGeneration))
-                {
-                    return false;
-                }
-
-                _library.TryFail(generation, ex.Message);
-                _notesBusy = false;
-                _hasLoadedNotes = true;
-                _notesReadError = $"读取本机笔记失败：{FriendlyStatusError(ex)}";
-                _notesReadFailures = [];
-                UpdateNotesState();
-                ApplyNotesPresentation();
-                return false;
-            }
+            var listResult = await _store.ListWithFailuresAsync(
+                querySnapshot.Length == 0 ? null : querySnapshot,
+                SelectedNoteSort,
+                cancellation.Token);
 
             if (_closed)
             {
@@ -3503,6 +3483,7 @@ public partial class NativeNotesWindow : Window
 
                     bindingDataAvailable = false;
                     bindingError = FriendlyStatusError(ex);
+                    Services.Logger.Error("读取本机笔记云端绑定失败", ex);
                 }
             }
 
@@ -3567,6 +3548,10 @@ public partial class NativeNotesWindow : Window
             _hasLoadedNotes = true;
             _notesBusy = false;
             _notesReadFailures = listResult.Failures;
+            foreach (var failure in _notesReadFailures)
+            {
+                Services.Logger.Warn($"读取单篇本机笔记失败（{failure.NoteId:D}）：{failure.Message}");
+            }
             _notesReadError = bindingError is null
                 ? null
                 : $"读取本机云端绑定失败：{bindingError}";
@@ -3578,6 +3563,10 @@ public partial class NativeNotesWindow : Window
                     listGeneration,
                     account,
                     accountGeneration);
+            }
+            else
+            {
+                _notesStatusFailureCount = 0;
             }
 
             if (wasShowingLoadError && _library.IsCurrent(generation))
@@ -3594,15 +3583,12 @@ public partial class NativeNotesWindow : Window
         }
         catch (Exception ex)
         {
-            if (!_library.TryFail(generation, ex.Message))
+            if (IsNotesListContextCurrent(listGeneration, account, accountGeneration)
+                && (applyGuard is null || applyGuard()))
             {
-                return false;
+                RecordNotesReadFailure(generation, ex);
             }
 
-            ShowFailure(
-                "读取本机笔记库失败；原有笔记没有被改动",
-                ex,
-                async () => await RefreshNotesAsync(querySnapshot));
             return false;
         }
         finally
@@ -3624,6 +3610,21 @@ public partial class NativeNotesWindow : Window
                 ApplyNotesPresentation();
             }
         }
+    }
+
+    private bool RecordNotesReadFailure(long generation, Exception exception)
+    {
+        if (!_library.TryFail(generation, exception.Message))
+        {
+            return false;
+        }
+
+        const string operation = "读取本机笔记库失败";
+        _notesReadError = FriendlyStatusError(exception);
+        _notesReadFailures = [];
+        _notesErrorDetails = NativeNoteFailure.Details(operation, exception);
+        Services.Logger.Error(operation, exception);
+        return true;
     }
 
     private (Guid? AnchorNoteId, double AnchorOffsetPixels, bool SelectedVisible)
@@ -3815,8 +3816,24 @@ public partial class NativeNotesWindow : Window
         NotesStateRetryButton.Visibility =
             presentation.ShowRetryAction ? Visibility.Visible : Visibility.Collapsed;
         NotesStateTitleText.Text = presentation.Title;
-        NotesStateDetailText.Text = presentation.Detail;
-        NotesInlineErrorText.Text = _notesReadError ?? _library.Error ?? presentation.Detail;
+        var reason = _notesReadError ?? _library.Error ?? presentation.Detail;
+        NotesStateDetailText.Text = isError ? reason : presentation.Detail;
+        NotesInlineErrorText.Text = presentation.ShowInlineError ? $"更新失败：{reason}" : string.Empty;
+        var hasErrorDetails = isError && !string.IsNullOrWhiteSpace(_notesErrorDetails);
+        var detailsVisibility = hasErrorDetails ? Visibility.Visible : Visibility.Collapsed;
+        var detailsText = _notesErrorDetails ?? string.Empty;
+        NotesStateErrorDetails.Visibility = detailsVisibility;
+        NotesInlineErrorDetails.Visibility = detailsVisibility;
+        NotesStateErrorDetailsText.Text = detailsText;
+        NotesInlineErrorDetailsText.Text = detailsText;
+        if (!hasErrorDetails)
+        {
+            NotesStateErrorDetails.IsExpanded = false;
+            NotesInlineErrorDetails.IsExpanded = false;
+        }
+        NotesStateIconText.Visibility = presentation.State == NativeNoteLibraryState.Loading
+            ? Visibility.Collapsed
+            : Visibility.Visible;
         NotesStateIconText.Text = presentation.State switch
         {
             NativeNoteLibraryState.Loading => "…",
@@ -3847,10 +3864,10 @@ public partial class NativeNotesWindow : Window
 
     private void UpdateNotesState()
     {
-        if (_notes.Count > 0 && (_notesBusy || _library.Error is not null))
+        if (_notesBusy || _library.Error is not null
+            || (_hasLoadedNotes && _notes.Count == 0 && _notesReadError is null
+                && _notesReadFailures.Count == 0 && _notesStatusFailureCount == 0))
         {
-            // When rows are already visible, their inline progress/error controls
-            // keep the header from moving the entire list.
             NotesListStatePanel.Visibility = Visibility.Collapsed;
             return;
         }
@@ -5654,6 +5671,7 @@ public partial class NativeNotesWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _closed = true;
+        CloseUploadHistory();
         Interlocked.Increment(ref _processingStatusGeneration);
         Interlocked.Increment(ref _notesLoadGeneration);
         _saveTimer.Stop();
