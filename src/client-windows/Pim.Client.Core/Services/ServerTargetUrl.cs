@@ -62,7 +62,7 @@ public static class ServerTargetUrl
             return false;
         }
 
-        var path = uri.AbsolutePath;
+        var path = uri.AbsolutePath.TrimEnd('/');
         if (path.EndsWith(ApiSuffix, StringComparison.OrdinalIgnoreCase))
         {
             path = path[..^ApiSuffix.Length];
