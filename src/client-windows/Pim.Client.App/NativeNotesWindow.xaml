@@ -107,6 +107,13 @@
                                     Style="{StaticResource PimSecondaryButton}"
                                     Margin="0,6,0,0" Visibility="Collapsed"
                                     Click="OnServerSearchMoreClick" />
+                            <TextBlock x:Name="ServerSearchMoreFailureText" TextWrapping="Wrap"
+                                       Margin="0,6,0,0" FontSize="11" Visibility="Collapsed"
+                                       Foreground="{StaticResource PimDangerBrush}" />
+                            <Button x:Name="ServerSearchMoreRetryButton" Content="重试加载"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" Visibility="Collapsed"
+                                    Click="OnServerSearchRetryClick" />
                         </StackPanel>
                     </Expander>
                     <ProgressBar x:Name="NotesRefreshBar" Height="3" IsIndeterminate="True"

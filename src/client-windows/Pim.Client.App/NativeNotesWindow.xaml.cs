@@ -768,22 +768,20 @@ public partial class NativeNotesWindow : Window
 
         if (_noteSearch.Failure is { } failure)
         {
-            ServerSearchStatusText.Text = JoinStatus(
+            RenderServerSearchFailure(JoinStatus(
                 failure.Message,
                 $"错误码 {failure.Code}",
                 $"关联编号 {failure.CorrelationId}",
-                failure.Retryable ? "可重试" : "当前错误不可直接重试",
-                _noteSearch.Items.Count > 0 ? "已加载结果仍保留" : null);
+                failure.Retryable ? "可重试" : "当前错误不可直接重试"));
         }
         else if (_noteSearch.ErrorMessage is { } errorMessage)
         {
-            ServerSearchStatusText.Text = JoinStatus(
+            RenderServerSearchFailure(JoinStatus(
                 errorMessage,
                 _noteSearch.ErrorCode,
                 string.IsNullOrWhiteSpace(_noteSearch.CorrelationId)
                     ? "未收到可解析关联编号"
-                    : $"关联编号 {_noteSearch.CorrelationId}",
-                _noteSearch.Items.Count > 0 ? "已加载结果仍保留" : null);
+                    : $"关联编号 {_noteSearch.CorrelationId}"));
         }
         else if (_noteSearch.Criteria is null)
         {
@@ -811,6 +809,18 @@ public partial class NativeNotesWindow : Window
         UpdateServerSearchActions();
     }
 
+    private void RenderServerSearchFailure(string message)
+    {
+        if (_noteSearch.LastLoadedPage == 0)
+        {
+            ServerSearchStatusText.Text = message;
+            return;
+        }
+
+        ServerSearchStatusText.Text = $"已加载 {_noteSearch.Items.Count} / {_noteSearch.TotalCount} 条";
+        ServerSearchMoreFailureText.Text = JoinStatus("加载失败", message, "已加载结果仍保留");
+    }
+
     private static string JoinStatus(params string?[] parts)
         => string.Join(
             " · ",
@@ -818,21 +828,22 @@ public partial class NativeNotesWindow : Window
 
     private void UpdateServerSearchActions()
     {
+        var continued = _noteSearch.LastLoadedPage > 0;
+        var failed = _noteSearch.ErrorMessage is not null || _noteSearch.Failure is not null;
+        var canRetry = !_noteSearch.IsLoading
+            && (_noteSearch.ErrorMessage is not null || _noteSearch.Failure?.Retryable == true);
         ServerSearchButton.IsEnabled = !_noteSearch.IsLoading;
         ServerSearchMoreButton.IsEnabled = !_noteSearch.IsLoading;
         ServerSearchMoreButton.Visibility =
-            !_noteSearch.IsLoading
-            && _noteSearch.HasMore
-            && _noteSearch.Failure is null
-            && _noteSearch.ErrorMessage is null
+            !_noteSearch.IsLoading && _noteSearch.HasMore && !failed
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         ServerSearchRetryButton.Visibility =
-            !_noteSearch.IsLoading
-            && (_noteSearch.ErrorMessage is not null
-                || _noteSearch.Failure?.Retryable == true)
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            canRetry && !continued ? Visibility.Visible : Visibility.Collapsed;
+        ServerSearchMoreFailureText.Visibility =
+            failed && continued ? Visibility.Visible : Visibility.Collapsed;
+        ServerSearchMoreRetryButton.Visibility =
+            canRetry && continued ? Visibility.Visible : Visibility.Collapsed;
         ServerSearchOpenButton.IsEnabled =
             !_noteSearch.IsLoading
             && ServerSearchResultsList.SelectedItem is ServerSearchResultRow;
@@ -2731,7 +2742,9 @@ public partial class NativeNotesWindow : Window
 
     internal IReadOnlyList<SearchResult> SearchItemsForTest => _noteSearch.Items;
     internal int SearchTotalCountForTest => _noteSearch.TotalCount;
-    internal string SearchStatusForTest => ServerSearchStatusText.Text;
+    internal string SearchStatusForTest => ServerSearchMoreFailureText.Visibility == Visibility.Visible
+        ? ServerSearchMoreFailureText.Text
+        : ServerSearchStatusText.Text;
     internal string? SearchRowLabelForTest(string serverNoteId)
         => _serverSearchRows
             .FirstOrDefault(row => string.Equals(row.Item.Id, serverNoteId, StringComparison.Ordinal))
@@ -2740,7 +2753,8 @@ public partial class NativeNotesWindow : Window
         ? SearchTargetNoticeText.Text
         : null;
     internal bool SearchReturnVisibleForTest => SearchReturnButton.Visibility == Visibility.Visible;
-    internal bool SearchRetryVisibleForTest => ServerSearchRetryButton.Visibility == Visibility.Visible;
+    internal bool SearchRetryVisibleForTest => ServerSearchRetryButton.Visibility == Visibility.Visible
+        || ServerSearchMoreRetryButton.Visibility == Visibility.Visible;
     internal bool SearchMoreVisibleForTest => ServerSearchMoreButton.Visibility == Visibility.Visible;
     internal string SearchQueryForTest => ServerSearchBox.Text;
     internal string? SelectedSearchResultIdForTest
