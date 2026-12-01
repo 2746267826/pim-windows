@@ -1059,7 +1059,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         {
             if (stdin is not null)
             {
-                await process.StandardInput.WriteAsync(stdin, deadline.Token);
+                await process.StandardInput.WriteAsync(stdin.AsMemory(), deadline.Token);
                 process.StandardInput.Close();
             }
 
