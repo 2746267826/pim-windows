@@ -134,7 +134,13 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         var reopenedStore = new LocalNoteStore(storeRoot);
         var reopenedHandler = new UploadHandler(bundle);
         reopenedHandler.EnqueueBegin(() => Task.FromResult(
-            UploadHandler.Json(reopenedHandler.UploadingDto())));
+            UploadHandler.Json(new NoteMaterialUploadDtoApiResponse
+            {
+                Code = 0,
+                Data = reopenedHandler.UploadingDto(),
+                Message = "ok",
+                Timestamp = DateTimeOffset.UtcNow,
+            })));
         await using var reopenedProvider = Services(
             reopenedStore,
             reopenedHandler);
