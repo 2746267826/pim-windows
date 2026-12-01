@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
@@ -17,7 +18,10 @@ namespace Pim.Client.App;
 
 public partial class NativeNotesWindow : Window
 {
+    private static readonly ConditionalWeakTable<LocalNoteStore, PendingNoteCreation> NoteCreations = new();
+
     private readonly LocalNoteStore _store;
+    private readonly PendingNoteCreation _noteCreation;
     private readonly WindowsRecordingService _recording;
     private readonly CloudNoteMaterialService _cloud;
     private readonly ObservableCollection<LocalNoteSummary> _notes = [];
@@ -43,7 +47,6 @@ public partial class NativeNotesWindow : Window
     private bool _finishing;
     private Task? _initialLibraryLoad;
     private bool _creatingNote;
-    private Guid? _newNoteAwaitingOpen;
     private long _noteChoiceGeneration;
     private CancellationTokenSource? _notesRefreshCancellation;
     private HashSet<Guid> _recordingBaselineMaterialIds = [];
@@ -63,6 +66,12 @@ public partial class NativeNotesWindow : Window
     private NoteProcessingStatusTarget? _processingStatusTarget;
     private string? _activeFlowBlockId;
     private int _activeFlowCaret;
+
+    private sealed class PendingNoteCreation
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public Guid? NoteId { get; set; }
+    }
 
     private sealed record PendingRecordingCommit(
         Guid NoteId,
@@ -85,6 +94,7 @@ public partial class NativeNotesWindow : Window
         _materialBinding = new MaterialSelectionBinding(MaterialsList, _materialSelection);
         _materialBinding.SelectionChanged += (_, _) => UpdateDeleteHandwritingButtonState();
         _store = App.Services.GetRequiredService<LocalNoteStore>();
+        _noteCreation = NoteCreations.GetValue(_store, static _ => new PendingNoteCreation());
         _recording = App.Services.GetRequiredService<WindowsRecordingService>();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
         NotesList.ItemsSource = _notes;
@@ -134,13 +144,21 @@ public partial class NativeNotesWindow : Window
             }
 
             await RefreshCloudVersionsAsync(showErrors: false);
-            if (_notes.Count > 0)
+            if (_closed || _closing)
             {
-                NotesList.SelectedIndex = 0;
+                return;
             }
-            else
+
+            if (_noteChoiceGeneration == 0)
             {
-                ShowEmptyEditor();
+                if (_notes.Count > 0)
+                {
+                    NotesList.SelectedIndex = 0;
+                }
+                else
+                {
+                    ShowEmptyEditor();
+                }
             }
 
             if (_recording.IsRecording)
@@ -181,34 +199,56 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        if (_finishing)
+        {
+            ShowNotice("正在结束并保存当前笔记，新建未开始。");
+            return;
+        }
+
         _creatingNote = true;
+        var choice = ++_noteChoiceGeneration;
         try
         {
             await EnsureInitialLibraryLoadAsync();
-            var choice = ++_noteChoiceGeneration;
-            await TryRunNoteOperationAsync(
-                async () =>
-                {
-                    if (_closed || _closing
-                        || (_cloudUi.IsDraftDirty && !ConfirmDiscardCloudDraft("新建笔记"))
-                        || !await SavePendingCoreAsync(CreateNewNoteAsync))
+            await _noteCreation.Gate.WaitAsync();
+            try
+            {
+                await TryRunNoteOperationAsync(
+                    async () =>
                     {
-                        return;
-                    }
+                        if (_closed || _closing
+                            || (_cloudUi.IsDraftDirty && !ConfirmDiscardCloudDraft("新建笔记"))
+                            || !await SavePendingCoreAsync(CreateNewNoteAsync)
+                            || _closed || _closing)
+                        {
+                            return;
+                        }
 
-                    var noteId = _newNoteAwaitingOpen ?? (await _store.CreateAsync()).NoteId;
-                    _newNoteAwaitingOpen = noteId;
-                    if (await OpenNoteFromEntryCoreAsync(noteId, choice, CreateNewNoteAsync)
-                        || !IsCurrentNoteChoice(choice))
-                    {
-                        _newNoteAwaitingOpen = null;
-                    }
-                },
-                "正在结束并保存当前笔记，新建未开始。");
+                        var noteId = _noteCreation.NoteId ?? (await _store.CreateAsync()).NoteId;
+                        _noteCreation.NoteId = noteId;
+                        if (await OpenNoteFromEntryCoreAsync(noteId, choice, CreateNewNoteAsync))
+                        {
+                            _noteCreation.NoteId = null;
+                        }
+                        else if (!_closed && !_closing && choice != _noteChoiceGeneration)
+                        {
+                            _noteCreation.NoteId = null;
+                            await RefreshNotesAsync(SearchBox.Text);
+                        }
+                    },
+                    "正在结束并保存当前笔记，新建未开始。");
+            }
+            finally
+            {
+                _noteCreation.Gate.Release();
+            }
         }
         catch (Exception ex)
         {
-            ShowFailure("新建笔记失败", ex, CreateNewNoteAsync);
+            if (IsCurrentNoteChoice(choice))
+            {
+                ShowFailure("新建笔记失败", ex, CreateNewNoteAsync);
+            }
         }
         finally
         {
@@ -239,7 +279,7 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        ++_noteChoiceGeneration;
+        var choice = ++_noteChoiceGeneration;
         if (_current?.NoteId == summary.NoteId)
         {
             CollapseOverlayLibrary();
@@ -258,22 +298,21 @@ public partial class NativeNotesWindow : Window
 
         if (await LoadNoteThroughBarrierAsync(
                 summary,
+                choice,
                 selectionGeneration,
                 artifactGeneration,
-                previousNoteId,
-                savePendingFirst: true))
+                previousNoteId))
         {
-            _newNoteAwaitingOpen = null;
             CollapseOverlayLibrary();
         }
     }
 
     private async Task<bool> LoadNoteThroughBarrierAsync(
         LocalNoteSummary summary,
+        long choice,
         long selectionGeneration,
         long artifactGeneration,
-        Guid? previousNoteId,
-        bool savePendingFirst)
+        Guid? previousNoteId)
     {
         var lease = _operations.TryBeginOperation();
         if (lease is null)
@@ -289,7 +328,7 @@ public partial class NativeNotesWindow : Window
         {
             await lease.EnterSerializedAsync();
             entered = true;
-            if (_closed || selectionGeneration != _cloudUi.NoteGeneration)
+            if (!IsCurrentNoteOpen(choice, selectionGeneration))
             {
                 return false;
             }
@@ -302,9 +341,9 @@ public partial class NativeNotesWindow : Window
                 return false;
             }
 
-            if (savePendingFirst && !await SavePendingCoreAsync())
+            if (!await SavePendingCoreAsync(() => RetryOpenNoteAsync(summary.NoteId)))
             {
-                if (selectionGeneration == _cloudUi.NoteGeneration)
+                if (IsCurrentNoteOpen(choice, selectionGeneration))
                 {
                     RestoreSelectedNote(previousNoteId);
                     RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
@@ -312,13 +351,13 @@ public partial class NativeNotesWindow : Window
                 return false;
             }
 
-            if (_closed || selectionGeneration != _cloudUi.NoteGeneration)
+            if (!IsCurrentNoteOpen(choice, selectionGeneration))
             {
                 return false;
             }
 
             RestoreSelectedNote(summary.NoteId);
-            return await LoadNoteAsync(summary, selectionGeneration, artifactGeneration);
+            return await LoadNoteAsync(summary, choice, selectionGeneration, artifactGeneration);
         }
         finally
         {
@@ -349,11 +388,13 @@ public partial class NativeNotesWindow : Window
 
     private async Task<bool> LoadNoteAsync(
         LocalNoteSummary summary,
+        long choice,
         long selectionGeneration,
         long artifactGeneration,
         Func<Task>? retry = null)
     {
         var previousNoteId = _current?.NoteId;
+        var retryOpen = retry ?? (() => RetryOpenNoteAsync(summary.NoteId));
         ShowEditorLoading("正在打开笔记…", "正在读取正文、固定版本和本机材料。");
         LocalNoteDocument note;
         try
@@ -362,66 +403,81 @@ public partial class NativeNotesWindow : Window
         }
         catch (Exception ex)
         {
-            if (selectionGeneration == _cloudUi.NoteGeneration)
+            if (IsCurrentNoteOpen(choice, selectionGeneration))
             {
                 RestoreSelectedNote(previousNoteId);
-                RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
                 if (previousNoteId is null)
                 {
                     ShowEditorError(
                         "无法打开这篇笔记",
                         "原笔记没有被改动。可以重试读取。",
-                        retry ?? (() => RetryOpenNoteAsync(summary.NoteId)),
+                        retryOpen,
                         ex.Message);
                 }
                 else
                 {
                     ShowDocument();
-                    UpdateWindowChrome();
                 }
 
-                ShowFailure(
-                    "打开笔记失败；原笔记没有被改动",
-                    ex,
-                    retry ?? (() => RetryOpenNoteAsync(summary.NoteId)));
-            }
-
-            if (selectionGeneration == _cloudUi.NoteGeneration)
-            {
-                _loading = false;
-            }
-
-            RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
-            return false;
-        }
-
-        if (!IsSelectedNoteRequest(selectionGeneration, summary.NoteId))
-        {
-            if (_current is null)
-            {
-                ShowEditorEmpty();
+                ShowFailure("打开笔记失败；原笔记没有被改动", ex, retryOpen);
             }
             else
             {
-                ShowDocument();
-                UpdateWindowChrome();
+                RestoreEditorAfterAbandonedOpen();
             }
 
             RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
             return false;
         }
 
+        while (IsCurrentNoteOpen(choice, selectionGeneration))
+        {
+            var title = TitleBox.Text;
+            var markdown = GetDocumentMarkdown();
+            if (!await SavePendingCoreAsync(retryOpen))
+            {
+                if (IsCurrentNoteOpen(choice, selectionGeneration))
+                {
+                    RestoreSelectedNote(previousNoteId);
+                }
+
+                RestoreEditorAfterAbandonedOpen();
+                RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
+                return false;
+            }
+
+            if (string.Equals(title, TitleBox.Text, StringComparison.Ordinal)
+                && string.Equals(markdown, GetDocumentMarkdown(), StringComparison.Ordinal))
+            {
+                break;
+            }
+        }
+
+        if (!IsCurrentNoteOpen(choice, selectionGeneration))
+        {
+            RestoreEditorAfterAbandonedOpen();
+            RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
+            return false;
+        }
+
+        _saveTimer.Stop();
         _cloudUi.ClearDraft();
         CloudResultBox.IsEnabled = true;
         _loading = true;
-        _current = note;
-        TitleBox.IsEnabled = true;
-        TitleBox.Text = note.Title;
-        SetDocumentFlow(note.Markdown);
-        NotesList.SelectedItem = _notes.FirstOrDefault(item => item.NoteId == note.NoteId);
-        UpdateMaterials();
-        ShowDocument();
-        UpdateWindowChrome();
+        try
+        {
+            SaveStateText.Text = "正在读取固定版本…";
+            _current = note;
+            TitleBox.Text = note.Title;
+            SetDocumentFlow(note.Markdown);
+            RestoreSelectedNote(note.NoteId);
+            UpdateMaterials();
+            ShowDocument();
+        }
+        finally
+        {
+            _loading = false;
+        }
 
         try
         {
@@ -429,7 +485,7 @@ public partial class NativeNotesWindow : Window
         }
         catch (Exception ex)
         {
-            if (selectionGeneration == _cloudUi.NoteGeneration)
+            if (IsCurrentNoteOpen(choice, selectionGeneration))
             {
                 ShowFailure(
                     "笔记已打开，但固定版本信息暂未刷新",
@@ -442,15 +498,27 @@ public partial class NativeNotesWindow : Window
         }
         finally
         {
-            if (selectionGeneration == _cloudUi.NoteGeneration)
-            {
-                _loading = false;
-            }
-
             RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
         }
 
         return true;
+    }
+
+    private void RestoreEditorAfterAbandonedOpen()
+    {
+        if (_closed || _closing)
+        {
+            return;
+        }
+
+        if (_current is null)
+        {
+            ShowEditorEmpty();
+        }
+        else
+        {
+            ShowDocument();
+        }
     }
 
     private async Task RefreshNoteDetailsAsync(LocalNoteDocument note, long selectionGeneration)
@@ -464,8 +532,11 @@ public partial class NativeNotesWindow : Window
             await RefreshCloudResultsAsync(showErrors: false, selectionGeneration);
         }
 
-        SaveStateText.Text = "已加载固定版本";
-        ClearNotice();
+        if (!_closed && !_closing && IsCurrentNoteSelection(selectionGeneration, note.NoteId))
+        {
+            SaveStateText.Text = "已加载固定版本";
+            ClearNotice();
+        }
     }
 
     private async Task RetryRefreshLoadedNoteAsync(
@@ -503,16 +574,17 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        var choice = ++_noteChoiceGeneration;
         var selectionGeneration = _cloudUi.BeginNoteSelection();
         var artifactGeneration = _cloudUi.BeginArtifactSelection();
         var previousNoteId = _current?.NoteId;
         RestoreSelectedNote(summary.NoteId);
         await LoadNoteThroughBarrierAsync(
             summary,
+            choice,
             selectionGeneration,
             artifactGeneration,
-            previousNoteId,
-            savePendingFirst: true);
+            previousNoteId);
     }
 
     private void OnEditorChanged(object sender, TextChangedEventArgs e)
@@ -1125,13 +1197,15 @@ public partial class NativeNotesWindow : Window
 
         if (_current?.NoteId == noteId && IsCurrentNoteChoice(choice))
         {
-            await FinishCurrentNoteAsync();
+            await FinishCurrentNoteAsync(noteId, choice);
         }
     }
 
-    private async Task FinishCurrentNoteAsync()
+    private async Task FinishCurrentNoteAsync(Guid expectedNoteId, long expectedChoice)
     {
-        if (_current is null || _finishing)
+        if (_current?.NoteId != expectedNoteId
+            || !IsCurrentNoteChoice(expectedChoice)
+            || _finishing)
         {
             return;
         }
@@ -1150,6 +1224,12 @@ public partial class NativeNotesWindow : Window
         {
             result = await _operations.FinishAsync(async () =>
             {
+                if (_current?.NoteId != expectedNoteId
+                    || !IsCurrentNoteChoice(expectedChoice))
+                {
+                    throw new InvalidOperationException("结束确认已失效；当前笔记或录音归属已经变化。请在当前笔记重新结束记录。");
+                }
+
                 if (_recording.IsRecording)
                 {
                     if (_recording.CurrentNoteId != _current.NoteId)
@@ -1244,11 +1324,18 @@ public partial class NativeNotesWindow : Window
 
         if (!result.Succeeded)
         {
+            if (result.Failure is InvalidOperationException failure
+                && failure.Message.StartsWith("结束确认已失效", StringComparison.Ordinal))
+            {
+                ShowNotice(failure.Message);
+                return;
+            }
+
             RecordingStatusText.Text = "结束未完成；正文仍保留在窗口中";
             ShowFailure(
                 "结束记录失败；正文仍保留在窗口中，可以重试",
                 result.Failure ?? new InvalidOperationException("结束流程未能完成。"),
-                FinishCurrentNoteAsync);
+                () => FinishCurrentNoteAsync(expectedNoteId, expectedChoice));
         }
     }
 
@@ -1432,7 +1519,12 @@ public partial class NativeNotesWindow : Window
         var selectionGeneration = _cloudUi.BeginNoteSelection();
         var artifactGeneration = _cloudUi.BeginArtifactSelection();
         RestoreSelectedNote(noteId);
-        if (!await LoadNoteAsync(summary, selectionGeneration, artifactGeneration, retry))
+        if (!await LoadNoteAsync(
+                summary,
+                choice,
+                selectionGeneration,
+                artifactGeneration,
+                retry))
         {
             return false;
         }
@@ -1443,6 +1535,10 @@ public partial class NativeNotesWindow : Window
 
     private bool IsCurrentNoteChoice(long choice)
         => !_closed && !_closing && choice == _noteChoiceGeneration;
+
+    private bool IsCurrentNoteOpen(long choice, long selectionGeneration)
+        => IsCurrentNoteChoice(choice)
+           && selectionGeneration == _cloudUi.NoteGeneration;
 
     internal async Task ToggleRecordingAsync()
     {
