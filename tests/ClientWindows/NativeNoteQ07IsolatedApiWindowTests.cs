@@ -197,9 +197,7 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
         Assert.Equal(Sha256(bundle.ManifestJson), receipt.ManifestSha256);
         Assert.Equal(bundle.Files.Count, receipt.Files.Count);
         Assert.Equal(
-            LocalNotePayloadCleanupAuthorization.ComputeScopeHash(
-                _isolated.ApiBaseUrl,
-                _mainAccountId),
+            MainAccountScopeHash,
             receipt.AccountScopeHash);
         Assert.True(cleanup.ReleasedBytes > 0);
         Assert.False(File.Exists(materialPath));
@@ -219,7 +217,7 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
         Assert.Equal(receipt.ReceiptSha256, reloadedVersion.LastCleanup!.ReceiptSha256);
         var binding = await reopened.LoadCloudBindingAsync(
             note.NoteId,
-            _isolated.ApiBaseUrl,
+            MainServerUrl,
             _mainAccountId);
         Assert.NotNull(binding);
         Assert.Equal(versionId, binding!.LastVersionId);
@@ -451,7 +449,8 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             ?? throw new XunitException("冲突未解决时的清理核对没有返回结果。");
         Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, unresolvedCleanup.Outcome);
         Assert.Null(unresolvedCleanup.Receipt);
-        Assert.Contains("e377", unresolvedCleanup.Reason, StringComparison.Ordinal);
+        Assert.Contains("冲突", unresolvedCleanup.Reason, StringComparison.Ordinal);
+        Assert.Contains("保留", unresolvedCleanup.Reason, StringComparison.Ordinal);
         Assert.True(File.Exists(candidatePath));
         Assert.Equal(candidateBytes, await File.ReadAllBytesAsync(candidatePath));
 
@@ -519,9 +518,7 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             receipt.CurrentVersionId?.ToString("D"));
         Assert.Equal(Sha256(candidateBundle.ManifestJson), receipt.ManifestSha256);
         Assert.Equal(
-            LocalNotePayloadCleanupAuthorization.ComputeScopeHash(
-                _isolated.ApiBaseUrl,
-                _mainAccountId),
+            MainAccountScopeHash,
             receipt.AccountScopeHash);
         Assert.False(File.Exists(candidatePath));
 
@@ -535,7 +532,7 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
         Assert.Equal(receipt.ReceiptSha256, cleanedVersion.LastCleanup!.ReceiptSha256);
         var retainedBinding = await reopenedMain.LoadCloudBindingAsync(
             note.NoteId,
-            _isolated.ApiBaseUrl,
+            MainServerUrl,
             _mainAccountId);
         Assert.NotNull(retainedBinding);
         Assert.Equal(candidateVersionId, retainedBinding!.LastVersionId);
@@ -908,6 +905,13 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             ?? throw new XunitException("登录会话没有返回 userId。");
         return Guid.Parse(userId).ToString("D");
     }
+
+    private string MainServerUrl => ApiClient.NormalizeServerUrl(_mainAuth.ServerUrl);
+
+    private string MainAccountScopeHash
+        => LocalNotePayloadCleanupAuthorization.ComputeScopeHash(
+            MainServerUrl,
+            _mainAccountId);
 
     private static string Sha256(byte[] bytes)
         => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
