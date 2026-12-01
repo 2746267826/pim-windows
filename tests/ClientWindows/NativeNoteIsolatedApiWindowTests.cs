@@ -14,6 +14,7 @@ using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using Xunit.Abstractions;
 using Xunit.Sdk;
 using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
@@ -33,7 +34,7 @@ namespace Pim.Client.App.Tests;
 /// </para>
 /// </summary>
 [Collection(WpfApplicationCollection.Name)]
-public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) : IAsyncLifetime
+public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, ITestOutputHelper output) : IAsyncLifetime
 {
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
@@ -798,7 +799,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                     Assert.Equal(bundle.ManifestJson, reopenedBundle.ManifestJson);
                     var reopenedVersion = await reopenedStore.LoadVersionAsync(note.NoteId, version);
                     await NativeNoteMaterialSaveWindowTests.TraceFrozenBundleAsync(
-                        "photo-window-reopen", reopenedBundle, reopenedVersion, createdAt);
+                        output, "photo-window-reopen", reopenedBundle, reopenedVersion, createdAt);
                 }
                 finally
                 {

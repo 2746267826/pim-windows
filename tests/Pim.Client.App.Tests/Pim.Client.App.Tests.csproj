@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="VSTestLogger">
 
   <!--
     Windows 客户端里依赖 WPF / WinForms 程序集（Pim.Client.App）的测试。
@@ -17,6 +17,11 @@
     <IsPackable>false</IsPackable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <RootNamespace>Pim.Client.App.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <!-- Keep the named WPF export output visible even when another Windows test fails. -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <VSTestLogger>console%3Bverbosity=detailed</VSTestLogger>
   </PropertyGroup>
 
   <ItemGroup>

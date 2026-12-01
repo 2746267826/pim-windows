@@ -13,6 +13,7 @@ using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using Xunit.Abstractions;
 using ComboBox = System.Windows.Controls.ComboBox;
 using ListBox = System.Windows.Controls.ListBox;
 using TextBox = System.Windows.Controls.TextBox;
@@ -29,7 +30,7 @@ namespace Pim.Client.App.Tests;
 /// 真实的录音控件 <see cref="NativeNotesWindow.ToggleRecordingAsync"/> 开始和停止。
 /// </summary>
 [Collection(WpfApplicationCollection.Name)]
-public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf) : IDisposable
+public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf, ITestOutputHelper output) : IDisposable
 {
     private static readonly DateTimeOffset CreatedAt =
         new(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
@@ -302,9 +303,9 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                     var cardPhoto = Assert.Single(rebundled.Files, file => file.Kind == "Photo");
                     Assert.Equal(checkpointPhoto.Path, cardPhoto.Path);
                     Assert.Equal(checkpointPhoto.Sha256, cardPhoto.Sha256);
-                    await TraceFrozenBundleAsync("photo-body-parent", bodyBundle, bodyVersion, CreatedAt);
-                    await TraceFrozenBundleAsync("photo-material-checkpoint", materialBundle, materialVersion, CreatedAt);
-                    await TraceFrozenBundleAsync("photo-current-card", rebundled, currentVersion, CreatedAt);
+                    await TraceFrozenBundleAsync(output, "photo-body-parent", bodyBundle, bodyVersion, CreatedAt);
+                    await TraceFrozenBundleAsync(output, "photo-material-checkpoint", materialBundle, materialVersion, CreatedAt);
+                    await TraceFrozenBundleAsync(output, "photo-current-card", rebundled, currentVersion, CreatedAt);
                 }
                 finally
                 {
@@ -319,7 +320,8 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
     }
 
     internal static async Task TraceFrozenBundleAsync(
-        string fixture, ServerNoteMaterialBundle bundle, LocalNoteVersion version, DateTimeOffset createdAt)
+        ITestOutputHelper output, string fixture, ServerNoteMaterialBundle bundle,
+        LocalNoteVersion version, DateTimeOffset createdAt)
     {
         Assert.Equal(version.NoteId, bundle.NoteId);
         Assert.Equal(version.VersionId, bundle.VersionId);
@@ -348,7 +350,7 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
         }
 
         var zip = buffer.ToArray();
-        IsolatedApiEnvironment.Trace("[WPF-FROZEN-BUNDLE] " + JsonSerializer.Serialize(new
+        var trace = "[WPF-FROZEN-BUNDLE] " + JsonSerializer.Serialize(new
         {
             fixture,
             noteId = bundle.NoteId,
@@ -360,7 +362,9 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
             editedAt = version.ContentUpdatedAt,
             sha256 = Convert.ToHexString(SHA256.HashData(zip)).ToLowerInvariant(),
             zipBase64 = Convert.ToBase64String(zip),
-        }));
+        });
+        output.WriteLine(trace);
+        IsolatedApiEnvironment.Trace(trace);
     }
 
     [Fact]
