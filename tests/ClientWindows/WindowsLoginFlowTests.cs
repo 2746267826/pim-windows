@@ -1,24 +1,28 @@
 using System.Net;
 using System.Net.Http;
+using System.IO;
 using System.Text;
 using System.Windows;
-using System.Windows.Controls;
 using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Xunit;
+using WpfButton = System.Windows.Controls.Button;
 
 namespace Pim.Client.App.Tests;
 
 [Collection(WpfApplicationCollection.Name)]
-public sealed class WindowsLoginFlowTests(WpfApplicationFixture wpf) : IDisposable
+public sealed class WindowsLoginFlowTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(
-        Path.GetTempPath(),
-        "pim-wpf-login-" + Guid.NewGuid().ToString("N"));
+    private readonly WpfApplicationFixture _wpf;
+    private readonly string _dir;
     private readonly string _tokenPath;
 
-    public WindowsLoginFlowTests()
+    public WindowsLoginFlowTests(WpfApplicationFixture wpf)
     {
+        _wpf = wpf;
+        _dir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-wpf-login-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_dir);
         _tokenPath = Path.Combine(_dir, "token.json");
     }
@@ -35,7 +39,7 @@ public sealed class WindowsLoginFlowTests(WpfApplicationFixture wpf) : IDisposab
         var preferences = new InMemoryPreferencesStore();
         var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
 
-        await wpf.RunAsync(async () =>
+        await _wpf.RunAsync(async () =>
         {
             var window = new LoginWindow(
                 auth,
@@ -53,7 +57,7 @@ public sealed class WindowsLoginFlowTests(WpfApplicationFixture wpf) : IDisposab
                 Assert.False(File.Exists(_tokenPath));
 
                 window.ServerUrlBox.Text = "https://pim.example.test";
-                window.ConnectButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.ConnectButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
                 await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
 
                 Assert.False(window.ServerPageVisible);
@@ -73,7 +77,7 @@ public sealed class WindowsLoginFlowTests(WpfApplicationFixture wpf) : IDisposab
                 Assert.Equal(Visibility.Collapsed, window.PasswordBox.Visibility);
                 Assert.Equal("synthetic-password", window.PasswordVisibleBox.Text);
 
-                window.LoginButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.LoginButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
                 await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
 
                 Assert.True(auth.IsAuthenticated);
@@ -104,7 +108,7 @@ public sealed class WindowsLoginFlowTests(WpfApplicationFixture wpf) : IDisposab
         };
         var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
 
-        wpf.Run(() =>
+        _wpf.Run(() =>
         {
             var window = new LoginWindow(
                 auth,
