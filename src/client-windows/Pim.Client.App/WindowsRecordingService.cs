@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
@@ -56,12 +57,15 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private const int SampleRate = 16_000;
     private const short Channels = 1;
     private const short BitsPerSample = 16;
+    private const int MaxRecoveryManifests = 64;
+    private const long MaxRecoveryAudioBytes = 1L * 1024 * 1024 * 1024;
     private readonly LocalNoteStore _store;
     private readonly IAudioCaptureBackendFactory _captureFactory;
     private readonly string _recordingsRoot;
     private readonly object _sync = new();
     private readonly object _transitionSync = new();
     private readonly SemaphoreSlim _stopGate = new(1, 1);
+    private readonly SemaphoreSlim _recoveryGate = new(1, 1);
     private readonly Timer _statusTimer;
     private readonly List<PendingRecordingSegment> _pendingSegments = [];
     private IAudioCaptureBackend? _capture;
@@ -79,6 +83,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private string? _continuationNotice;
     private string? _notice;
     private TimeSpan _completedElapsed;
+    private long _restoredDataBytes;
+    private int _restoredNextSegment;
     private string? _lastError;
     private WindowsRecordingState? _lastPublishedState;
     private Task<WindowsRecordingResult?>? _stopOperation;
@@ -177,6 +183,17 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             IAudioCaptureBackend? capture = null;
             try
             {
+                RecordingRecoveryFiles.WriteManifest(
+                    path,
+                    new RecordingManifest
+                    {
+                        NoteId = noteId,
+                        RecordingId = recordingId,
+                        RecordingNumber = segmentNumber,
+                        RecordingSegment = 1,
+                        FileName = Path.GetFileName(path),
+                        CreatedAt = DateTimeOffset.UtcNow,
+                    });
                 capture = CreateCapture(writer);
                 lock (_sync)
                 {
@@ -192,6 +209,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     _notice = null;
                     _lastError = null;
                     _completedElapsed = TimeSpan.Zero;
+                    _restoredDataBytes = 0;
+                    _restoredNextSegment = 0;
                     _pendingSegments.Clear();
                     _statusTimer.Change(1_000, 1_000);
                 }
@@ -202,6 +221,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             {
                 capture?.Dispose();
                 writer.Dispose();
+                RecordingRecoveryFiles.TryDeleteManifest(path);
                 try
                 {
                     File.Delete(path);
@@ -288,6 +308,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             int segmentNumber;
             int recordingSegment;
             TimeSpan elapsed;
+            long restoredDataBytes;
             List<PendingRecordingSegment> segments;
             lock (_transitionSync)
             {
@@ -300,6 +321,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     segmentNumber = Math.Max(_segmentNumber, 1);
                     recordingSegment = Math.Max(_recordingSegment, 1);
                     elapsed = BuildCapturedElapsedLocked();
+                    restoredDataBytes = _restoredDataBytes;
                     segments = [.. _pendingSegments];
                     if (!retryStoppedSession)
                     {
@@ -360,7 +382,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
 
             WindowsRecordingResult? result;
-            if (segments.Count == 0)
+            if (segments.Count == 0 && restoredDataBytes == 0)
             {
                 ResetSession(
                     WindowsRecordingPhase.Completed,
@@ -389,13 +411,18 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     recordingId,
                     cancellationToken).ConfigureAwait(false);
                 var aggregate = new WavePcmResult(
-                    segments.Sum(segment => segment.Wave.DataBytes),
-                    TimeSpan.FromTicks(segments.Sum(segment => segment.Wave.Duration.Ticks)),
-                    segments.Max(segment => segment.Wave.PeakLevel));
-                var sourcePath = segments[^1].Path;
+                    restoredDataBytes + segments.Sum(segment => segment.Wave.DataBytes),
+                    PcmBytesToDuration(
+                        restoredDataBytes
+                        + segments.Sum(segment => segment.Wave.DataBytes)),
+                    segments.Count > 0
+                        ? segments.Max(segment => segment.Wave.PeakLevel)
+                        : 0);
+                var sourcePath = segments.Count > 0 ? segments[^1].Path : string.Empty;
                 foreach (var segment in segments)
                 {
                     TryDelete(segment.Path);
+                    RecordingRecoveryFiles.TryDeleteManifest(segment.Path);
                 }
 
                 ResetSession(
@@ -632,6 +659,548 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         return started;
     }
 
+    /// <summary>
+    /// 应用启动时扫描本机录音目录，校验未封口 WAV，把可读音频按原 noteId /
+    /// recordingId 挂回原笔记，并在笔记上留下可见的中断标记。
+    /// </summary>
+    public async Task<WindowsRecordingRecoveryReport> RecoverInterruptedRecordingsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await _recoveryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var items = new List<RecordingRecoveryItem>();
+            lock (_sync)
+            {
+                if (_disposed || _recordingId is not null || _starting)
+                {
+                    return new WindowsRecordingRecoveryReport(items);
+                }
+            }
+
+            Directory.CreateDirectory(_recordingsRoot);
+            var manifests = Directory.EnumerateFiles(
+                    _recordingsRoot,
+                    "*" + RecordingRecoveryFiles.ManifestSuffix,
+                    SearchOption.TopDirectoryOnly)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .Take(MaxRecoveryManifests + 1)
+                .ToArray();
+            for (var index = 0; index < manifests.Length; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (index >= MaxRecoveryManifests)
+                {
+                    items.Add(new RecordingRecoveryItem(
+                        Path.GetFileName(manifests[index]),
+                        null,
+                        null,
+                        null,
+                        RecordingRecoveryItemStatus.Skipped,
+                        $"超过单次恢复上限 {MaxRecoveryManifests} 个清单。"));
+                    continue;
+                }
+
+                items.Add(await RecoverOneAsync(
+                    manifests[index],
+                    cancellationToken).ConfigureAwait(false));
+            }
+
+            return new WindowsRecordingRecoveryReport(items);
+        }
+        finally
+        {
+            _recoveryGate.Release();
+        }
+    }
+
+    private async Task<RecordingRecoveryItem> RecoverOneAsync(
+        string manifestPath,
+        CancellationToken cancellationToken)
+    {
+        var manifestName = Path.GetFileName(manifestPath);
+        if (!RecordingRecoveryFiles.TryReadManifest(
+                manifestPath,
+                out var manifest,
+                out var manifestError)
+            || manifest is null)
+        {
+            return new RecordingRecoveryItem(
+                manifestName,
+                null,
+                null,
+                null,
+                RecordingRecoveryItemStatus.Corrupted,
+                manifestError);
+        }
+
+        LocalNoteDocument note;
+        try
+        {
+            note = await _store.LoadAsync(
+                manifest.NoteId,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new RecordingRecoveryItem(
+                manifestName,
+                manifest.NoteId,
+                manifest.RecordingId,
+                manifest.RecordingSegment,
+                RecordingRecoveryItemStatus.MissingNote,
+                $"原笔记无法读取，已保留录音原件：{ex.Message}");
+        }
+
+        if (note.IsServerSourceReadOnly)
+        {
+            return new RecordingRecoveryItem(
+                manifestName,
+                manifest.NoteId,
+                manifest.RecordingId,
+                manifest.RecordingSegment,
+                RecordingRecoveryItemStatus.Failed,
+                "原笔记是只读服务器混排版本，已保留录音原件。");
+        }
+
+        if (!RecordingRecoveryFiles.TryResolveWaveFile(
+                _recordingsRoot,
+                manifest.FileName,
+                out var wavPath,
+                out var pathError))
+        {
+            await TryMarkInterruptedAsync(
+                note,
+                manifest,
+                "录音文件缺失或路径无效，已保留恢复清单。",
+                cancellationToken).ConfigureAwait(false);
+            return new RecordingRecoveryItem(
+                manifestName,
+                manifest.NoteId,
+                manifest.RecordingId,
+                manifest.RecordingSegment,
+                RecordingRecoveryItemStatus.Corrupted,
+                pathError);
+        }
+
+        try
+        {
+            var fileLength = new FileInfo(wavPath).Length;
+            if (fileLength > MaxRecoveryAudioBytes)
+            {
+                await TryMarkInterruptedAsync(
+                    note,
+                    manifest,
+                    "录音文件超过本机恢复上限，已保留原件。",
+                    cancellationToken).ConfigureAwait(false);
+                return new RecordingRecoveryItem(
+                    manifestName,
+                    manifest.NoteId,
+                    manifest.RecordingId,
+                    manifest.RecordingSegment,
+                    RecordingRecoveryItemStatus.Corrupted,
+                    $"录音文件超过恢复上限：{fileLength} 字节。");
+            }
+
+            if (!WavePcmRecovery.TryInspect(
+                    wavPath,
+                    out var inspection,
+                    out var waveError))
+            {
+                await TryMarkInterruptedAsync(
+                    note,
+                    manifest,
+                    $"录音文件损坏，已保留原件：{waveError}",
+                    cancellationToken).ConfigureAwait(false);
+                return new RecordingRecoveryItem(
+                    manifestName,
+                    manifest.NoteId,
+                    manifest.RecordingId,
+                    manifest.RecordingSegment,
+                    RecordingRecoveryItemStatus.Corrupted,
+                    waveError);
+            }
+
+            if (inspection.DataBytes <= 0)
+            {
+                TryDelete(wavPath);
+                RecordingRecoveryFiles.TryDeleteManifest(wavPath);
+                return new RecordingRecoveryItem(
+                    manifestName,
+                    manifest.NoteId,
+                    manifest.RecordingId,
+                    manifest.RecordingSegment,
+                    RecordingRecoveryItemStatus.Empty,
+                    "空录音段没有可恢复的 PCM，未生成材料。");
+            }
+
+            string importPath = wavPath;
+            string? repairedPath = null;
+            try
+            {
+                if (inspection.NeedsRepair)
+                {
+                    repairedPath = Path.Combine(
+                        _recordingsRoot,
+                        "recovery-" + Guid.NewGuid().ToString("N") + ".wav");
+                    WavePcmRecovery.WriteRepairedCopy(
+                        wavPath,
+                        inspection,
+                        repairedPath);
+                    importPath = repairedPath;
+                }
+
+                var contentSha256 = await ComputeFileSha256Async(
+                    importPath,
+                    cancellationToken).ConfigureAwait(false);
+                var existing = note.Materials.FirstOrDefault(material =>
+                    material.RecordingId == manifest.RecordingId
+                    && (material.RecordingSegment ?? 1) == manifest.RecordingSegment
+                    && (material.RecordingChunkIndex ?? 1) == 1);
+                if (existing is not null)
+                {
+                    if (!string.Equals(
+                            existing.ContentSha256,
+                            contentSha256,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new RecordingRecoveryItem(
+                            manifestName,
+                            manifest.NoteId,
+                            manifest.RecordingId,
+                            manifest.RecordingSegment,
+                            RecordingRecoveryItemStatus.Corrupted,
+                            "同一录音段已存在不同内容，已保留恢复原件。");
+                    }
+                }
+                else
+                {
+                    await using var stream = new FileStream(
+                        importPath,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.Read,
+                        64 * 1024,
+                        FileOptions.Asynchronous | FileOptions.SequentialScan);
+                    var kind = note.Materials.Any(material =>
+                        material.RecordingId == manifest.RecordingId
+                        && (material.Kind is LocalNoteMaterialKind.Recording
+                            or LocalNoteMaterialKind.RecordingSegment))
+                        ? LocalNoteMaterialKind.RecordingSegment
+                        : LocalNoteMaterialKind.Recording;
+                    note = await _store.AddMaterialsWithoutCheckpointAsync(
+                        note.NoteId,
+                        [
+                            new LocalNoteMaterialInput(
+                                stream,
+                                $"录音 {manifest.RecordingNumber}-{manifest.RecordingSegment}.wav",
+                                kind,
+                                "audio/wav",
+                                DurationMilliseconds: (long)PcmBytesToDuration(
+                                    inspection.DataBytes).TotalMilliseconds,
+                                RecordingId: manifest.RecordingId,
+                                RecordingSegment: manifest.RecordingSegment,
+                                RecordingChunkIndex: 1,
+                                RecordingSamples: inspection.DataBytes / 2),
+                        ],
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                var materialId = note.Materials
+                    .First(material =>
+                        material.RecordingId == manifest.RecordingId
+                        && (material.RecordingSegment ?? 1) == manifest.RecordingSegment
+                        && (material.RecordingChunkIndex ?? 1) == 1)
+                    .MaterialId;
+                var nextSegment = note.Materials
+                    .Where(material => material.RecordingId == manifest.RecordingId)
+                    .Select(material => material.RecordingSegment ?? 1)
+                    .DefaultIfEmpty(manifest.RecordingSegment)
+                    .Max()
+                    + 1;
+                await _store.SetInterruptedRecordingAsync(
+                    note.NoteId,
+                    new LocalNoteInterruptedRecording(
+                        manifest.RecordingId,
+                        manifest.RecordingNumber,
+                        Math.Max(nextSegment, manifest.RecordingSegment + 1),
+                        DateTimeOffset.UtcNow,
+                        "应用上次未正常结束；已恢复本机录音材料，可回放或手动继续。"),
+                    cancellationToken).ConfigureAwait(false);
+
+                TryDelete(wavPath);
+                RecordingRecoveryFiles.TryDeleteManifest(wavPath);
+                return new RecordingRecoveryItem(
+                    manifestName,
+                    manifest.NoteId,
+                    manifest.RecordingId,
+                    manifest.RecordingSegment,
+                    RecordingRecoveryItemStatus.Recovered,
+                    inspection.NeedsRepair
+                        ? "已按实际文件长度修复 WAV 头并恢复。"
+                        : "已恢复到原笔记。",
+                    inspection.DataBytes,
+                    materialId);
+            }
+            finally
+            {
+                if (repairedPath is not null)
+                {
+                    TryDelete(repairedPath);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await TryMarkInterruptedAsync(
+                note,
+                manifest,
+                $"录音材料恢复失败，已保留原件：{ex.Message}",
+                cancellationToken).ConfigureAwait(false);
+            return new RecordingRecoveryItem(
+                manifestName,
+                manifest.NoteId,
+                manifest.RecordingId,
+                manifest.RecordingSegment,
+                RecordingRecoveryItemStatus.Failed,
+                ex.Message);
+        }
+    }
+
+    private async Task TryMarkInterruptedAsync(
+        LocalNoteDocument note,
+        RecordingManifest manifest,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var nextSegment = note.Materials
+                .Where(material => material.RecordingId == manifest.RecordingId)
+                .Select(material => material.RecordingSegment ?? 1)
+                .DefaultIfEmpty(manifest.RecordingSegment)
+                .Max()
+                + 1;
+            await _store.SetInterruptedRecordingAsync(
+                note.NoteId,
+                new LocalNoteInterruptedRecording(
+                    manifest.RecordingId,
+                    manifest.RecordingNumber,
+                    Math.Max(nextSegment, manifest.RecordingSegment + 1),
+                    DateTimeOffset.UtcNow,
+                    reason),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>
+    /// 重启恢复后由用户手动继续：沿用原 recordingId 与用户可见录音号，
+    /// 只追加下一内部段；中断期间不累计时长。
+    /// </summary>
+    public async Task<bool> ContinueInterruptedRecordingAsync(
+        Guid noteId,
+        CancellationToken cancellationToken = default)
+    {
+        if (noteId == Guid.Empty)
+        {
+            throw new ArgumentException("录音必须绑定到一篇本机笔记。", nameof(noteId));
+        }
+
+        lock (_sync)
+        {
+            if (_disposed || _recordingId is not null || _starting)
+            {
+                return false;
+            }
+
+            _starting = true;
+        }
+
+        LocalNoteInterruptedRecording? interrupted = null;
+        WavePcmWriter? writer = null;
+        IAudioCaptureBackend? capture = null;
+        string? path = null;
+        var recordingNumber = 1;
+        var nextSegment = 1;
+        long restoredDataBytes = 0;
+        try
+        {
+            var note = await _store.LoadAsync(noteId, cancellationToken).ConfigureAwait(false);
+            if (note.IsServerSourceReadOnly)
+            {
+                return false;
+            }
+
+            interrupted = note.InterruptedRecording;
+            if (interrupted is null || interrupted.RecordingId == Guid.Empty)
+            {
+                return false;
+            }
+
+            var materials = note.Materials
+                .Where(material => material.RecordingId == interrupted.RecordingId
+                    && (material.Kind is LocalNoteMaterialKind.Recording
+                        or LocalNoteMaterialKind.RecordingSegment))
+                .ToArray();
+            nextSegment = materials.Length == 0
+                ? Math.Max(interrupted.NextRecordingSegment, 2)
+                : materials
+                    .Select(material => material.RecordingSegment ?? 1)
+                    .Max()
+                    + 1;
+            recordingNumber = interrupted.RecordingNumber > 0
+                ? interrupted.RecordingNumber
+                : 1;
+            var restoredSamples = materials.Sum(material =>
+                material.RecordingSamples is > 0
+                    ? material.RecordingSamples.Value
+                    : (long)Math.Round(
+                        (material.DurationMilliseconds ?? 0)
+                        * (double)SampleRate
+                        / 1000.0));
+            restoredDataBytes = checked(
+                restoredSamples * (Channels * (BitsPerSample / 8)));
+            Directory.CreateDirectory(_recordingsRoot);
+            path = Path.Combine(
+                _recordingsRoot,
+                $"{DateTimeOffset.Now:yyyyMMdd-HHmmss}-{noteId:N}-"
+                + $"s{recordingNumber:D4}-r{nextSegment:D2}-"
+                + $"{Guid.NewGuid():N}.wav");
+            writer = new WavePcmWriter(path, SampleRate, Channels, BitsPerSample);
+            RecordingRecoveryFiles.WriteManifest(
+                path,
+                new RecordingManifest
+                {
+                    NoteId = noteId,
+                    RecordingId = interrupted.RecordingId,
+                    RecordingNumber = recordingNumber,
+                    RecordingSegment = nextSegment,
+                    FileName = Path.GetFileName(path),
+                    CreatedAt = DateTimeOffset.UtcNow,
+                });
+            capture = CreateCapture(writer);
+            lock (_sync)
+            {
+                _writer = writer;
+                _capture = capture;
+                _noteId = noteId;
+                _recordingId = interrupted.RecordingId;
+                _segmentNumber = recordingNumber;
+                _recordingSegment = nextSegment;
+                _stopping = false;
+                _suspendedForSleep = false;
+                _phase = WindowsRecordingPhase.Recording;
+                _notice = "已从重启恢复继续录音，新内容追加到同一条录音。";
+                _lastError = null;
+                _completedElapsed = TimeSpan.Zero;
+                _restoredDataBytes = restoredDataBytes;
+                _restoredNextSegment = nextSegment;
+                _pendingSegments.Clear();
+                _statusTimer.Change(1_000, 1_000);
+            }
+
+            PublishState();
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            CleanupFailedContinuation(writer, capture, path);
+            throw;
+        }
+        catch
+        {
+            CleanupFailedContinuation(writer, capture, path);
+            if (interrupted is not null)
+            {
+                lock (_sync)
+                {
+                    if (_recordingId is null)
+                    {
+                        _noteId = noteId;
+                        _recordingId = interrupted.RecordingId;
+                        _segmentNumber = recordingNumber;
+                        _recordingSegment = Math.Max(nextSegment, 2);
+                        _stopping = false;
+                        _suspendedForSleep = false;
+                        _phase = WindowsRecordingPhase.Interrupted;
+                        _notice = "录音已中断；已恢复本机材料，可回放或手动继续。";
+                        _lastError = null;
+                        _restoredDataBytes = restoredDataBytes;
+                        _restoredNextSegment = Math.Max(nextSegment, 2);
+                        _pendingSegments.Clear();
+                        _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                    }
+                }
+
+                PublishState();
+            }
+
+            return false;
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                _starting = false;
+            }
+        }
+    }
+
+    private static void CleanupFailedContinuation(
+        WavePcmWriter? writer,
+        IAudioCaptureBackend? capture,
+        string? path)
+    {
+        try
+        {
+            capture?.Dispose();
+        }
+        catch
+        {
+        }
+
+        if (writer is not null)
+        {
+            try
+            {
+                writer.Dispose();
+            }
+            catch
+            {
+            }
+        }
+
+        if (path is not null)
+        {
+            TryDelete(path);
+            RecordingRecoveryFiles.TryDeleteManifest(path);
+        }
+    }
+
+    private static async Task<string> ComputeFileSha256Async(
+        string path,
+        CancellationToken cancellationToken)
+    {
+        await using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            64 * 1024,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        return Convert.ToHexString(
+            await SHA256.HashDataAsync(stream, cancellationToken)
+                .ConfigureAwait(false))
+            .ToLowerInvariant();
+    }
+
     private bool TryBeginContinuationLocked(
         WindowsRecordingPhase nextPhase,
         string notice,
@@ -668,6 +1237,17 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     + $"s{Math.Max(_segmentNumber, 1):D4}-r{nextSegment:D2}-"
                     + $"{Guid.NewGuid():N}.wav");
                 nextWriter = new WavePcmWriter(nextPath, SampleRate, Channels, BitsPerSample);
+                RecordingRecoveryFiles.WriteManifest(
+                    nextPath,
+                    new RecordingManifest
+                    {
+                        NoteId = _noteId.Value,
+                        RecordingId = _recordingId.Value,
+                        RecordingNumber = Math.Max(_segmentNumber, 1),
+                        RecordingSegment = nextSegment,
+                        FileName = Path.GetFileName(nextPath),
+                        CreatedAt = DateTimeOffset.UtcNow,
+                    });
                 _writer = nextWriter;
                 _recordingSegment = nextSegment;
                 _continuationPhase = nextPhase;
@@ -695,6 +1275,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 else if (nextPath is not null)
                 {
                     TryDelete(nextPath);
+                }
+
+                if (nextPath is not null)
+                {
+                    RecordingRecoveryFiles.TryDeleteManifest(nextPath);
                 }
 
                 _writer = null;
@@ -787,10 +1372,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     }
 
     private int NextRecordingSegmentLocked()
-        => (_pendingSegments.Count == 0
+        => Math.Max(
+            (_pendingSegments.Count == 0
                 ? 0
                 : _pendingSegments.Max(segment => segment.SegmentNumber))
-            + 1;
+            + 1,
+            _restoredNextSegment);
 
     private Exception? SealWriter(WavePcmWriter writer, int segmentNumber)
     {
@@ -831,6 +1418,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         else
         {
             TryDelete(writer.Path);
+            RecordingRecoveryFiles.TryDeleteManifest(writer.Path);
         }
 
         return failure;
@@ -852,11 +1440,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         var missing = segments
             .Where(segment => !persistedSegments.Contains(segment.SegmentNumber))
             .ToArray();
-        if (missing.Length == 0)
-        {
-            return existing;
-        }
-
         var hasPersistedRecordingHead = existing.Materials.Any(material =>
             material.RecordingId == recordingId
             && material.Kind == LocalNoteMaterialKind.Recording);
@@ -885,12 +1468,21 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     DurationMilliseconds: (long)segment.Wave.Duration.TotalMilliseconds,
                     RecordingId: recordingId,
                     RecordingSegment: segment.SegmentNumber,
-                    RecordingChunkIndex: 1));
+                    RecordingChunkIndex: 1,
+                    RecordingSamples: segment.Wave.DataBytes / 2));
             }
 
-            return await _store.AddMaterialsWithoutCheckpointAsync(
+            if (missing.Length > 0)
+            {
+                await _store.AddMaterialsWithoutCheckpointAsync(
+                    noteId,
+                    inputs,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            return await _store.SetInterruptedRecordingAsync(
                 noteId,
-                inputs,
+                null,
                 cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -952,7 +1544,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private TimeSpan BuildCapturedElapsedLocked()
     {
-        var dataBytes = _pendingSegments.Sum(segment => segment.Wave.DataBytes);
+        var dataBytes = _restoredDataBytes
+            + _pendingSegments.Sum(segment => segment.Wave.DataBytes);
         if (_writer is not null)
         {
             dataBytes += _writer.DataBytes;
@@ -986,6 +1579,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _phase = phase;
             _notice = null;
             _completedElapsed = elapsed;
+            _restoredDataBytes = 0;
+            _restoredNextSegment = 0;
             Interlocked.Increment(ref _captureGeneration);
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             _lastError = message;

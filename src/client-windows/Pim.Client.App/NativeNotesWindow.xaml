@@ -47,7 +47,7 @@
 
                 <Grid>
                     <ListBox x:Name="NotesList" BorderThickness="0" Background="Transparent"
-                             SelectionChanged="OnNoteSelected" DisplayMemberPath="Title"
+                             SelectionChanged="OnNoteSelected" DisplayMemberPath="ListDisplayTitle"
                              ScrollViewer.CanContentScroll="True"
                              ScrollViewer.VerticalScrollBarVisibility="Auto"
                              VirtualizingPanel.ScrollUnit="Pixel" />

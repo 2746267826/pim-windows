@@ -126,7 +126,10 @@ public sealed class LocalNoteStore
                         .Select(material => material.RecordingId ?? material.MaterialId)
                         .Distinct()
                         .Count(),
-                    note.CurrentVersionId));
+                    note.CurrentVersionId)
+                {
+                    InterruptedRecordingId = note.InterruptedRecording?.RecordingId,
+                });
             }
 
             return result
@@ -242,6 +245,33 @@ public sealed class LocalNoteStore
                 Title = normalizedTitle,
                 Markdown = normalizedMarkdown,
                 Materials = normalizedMaterials.ToList(),
+            };
+            await WriteNoteLockedAsync(updated, cancellationToken);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<LocalNoteDocument> SetInterruptedRecordingAsync(
+        Guid noteId,
+        LocalNoteInterruptedRecording? interrupted,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            if (Equals(note.InterruptedRecording, interrupted))
+            {
+                return note;
+            }
+
+            var updated = note with
+            {
+                InterruptedRecording = interrupted,
             };
             await WriteNoteLockedAsync(updated, cancellationToken);
             return updated;
@@ -1877,6 +1907,7 @@ public sealed class LocalNoteStore
                 RecordingId = input.RecordingId,
                 RecordingSegment = input.RecordingSegment,
                 RecordingChunkIndex = input.RecordingChunkIndex,
+                RecordingSamples = input.RecordingSamples,
             };
         }
         finally

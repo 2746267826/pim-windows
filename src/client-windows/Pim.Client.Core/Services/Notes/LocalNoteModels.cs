@@ -53,11 +53,19 @@ public sealed record LocalNoteDocument
     public required string Title { get; init; }
     public required string Markdown { get; init; }
     public required List<LocalNoteMaterial> Materials { get; init; }
+    public LocalNoteInterruptedRecording? InterruptedRecording { get; init; }
     public LocalNoteServerSource? ServerSource { get; init; }
 
     [JsonIgnore]
     public bool IsServerSourceReadOnly => ServerSource is not null;
 }
+
+public sealed record LocalNoteInterruptedRecording(
+    Guid RecordingId,
+    int RecordingNumber,
+    int NextRecordingSegment,
+    DateTimeOffset InterruptedAt,
+    string Reason);
 
 public sealed record LocalNoteVersion
 {
@@ -112,7 +120,18 @@ public sealed record LocalNoteSummary(
     DateTimeOffset UpdatedAt,
     int MaterialCount,
     int RecordingCount,
-    Guid CurrentVersionId);
+    Guid CurrentVersionId)
+{
+    public Guid? InterruptedRecordingId { get; init; }
+
+    [JsonIgnore]
+    public bool HasInterruptedRecording => InterruptedRecordingId is not null;
+
+    [JsonIgnore]
+    public string ListDisplayTitle => HasInterruptedRecording
+        ? $"{Title} · 录音已中断"
+        : Title;
+}
 
 public sealed record LocalNoteMaterialInput(
     Stream Content,
@@ -124,7 +143,8 @@ public sealed record LocalNoteMaterialInput(
     long? DurationMilliseconds = null,
     Guid? RecordingId = null,
     int? RecordingSegment = null,
-    int? RecordingChunkIndex = null);
+    int? RecordingChunkIndex = null,
+    long? RecordingSamples = null);
 
 public sealed record LocalNoteBundleExport(
     Guid NoteId,

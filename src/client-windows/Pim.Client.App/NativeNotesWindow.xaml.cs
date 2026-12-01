@@ -40,6 +40,7 @@ public partial class NativeNotesWindow : Window
     private bool _allowClose;
     private bool _closed;
     private bool _finishing;
+    private bool _recoveryAttempted;
     private CancellationTokenSource? _notesRefreshCancellation;
     private HashSet<Guid> _recordingBaselineMaterialIds = [];
     private PendingRecordingCommit? _pendingRecordingCommit;
@@ -385,6 +386,7 @@ public partial class NativeNotesWindow : Window
         UpdateMaterials();
         ShowDocument();
         UpdateWindowChrome();
+        ApplyRecoveredRecordingPresentation();
 
         try
         {
@@ -1622,6 +1624,25 @@ public partial class NativeNotesWindow : Window
         Dispatcher.InvokeAsync(() => ApplyRecordingState(state));
     }
 
+    private void ApplyRecoveredRecordingPresentation()
+    {
+        if (_current is null || _recording.IsRecording)
+        {
+            return;
+        }
+
+        if (_current.InterruptedRecording is not { } interrupted)
+        {
+            ContinueRecordingButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ContinueRecordingButton.Visibility = Visibility.Visible;
+        ContinueRecordingButton.IsEnabled = !_finishing;
+        RecordingStatusText.Text =
+            $"录音 {interrupted.RecordingNumber} 已中断；已恢复本机材料，可回放或手动继续。";
+    }
+
     private void ApplyRecordingState(WindowsRecordingState state)
     {
         if (!string.IsNullOrWhiteSpace(state.Notice))
@@ -1678,6 +1699,7 @@ public partial class NativeNotesWindow : Window
         }
         else
         {
+            var interrupted = _current?.InterruptedRecording;
             if (RecordButton is not null)
             {
                 RecordButton.Content = "● 开始录音";
@@ -1690,14 +1712,24 @@ public partial class NativeNotesWindow : Window
 
             if (ContinueRecordingButton is not null)
             {
-                ContinueRecordingButton.Visibility = Visibility.Collapsed;
+                ContinueRecordingButton.Visibility = interrupted is not null
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
             }
 
             if (string.IsNullOrWhiteSpace(state.Notice))
             {
-                RecordingStatusText.Text = state.Phase == WindowsRecordingPhase.Completed
-                    ? $"录音已结束 · {clock}"
-                    : state.Error ?? string.Empty;
+                if (interrupted is not null && state.RecordingId is null)
+                {
+                    RecordingStatusText.Text =
+                        $"录音 {interrupted.RecordingNumber} 已中断；已恢复本机材料，可回放或手动继续。";
+                }
+                else
+                {
+                    RecordingStatusText.Text = state.Phase == WindowsRecordingPhase.Completed
+                        ? $"录音已结束 · {clock}"
+                        : state.Error ?? string.Empty;
+                }
             }
         }
 
@@ -1743,7 +1775,7 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    private void OnContinueRecording(object sender, RoutedEventArgs e)
+    private async void OnContinueRecording(object sender, RoutedEventArgs e)
     {
         if (_current is null)
         {
@@ -1752,7 +1784,10 @@ public partial class NativeNotesWindow : Window
 
         try
         {
-            if (!_recording.TryContinue())
+            var started = _recording.IsRecording
+                ? _recording.TryContinue()
+                : await _recording.ContinueInterruptedRecordingAsync(_current.NoteId);
+            if (!started)
             {
                 RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
             }
@@ -1760,6 +1795,10 @@ public partial class NativeNotesWindow : Window
             {
                 RecordingStatusText.Text =
                     $"已继续录音 {_recording.CurrentState.SegmentNumber}；录音仍保存在开始时绑定的笔记。";
+            }
+            else
+            {
+                ApplyRecordingState(_recording.CurrentState);
             }
         }
         catch
@@ -1974,6 +2013,28 @@ public partial class NativeNotesWindow : Window
         Func<bool>? applyGuard = null,
         long? requestGeneration = null)
     {
+        if (!_recoveryAttempted)
+        {
+            _recoveryAttempted = true;
+            try
+            {
+                var recovery = await _recording.RecoverInterruptedRecordingsAsync();
+                if (recovery.Items.Any(item => item.Status is
+                    RecordingRecoveryItemStatus.Corrupted
+                    or RecordingRecoveryItemStatus.MissingNote
+                    or RecordingRecoveryItemStatus.Failed))
+                {
+                    RecordingStatusText.Text =
+                        "部分录音恢复失败；原始 WAV 与恢复清单已保留，可在原笔记中查看。";
+                }
+            }
+            catch (Exception ex)
+            {
+                RecordingStatusText.Text = "本机录音恢复暂未完成；原始文件已保留。";
+                BootstrapLog.Write($"Interrupted recording recovery failed: {ex}");
+            }
+        }
+
         var wasShowingLoadError = _library.Error is not null;
         var querySnapshot = query ?? SearchBox.Text;
         var generation = requestGeneration ?? _library.BeginRefresh(querySnapshot);
@@ -2279,6 +2340,7 @@ public partial class NativeNotesWindow : Window
             MaterialsText.Text = "固定材料版本 · 尚无材料";
             _materialBinding.Bind([]);
             DeleteHandwritingButton.IsEnabled = false;
+            ContinueRecordingButton.Visibility = Visibility.Collapsed;
             SetDocumentFlow(string.Empty);
             ApplyEditorInteractionState();
             return;
@@ -2286,6 +2348,7 @@ public partial class NativeNotesWindow : Window
 
         _materialBinding.Bind(_current.Materials);
         UpdateMaterialPresentation(rebuildFlow);
+        ApplyRecoveredRecordingPresentation();
     }
 
     private void UpdateMaterialPresentation(bool rebuildFlow = true)
@@ -2352,7 +2415,10 @@ public partial class NativeNotesWindow : Window
             && recordingPhase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed;
         ContinueRecordingButton.IsEnabled = !_finishing
             && !stopping
-            && recordingPhase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted;
+            && (recordingPhase is WindowsRecordingPhase.Suspended
+                or WindowsRecordingPhase.Interrupted
+                || _current?.InterruptedRecording is not null
+                    && !_recording.IsRecording);
         FinishButton.IsEnabled = canEdit;
         CloudPanelToggleButton.IsEnabled = canEdit;
         NotesList.IsEnabled = !_finishing;
