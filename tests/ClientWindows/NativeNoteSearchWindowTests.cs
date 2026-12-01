@@ -533,6 +533,78 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         }
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(2)]
+    public async Task OutOfRangeHandwritingHitDoesNotSelectOrAnnotateAnotherCard(int index)
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("手写材料留存");
+        await using var first = new MemoryStream(PhotoBytes());
+        await using var second = new MemoryStream(PhotoBytes());
+        note = await store.AddMaterialsAsync(
+            note.NoteId,
+            [
+                new LocalNoteMaterialInput(first, "手写-01.png", LocalNoteMaterialKind.Handwriting, "image/png"),
+                new LocalNoteMaterialInput(second, "手写-02.png", LocalNoteMaterialKind.Handwriting, "image/png"),
+            ]);
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "旧签名",
+            items:
+            [
+                Hit(note.NoteId, note.Title, "……旧签名……", ("handwriting", "手写文字", index)),
+            ],
+            totalCount: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(window.FindName("ServerSearchOpenButton"));
+                    var materialsList = Assert.IsType<ListBox>(window.FindName("MaterialsList"));
+                    var document = Assert.IsType<StackPanel>(window.FindName("DocumentFlowPanel"));
+
+                    Assert.Equal(1, await window.SearchForTestAsync("旧签名"));
+                    results.SelectedIndex = 0;
+                    Assert.True(openButton.IsEnabled);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId && window.SearchNoticeForTest is not null,
+                        "打开手写搜索结果");
+
+                    Assert.Equal(2, materialsList.Items.Count);
+                    Assert.Null(materialsList.SelectedItem);
+                    Assert.DoesNotContain(
+                        FindVisualChildren<TextBlock>(document),
+                        text => text.Text.Contains("旧签名", StringComparison.Ordinal));
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("本机材料卡片中没有找到对应条目", notice, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
     /// <summary>
     /// A04-03：相关程度排序由服务器决定。即使服务端返回的编辑时间顺序被
     /// 有意打乱，WPF 也必须按响应行序显示，不能自行按时间重排。
