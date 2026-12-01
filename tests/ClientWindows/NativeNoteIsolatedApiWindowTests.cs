@@ -956,7 +956,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     Assert.Equal(LocalNoteMaterialKind.Recording, recorded.Kind);
                     Assert.Equal(seconds * 1000L, recorded.DurationMilliseconds);
                     clock = finishedAt;
-                    await window.FinishCurrentNoteAsync();
+                    await window.FinishCurrentNoteForTestAsync();
                 }
                 finally
                 {
