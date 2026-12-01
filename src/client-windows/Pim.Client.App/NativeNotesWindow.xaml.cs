@@ -32,6 +32,7 @@ public partial class NativeNotesWindow : Window
     private readonly CloudNotesUiState _cloudUi = new();
     private readonly Dictionary<string, string> _flowTexts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TextBox> _flowEditors = new(StringComparer.Ordinal);
+    private readonly Func<string, string, MessageBoxImage, bool> _confirm;
     private LocalNoteDocument? _current;
     private NativeNoteFlowDocument? _flow;
     private bool _loading;
@@ -71,9 +72,15 @@ public partial class NativeNotesWindow : Window
         Guid[] NewMaterialIds,
         bool BoundToAnotherNote);
 
-    public NativeNotesWindow()
+    public NativeNotesWindow() : this(null)
+    {
+    }
+
+    internal NativeNotesWindow(Func<string, string, MessageBoxImage, bool>? confirm)
     {
         InitializeComponent();
+        _confirm = confirm ?? ((text, title, image) =>
+            MessageBox.Show(this, text, title, MessageBoxButton.YesNo, image) == MessageBoxResult.Yes);
         DataContext = _windowState;
         _materialBinding = new MaterialSelectionBinding(MaterialsList, _materialSelection);
         _materialBinding.SelectionChanged += (_, _) => UpdateDeleteHandwritingButtonState();
@@ -1106,14 +1113,12 @@ public partial class NativeNotesWindow : Window
 
         var noteId = _current.NoteId;
         var choice = _noteChoiceGeneration;
-        if (MessageBox.Show(
-                this,
+        if (!_confirm(
                 "结束这次记录？\n\n"
                 + "会先停止当前录音，并把最新正文和材料保存为本机固定版本。"
                 + "本次不会自动上传，也不会启动转写或模型任务。",
                 "结束这次记录",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question) != MessageBoxResult.Yes)
+                MessageBoxImage.Question))
         {
             return;
         }
@@ -3922,12 +3927,10 @@ public partial class NativeNotesWindow : Window
         _saveTimer.Stop();
         if (!_allowClose && _recording.IsRecording)
         {
-            var keepRecording = MessageBox.Show(
-                this,
+            var keepRecording = _confirm(
                 "录音仍在进行。关闭窗口会保留录音，可从托盘「停止并保存本次录音」结束。\n\n是否继续关闭窗口？",
                 "本次录音仍在进行",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning) == MessageBoxResult.Yes;
+                MessageBoxImage.Warning);
             if (!keepRecording)
             {
                 e.Cancel = true;

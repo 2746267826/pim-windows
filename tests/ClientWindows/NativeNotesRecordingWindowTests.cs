@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
@@ -12,6 +13,7 @@ using Xunit;
 using Button = System.Windows.Controls.Button;
 using Forms = System.Windows.Forms;
 using ListBox = System.Windows.Controls.ListBox;
+using Panel = System.Windows.Controls.Panel;
 using TextBox = System.Windows.Controls.TextBox;
 using WpfApplication = System.Windows.Application;
 
@@ -166,6 +168,206 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
 
                 appServices.SetValue(null, previous);
             }
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EntryPreservesInputTypedAfterTheFirstSaveSnapshot(bool create)
+    {
+        await WithNoteEntryWindowAsync(async (window, store, _, _) =>
+        {
+            var original = await store.CreateAsync("原篇");
+            original = await store.SaveAsync(original.NoteId, original.Title, "原正文");
+            var other = await store.CreateAsync("另一篇");
+            Assert.True(await window.OpenNoteAsync(original.NoteId));
+            var state = Assert.IsType<NativeNoteWindowState>(window.DataContext);
+            var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
+            var editor = BodyEditor(window);
+            title.Text = "首批保存标题";
+            editor.Text = "首批保存正文";
+
+            var gate = StoreGate(store);
+            await gate.WaitAsync();
+            Task entry;
+            try
+            {
+                entry = create ? window.CreateNewNoteAsync() : window.OpenNoteAsync(other.NoteId);
+                Assert.False(entry.IsCompleted);
+                Assert.Equal(original.NoteId, state.NoteId);
+                title.Text = "保存等候期间补写标题";
+                editor.Text = "保存等候期间补写正文";
+            }
+            finally
+            {
+                gate.Release();
+            }
+
+            await entry.WaitAsync(TimeSpan.FromSeconds(10));
+            var openedId = Assert.IsType<Guid>(state.NoteId);
+            Assert.NotEqual(original.NoteId, openedId);
+            Assert.Equal(create ? 3 : 2, (await store.ListAsync()).Count);
+            if (!create)
+            {
+                Assert.Equal(other.NoteId, openedId);
+            }
+
+            var reopened = new LocalNoteStore(store.Root);
+            var saved = await reopened.LoadAsync(original.NoteId);
+            Assert.Equal("保存等候期间补写标题", saved.Title);
+            Assert.Equal("保存等候期间补写正文", saved.Markdown);
+            Assert.Equal(string.Empty, (await reopened.LoadAsync(openedId)).Markdown);
+        });
+    }
+
+    [Fact]
+    public async Task FinishQueuedBehindAnOpenCannotFinishTheOtherNotesPausedRecording()
+    {
+        await WithNoteEntryWindowAsync(async (window, store, recording, capture) =>
+        {
+            var recorded = await store.CreateAsync("暂停录音的甲篇");
+            var other = await store.CreateAsync("要结束的乙篇");
+            Assert.True(await window.OpenNoteAsync(recorded.NoteId));
+            Click(window, "RecordButton");
+            await WaitForAsync(() => recording.CurrentNoteId == recorded.NoteId);
+            capture.Last.Emit([0, 0, 0, 32]);
+            Assert.True(recording.Pause());
+            var paused = recording.CurrentState;
+            Assert.True(await window.OpenNoteAsync(other.NoteId));
+            recorded = await store.LoadAsync(recorded.NoteId);
+
+            var operations = Assert.IsType<NativeNoteOperationCoordinator>(
+                typeof(NativeNotesWindow).GetField("_operations", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(window));
+            Assert.True(await WhileNextNoteReadIsBlockedAsync(
+                window, store, () => window.OpenNoteAsync(recorded.NoteId), () =>
+                {
+                    Assert.Equal(other.NoteId, Assert.IsType<NativeNoteWindowState>(window.DataContext).NoteId);
+                    Click(window, "FinishButton");
+                    Assert.True(operations.IsFinishing);
+                    return Task.CompletedTask;
+                }));
+            await WaitForAsync(() => !operations.IsFinishing);
+
+            Assert.Equal(paused.RecordingId, recording.CurrentState.RecordingId);
+            Assert.Equal(recorded.NoteId, recording.CurrentNoteId);
+            Assert.Equal(WindowsRecordingPhase.Suspended, recording.CurrentState.Phase);
+            var savedRecorded = await store.LoadAsync(recorded.NoteId);
+            Assert.Equal(recorded.CurrentVersionId, savedRecorded.CurrentVersionId);
+            Assert.Equal(recorded.Materials, savedRecorded.Materials);
+            Assert.Equal(other.CurrentVersionId, (await store.LoadAsync(other.NoteId)).CurrentVersionId);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CreatingAgainAfterTheFirstOpenFailedReusesTheSavedNote(bool reopenWindow)
+    {
+        await WithNoteEntryWindowAsync(async (window, store, recording, capture) =>
+        {
+            var original = await store.CreateAsync("原篇仍有暂停录音");
+            Assert.True(await window.OpenNoteAsync(original.NoteId));
+            Click(window, "RecordButton");
+            await WaitForAsync(() => recording.CurrentNoteId == original.NoteId);
+            capture.Last.Emit([0, 0, 0, 32]);
+            Assert.True(recording.Pause());
+            var recordingId = recording.CurrentState.RecordingId;
+
+            Guid createdId = default;
+            FileStream? blockedFile = null;
+            var panel = Assert.IsAssignableFrom<Panel>(window.FindName("EditorStatePanel"));
+            var visibility = DependencyPropertyDescriptor.FromProperty(UIElement.VisibilityProperty, typeof(Panel));
+            EventHandler onLoading = (_, _) =>
+            {
+                if (panel.Visibility == Visibility.Visible && blockedFile is null)
+                {
+                    var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                    createdId = Assert.IsType<LocalNoteSummary>(list.SelectedItem).NoteId;
+                    Assert.NotEqual(original.NoteId, createdId);
+                    blockedFile = File.Open(Path.Combine(store.Root, "notes", createdId.ToString("N"), "note.json"),
+                        FileMode.Open, FileAccess.Read, FileShare.None);
+                }
+            };
+            visibility.AddValueChanged(panel, onLoading);
+            try
+            {
+                await window.CreateNewNoteAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.NotEqual(Guid.Empty, createdId);
+                Assert.Equal(original.NoteId, Assert.IsType<NativeNoteWindowState>(window.DataContext).NoteId);
+                Assert.True(Assert.IsType<Button>(window.FindName("RetryNoticeButton")).IsVisible);
+            }
+            finally
+            {
+                visibility.RemoveValueChanged(panel, onLoading);
+                blockedFile?.Dispose();
+            }
+
+            Assert.Equal(2, (await store.ListAsync()).Count);
+            if (reopenWindow)
+            {
+                window.Close();
+                Assert.DoesNotContain(window, WpfApplication.Current.Windows.OfType<NativeNotesWindow>());
+                await App.CreateNoteAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                window = Assert.Single(WpfApplication.Current.Windows.OfType<NativeNotesWindow>());
+            }
+            else
+            {
+                Click(window, "RetryNoticeButton");
+            }
+
+            var state = Assert.IsType<NativeNoteWindowState>(window.DataContext);
+            await WaitForAsync(() => state.NoteId != original.NoteId && state.NoteId is not null);
+            Assert.Equal(createdId, state.NoteId);
+            Assert.Equal(2, (await store.ListAsync()).Count);
+            Assert.Equal(original.NoteId, (await store.LoadAsync(original.NoteId)).NoteId);
+            Assert.Equal(original.NoteId, recording.CurrentNoteId);
+            Assert.Equal(recordingId, recording.CurrentState.RecordingId);
+            Assert.Equal(WindowsRecordingPhase.Suspended, recording.CurrentState.Phase);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpeningNoteDoesNotPublishAReadThatCompletedAfterANewerChoiceOrClose(bool closeWindow)
+    {
+        await WithNoteEntryWindowAsync(async (window, store, _, _) =>
+        {
+            var original = await store.CreateAsync("原篇");
+            var stale = await store.CreateAsync("旧目标");
+            var latest = await store.CreateAsync("较晚目标");
+            Assert.True(await window.OpenNoteAsync(original.NoteId));
+            var state = Assert.IsType<NativeNoteWindowState>(window.DataContext);
+            var shown = new List<Guid?>();
+            state.PropertyChanged += (_, _) => shown.Add(state.NoteId);
+            Task<bool>? next = null;
+
+            var opened = await WhileNextNoteReadIsBlockedAsync(window, store,
+                () => window.OpenNoteAsync(stale.NoteId), () =>
+                {
+                    Assert.Equal(original.NoteId, state.NoteId);
+                    if (closeWindow)
+                    {
+                        window.Close();
+                        Assert.DoesNotContain(window, WpfApplication.Current.Windows.OfType<NativeNotesWindow>());
+                    }
+                    else
+                    {
+                        next = window.OpenNoteAsync(latest.NoteId);
+                        Assert.False(next.IsCompleted);
+                    }
+                    return Task.CompletedTask;
+                });
+
+            if (next is not null)
+            {
+                Assert.True(await next.WaitAsync(TimeSpan.FromSeconds(10)));
+                Assert.Equal(latest.NoteId, state.NoteId);
+            }
+            Assert.False(opened);
+            Assert.DoesNotContain(stale.NoteId, shown);
         });
     }
 
@@ -385,6 +587,86 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
     private static void Click(NativeNotesWindow window, string name)
         => Assert.IsType<Button>(window.FindName(name))
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    private async Task WithNoteEntryWindowAsync(
+        Func<NativeNotesWindow, LocalNoteStore, WindowsRecordingService, WindowCaptureFactory, Task> test)
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var capture = new WindowCaptureFactory();
+        var recording = new WindowsRecordingService(store, capture, Path.Combine(_root, "recordings"));
+        var cloud = new CloudNoteMaterialService(new ApiClient(() => new ThrowingHandler()), store, () => null);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .BuildServiceProvider();
+
+        await wpf.RunAsync(async () =>
+        {
+            var appServices = typeof(App).GetProperty(nameof(App.Services))!;
+            var previous = appServices.GetValue(null);
+            appServices.SetValue(null, provider);
+            try
+            {
+                var window = new NativeNotesWindow((_, _, _) => true);
+                window.Show();
+                await test(window, store, recording, capture);
+            }
+            finally
+            {
+                foreach (var window in WpfApplication.Current.Windows.OfType<NativeNotesWindow>().ToArray())
+                {
+                    typeof(NativeNotesWindow).GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(window, true);
+                    window.Close();
+                }
+                appServices.SetValue(null, previous);
+            }
+        });
+    }
+
+    private static TextBox BodyEditor(NativeNotesWindow window)
+        => Assert.Single(Assert.IsType<StackPanel>(window.FindName("DocumentFlowPanel")).Children.OfType<TextBox>());
+
+    private static SemaphoreSlim StoreGate(LocalNoteStore store)
+        => Assert.IsType<SemaphoreSlim>(typeof(LocalNoteStore)
+            .GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(store));
+
+    private static async Task<bool> WhileNextNoteReadIsBlockedAsync(
+        NativeNotesWindow window, LocalNoteStore store, Func<Task<bool>> open, Func<Task> whileBlocked)
+    {
+        var panel = Assert.IsAssignableFrom<Panel>(window.FindName("EditorStatePanel"));
+        var visibility = DependencyPropertyDescriptor.FromProperty(UIElement.VisibilityProperty, typeof(Panel));
+        var gate = StoreGate(store);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler beginRead = (_, _) =>
+        {
+            if (panel.Visibility == Visibility.Visible && !entered.Task.IsCompleted)
+            {
+                Assert.True(gate.Wait(0));
+                entered.SetResult();
+            }
+        };
+
+        visibility.AddValueChanged(panel, beginRead);
+        Task<bool> result;
+        try
+        {
+            result = open();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await whileBlocked();
+        }
+        finally
+        {
+            visibility.RemoveValueChanged(panel, beginRead);
+            if (entered.Task.IsCompletedSuccessfully)
+            {
+                gate.Release();
+            }
+        }
+
+        return await result.WaitAsync(TimeSpan.FromSeconds(10));
+    }
 
     private static async Task WaitForAsync(Func<bool> condition)
     {
