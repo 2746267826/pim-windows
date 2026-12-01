@@ -378,11 +378,15 @@ public sealed partial class LocalNoteStore
         try
         {
             EnsureDirectoriesLocked();
-            var bindings = (await ReadCloudBindingsLockedAsync(cancellationToken))
+            var allBindings = await ReadCloudBindingsLockedAsync(cancellationToken);
+            var bindings = allBindings
                 .Where(binding =>
                     string.Equals(binding.ServerUrl, serverUrl, StringComparison.Ordinal)
                     && string.Equals(binding.AccountId, accountId, StringComparison.Ordinal))
                 .ToDictionary(binding => binding.NoteId);
+            var boundNoteIds = allBindings
+                .Select(binding => binding.NoteId)
+                .ToHashSet();
             Guid? result = null;
             DateTimeOffset? newest = null;
             foreach (var notePath in EnumerateNoteMetadataPathsLocked())
@@ -401,13 +405,29 @@ public sealed partial class LocalNoteStore
                     continue;
                 }
 
-                if (!TryResolveCloudOwnedServerNote(
-                        note,
-                        bindings.GetValueOrDefault(note.NoteId),
-                        serverUrl,
-                        accountId,
-                        out var ownedServerNoteId)
-                    || ownedServerNoteId != serverNoteId)
+                var hasScopedOwner = TryResolveCloudOwnedServerNote(
+                    note,
+                    bindings.GetValueOrDefault(note.NoteId),
+                    serverUrl,
+                    accountId,
+                    out var ownedServerNoteId);
+                if (!hasScopedOwner)
+                {
+                    // Legacy uploads predate account bindings. A local note whose
+                    // identity is exactly the server note id is still safe to open,
+                    // but only when neither an explicit binding nor server restore
+                    // provenance attributes it to some account.
+                    var isUnownedLegacyUpload = note.ServerSource is null
+                        && note.NoteId == serverNoteId
+                        && !boundNoteIds.Contains(note.NoteId);
+                    if (!isUnownedLegacyUpload)
+                    {
+                        continue;
+                    }
+
+                    ownedServerNoteId = note.NoteId;
+                }
+                if (ownedServerNoteId != serverNoteId)
                 {
                     continue;
                 }

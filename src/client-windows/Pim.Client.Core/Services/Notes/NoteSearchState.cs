@@ -270,7 +270,7 @@ public sealed class NoteSearchState
                 }
                 if (hasLocalReplacement)
                 {
-                    merged.Add(local);
+                    merged.Add(local!);
                     mergedIds.Add(noteId);
                 }
                 continue;
