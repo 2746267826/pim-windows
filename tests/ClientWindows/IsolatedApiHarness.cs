@@ -1326,9 +1326,13 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
                 ["PYTHONUTF8"] = "1",
             },
             CancellationToken.None,
-            TimeSpan.FromMinutes(3));
-        var evidence = result.Output.Split('\n')
-            .Select(line => line.Trim())
+            TimeSpan.FromMinutes(4));
+        var lines = result.Output.Split('\n').Select(line => line.Trim()).ToArray();
+        foreach (var state in lines.Where(line => line.StartsWith("[E139-PROCESSING-STATE] ", StringComparison.Ordinal)))
+        {
+            Trace(state);
+        }
+        var evidence = lines
             .SingleOrDefault(line => line.StartsWith("[E139-PROCESSING] ", StringComparison.Ordinal));
         if (result.Code != 0 || evidence is null)
         {

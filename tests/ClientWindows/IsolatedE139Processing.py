@@ -99,14 +99,26 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
     require(api.clock_snapshot(token, note_id, query) == before,
             "Processing acceptance changed the source clocks")
 
-    deadline = time.monotonic() + 95
+    # ASR and organization are dispatched separately on minute boundaries.
+    # Organization may first see an unfinished ASR task and run on the next tick.
+    started = time.monotonic()
+    deadline = started + 180
+    previous = None
     while True:
         completed = request("GET", state_path, token)
-        if completed["state"] in ("Completed", "NeedsAttention") or time.monotonic() >= deadline:
+        state = (completed["state"], completed["asr"]["state"], completed["derived"]["state"])
+        elapsed = time.monotonic() - started
+        if state != previous:
+            print(f"[E139-PROCESSING-STATE] {elapsed:.1f}s {processing_id} "
+                  f"overall={state[0]} asr={state[1]} organization={state[2]}", flush=True)
+            previous = state
+        if state[0] in ("Completed", "NeedsAttention") or time.monotonic() >= deadline:
             break
         time.sleep(2)
     require(completed["state"] == "Completed",
-            f"Processing ended at {completed['state']}: {completed.get('issues')}")
+            f"Processing {processing_id} ended after {elapsed:.1f}s with "
+            f"overall={state[0]} asr={state[1]} organization={state[2]}; "
+            f"issueCodes={[issue['code'] for issue in completed.get('issues', [])]}")
     by_id = request("GET", f"{PROCESSING}/{processing_id}", token)
     require(by_id["processingId"] == completed["processingId"] == processing_id
             and by_id["noteId"] == note_id and by_id["versionId"] == version_id
