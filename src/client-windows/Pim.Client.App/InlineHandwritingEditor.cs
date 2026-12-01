@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Ink;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Pim.Client.Core.Services.Notes;
@@ -21,10 +22,15 @@ internal sealed class InlineHandwritingEditor : Border
     private readonly InkCanvas _canvas;
     private readonly Button _saveButton;
     private readonly Button _cancelButton;
+    private readonly Button _brushButton;
+    private readonly Button _eraserButton;
     private readonly Button _undoButton;
     private readonly Button _redoButton;
     private readonly Button _clearButton;
     private readonly TextBlock _statusText;
+    private readonly List<LocalInkPoint> _eraserPoints = [];
+    private bool _eraserActive;
+    private bool _eraserDrawing;
     private bool _refreshingCanvas;
     private bool _busy;
 
@@ -80,9 +86,13 @@ internal sealed class InlineHandwritingEditor : Border
         root.Children.Add(header);
 
         var tools = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+        _brushButton = ToolButton("画笔", OnBrushTool);
+        _eraserButton = ToolButton("橡皮", OnEraserTool);
         _undoButton = ToolButton("撤销", OnUndo);
         _redoButton = ToolButton("重做", OnRedo);
         _clearButton = ToolButton("清空", OnClear);
+        tools.Children.Add(_brushButton);
+        tools.Children.Add(_eraserButton);
         tools.Children.Add(_undoButton);
         tools.Children.Add(_redoButton);
         tools.Children.Add(_clearButton);
@@ -110,6 +120,10 @@ internal sealed class InlineHandwritingEditor : Border
             },
         };
         _canvas.StrokeCollected += OnStrokeCollected;
+        _canvas.PreviewMouseLeftButtonDown += OnCanvasPreviewMouseLeftButtonDown;
+        _canvas.PreviewMouseMove += OnCanvasPreviewMouseMove;
+        _canvas.PreviewMouseLeftButtonUp += OnCanvasPreviewMouseLeftButtonUp;
+        _canvas.LostMouseCapture += OnCanvasLostMouseCapture;
         root.Children.Add(canvasBorder);
 
         _statusText = new TextBlock
@@ -183,6 +197,146 @@ internal sealed class InlineHandwritingEditor : Border
         button.Click += handler;
         return button;
     }
+
+    private void OnBrushTool(object sender, RoutedEventArgs e)
+    {
+        _eraserActive = false;
+        _eraserPoints.Clear();
+        _canvas.EditingMode = InkCanvasEditingMode.Ink;
+        _statusText.Text = "画笔模式：鼠标按下、移动、抬起形成独立笔迹。";
+        _canvas.Focus();
+    }
+
+    private void OnEraserTool(object sender, RoutedEventArgs e)
+    {
+        _eraserActive = true;
+        _eraserPoints.Clear();
+        _canvas.EditingMode = InkCanvasEditingMode.None;
+        _statusText.Text = "橡皮：拖过笔迹即可局部擦除；一次拖动可一步撤销。";
+        _canvas.Focus();
+    }
+
+    private void OnCanvasPreviewMouseLeftButtonDown(
+        object sender,
+        MouseButtonEventArgs e)
+    {
+        if (!_eraserActive || e.ChangedButton != MouseButton.Left)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        _eraserDrawing = true;
+        _eraserPoints.Clear();
+        _eraserPoints.Add(ToInkPoint(e.GetPosition(_canvas)));
+        _canvas.CaptureMouse();
+        _canvas.Focus();
+    }
+
+    private void OnCanvasPreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_eraserDrawing)
+        {
+            return;
+        }
+
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            FinishEraserGesture();
+            return;
+        }
+
+        AddEraserPoint(ToInkPoint(e.GetPosition(_canvas)));
+        e.Handled = true;
+    }
+
+    private void OnCanvasPreviewMouseLeftButtonUp(
+        object sender,
+        MouseButtonEventArgs e)
+    {
+        if (!_eraserDrawing)
+        {
+            return;
+        }
+
+        AddEraserPoint(ToInkPoint(e.GetPosition(_canvas)));
+        e.Handled = true;
+        FinishEraserGesture();
+    }
+
+    private void OnCanvasLostMouseCapture(object sender, MouseEventArgs e)
+    {
+        if (_eraserDrawing)
+        {
+            FinishEraserGesture();
+        }
+    }
+
+    private void AddEraserPoint(LocalInkPoint point)
+    {
+        if (_eraserPoints.Count == 0)
+        {
+            _eraserPoints.Add(point);
+            return;
+        }
+
+        var previous = _eraserPoints[^1];
+        var distance = Math.Sqrt(
+            Math.Pow(point.X - previous.X, 2)
+            + Math.Pow(point.Y - previous.Y, 2));
+        if (distance >= 0.5)
+        {
+            _eraserPoints.Add(point);
+        }
+    }
+
+    private void FinishEraserGesture()
+    {
+        if (!_eraserDrawing)
+        {
+            return;
+        }
+
+        _eraserDrawing = false;
+        if (_canvas.IsMouseCaptured)
+        {
+            _canvas.ReleaseMouseCapture();
+        }
+
+        var points = _eraserPoints.ToArray();
+        _eraserPoints.Clear();
+        if (points.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var changed = _editor.Erase(points, LocalInkEraserMode.Partial);
+            if (changed > 0)
+            {
+                RefreshCanvas();
+                _statusText.Text = $"已局部擦除 {changed} 笔；一次拖动可一步撤销。";
+            }
+            else
+            {
+                _statusText.Text = "橡皮未碰到笔迹，画布未修改。";
+            }
+        }
+        catch (Exception ex) when (
+            ex is InvalidOperationException or ArgumentOutOfRangeException)
+        {
+            _statusText.Text = ex.Message;
+        }
+
+        UpdateCommandState();
+    }
+
+    private LocalInkPoint ToInkPoint(System.Windows.Point point)
+        => new(
+            Math.Clamp(point.X, 0, Math.Max(0, _canvas.Width)),
+            Math.Clamp(point.Y, 0, Math.Max(0, _canvas.Height)),
+            1);
 
     private void OnStrokeCollected(object? sender, InkCanvasStrokeCollectedEventArgs e)
     {
@@ -276,6 +430,8 @@ internal sealed class InlineHandwritingEditor : Border
         _canvas.IsEnabled = !_busy;
         _saveButton.IsEnabled = !_busy && _editor.HasStrokes;
         _cancelButton.IsEnabled = !_busy;
+        _brushButton.IsEnabled = !_busy;
+        _eraserButton.IsEnabled = !_busy;
         _undoButton.IsEnabled = !_busy && _editor.CanUndo;
         _redoButton.IsEnabled = !_busy && _editor.CanRedo;
         _clearButton.IsEnabled = !_busy && _editor.HasStrokes;
