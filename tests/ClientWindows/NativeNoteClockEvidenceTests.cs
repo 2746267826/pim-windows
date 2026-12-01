@@ -260,8 +260,9 @@ public sealed class NativeNoteClockEvidenceTests : IDisposable
         Assert.Equal(
             loaded.CreatedAt.ToUnixTimeMilliseconds(),
             note.GetProperty("createdAtMillis").GetInt64());
+        Assert.NotNull(loaded.UpdatedAt);
         Assert.Equal(
-            loaded.UpdatedAt.ToUnixTimeMilliseconds(),
+            loaded.UpdatedAt!.Value.ToUnixTimeMilliseconds(),
             note.GetProperty("revision").GetInt64());
         Assert.False(note.TryGetProperty("updatedAtMillis", out _));
     }
