@@ -18,6 +18,7 @@ using Xunit;
 using Button = System.Windows.Controls.Button;
 using Expander = System.Windows.Controls.Expander;
 using ListBox = System.Windows.Controls.ListBox;
+using Point = System.Windows.Point;
 using ScrollViewer = System.Windows.Controls.ScrollViewer;
 using StackPanel = System.Windows.Controls.StackPanel;
 using TextBox = System.Windows.Controls.TextBox;
@@ -289,14 +290,26 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
 
                     Assert.Equal(2, await window.SearchForTestAsync("梯度"));
-                    Assert.True(window.SearchMoreVisibleForTest);
+                    Assert.IsType<Expander>(window.FindName("ServerSearchExpander")).IsExpanded = true;
+                    var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
+                    results.SelectedIndex = 1;
+                    var more = Assert.IsType<Button>(window.FindName("ServerSearchMoreButton"));
+                    Assert.True(more.IsVisible && more.IsEnabled);
+                    more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 2);
 
-                    Assert.False(await window.LoadMoreSearchForTestAsync());
                     Assert.Equal(2, window.SearchItemsForTest.Count);
+                    Assert.Equal(secondNote.ToString("D"), window.SelectedSearchResultIdForTest);
                     Assert.Contains("已加载结果仍保留", window.SearchStatusForTest, StringComparison.Ordinal);
-                    Assert.True(window.SearchRetryVisibleForTest);
-
-                    Assert.True(await window.RetrySearchForTestAsync());
+                    var initialRetry = Assert.IsType<Button>(window.FindName("ServerSearchRetryButton"));
+                    Assert.False(initialRetry.IsVisible);
+                    var pageRetry = Assert.IsType<Button>(window.FindName("ServerSearchMoreRetryButton"));
+                    Assert.True(pageRetry.IsVisible && pageRetry.IsEnabled);
+                    window.UpdateLayout();
+                    Assert.True(pageRetry.TranslatePoint(new Point(0, 0), window).Y
+                        >= results.TranslatePoint(new Point(0, results.ActualHeight), window).Y);
+                    pageRetry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 3);
                     var items = window.SearchItemsForTest;
                     Assert.Equal(3, items.Count);
                     var expectedIds = new[]
