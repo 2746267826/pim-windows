@@ -1014,13 +1014,23 @@ internal static class Program
                 FormatListTimestamp(after.Note?["updatedAt"]?.ToString()),
                 string.Join(" | ", CaptureUi(window).RowTexts),
                 CaptureUi(window).RowTexts.Any(row => row.Contains("最后编辑 " + FormatListTimestamp(after.Note?["updatedAt"]?.ToString()), StringComparison.Ordinal)));
-            var chain = InspectChain(after);
+            // 夹具没有 Initial 检查点（标签源码的 CreateAsync 才会写 Initial）；
+            // 这里只要求：唯一的根版本 + 新 ManualSave 接在它后面。
+            var parentless = after.Versions.Count(version => version["parentVersionId"] is null);
+            var newVersion = after.Versions.FirstOrDefault(version => string.Equals(
+                version["versionId"]?.ToString(),
+                after.Note?["currentVersionId"]?.ToString(),
+                StringComparison.OrdinalIgnoreCase));
             Assertion(
                 assertions,
                 "known.versionChain",
-                "单一 Initial 起点 + 新 ManualSave head",
-                chain.ToString(),
-                chain.InitialCount == 1 && chain.OrphanCount == 0 && chain.ChainLength == 2 && chain.CurrentVersionIsHead);
+                $"根版本=1，head=ManualSave 且 parent={versionId:D}",
+                $"versions={after.Versions.Count} parentless={parentless} head={newVersion?["versionId"]} parent={newVersion?["parentVersionId"]}",
+                after.Versions.Count == 2
+                && parentless == 1
+                && newVersion is not null
+                && string.Equals(newVersion["reason"]?.ToString(), "ManualSave", StringComparison.Ordinal)
+                && string.Equals(newVersion["parentVersionId"]?.ToString(), versionId.ToString("D"), StringComparison.OrdinalIgnoreCase));
 
             session.CloseNotesWindowAndStop();
             session = null;
