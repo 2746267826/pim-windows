@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
@@ -12,7 +13,9 @@ using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using Button = System.Windows.Controls.Button;
 using ListBox = System.Windows.Controls.ListBox;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
 
@@ -354,6 +357,133 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         }
     }
 
+    /// <summary>
+    /// A04-03：搜索控件切换查询时，先发的一页在新结果之后才返回。
+    /// 迟到响应不得覆盖当前结果、状态或“加载更多”的查询归属。
+    /// </summary>
+    [Fact]
+    public async Task SwitchingQueryWhileAnOlderPageIsInFlightKeepsNewResultsAndPages()
+    {
+        var oldIds = Enumerable.Range(0, 40).Select(_ => Guid.NewGuid()).ToArray();
+        var newIds = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        var handler = new LateSearchHandler(
+            oldPageOne: Page(
+                query: "旧查询",
+                items: oldIds.Take(20)
+                    .Select((id, index) => Hit(id, $"旧-{index:D2}", "旧查询命中", ("body", "正文", 1)))
+                    .ToList(),
+                totalCount: 40,
+                totalPages: 2),
+            oldPageTwo: Page(
+                query: "旧查询",
+                items: oldIds.Skip(20)
+                    .Select((id, index) => Hit(id, $"旧-{index + 20:D2}", "旧查询命中", ("body", "正文", 1)))
+                    .ToList(),
+                page: 2,
+                totalCount: 40,
+                totalPages: 2),
+            newPageOne: Page(
+                query: "新查询",
+                items:
+                [
+                    Hit(newIds[0], "新-01", "新查询命中 A", ("body", "正文", 1)),
+                    Hit(newIds[1], "新-02", "新查询命中 B", ("body", "正文", 1)),
+                ],
+                totalCount: 42,
+                totalPages: 3),
+            newPageTwo: Page(
+                query: "新查询",
+                items: [Hit(newIds[2], "新-03", "新查询命中 C", ("body", "正文", 1))],
+                page: 2,
+                totalCount: 42,
+                totalPages: 3));
+
+        var (store, _, _, _) = await StoreWithLocalCopiesAsync();
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var box = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
+                    var moreButton = Assert.IsType<Button>(window.FindName("ServerSearchMoreButton"));
+
+                    // 1) 真实搜索按钮发起旧查询；第 1 页立即返回。
+                    box.Text = "旧查询";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 20 / 40 条");
+                    Assert.True(window.SearchMoreVisibleForTest);
+
+                    // 2) 旧查询第 2 页先发并挂起。
+                    moreButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForRequestCountAsync(handler, 2);
+                    Assert.Equal(
+                        ("旧查询", "2"),
+                        (handler.Requests[1].Query, handler.Requests[1].Page));
+
+                    // 3) 旧页仍在加载时搜索按钮已禁用，切换只能来自真实文本框回车；
+                    //    新查询先完成。
+                    box.Text = "新查询";
+                    Assert.False(searchButton.IsEnabled);
+                    RaiseEnter(window, box);
+                    await WaitForStatusAsync(window, "已加载 2 / 42 条");
+                    Assert.Equal(
+                        new[] { newIds[0].ToString("D"), newIds[1].ToString("D") },
+                        window.SearchItemsForTest.Select(item => item.Id));
+                    Assert.True(window.SearchMoreVisibleForTest);
+                    Assert.False(window.SearchRetryVisibleForTest);
+
+                    // 4) 迟到的旧查询第 2 页返回：不得覆盖当前结果、状态或分页。
+                    handler.ReleaseOldPageTwo();
+                    await handler.OldResponseDelivered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    await PumpAsync(window, 400);
+                    Assert.Equal(2, window.SearchItemsForTest.Count);
+                    Assert.Contains("已加载 2 / 42 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.All(
+                        window.SearchItemsForTest,
+                        item => Assert.Contains(item.Id, new[]
+                        {
+                            newIds[0].ToString("D"),
+                            newIds[1].ToString("D"),
+                        }));
+                    Assert.True(window.SearchMoreVisibleForTest);
+                    Assert.False(window.SearchRetryVisibleForTest);
+
+                    // 5) 下一页必须仍属新查询，并只追加新查询的第 2 页。
+                    moreButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 3 / 42 条");
+                    Assert.Contains("第 2 页", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Equal(3, window.SearchItemsForTest.Count);
+                    Assert.Equal(newIds[2].ToString("D"), window.SearchItemsForTest[2].Id);
+                    var requests = handler.Requests;
+                    Assert.Equal(4, requests.Count);
+                    Assert.Equal(("旧查询", "1"), (requests[0].Query, requests[0].Page));
+                    Assert.Equal(("旧查询", "2"), (requests[1].Query, requests[1].Page));
+                    Assert.Equal(("新查询", "1"), (requests[2].Query, requests[2].Page));
+                    Assert.Equal(("新查询", "2"), (requests[3].Query, requests[3].Page));
+                    Assert.All(requests, request => Assert.Equal("note", request.Scope));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
@@ -411,7 +541,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
     private ServiceProvider Services(
         LocalNoteStore store,
-        SearchHandler handler,
+        HttpMessageHandler handler,
         Func<CloudNoteAccountScope?> account)
     {
         var api = new ApiClient(() => handler);
@@ -594,10 +724,170 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             };
     }
 
+    private static async Task WaitForStatusAsync(Window window, string status)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.ApplicationIdle);
+            if (window.SearchStatusForTest.Contains(status, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException(
+            $"等待搜索状态“{status}”超时；当前：{window.SearchStatusForTest}");
+    }
+
+    private static async Task WaitForRequestCountAsync(
+        LateSearchHandler handler,
+        int count)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            if (handler.Requests.Count >= count)
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException(
+            $"等待搜索请求数 {count} 超时；当前：{handler.Requests.Count}");
+    }
+
+    private static async Task PumpAsync(Window window, int milliseconds)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(milliseconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            await window.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.ApplicationIdle);
+            await Task.Delay(25);
+        }
+    }
+
+    /// <summary>
+    /// 旧查询第 2 页先挂起，新查询两页可立即返回；用于验证迟到响应
+    /// 不会覆盖新查询的结果、状态与下一页归属。
+    /// </summary>
+    private sealed class LateSearchHandler(
+        GlobalSearchResultApiResponse oldPageOne,
+        GlobalSearchResultApiResponse oldPageTwo,
+        GlobalSearchResultApiResponse newPageOne,
+        GlobalSearchResultApiResponse newPageTwo) : HttpMessageHandler
+    {
+        private readonly object _sync = new();
+        private readonly TaskCompletionSource<HttpResponseMessage> _oldPageTwoGate =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<(string Path, string Scope, string Query, string Sort, string Page)>
+            _requests = [];
+
+        public TaskCompletionSource OldResponseDelivered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<(string Path, string Scope, string Query, string Sort, string Page)>
+            Requests
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _requests.ToList();
+                }
+            }
+        }
+
+        public void ReleaseOldPageTwo()
+        {
+            OldResponseDelivered.TrySetResult();
+            _oldPageTwoGate.TrySetResult(Json(oldPageTwo));
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (!string.Equals(
+                    request.RequestUri!.AbsolutePath,
+                    "/api/v1/search",
+                    StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented));
+            }
+
+            var query = ParseQuery(request.RequestUri!.Query);
+            var recorded = (
+                request.RequestUri.AbsolutePath,
+                query.GetValueOrDefault("scope", string.Empty),
+                query.GetValueOrDefault("q", string.Empty),
+                query.GetValueOrDefault("sort", string.Empty),
+                query.GetValueOrDefault("page", string.Empty));
+            lock (_sync)
+            {
+                _requests.Add(recorded);
+            }
+
+            return recorded.Item3 switch
+            {
+                "旧查询" when recorded.Item5 == "1"
+                    => Task.FromResult(Json(oldPageOne)),
+                "旧查询" when recorded.Item5 == "2"
+                    => _oldPageTwoGate.Task,
+                "新查询" when recorded.Item5 == "1"
+                    => Task.FromResult(Json(newPageOne)),
+                "新查询" when recorded.Item5 == "2"
+                    => Task.FromResult(Json(newPageTwo)),
+                _ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented)),
+            };
+        }
+
+        private static Dictionary<string, string> ParseQuery(string query)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = pair.Split('=', 2);
+                values[parts[0]] = parts.Length == 2
+                    ? Uri.UnescapeDataString(parts[1])
+                    : string.Empty;
+            }
+
+            return values;
+        }
+
+        private static HttpResponseMessage Json<T>(T value)
+            => new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(
+                        value,
+                        new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+    }
+
     private sealed class NoopCaptureFactory : IAudioCaptureBackendFactory
     {
         public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample)
             => new NoopCapture();
+    }
+
+    private static void RaiseEnter(Window window, TextBox box)
+    {
+        var source = PresentationSource.FromVisual(window)
+            ?? throw new Xunit.Sdk.XunitException("搜索窗口没有输入源，无法触发回车。");
+        box.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Enter)
+        {
+            RoutedEvent = Keyboard.KeyDownEvent,
+        });
     }
 
     private sealed class NoopCapture : IAudioCaptureBackend
@@ -621,3 +911,4 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         }
     }
 }
+
