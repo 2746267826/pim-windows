@@ -327,10 +327,10 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
                 secondBundle = await new ServerNoteMaterialBundleBuilder(secondStore)
                     .BuildAsync(note.NoteId, secondNoteAfterConflict.CurrentVersionId);
                 secondUpload = await UploadDirectAsync(secondApi, secondBundle);
-                Assert.Equal("Uploaded", secondUpload.Upload.Phase);
-                Assert.True(secondUpload.Upload.IsCurrent);
-                Assert.False(secondUpload.Upload.HasConflict);
-                AssertUploadedPartsComplete(secondUpload.Upload);
+                Assert.Equal("Uploaded", secondUpload.Phase);
+                Assert.True(secondUpload.IsCurrent);
+                Assert.False(secondUpload.HasConflict);
+                AssertUploadedPartsComplete(secondUpload);
 
                 gateSession.Release();
                 conflicted = await uploadTask;
