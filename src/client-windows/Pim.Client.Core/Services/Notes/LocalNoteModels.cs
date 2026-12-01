@@ -97,7 +97,14 @@ public sealed record LocalNoteServerSource(
     string NoteJson,
     string DocumentMarkdown,
     IReadOnlyList<LocalNoteServerSourceBlock> Blocks,
-    IReadOnlyList<LocalNoteServerSourceFile> Files);
+    IReadOnlyList<LocalNoteServerSourceFile> Files)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ServerUrl { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AccountId { get; init; }
+}
 
 public sealed record LocalNoteServerSourceBlock(
     string Id,
@@ -196,7 +203,11 @@ public sealed record LocalNoteServerRestorePackage(
     string Title,
     string Markdown,
     IReadOnlyList<LocalNoteServerMaterialInput> Materials,
-    LocalNoteServerSource ServerSource);
+    LocalNoteServerSource ServerSource)
+{
+    public DateTimeOffset? CreatedAt { get; init; }
+    public DateTimeOffset? ContentUpdatedAt { get; init; }
+}
 
 public sealed record LocalNoteServerImport(
     Guid NoteId,
@@ -224,6 +235,7 @@ public sealed record LocalNoteCloudBinding
     public required DateTimeOffset UpdatedAt { get; init; }
     public Guid? UploadAttemptId { get; init; }
     public string? UploadError { get; init; }
+    public string? UploadCorrelationId { get; init; }
 }
 
 public sealed record LocalNoteImportLimits

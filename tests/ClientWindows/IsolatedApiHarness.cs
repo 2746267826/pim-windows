@@ -32,11 +32,11 @@ namespace Pim.Client.App.Tests;
 /// </summary>
 internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 {
-    public const string SeedSha = "2d2401a46ce35af28cf974f197ac8ef883ae48e5";
-    public const string ProductBaselineSha = "222ae27bead4f1758ecd5a32564a0ac1c272906a";
-    public const string ContractBlob = "2cd4149bd0c7a38584c8d219a19e348f867fbba1";
+    public const string SeedSha = "a0c91a060ed96a2d665095435f6366e1489d5a93";
+    public const string ProductBaselineSha = "20edae19b56d86711a135655faf4f89dcfe9ed13";
+    public const string ContractBlob = "25d410c821a2cc9400c8356a24373c1a9a68e294";
     public const string ContractSha256 =
-        "ac6a77a8c343a29ee5df93f197c1ba5f2c4753c361259043cd4c459a8a4b1d27";
+        "e4b80329b98342c3df1f7ff7ea205f91d9d54fc1d49ad23f36573b64a9ec2fa8";
     public const int ApiPort = 5999;
     public const string PostgresSource =
         "runner 镜像自带 PostgreSQL 17（PGBIN）：本轮 initdb 新数据目录 + pg_ctl 回环实例";
@@ -91,6 +91,8 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     public int SeedPassed { get; private set; }
 
     public int SeedTotal { get; private set; }
+
+    public E139TrioManifest? E139Trio { get; private set; }
 
     public string ContractVerification { get; private set; } = string.Empty;
 
@@ -160,6 +162,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         await StartApiAsync(dotnet, nativeNotes, cancellationToken);
         await RecordMigrationsAsync(pgBin, cancellationToken);
         await SeedAsync(python, nativeNotes, cancellationToken);
+        await SeedE139TrioAsync(python, cancellationToken);
     }
 
     private void Record(string name, string status, string detail)
@@ -175,6 +178,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     /// </summary>
     internal static void Trace(string line)
     {
+        EnsureTraceFile();
         var single = line.Replace('\r', ' ').Replace('\n', ' ');
         TraceLines.Add(single);
         Console.Out.WriteLine(single);
@@ -182,6 +186,26 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         try
         {
             File.AppendAllText(TracePath(), single + Environment.NewLine, Encoding.UTF8);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static bool _traceFileInitialized;
+
+    /// <summary>每个测试进程只在第一次写轨迹前清空旧文件，避免同 job 重跑残留。</summary>
+    private static void EnsureTraceFile()
+    {
+        if (_traceFileInitialized)
+        {
+            return;
+        }
+
+        _traceFileInitialized = true;
+        try
+        {
+            File.WriteAllText(TracePath(), string.Empty, Encoding.UTF8);
         }
         catch (Exception)
         {
@@ -792,6 +816,78 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     }
 
     /// <summary>
+    /// e139 混排三篇：seed-only 只建甲乙与合成笔记，混排三篇在固定脚本更后面。
+    /// 这里在同一临时库复用固定脚本的组包/上传辅助方法补三篇小夹具，
+    /// 直接读回实际列表、搜索两种排序与 <c>/current</c>。
+    /// </summary>
+    private async Task SeedE139TrioAsync(string python, CancellationToken cancellationToken)
+    {
+        var script = Path.Combine(AppContext.BaseDirectory, "IsolatedE139Trio.py");
+        if (!File.Exists(script))
+        {
+            throw new InvalidOperationException($"缺少 e139 夹具脚本：{script}");
+        }
+
+        var outputPath = Path.Combine(Root, "e139-trio.json");
+        var result = await RunToolAsync(
+            python,
+            [
+                script,
+                "--acceptance-script",
+                Path.Combine(ApiRepoDir, "scripts", "ci", "api-acceptance.py"),
+                "--api-base",
+                ApiBaseUrl,
+                "--credentials",
+                Path.Combine(Root, "seed-credentials.json"),
+                "--output",
+                outputPath,
+            ],
+            Root,
+            new Dictionary<string, string?>
+            {
+                ["PYTHONIOENCODING"] = "utf-8",
+                ["PYTHONUTF8"] = "1",
+            },
+            cancellationToken,
+            TimeSpan.FromMinutes(10));
+        foreach (var line in result.Output.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.StartsWith("[E139]", StringComparison.Ordinal))
+            {
+                Trace(trimmed);
+            }
+        }
+
+        if (result.Code != 0 || !File.Exists(outputPath))
+        {
+            Record("e139-trio", "failed",
+                $"exit={result.Code}：{TailOf(result.Output)}");
+            throw new InvalidOperationException(
+                $"e139 混排夹具失败 exit={result.Code}：{TailOf(result.Output)}");
+        }
+
+        E139Trio = JsonSerializer.Deserialize<E139TrioManifest>(
+            await File.ReadAllTextAsync(outputPath, cancellationToken),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        if (E139Trio is null)
+        {
+            throw new InvalidOperationException("e139 混排夹具没有产出可解析的 JSON。");
+        }
+
+        Record(
+            "e139-trio",
+            "ok",
+            $"query={E139Trio.Query} "
+            + $"notes={string.Join(",", E139Trio.Notes.Keys)} "
+            + $"listEdited={string.Join(",", E139Trio.List["recent_edited"].Order)} "
+            + $"listCreated={string.Join(",", E139Trio.List["recent_created"].Order)} "
+            + $"unknownNull={E139Trio.Unknown.UpdatedAtIsNull} "
+            + $"listPaging={E139Trio.Paging.ListOrderMatches} "
+            + $"searchPaging={E139Trio.Paging.SearchOrderMatches}");
+    }
+
+    /// <summary>
     /// API 在开始监听前执行 <c>MigrateAsync</c>，迁移失败会以非零退出码结束。
     /// 这里从同一轮 API 日志与库内清单两侧记录实际结果，证明 schema 已落到本轮空库。
     /// </summary>
@@ -835,22 +931,55 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         }
     }
 
-    /// <summary>本轮回环实例使用一个空闲端口，避免与镜像里可能残留的 5432 撞车。</summary>
+    /// <summary>
+    /// 本轮回环实例使用一个空闲端口，避免与镜像里可能残留的 5432 撞车。
+    /// Windows runner 的临时端口池在高位被占用时，端口 0 可能连续返回 65000 以上；
+    /// 这些端口同样可绑定，不能按“不可用”丢弃。
+    /// </summary>
     private static int ResolveFreeLoopbackPort()
     {
-        for (var attempt = 0; attempt < 5; attempt++)
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < 10; attempt++)
         {
-            using var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            if (port is > 1024 and < 65000)
+            try
             {
-                return port;
+                using var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                listener.Stop();
+                if (port > 1024)
+                {
+                    return port;
+                }
+            }
+            catch (SocketException exception)
+            {
+                lastError = exception;
+            }
+
+            Thread.Sleep(50 * (attempt + 1));
+        }
+
+        // 临时端口分配失败时再显式试一组固定候选；绑定成功即说明可用。
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            var candidate = 20000 + Random.Shared.Next(0, 20000);
+            try
+            {
+                using var listener = new TcpListener(IPAddress.Loopback, candidate);
+                listener.Start();
+                listener.Stop();
+                return candidate;
+            }
+            catch (SocketException exception)
+            {
+                lastError = exception;
             }
         }
 
-        throw new InvalidOperationException("找不到可用的回环端口。");
+        throw new InvalidOperationException(
+            "找不到可用的回环端口。"
+            + (lastError is null ? string.Empty : " " + lastError.Message));
     }
 
     private Process StartProcess(
@@ -1006,6 +1135,12 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
         if (environment is not null)
         {
+            if (environment.TryGetValue("PYTHONIOENCODING", out var encoding) && encoding == "utf-8")
+            {
+                info.StandardOutputEncoding = Encoding.UTF8;
+                info.StandardErrorEncoding = Encoding.UTF8;
+            }
+
             foreach (var (key, value) in environment)
             {
                 if (value is null)
@@ -1146,6 +1281,80 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         return [.. lines];
     }
 
+    public async Task<JsonElement> WaitForRequestLogAsync(string correlationId)
+    {
+        var logs = new[] { ApiStdoutLog, Path.ChangeExtension(ApiStdoutLog, ".err.log") };
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            foreach (var path in logs.Where(File.Exists))
+            {
+                foreach (var line in ReadSharedLines(path))
+                {
+                    if (!line.StartsWith('{') || !line.Contains(correlationId, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    using var record = JsonDocument.Parse(line);
+                    var entry = record.RootElement;
+                    if (entry.TryGetProperty("CorrelationId", out var id)
+                        && id.GetString() == correlationId
+                        && entry.TryGetProperty("RequestPath", out _)
+                        && entry.TryGetProperty("StatusCode", out _))
+                    {
+                        return entry.Clone();
+                    }
+                }
+            }
+
+            await Task.Delay(100);
+        }
+
+        throw new XunitException($"隔离 API 日志中没有请求完成记录，关联编号 {correlationId}。");
+    }
+
+    public async Task RunProcessingClockProbeAsync(Guid noteId, Guid versionId, string query, Guid? recordingId = null)
+    {
+        var (python, _) = ResolvePython();
+        var script = Path.Combine(AppContext.BaseDirectory, "IsolatedE139Processing.py");
+        List<string> arguments =
+        [
+            script,
+            "--api-dir", Path.Combine(ApiRepoDir, "scripts", "ci"),
+            "--api-base", ApiBaseUrl,
+            "--credentials", Path.Combine(Root, "seed-credentials.json"),
+            "--model-port", ResolveFreeLoopbackPort().ToString(CultureInfo.InvariantCulture),
+            "--note-id", noteId.ToString("D"),
+            "--version-id", versionId.ToString("D"),
+            "--query", query,
+        ];
+        if (recordingId is { } recording)
+        {
+            arguments.AddRange(["--recording-id", recording.ToString("D")]);
+        }
+
+        var result = await RunToolAsync(
+            python,
+            arguments,
+            Root,
+            new Dictionary<string, string?>
+            {
+                ["PYTHONIOENCODING"] = "utf-8",
+                ["PYTHONUTF8"] = "1",
+            },
+            CancellationToken.None,
+            TimeSpan.FromMinutes(3));
+        var evidence = result.Output.Split('\n')
+            .Select(line => line.Trim())
+            .SingleOrDefault(line => line.StartsWith("[E139-PROCESSING] ", StringComparison.Ordinal));
+        if (result.Code != 0 || evidence is null)
+        {
+            throw new XunitException($"隔离处理探针退出 {result.Code}：{TailOf(result.Output)}");
+        }
+
+        Trace(evidence);
+    }
+
     private static string ReadSharedText(string path)
     {
         try
@@ -1179,6 +1388,28 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         {
             builder.AppendLine(
                 $"- 造数：`{SeedPassed}/{SeedTotal}` 通过；清单 `{Root}\\seed-manifest.json`（未含凭据）");
+        }
+
+        if (E139Trio is { } e139)
+        {
+            builder.AppendLine(
+                $"- e139 混排：query=`{e139.Query}`；列表编辑序 "
+                + $"`{string.Join("→", e139.List["recent_edited"].Order)}`；列表创建序 "
+                + $"`{string.Join("→", e139.List["recent_created"].Order)}`；搜索编辑序 "
+                + $"`{string.Join("→", e139.Search["recent_edited"].Order)}`；搜索创建序 "
+                + $"`{string.Join("→", e139.Search["recent_created"].Order)}`");
+            builder.AppendLine(
+                $"- e139 甲二未知：searchNull=`{e139.Unknown.UpdatedAtIsNull}` "
+                + $"sortKey=`{e139.Unknown.SortKey}` 按创建回落=`{e139.Unknown.SortKeyFallsBackToCreated}` "
+                + $"重开列表/搜索 null=`{e139.Unknown.ReopenListIsNull}`/`{e139.Unknown.ReopenSearchIsNull}`；"
+                + $"分页合并（列表/搜索）`{e139.Paging.ListOrderMatches}`/`{e139.Paging.SearchOrderMatches}` "
+                + $"（整表=`{e139.Paging.ListMatchesFullOrder}`）");
+            builder.AppendLine(
+                $"- e139 `/current`："
+                + string.Join(
+                    "；",
+                    e139.Current.Select(pair =>
+                        $"{pair.Key}=`{pair.Value.VersionId}`（isCurrent={pair.Value.IsCurrent}）")));
         }
 
         builder.AppendLine();
@@ -1266,6 +1497,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             healthReady = ReadyOutput,
             seedPassed = SeedPassed,
             seedTotal = SeedTotal,
+            e139Trio = E139Trio,
             contract = ContractVerification,
             baseline = BaselineVerification,
             steps = _steps.Select(step => new { step.Name, step.Status, step.Detail }),
@@ -1417,6 +1649,16 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             {
                 if (Directory.Exists(Root))
                 {
+                    // Windows Git leaves fetched objects read-only.
+                    var objects = Path.Combine(ApiRepoDir, ".git", "objects");
+                    if (Directory.Exists(objects))
+                    {
+                        foreach (var file in Directory.EnumerateFiles(objects, "*", SearchOption.AllDirectories))
+                        {
+                            File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
+                        }
+                    }
+
                     Directory.Delete(Root, recursive: true);
                 }
 
@@ -1529,4 +1771,110 @@ internal sealed class SeedCredential
 
     [JsonPropertyName("password")]
     public string Password { get; set; } = string.Empty;
+}
+
+/// <summary>e139 混排三篇夹具的当轮清单（脱敏：只有身份与时间值，没有凭据）。</summary>
+internal sealed class E139TrioManifest
+{
+    public string Query { get; set; } = string.Empty;
+
+    public Dictionary<string, E139TrioNote> Notes { get; set; } = [];
+
+    public Dictionary<string, E139TrioRead> List { get; set; } = [];
+
+    public Dictionary<string, E139TrioRead> Search { get; set; } = [];
+
+    public E139TrioUnknown Unknown { get; set; } = new();
+
+    public Dictionary<string, E139TrioCurrent> Current { get; set; } = [];
+
+    public E139TrioPaging Paging { get; set; } = new();
+}
+
+internal sealed class E139TrioNote
+{
+    public string Title { get; set; } = string.Empty;
+
+    public string NoteId { get; set; } = string.Empty;
+
+    public string? VersionId { get; set; }
+
+    public long CreatedMillis { get; set; }
+
+    public long? EditedMillis { get; set; }
+
+    public string BlockId { get; set; } = string.Empty;
+
+    public string? RepackageVersionId { get; set; }
+}
+
+internal sealed class E139TrioRead
+{
+    public int Status { get; set; }
+
+    public List<string> Order { get; set; } = [];
+
+    public List<string> Expected { get; set; } = [];
+
+    public bool MatchesExpected { get; set; }
+}
+
+internal sealed class E139TrioUnknown
+{
+    public string NoteId { get; set; } = string.Empty;
+
+    public bool UpdatedAtIsNull { get; set; }
+
+    public string? CreatedAt { get; set; }
+
+    public string? SortKey { get; set; }
+
+    public bool SortKeyFallsBackToCreated { get; set; }
+
+    public bool ReopenListIsNull { get; set; }
+
+    public bool ReopenSearchIsNull { get; set; }
+
+    public int ReopenStatus { get; set; }
+
+    public int ReopenSearchStatus { get; set; }
+}
+
+internal sealed class E139TrioCurrent
+{
+    public int Status { get; set; }
+
+    public string? NoteId { get; set; }
+
+    public string? VersionId { get; set; }
+
+    public bool? IsCurrent { get; set; }
+}
+
+internal sealed class E139TrioPaging
+{
+    public List<E139TrioPage> ListPages { get; set; } = [];
+
+    public List<E139TrioPage> SearchPages { get; set; } = [];
+
+    public bool ListOrderMatches { get; set; }
+
+    public bool SearchOrderMatches { get; set; }
+
+    public bool ListMatchesFullOrder { get; set; }
+
+    public Dictionary<string, int?> ListPageOfNote { get; set; } = [];
+}
+
+internal sealed class E139TrioPage
+{
+    public string Request { get; set; } = string.Empty;
+
+    public int Status { get; set; }
+
+    public List<string> Order { get; set; } = [];
+
+    public List<string> AllIds { get; set; } = [];
+
+    public int? Total { get; set; }
 }

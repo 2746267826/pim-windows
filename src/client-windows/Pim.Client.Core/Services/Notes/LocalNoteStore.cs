@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 
 namespace Pim.Client.Core.Services.Notes;
 
-public sealed class LocalNoteStore
+public sealed partial class LocalNoteStore
 {
     private const int SchemaVersion = 1;
     private readonly string _root;
@@ -1863,8 +1863,8 @@ public sealed class LocalNoteStore
             var note = new LocalNoteDocument
             {
                 NoteId = noteId,
-                CreatedAt = now,
-                UpdatedAt = now,
+                CreatedAt = package.CreatedAt ?? now,
+                UpdatedAt = package.ContentUpdatedAt,
                 CurrentVersionId = versionId,
                 Title = title,
                 Markdown = markdown,

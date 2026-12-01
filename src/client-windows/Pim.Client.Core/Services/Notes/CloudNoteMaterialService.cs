@@ -43,7 +43,7 @@ public sealed record CloudNoteCurrentSearchTarget(
     long AccountGeneration);
 
 /// <summary>Uploads immutable local versions and reads owner-bound server versions and results.</summary>
-public sealed class CloudNoteMaterialService
+public sealed partial class CloudNoteMaterialService
 {
     private readonly ApiClient _api;
     private readonly LocalNoteStore _store;
@@ -148,6 +148,7 @@ public sealed class CloudNoteMaterialService
                     UpdatedAt = DateTimeOffset.UtcNow,
                     UploadAttemptId = null,
                     UploadError = null,
+                    UploadCorrelationId = null,
                 };
                 if (binding.UploadAttemptId is { } uploadAttemptId
                     && uploadAttemptId != Guid.Empty)
@@ -393,7 +394,8 @@ public sealed class CloudNoteMaterialService
                 attemptId,
                 "Failed",
                 CloudNoteErrorMessage.Describe(ex),
-                CancellationToken.None);
+                CancellationToken.None,
+                (ex as NoteApiResponseException)?.CorrelationId);
             throw;
         }
     }
@@ -583,6 +585,7 @@ public sealed class CloudNoteMaterialService
                 markdown);
             var restorePackage = await BuildRestorePackageAsync(
                     parsed,
+                    serverVersion.Upload.CreatedAt,
                     noteJson,
                     serverVersion.InputJson,
                     serverVersion.ManifestJson,
@@ -592,6 +595,14 @@ public sealed class CloudNoteMaterialService
                     linkedCancellation.Token)
                 .ConfigureAwait(false);
             RequireOperationCurrent(operation);
+            restorePackage = restorePackage with
+            {
+                ServerSource = restorePackage.ServerSource with
+                {
+                    ServerUrl = operation.Account.ServerUrl,
+                    AccountId = operation.Account.AccountId,
+                },
+            };
             var import = await _store.ImportServerRestoreAsync(
                     restorePackage,
                     beforeCommit: () =>
@@ -1059,13 +1070,15 @@ public sealed class CloudNoteMaterialService
         Guid attemptId,
         string phase,
         string error,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? correlationId = null)
     {
         var failed = uploading with
         {
             Phase = phase,
             UploadAttemptId = attemptId,
             UploadError = NoteProcessingStatusView.SanitizeUserVisibleText(error),
+            UploadCorrelationId = correlationId,
             UpdatedAt = DateTimeOffset.UtcNow,
         };
         try
@@ -1232,6 +1245,7 @@ public sealed class CloudNoteMaterialService
 
     private static async Task<LocalNoteServerRestorePackage> BuildRestorePackageAsync(
         ServerNoteMaterialRestorePackage parsed,
+        DateTimeOffset acceptedAt,
         string noteJson,
         string inputJson,
         string manifestJson,
@@ -1551,7 +1565,15 @@ public sealed class CloudNoteMaterialService
             parsed.Title,
             parsed.Markdown,
             materials,
-            serverSource);
+            serverSource)
+        {
+            CreatedAt = parsed.CreatedAt,
+            // The server accepts a client save time up to one day after upload acceptance.
+            ContentUpdatedAt = parsed.ContentUpdatedAt is { } savedAt
+                && savedAt.ToUnixTimeMilliseconds() <= acceptedAt.ToUnixTimeMilliseconds() + 86_400_000
+                ? savedAt
+                : null,
+        };
     }
 
     internal static string ConvertServerInkToLocalSource(

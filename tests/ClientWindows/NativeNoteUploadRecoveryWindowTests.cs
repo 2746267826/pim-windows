@@ -15,7 +15,9 @@ using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Button = System.Windows.Controls.Button;
+using ContextMenu = System.Windows.Controls.ContextMenu;
 using ListBox = System.Windows.Controls.ListBox;
+using MenuItem = System.Windows.Controls.MenuItem;
 using Point = System.Windows.Point;
 
 namespace Pim.Client.App.Tests;
@@ -36,6 +38,131 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
         "pim-native-note-upload-recovery-tests-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task UploadRecordsStayHiddenUntilOpenedAndSelectTheOriginalFailedVersion()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var target = await store.CreateAsync("需补传的笔记");
+        var fixedVersion = target.CurrentVersionId;
+        target = await store.SaveAsync(target.NoteId, target.Title, "较新的本机正文");
+        var other = await store.CreateAsync("另一个账号的上传记录");
+        var completed = await store.CreateAsync("同账号已上传的笔记");
+        var pending = new LocalNoteCloudBinding
+        {
+            NoteId = target.NoteId,
+            LastVersionId = fixedVersion,
+            ServerUrl = ServerUrl,
+            AccountId = AccountId,
+            Phase = "Failed",
+            UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+            UploadError = FailedError,
+        };
+        await store.SaveCloudBindingAsync(pending);
+        await store.SaveCloudBindingAsync(pending with
+        {
+            NoteId = other.NoteId,
+            LastVersionId = other.CurrentVersionId,
+            AccountId = "22222222-2222-4222-8222-222222222222",
+        });
+        await store.SaveCloudBindingAsync(pending with
+        {
+            NoteId = completed.NoteId,
+            LastVersionId = completed.CurrentVersionId,
+            Phase = "Uploaded",
+            UpdatedAt = DateTimeOffset.UtcNow,
+            UploadError = null,
+        });
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(target.NoteId, fixedVersion);
+        await using var provider = Services(store, new UploadHandler(bundle));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await WaitForAsync(window, () => NoteRowCount(window) == 3, "笔记列表加载");
+                    Assert.True(await window.OpenNoteForTestAsync(target.NoteId));
+                    var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                    if (!list.IsVisible)
+                    {
+                        var toggle = Assert.IsType<Button>(window.FindName("LibraryToggleButton"));
+                        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+
+                    var more = Assert.IsType<Button>(window.FindName("NoteLibraryMoreButton"));
+                    var menu = Assert.IsType<ContextMenu>(more.ContextMenu);
+                    var history = Assert.IsType<ListBox>(window.FindName("NoteUploadHistoryList"));
+                    Assert.True(more.IsVisible);
+                    Assert.False(menu.IsOpen);
+                    Assert.False(history.IsVisible);
+                    Assert.Empty(history.Items);
+                    var row = RowFor(window, target.NoteId)!;
+                    Assert.Equal("上传失败", row.StatusSummaryText);
+
+                    more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.True(menu.IsOpen);
+                    var item = Assert.IsType<MenuItem>(Assert.Single(menu.Items.Cast<object>()));
+                    Assert.Equal("上传记录", item.Header);
+                    item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    await WaitForAsync(window, () => history.IsVisible && history.Items.Count == 2,
+                        "菜单打开当前账号的上传记录");
+                    Assert.Equal(new[] { completed.NoteId, target.NoteId }, history.Items
+                        .Cast<object>().Select(record => ReadField<Guid>(record, "NoteId")));
+                    Assert.Null(history.SelectedItem);
+
+                    var back = Assert.IsType<Button>(window.FindName("NoteUploadHistoryBackButton"));
+                    back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.False(history.IsVisible);
+                    Assert.True(list.IsVisible);
+                    Assert.Equal(target.NoteId, Assert.IsType<NativeNoteListRow>(list.SelectedItem).Note.NoteId);
+
+                    row = RowFor(window, target.NoteId)!;
+                    list.ScrollIntoView(row);
+                    list.UpdateLayout();
+                    var container = Assert.IsAssignableFrom<DependencyObject>(
+                        list.ItemContainerGenerator.ContainerFromItem(row));
+                    var details = FindVisualChildren<Button>(container)
+                        .Single(button => Equals(button.ToolTip, "展开或收起本篇上传、转写与整理状态"));
+                    Assert.True(details.IsVisible);
+                    details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    window.UpdateLayout();
+                    var linked = Assert.IsType<Button>(FindRowButton(list, row, "查看上传记录"));
+                    Assert.True(linked.IsVisible);
+                    linked.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(window, () => history.IsVisible && history.SelectedItem is not null,
+                        "从失败行定位相关上传记录");
+                    var selected = Assert.IsAssignableFrom<object>(history.SelectedItem);
+                    Assert.Equal(target.NoteId, ReadField<Guid>(selected, "NoteId"));
+                    Assert.Equal(fixedVersion, ReadField<Guid>(selected, "VersionId"));
+                    Assert.NotEqual(target.CurrentVersionId, ReadField<Guid>(selected, "VersionId"));
+                    history.UpdateLayout();
+                    var selectedContainer = Assert.IsAssignableFrom<DependencyObject>(
+                        history.ItemContainerGenerator.ContainerFromItem(selected));
+                    var displayed = FindVisualChildren<TextBlock>(selectedContainer)
+                        .Where(text => text.IsVisible).Select(text => text.Text).ToArray();
+                    Assert.Contains(target.Title, displayed);
+                    Assert.Contains(displayed, text => text.Contains("网络不可达", StringComparison.Ordinal));
+                    Assert.Contains(displayed, text => text.Contains(fixedVersion.ToString("N")[..8], StringComparison.Ordinal));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+
+        static T ReadField<T>(object row, string name)
+            => Assert.IsType<T>(row.GetType().GetProperty(name)?.GetValue(row));
+    }
 
     [Fact]
     public async Task RowRetryFailsCanBeCancelledInlineAndSurvivesReopen()

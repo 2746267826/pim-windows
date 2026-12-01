@@ -21,6 +21,13 @@ public static class CloudNoteErrorMessage
         {
             return "请求超时，请检查网络后重试。";
         }
+        if (exception is NoteApiResponseException response)
+        {
+            var detail = NoteProcessingStatusView.SanitizeUserVisibleText(response.Reason);
+            var statusText = $"HTTP {(int)response.StatusCode!.Value}";
+            var codeText = response.Code is { } code ? $" · 错误码 {code}" : string.Empty;
+            return string.IsNullOrEmpty(detail) ? statusText + codeText : $"{detail}（{statusText}{codeText}）";
+        }
         if (exception is HttpRequestException)
         {
             return "网络不可达，请检查服务器地址与网络连接。";

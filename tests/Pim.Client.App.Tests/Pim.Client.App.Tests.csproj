@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="VSTestLogger">
 
   <!--
     Windows 客户端里依赖 WPF / WinForms 程序集（Pim.Client.App）的测试。
@@ -17,6 +17,11 @@
     <IsPackable>false</IsPackable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <RootNamespace>Pim.Client.App.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <!-- Keep the named WPF export output visible even when another Windows test fails. -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <VSTestLogger>console%3Bverbosity=detailed</VSTestLogger>
   </PropertyGroup>
 
   <ItemGroup>
@@ -91,5 +96,37 @@
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- 隔离 API 夹具：由 IsolatedApiHarness 以 python 启动，运行期只在 runner 临时目录。 -->
+    <None Include="../ClientWindows/IsolatedE139Trio.py"
+          Link="IsolatedE139Trio.py"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../ClientWindows/IsolatedE139Processing.py"
+          Link="IsolatedE139Processing.py"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
+    xunit 在 console;verbosity=minimal 下会吞掉通过用例的控制台输出，runner 临时
+    目录也随作业回收。VSTest 结束后把测试进程写下的脱敏轨迹与证据 JSON 以高优先级
+    Message 回显到现有 dotnet test 步骤日志（不含凭据、不打印完整 API 日志）。
+  -->
+  <Target Name="EchoIsolatedTrace" AfterTargets="VSTest">
+    <PropertyGroup>
+      <IsolatedTraceFile>$(RUNNER_TEMP)\pim-windows70-isolated-trace.log</IsolatedTraceFile>
+      <IsolatedEvidenceFile>$(RUNNER_TEMP)\pim-windows70-isolated-evidence.json</IsolatedEvidenceFile>
+    </PropertyGroup>
+    <ReadLinesFromFile File="$(IsolatedTraceFile)" Condition="Exists('$(IsolatedTraceFile)')">
+      <Output TaskParameter="Lines" ItemName="IsolatedTraceLine" />
+    </ReadLinesFromFile>
+    <Message Importance="high" Text="[ISOLATED-TRACE] %(IsolatedTraceLine.Identity)"
+             Condition="'@(IsolatedTraceLine)' != ''" />
+    <ReadLinesFromFile File="$(IsolatedEvidenceFile)" Condition="Exists('$(IsolatedEvidenceFile)')">
+      <Output TaskParameter="Lines" ItemName="IsolatedEvidenceLine" />
+    </ReadLinesFromFile>
+    <Message Importance="high" Text="[ISOLATED-EVIDENCE] %(IsolatedEvidenceLine.Identity)"
+             Condition="'@(IsolatedEvidenceLine)' != ''" />
+  </Target>
 
 </Project>

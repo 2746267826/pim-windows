@@ -244,7 +244,8 @@ public sealed record NativeNoteListPresentation(
         bool isRecording = false,
         TimeSpan recordingElapsed = default,
         bool bindingDataAvailable = true,
-        bool isUploadActive = false)
+        bool isUploadActive = false,
+        bool isRecordingPaused = false)
     {
         ArgumentNullException.ThrowIfNull(note);
         var readError = NoteProcessingStatusView.SanitizeUserVisibleText(note.ReadError);
@@ -317,6 +318,10 @@ public sealed record NativeNoteListPresentation(
             bindingDataAvailable,
             statusError,
             isUploadActive);
+        if (isRecording && isRecordingPaused)
+        {
+            statusSummaryText = "录音已暂停";
+        }
         var canRetryUpload = isAuthenticated
             && !isUploadActive
             && binding is not null
@@ -325,13 +330,13 @@ public sealed record NativeNoteListPresentation(
                 || string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase));
         Guid? retryUploadVersionId = canRetryUpload ? binding!.LastVersionId : null;
         var canCancelUpload = isUploadActive;
-        var uploadError = BuildUploadErrorText(binding, isUploadActive);
+        var uploadError = DescribeUploadError(binding, isUploadActive);
 
         return new NativeNoteListPresentation(
             note.Title,
             $"创建 {FormatTimestamp(note.CreatedAt)}",
             FormatUpdatedText(note.UpdatedAt),
-            BuildRecordingText(note, isRecording, recordingElapsed),
+            BuildRecordingText(note, isRecording, recordingElapsed, isRecordingPaused),
             syncText,
             statusSummaryText,
             statusSummaryAttention,
@@ -422,6 +427,18 @@ public sealed record NativeNoteListPresentation(
         {
             return "未上传";
         }
+        var status = DescribeUploadRecordStatus(binding, isUploadActive: false);
+        return status == "已上传" && binding.LastVersionId != note.CurrentVersionId
+            ? "有未上传修改"
+            : status;
+    }
+
+    public static string DescribeUploadRecordStatus(LocalNoteCloudBinding binding, bool isUploadActive)
+    {
+        if (isUploadActive)
+        {
+            return "上传中";
+        }
         if (binding.HasConflict
             || string.Equals(binding.Phase, "Conflict", StringComparison.OrdinalIgnoreCase))
         {
@@ -441,9 +458,7 @@ public sealed record NativeNoteListPresentation(
         }
         if (string.Equals(binding.Phase, "Uploaded", StringComparison.OrdinalIgnoreCase))
         {
-            return binding.LastVersionId == note.CurrentVersionId
-                ? "已上传"
-                : "有未上传修改";
+            return "已上传";
         }
 
         return "上传状态未知";
@@ -715,7 +730,8 @@ public sealed record NativeNoteListPresentation(
     private static string BuildRecordingText(
         LocalNoteSummary note,
         bool isRecording,
-        TimeSpan recordingElapsed)
+        TimeSpan recordingElapsed,
+        bool isPaused)
     {
         if (note.RecordingCount == 0 && !isRecording)
         {
@@ -723,13 +739,14 @@ public sealed record NativeNoteListPresentation(
         }
 
         var elapsed = TimeSpan.FromMilliseconds(Math.Max(0, (long)recordingElapsed.TotalMilliseconds));
+        var activity = isPaused ? "录音已暂停" : "录音中";
         var baseDuration = note.RecordingCount == 0
             ? (long?)0
             : note.RecordingDurationMilliseconds;
         if (baseDuration is not { } known)
         {
             return isRecording
-                ? $"录音时长未知 · 录音中 {FormatDuration((long)elapsed.TotalMilliseconds)}"
+                ? $"录音时长未知 · {activity} {FormatDuration((long)elapsed.TotalMilliseconds)}"
                 : "录音时长未知";
         }
 
@@ -741,7 +758,7 @@ public sealed record NativeNoteListPresentation(
 
         var countText = note.RecordingCount > 0 ? $" · {note.RecordingCount} 段" : string.Empty;
         return isRecording
-            ? $"累计录音 {FormatDuration(total)} · 录音中 {FormatDuration((long)elapsed.TotalMilliseconds)}{countText}"
+            ? $"累计录音 {FormatDuration(total)} · {activity} {FormatDuration((long)elapsed.TotalMilliseconds)}{countText}"
             : $"累计录音 {FormatDuration(total)}{countText}";
     }
 
@@ -889,7 +906,7 @@ public sealed record NativeNoteListPresentation(
         return ("状态未知", NativeNoteAttentionLevel.Warning);
     }
 
-    private static string BuildUploadErrorText(
+    public static string DescribeUploadError(
         LocalNoteCloudBinding? binding,
         bool isUploadActive)
     {
@@ -903,7 +920,7 @@ public sealed record NativeNoteListPresentation(
             return string.Empty;
         }
 
-        return binding.Phase switch
+        var text = binding.Phase switch
         {
             "Failed" => string.IsNullOrWhiteSpace(binding.UploadError)
                 ? "上次上传失败，可重试。"
@@ -914,6 +931,9 @@ public sealed record NativeNoteListPresentation(
             "Uploading" => "上次上传在完成前中断，可重试续传。",
             _ => string.Empty,
         };
+        return binding is { Phase: "Failed", UploadCorrelationId: { Length: > 0 } id }
+            ? $"{text} · 关联编号 {id}"
+            : text;
     }
 
     private static bool IsUnresolved(NoteProcessingChainState state)

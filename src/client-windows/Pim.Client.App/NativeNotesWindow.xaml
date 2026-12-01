@@ -17,8 +17,19 @@
                 CornerRadius="12" Padding="14" Width="296" HorizontalAlignment="Left">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top">
-                    <TextBlock Text="我的笔记" FontSize="22" FontWeight="SemiBold"
-                               Foreground="{StaticResource PimTextBrush}" />
+                    <DockPanel>
+                        <Button x:Name="NoteLibraryMoreButton" DockPanel.Dock="Right" Content="更多"
+                                Style="{StaticResource PimSecondaryButton}" Padding="8,2"
+                                VerticalAlignment="Center" Click="OnOpenNoteLibraryMenu">
+                            <Button.ContextMenu>
+                                <ContextMenu Placement="Bottom">
+                                    <MenuItem Header="上传记录" Click="OnOpenNoteUploadHistory" />
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                        </Button>
+                        <TextBlock Text="我的笔记" FontSize="22" FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}" />
+                    </DockPanel>
                     <TextBlock Text="内容优先 · 离线保存 · 固定材料版本" Margin="0,4,0,12"
                                FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
                     <TextBox x:Name="SearchBox" Height="34" Padding="9,5"
@@ -41,26 +52,51 @@
                             Margin="0,10,0,10" Height="38" Click="OnNewNote" />
                     <Expander x:Name="ServerSearchExpander" Header="服务器全文搜索" Margin="0,0,0,10">
                         <StackPanel x:Name="ServerSearchPanel" Margin="0,8,0,0">
-                            <TextBox x:Name="ServerSearchBox" Height="34" Padding="9,5"
-                                     VerticalContentAlignment="Center"
-                                     KeyDown="OnServerSearchKeyDown"
-                                     ToolTip="搜索服务器上的标题、正文、转写、总结、概览和标签" />
-                            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                                <ComboBox x:Name="ServerSearchMatchBox" Width="108"
-                                          SelectedIndex="0" Margin="0,0,6,0">
+                            <Grid>
+                                <TextBox x:Name="ServerSearchBox" Height="34" Padding="9,5"
+                                         VerticalContentAlignment="Center"
+                                         KeyDown="OnServerSearchKeyDown"
+                                         AutomationProperties.Name="全文搜索关键词"
+                                         AutomationProperties.HelpText="用空格分隔多个关键词" />
+                                <TextBlock x:Name="ServerSearchPrompt" Text="用空格分隔多个关键词"
+                                           Margin="11,0,0,0" VerticalAlignment="Center"
+                                           IsHitTestVisible="False"
+                                           Foreground="{StaticResource PimMutedTextBrush}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=ServerSearchBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                            <WrapPanel x:Name="ServerSearchControls" Margin="0,6,0,0">
+                                <WrapPanel.Resources>
+                                    <Style TargetType="ComboBox">
+                                        <Setter Property="MinHeight" Value="32" />
+                                        <Setter Property="Margin" Value="0,0,6,6" />
+                                        <Setter Property="VerticalContentAlignment" Value="Center" />
+                                    </Style>
+                                </WrapPanel.Resources>
+                                <ComboBox x:Name="ServerSearchMatchBox" MinWidth="88" SelectedIndex="0"
+                                          AutomationProperties.Name="关键词匹配">
                                     <ComboBoxItem Content="全部包含" Tag="all" />
                                     <ComboBoxItem Content="任一包含" Tag="any" />
                                 </ComboBox>
-                                <ComboBox x:Name="ServerSearchSortBox" Width="132"
-                                          SelectedIndex="0">
+                                <ComboBox x:Name="ServerSearchSortBox" MinWidth="104" SelectedIndex="0"
+                                          AutomationProperties.Name="搜索结果排序">
                                     <ComboBoxItem Content="相关程度" Tag="relevance" />
                                     <ComboBoxItem Content="最近编辑" Tag="recent_edited" />
                                     <ComboBoxItem Content="最近创建" Tag="recent_created" />
                                 </ComboBox>
-                            </StackPanel>
-                            <Button x:Name="ServerSearchButton" Content="搜索服务器"
-                                    Style="{StaticResource PimPrimaryButton}"
-                                    Margin="0,6,0,6" Click="OnServerSearchClick" />
+                                <Button x:Name="ServerSearchButton" Content="搜索" MinHeight="32" MinWidth="56"
+                                        Style="{StaticResource PimPrimaryButton}"
+                                        Margin="0,0,0,6" Click="OnServerSearchClick" />
+                            </WrapPanel>
                             <TextBlock x:Name="ServerSearchStatusText" TextWrapping="Wrap"
                                        FontSize="11" Foreground="{StaticResource PimMutedTextBrush}"
                                        Text="检索服务器上的六类有效文字；图片与手写识别文字尚未由服务端索引。" />
@@ -82,10 +118,15 @@
                                     Style="{StaticResource PimSecondaryButton}"
                                     Margin="0,6,0,0" Visibility="Collapsed"
                                     Click="OnServerSearchMoreClick" />
+                            <TextBlock x:Name="ServerSearchMoreFailureText" TextWrapping="Wrap"
+                                       Margin="0,6,0,0" FontSize="11" Visibility="Collapsed"
+                                       Foreground="{StaticResource PimDangerBrush}" />
+                            <Button x:Name="ServerSearchMoreRetryButton" Content="重试加载"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" Visibility="Collapsed"
+                                    Click="OnServerSearchRetryClick" />
                         </StackPanel>
                     </Expander>
-                    <ProgressBar x:Name="NotesRefreshBar" Height="3" IsIndeterminate="True"
-                                 Margin="0,0,0,6" Visibility="Collapsed" />
                     <Border x:Name="NotesListStatePanel" Margin="0,0,0,6" Padding="9,6"
                             Background="{StaticResource PimMutedSurfaceBrush}"
                             BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
@@ -107,14 +148,21 @@
                         Background="{StaticResource PimMutedSurfaceBrush}"
                         BorderBrush="{StaticResource PimDangerBrush}"
                         BorderThickness="1" Visibility="Collapsed">
-                    <DockPanel>
-                        <Button x:Name="NotesInlineRetryButton" DockPanel.Dock="Right"
-                                Content="重试" Style="{StaticResource PimSecondaryButton}"
-                                Padding="9,4" Margin="8,0,0,0" Click="OnRetryNotes" />
-                        <TextBlock x:Name="NotesInlineErrorText" Text="" FontSize="12"
-                                   TextWrapping="Wrap" VerticalAlignment="Center"
-                                   Foreground="{StaticResource PimDangerBrush}" />
-                    </DockPanel>
+                    <StackPanel>
+                        <DockPanel>
+                            <Button x:Name="NotesInlineRetryButton" DockPanel.Dock="Right"
+                                    Content="重试" Style="{StaticResource PimSecondaryButton}"
+                                    Padding="9,4" Margin="8,0,0,0" Click="OnRetryNotes" />
+                            <TextBlock x:Name="NotesInlineErrorText" Text="" FontSize="12"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                       Foreground="{StaticResource PimDangerBrush}" />
+                        </DockPanel>
+                        <Expander x:Name="NotesInlineErrorDetails" Header="错误详情" FontSize="11">
+                            <TextBox x:Name="NotesInlineErrorDetailsText" IsReadOnly="True" TextWrapping="Wrap"
+                                     MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                        </Expander>
+                    </StackPanel>
                 </Border>
 
                 <Grid>
@@ -201,6 +249,11 @@
                                                                Margin="0,1,0,0" TextWrapping="Wrap"
                                                                TextAlignment="Right"
                                                                Foreground="{StaticResource PimMutedTextBrush}" />
+                                                    <Button Content="查看上传记录"
+                                                            Visibility="{Binding UploadHistoryLinkVisibility}"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="0,4,0,0" Padding="4,2" FontSize="11"
+                                                            Click="OnOpenNoteUploadHistoryForRow" />
                                                 </StackPanel>
                                             </Border>
                                             <StackPanel Orientation="Horizontal"
@@ -222,6 +275,8 @@
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
+                    <ProgressBar x:Name="NotesRefreshBar" Height="3" IsIndeterminate="True"
+                                 VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed" />
                     <Border x:Name="NotesStatePanel" Background="{StaticResource PimSurfaceBrush}"
                             BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
                             CornerRadius="9" Padding="18" Visibility="Visible">
@@ -240,6 +295,11 @@
                                        Foreground="{StaticResource PimMutedTextBrush}" />
                             <ProgressBar x:Name="NotesLoadingBar" IsIndeterminate="True"
                                          Height="4" Margin="0,16,0,0" Visibility="Visible" />
+                            <Expander x:Name="NotesStateErrorDetails" Header="错误详情" FontSize="11"
+                                      Margin="0,8,0,0" Visibility="Collapsed">
+                                <TextBox x:Name="NotesStateErrorDetailsText" IsReadOnly="True" TextWrapping="Wrap"
+                                         MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                            </Expander>
                             <Button x:Name="NotesStateCreateButton" Content="＋ 新建笔记"
                                     Style="{StaticResource PimPrimaryButton}" Margin="0,16,0,0"
                                     HorizontalAlignment="Center" Visibility="Collapsed"
@@ -253,6 +313,39 @@
                                     HorizontalAlignment="Center" Visibility="Collapsed"
                                     Click="OnRetryNotes" />
                         </StackPanel>
+                    </Border>
+                    <Border x:Name="NoteUploadHistoryPanel" Background="{StaticResource PimSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                            CornerRadius="9" Padding="10" Visibility="Collapsed">
+                        <DockPanel>
+                            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                <Button x:Name="NoteUploadHistoryBackButton" DockPanel.Dock="Right"
+                                        Content="返回笔记列表" Padding="5,2"
+                                        Style="{StaticResource PimSecondaryButton}"
+                                        Click="OnCloseNoteUploadHistory" />
+                                <TextBlock Text="上传记录" FontSize="14" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" Foreground="{StaticResource PimTextBrush}" />
+                            </DockPanel>
+                            <TextBlock x:Name="NoteUploadHistoryState" DockPanel.Dock="Top"
+                                       Foreground="{StaticResource PimMutedTextBrush}" TextWrapping="Wrap" />
+                            <ListBox x:Name="NoteUploadHistoryList" BorderThickness="0"
+                                     HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     AutomationProperties.Name="上传记录">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="2,5">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding VersionText}" ToolTip="{Binding VersionId}"
+                                                       FontSize="11" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Status}" FontSize="11" />
+                                            <TextBlock Text="{Binding ErrorText}" FontSize="11" TextWrapping="Wrap"
+                                                       Foreground="{StaticResource PimDangerBrush}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
                     </Border>
                 </Grid>
             </DockPanel>
@@ -358,6 +451,10 @@
                                     <Button x:Name="RecordButton" Content="● 开始录音"
                                             Style="{StaticResource PimPrimaryButton}"
                                             Margin="0,0,6,6" Click="OnToggleRecording" />
+                                    <Button x:Name="PauseRecordingButton" Content="暂停录音"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Visibility="Collapsed"
+                                            Click="OnPauseRecording" />
                                     <Button x:Name="SearchReturnButton" Content="返回搜索"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Visibility="Collapsed"

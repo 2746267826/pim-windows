@@ -1,6 +1,9 @@
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,6 +13,7 @@ using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using Xunit.Abstractions;
 using ComboBox = System.Windows.Controls.ComboBox;
 using ListBox = System.Windows.Controls.ListBox;
 using TextBox = System.Windows.Controls.TextBox;
@@ -26,7 +30,7 @@ namespace Pim.Client.App.Tests;
 /// 真实的录音控件 <see cref="NativeNotesWindow.ToggleRecordingAsync"/> 开始和停止。
 /// </summary>
 [Collection(WpfApplicationCollection.Name)]
-public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf) : IDisposable
+public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf, ITestOutputHelper output) : IDisposable
 {
     private static readonly DateTimeOffset CreatedAt =
         new(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
@@ -270,17 +274,38 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                         CardTexts(window, photoId),
                         StringComparison.Ordinal);
                     var reloadedVersions = await reopened.ListVersionsAsync(created.NoteId);
-                    Assert.Contains(
+                    var materialVersion = Assert.Single(
                         reloadedVersions,
                         version => version.VersionId == materialVersionId
                             && version.Reason == LocalNoteCheckpointReason.MaterialAdded
                             && version.CreatedAt == MaterialSavedAt);
+                    var bodyVersion = Assert.Single(reloadedVersions,
+                        version => version.VersionId == materialVersion.ParentVersionId);
+                    var currentVersion = Assert.Single(reloadedVersions,
+                        version => version.VersionId == reloaded.CurrentVersionId);
+                    Assert.Equal(materialVersion.VersionId, currentVersion.ParentVersionId);
+                    Assert.Equal(BodyText, bodyVersion.Markdown);
+                    Assert.Equal(bodyVersion.Markdown, materialVersion.Markdown);
+                    Assert.Equal(BodyEditedAt, bodyVersion.ContentUpdatedAt);
+                    Assert.Equal(MaterialSavedAt, materialVersion.ContentUpdatedAt);
+                    Assert.Equal(MaterialSavedAt, currentVersion.ContentUpdatedAt);
 
-                    var rebundled = await new ServerNoteMaterialBundleBuilder(reopened)
-                        .BuildAsync(created.NoteId, reloaded.CurrentVersionId);
+                    var bundleBuilder = new ServerNoteMaterialBundleBuilder(reopened);
+                    var rebundled = await bundleBuilder.BuildAsync(created.NoteId, currentVersion.VersionId);
                     Assert.Equal(bundleInput, rebundled.InputJson);
                     Assert.Equal(bundleManifest, rebundled.ManifestJson);
                     Assert.Equal(noteJson, await File.ReadAllTextAsync(notePath));
+
+                    var bodyBundle = await bundleBuilder.BuildAsync(created.NoteId, bodyVersion.VersionId);
+                    var materialBundle = await bundleBuilder.BuildAsync(created.NoteId, materialVersion.VersionId);
+                    Assert.DoesNotContain(bodyBundle.Files, file => file.Kind == "Photo");
+                    var checkpointPhoto = Assert.Single(materialBundle.Files, file => file.Kind == "Photo");
+                    var cardPhoto = Assert.Single(rebundled.Files, file => file.Kind == "Photo");
+                    Assert.Equal(checkpointPhoto.Path, cardPhoto.Path);
+                    Assert.Equal(checkpointPhoto.Sha256, cardPhoto.Sha256);
+                    await TraceFrozenBundleAsync(output, "photo-body-parent", bodyBundle, bodyVersion, CreatedAt);
+                    await TraceFrozenBundleAsync(output, "photo-material-checkpoint", materialBundle, materialVersion, CreatedAt);
+                    await TraceFrozenBundleAsync(output, "photo-current-card", rebundled, currentVersion, CreatedAt);
                 }
                 finally
                 {
@@ -292,6 +317,54 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
         {
             SwapServices(previous);
         }
+    }
+
+    internal static async Task TraceFrozenBundleAsync(
+        ITestOutputHelper output, string fixture, ServerNoteMaterialBundle bundle,
+        LocalNoteVersion version, DateTimeOffset createdAt)
+    {
+        Assert.Equal(version.NoteId, bundle.NoteId);
+        Assert.Equal(version.VersionId, bundle.VersionId);
+        using var buffer = new MemoryStream();
+        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            await using (var input = archive.CreateEntry("input.json").Open())
+            {
+                await input.WriteAsync(Encoding.UTF8.GetBytes(bundle.InputJson));
+            }
+            await using (var manifest = archive.CreateEntry("manifest.json").Open())
+            {
+                await manifest.WriteAsync(Encoding.UTF8.GetBytes(bundle.ManifestJson));
+            }
+            foreach (var file in bundle.Files)
+            {
+                await using var source = file.OpenRead();
+                using var copy = new MemoryStream();
+                await source.CopyToAsync(copy);
+                var content = copy.ToArray();
+                Assert.Equal(file.SizeBytes, content.LongLength);
+                Assert.Equal(file.Sha256, Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant());
+                await using var entry = archive.CreateEntry("files/" + file.Path).Open();
+                await entry.WriteAsync(content);
+            }
+        }
+
+        var zip = buffer.ToArray();
+        var trace = "[WPF-FROZEN-BUNDLE] " + JsonSerializer.Serialize(new
+        {
+            fixture,
+            noteId = bundle.NoteId,
+            versionId = bundle.VersionId,
+            parentVersionId = version.ParentVersionId,
+            reason = version.Reason.ToString(),
+            createdAt,
+            versionCreatedAt = version.CreatedAt,
+            editedAt = version.ContentUpdatedAt,
+            sha256 = Convert.ToHexString(SHA256.HashData(zip)).ToLowerInvariant(),
+            zipBase64 = Convert.ToBase64String(zip),
+        });
+        output.WriteLine(trace);
+        IsolatedApiEnvironment.Trace(trace);
     }
 
     [Fact]
@@ -624,7 +697,7 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
     private static string Format(DateTimeOffset value)
         => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 
-    private static byte[] OnePixelPng =>
+    internal static byte[] OnePixelPng =>
     [
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
         0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -637,7 +710,7 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
         0x42, 0x60, 0x82,
     ];
 
-    private sealed class WindowCaptureFactory : IAudioCaptureBackendFactory
+    internal sealed class WindowCaptureFactory : IAudioCaptureBackendFactory
     {
         public WindowCapture Last { get; private set; } = null!;
 
@@ -648,7 +721,7 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
         }
     }
 
-    private sealed class WindowCapture : IAudioCaptureBackend
+    internal sealed class WindowCapture : IAudioCaptureBackend
     {
         public event Action<byte[]>? DataAvailable;
 
