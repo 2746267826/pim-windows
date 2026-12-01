@@ -508,28 +508,36 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                 try
                 {
                     window.Show();
+                    var create = Assert.IsType<Button>(window.FindName("EditorStateCreateButton"));
+                    await WaitForSearchAsync(window, () => create.IsVisible, "首次读取后的空笔记库");
                     var searchPanel = Assert.IsType<Expander>(window.FindName("ServerSearchExpander"));
+                    if (!searchPanel.IsVisible)
+                    {
+                        Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
                     searchPanel.IsExpanded = true;
                     var input = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
                     var sort = Assert.IsType<ComboBox>(window.FindName("ServerSearchSortBox"));
                     var search = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
                     var retry = Assert.IsType<Button>(window.FindName("ServerSearchRetryButton"));
                     var details = Assert.IsType<Expander>(window.FindName("ServerSearchErrorDetails"));
+                    await WaitForSearchAsync(window, () => search.IsVisible && search.IsEnabled, "展开全文搜索");
                     input.Text = query;
                     sort.SelectedIndex = 1;
                     search.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSearchAsync(window, () => details.IsVisible, "搜索错误详情");
-                    Assert.Equal(Visibility.Visible, retry.Visibility);
-                    Assert.True(retry.IsEnabled);
+                    Assert.True(retry.IsVisible && retry.IsEnabled);
                     var failureStatus = window.SearchStatusForTest;
                     Assert.False(details.IsExpanded);
+                    var detailBox = Assert.IsType<TextBox>(details.Content);
+                    Assert.False(detailBox.IsVisible);
                     details.UpdateLayout();
                     var expand = Assert.IsAssignableFrom<IExpandCollapseProvider>(
                         new ExpanderAutomationPeer(details).GetPattern(PatternInterface.ExpandCollapse));
                     expand.Expand();
                     details.UpdateLayout();
-                    var detailBox = Assert.IsType<TextBox>(details.Content);
-                    Assert.True(detailBox.IsVisible);
+                    await WaitForSearchAsync(window, () => detailBox.IsVisible, "展开隔离服务的错误详情");
                     var failureDetails = detailBox.Text;
                     Assert.Contains("HTTP 400", failureDetails, StringComparison.Ordinal);
                     Assert.Contains("错误码 40001", failureDetails, StringComparison.Ordinal);

@@ -1024,7 +1024,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     [Fact]
     public async Task SearchFailuresAreLoggedWithCauseAndSurviveASuccessfulRetry()
     {
-        var (store, bodyNote, transcriptNote, _) = await StoreWithLocalCopiesAsync();
+        var (store, bodyNote, _, _) = await StoreWithLocalCopiesAsync();
         var handler = new SearchHandler();
         handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable);
         handler.EnqueuePage(Page(
@@ -1049,18 +1049,31 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 try
                 {
                     window.Show();
-                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-
-                    Assert.IsType<Expander>(window.FindName("ServerSearchExpander")).IsExpanded = true;
-                    Assert.Equal(0, await window.SearchForTestAsync("梯度"));
+                    var saveState = Assert.IsType<TextBlock>(window.FindName("SaveStateText"));
+                    await WaitForAsync(window, () => saveState.Text == "已加载固定版本", "首次打开本机笔记");
+                    var searchPanel = Assert.IsType<Expander>(window.FindName("ServerSearchExpander"));
+                    if (!searchPanel.IsVisible)
+                    {
+                        Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    searchPanel.IsExpanded = true;
+                    var input = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
+                    var search = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
+                    await WaitForAsync(window, () => search.IsVisible && search.IsEnabled, "展开全文搜索");
+                    input.Text = "梯度";
+                    search.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 1);
+                    Assert.Empty(window.SearchItemsForTest);
                     Assert.Contains("搜索服务请求失败（503", window.SearchStatusForTest, StringComparison.Ordinal);
                     var details = Assert.IsType<Expander>(window.FindName("ServerSearchErrorDetails"));
                     Assert.DoesNotContain("关联编号", window.SearchStatusForTest, StringComparison.Ordinal);
-                    Assert.Equal(Visibility.Visible, details.Visibility);
+                    Assert.True(details.IsVisible);
                     Assert.False(details.IsExpanded);
                     var detailsText = Assert.IsType<TextBox>(details.Content);
+                    Assert.False(detailsText.IsVisible);
                     ExpandDetails(details);
-                    Assert.True(detailsText.IsVisible);
+                    await WaitForAsync(window, () => detailsText.IsVisible, "展开首次搜索失败详情");
                     Assert.Contains("HTTP 503", detailsText.Text, StringComparison.Ordinal);
                     Assert.Contains("未收到可解析关联编号", detailsText.Text, StringComparison.Ordinal);
 
@@ -1077,8 +1090,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Contains("503", after503.Message, StringComparison.Ordinal);
 
                     // 2) 重试成功：原失败记录仍在，且只追加不重写。
-                    Assert.True(await window.RetrySearchForTestAsync());
-                    Assert.Equal(1, window.SearchItemsForTest.Count);
+                    var retry = Assert.IsType<Button>(window.FindName("ServerSearchRetryButton"));
+                    Assert.True(retry.IsVisible && retry.IsEnabled);
+                    retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 2);
+                    Assert.Equal(bodyNote.ToString("D"), Assert.Single(window.SearchItemsForTest).Id);
                     Assert.Equal(Visibility.Collapsed, details.Visibility);
                     Assert.False(details.IsExpanded);
                     var afterRetry = Assert.Single(await journal.ReadAsync());
@@ -1086,7 +1102,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Equal(after503.Message, afterRetry.Message);
 
                     // 3) 响应解析失败：另一条可选区的记录。
-                    Assert.Equal(0, await window.SearchForTestAsync("解析失败"));
+                    Assert.True(search.IsVisible && search.IsEnabled);
+                    input.Text = "解析失败";
+                    search.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 3);
+                    Assert.Empty(window.SearchItemsForTest);
                     Assert.Contains("服务器响应无法解析", window.SearchStatusForTest, StringComparison.Ordinal);
                     var records = await journal.ReadAsync();
                     Assert.Equal(2, records.Count);
