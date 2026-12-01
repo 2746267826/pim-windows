@@ -97,7 +97,14 @@ public sealed record LocalNoteServerSource(
     string NoteJson,
     string DocumentMarkdown,
     IReadOnlyList<LocalNoteServerSourceBlock> Blocks,
-    IReadOnlyList<LocalNoteServerSourceFile> Files);
+    IReadOnlyList<LocalNoteServerSourceFile> Files)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ServerUrl { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AccountId { get; init; }
+}
 
 public sealed record LocalNoteServerSourceBlock(
     string Id,

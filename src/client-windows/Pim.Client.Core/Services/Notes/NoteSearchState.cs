@@ -13,6 +13,10 @@ public sealed class NoteSearchState
 {
     private readonly List<SearchResult> _items = [];
     private readonly HashSet<Guid> _noteIds = [];
+    private readonly HashSet<Guid> _pendingServerNoteIds = [];
+    private readonly HashSet<Guid> _localMatchingPendingServerNoteIds = [];
+    private readonly HashSet<Guid> _accountedPendingServerNoteIds = [];
+    private int _pendingTotalAdjustment;
     private long _requestGeneration;
 
     public long RequestGeneration => _requestGeneration;
@@ -28,7 +32,13 @@ public sealed class NoteSearchState
     public string? ErrorCode { get; private set; }
     public string? CorrelationId { get; private set; }
     public string? ErrorMessage { get; private set; }
-    public bool HasMore => TotalPages > LastLoadedPage;
+    public bool IsLocalCache { get; private set; }
+    public int LocalCachePage { get; private set; }
+    public int LocalCacheTotalPages { get; private set; }
+    public string? LocalCacheFallbackMessage { get; private set; }
+    public bool HasMore => IsLocalCache
+        ? LocalCachePage < LocalCacheTotalPages
+        : TotalPages > LastLoadedPage;
 
     public long Begin(
         NoteSearchCriteria criteria,
@@ -42,6 +52,10 @@ public sealed class NoteSearchState
 
         _items.Clear();
         _noteIds.Clear();
+        _pendingServerNoteIds.Clear();
+        _localMatchingPendingServerNoteIds.Clear();
+        _accountedPendingServerNoteIds.Clear();
+        _pendingTotalAdjustment = 0;
         Criteria = criteria;
         Account = account;
         AccountGeneration = accountGeneration;
@@ -53,6 +67,7 @@ public sealed class NoteSearchState
         ErrorCode = null;
         CorrelationId = null;
         ErrorMessage = null;
+        ResetLocalCache();
         return Interlocked.Increment(ref _requestGeneration);
     }
 
@@ -65,6 +80,20 @@ public sealed class NoteSearchState
 
         IsLoading = true;
         Failure = null;
+        ErrorCode = null;
+        CorrelationId = null;
+        ErrorMessage = null;
+        return Interlocked.Increment(ref _requestGeneration);
+    }
+
+    public long BeginLocalCacheLoadMore()
+    {
+        if (Criteria is null || IsLoading || !IsLocalCache || !HasMore)
+        {
+            throw new InvalidOperationException("当前没有可继续加载的本机缓存结果。");
+        }
+
+        IsLoading = true;
         ErrorCode = null;
         CorrelationId = null;
         ErrorMessage = null;
@@ -107,7 +136,17 @@ public sealed class NoteSearchState
             IsLoading = false;
             return true;
         }
-        if (page.TotalCount < _items.Count
+        if (IsLocalCache && page.Page != 1)
+        {
+            throw new InvalidDataException("恢复联网后的搜索应从第一页重新开始。");
+        }
+
+        // A retry from the local cache replaces the cache rows with the server's
+        // first page. Validate that page against the post-replacement row count,
+        // otherwise a smaller live group would be rejected because the cached
+        // rows happen to be more numerous.
+        var existingServerRowCount = IsLocalCache ? 0 : _items.Count;
+        if (page.TotalCount < existingServerRowCount
             || page.TotalPages < 0
             || page.TotalPages != (page.TotalCount == 0
                 ? 0
@@ -116,11 +155,37 @@ public sealed class NoteSearchState
             throw new InvalidDataException("服务器返回的搜索总数或总页数无效。");
         }
 
+        if (IsLocalCache)
+        {
+            _items.Clear();
+            _noteIds.Clear();
+            TotalCount = 0;
+            TotalPages = 0;
+            LastLoadedPage = 0;
+            _localMatchingPendingServerNoteIds.Clear();
+            _accountedPendingServerNoteIds.Clear();
+            _pendingTotalAdjustment = 0;
+            ResetLocalCache();
+        }
+
         foreach (var item in page.Items)
         {
             if (!Guid.TryParse(item.Id, out var noteId) || noteId == Guid.Empty)
             {
                 throw new InvalidDataException("服务器返回了无效的笔记搜索命中。");
+            }
+            if (_pendingServerNoteIds.Contains(noteId))
+            {
+                // A pending local version owns this note's query result. Its current
+                // text was already evaluated by the page-one overlay. If the server
+                // row for a non-matching local draft only appears on a later page,
+                // withdraw its server count exactly once.
+                if (_accountedPendingServerNoteIds.Add(noteId)
+                    && !_localMatchingPendingServerNoteIds.Contains(noteId))
+                {
+                    _pendingTotalAdjustment--;
+                }
+                continue;
             }
             if (!_noteIds.Add(noteId))
             {
@@ -131,13 +196,191 @@ public sealed class NoteSearchState
         }
 
         LastLoadedPage = page.Page;
-        TotalCount = page.TotalCount;
+        TotalCount = Math.Max(
+            _items.Count,
+            page.TotalCount + _pendingTotalAdjustment);
         TotalPages = page.TotalPages;
         Failure = null;
         ErrorCode = null;
         CorrelationId = null;
         ErrorMessage = null;
         IsLoading = false;
+        return true;
+    }
+
+    public bool ApplyPendingOverlay(
+        long requestGeneration,
+        IReadOnlyList<SearchResult> matchingPendingHits,
+        IReadOnlyCollection<Guid> pendingServerNoteIds)
+    {
+        if (!IsCurrent(requestGeneration))
+        {
+            return false;
+        }
+
+        var pendingIds = pendingServerNoteIds.ToHashSet();
+        var localById = new Dictionary<Guid, SearchResult>();
+        foreach (var item in matchingPendingHits)
+        {
+            if (!Guid.TryParse(item.Id, out var noteId) || noteId == Guid.Empty)
+            {
+                throw new InvalidDataException("本机待同步结果缺少有效的笔记身份。");
+            }
+            if (pendingIds.Contains(noteId))
+            {
+                localById[noteId] = item;
+            }
+        }
+        var loadedServerIds = new HashSet<Guid>();
+        foreach (var item in _items)
+        {
+            if (Guid.TryParse(item.Id, out var noteId) && noteId != Guid.Empty)
+            {
+                loadedServerIds.Add(noteId);
+            }
+        }
+
+        // A pending note already present on a loaded server page is a same-identity
+        // replacement: the server group total already counts it, so replacing the
+        // row must not change TotalCount. A local-only pending hit may only increase
+        // the total when every server match is already loaded; otherwise the pending
+        // note could be sitting on an unloaded later page and adding it here would
+        // double count the same identity.
+        var localOnlyAdditions = localById.Keys.Count(noteId =>
+            !loadedServerIds.Contains(noteId)
+            && TotalCount <= loadedServerIds.Count);
+        _localMatchingPendingServerNoteIds.Clear();
+        _localMatchingPendingServerNoteIds.UnionWith(localById.Keys);
+
+        var merged = new List<SearchResult>(_items.Count + localById.Count);
+        var mergedIds = new HashSet<Guid>();
+        var removedWithoutReplacement = 0;
+        foreach (var item in _items)
+        {
+            Guid.TryParse(item.Id, out var noteId);
+            if (pendingIds.Contains(noteId))
+            {
+                var hasLocalReplacement = localById.Remove(noteId, out var local);
+                if (_accountedPendingServerNoteIds.Add(noteId)
+                    && !hasLocalReplacement)
+                {
+                    // The server row is withdrawn and the current local draft does
+                    // not match the query, so the effective group total decreases.
+                    removedWithoutReplacement++;
+                }
+                if (hasLocalReplacement)
+                {
+                    merged.Add(local);
+                    mergedIds.Add(noteId);
+                }
+                continue;
+            }
+            if (mergedIds.Add(noteId))
+            {
+                merged.Add(item);
+            }
+        }
+        foreach (var local in localById.Values)
+        {
+            Guid.TryParse(local.Id, out var noteId);
+            if (mergedIds.Add(noteId))
+            {
+                merged.Add(local);
+            }
+        }
+
+        _items.Clear();
+        _items.AddRange(merged);
+        _noteIds.Clear();
+        _noteIds.UnionWith(mergedIds);
+        _pendingServerNoteIds.Clear();
+        _pendingServerNoteIds.UnionWith(pendingIds);
+        _pendingTotalAdjustment += localOnlyAdditions - removedWithoutReplacement;
+        TotalCount = Math.Max(
+            mergedIds.Count,
+            TotalCount + localOnlyAdditions - removedWithoutReplacement);
+        IsLoading = false;
+        Failure = null;
+        ErrorCode = null;
+        CorrelationId = null;
+        ErrorMessage = null;
+        return true;
+    }
+
+    public bool ApplyLocalCache(
+        long requestGeneration,
+        CloudNoteAccountScope account,
+        long accountGeneration,
+        int page,
+        int pageSize,
+        int totalCount,
+        int totalPages,
+        IReadOnlyList<SearchResult> items,
+        string fallbackMessage)
+    {
+        if (!IsCurrent(requestGeneration))
+        {
+            return false;
+        }
+        if (Account != account || AccountGeneration != accountGeneration)
+        {
+            throw new InvalidOperationException(
+                "本机缓存搜索结果所属的账号或服务器已切换；请重新搜索。");
+        }
+        var expectedPage = page == 1
+            ? 1
+            : IsLocalCache
+                ? LocalCachePage + 1
+                : 1;
+        if (page != expectedPage)
+        {
+            throw new InvalidDataException("本机缓存搜索页顺序不连续。");
+        }
+        if (pageSize is < 1 or > 100
+            || totalCount < 0
+            || totalPages < 0
+            || totalPages != (totalCount == 0
+                ? 0
+                : (int)Math.Ceiling(totalCount / (double)pageSize)))
+        {
+            throw new InvalidDataException("本机缓存搜索总数或总页数无效。");
+        }
+        if (page == 1)
+        {
+            _items.Clear();
+            _noteIds.Clear();
+            _pendingServerNoteIds.Clear();
+            _localMatchingPendingServerNoteIds.Clear();
+            _accountedPendingServerNoteIds.Clear();
+            _pendingTotalAdjustment = 0;
+            LastLoadedPage = 0;
+        }
+
+        foreach (var item in items)
+        {
+            if (!Guid.TryParse(item.Id, out var noteId) || noteId == Guid.Empty)
+            {
+                throw new InvalidDataException("本机缓存返回了无效的笔记搜索命中。");
+            }
+            if (_noteIds.Add(noteId))
+            {
+                _items.Add(item);
+            }
+        }
+
+        IsLocalCache = true;
+        LocalCachePage = page;
+        LocalCacheTotalPages = totalPages;
+        LocalCacheFallbackMessage = string.IsNullOrWhiteSpace(fallbackMessage)
+            ? null
+            : fallbackMessage;
+        TotalCount = totalCount;
+        TotalPages = totalPages;
+        IsLoading = false;
+        Failure = null;
+        ErrorCode = null;
+        CorrelationId = null;
+        ErrorMessage = null;
         return true;
     }
 
@@ -169,6 +412,10 @@ public sealed class NoteSearchState
 
         _items.Clear();
         _noteIds.Clear();
+        _pendingServerNoteIds.Clear();
+        _localMatchingPendingServerNoteIds.Clear();
+        _accountedPendingServerNoteIds.Clear();
+        _pendingTotalAdjustment = 0;
         Criteria = null;
         Account = null;
         AccountGeneration = 0;
@@ -180,6 +427,7 @@ public sealed class NoteSearchState
         ErrorCode = null;
         CorrelationId = null;
         ErrorMessage = null;
+        ResetLocalCache();
         Interlocked.Increment(ref _requestGeneration);
         return true;
     }
@@ -193,4 +441,12 @@ public sealed class NoteSearchState
         => Account is not null
            && Account == account
            && AccountGeneration == accountGeneration;
+
+    private void ResetLocalCache()
+    {
+        IsLocalCache = false;
+        LocalCachePage = 0;
+        LocalCacheTotalPages = 0;
+        LocalCacheFallbackMessage = null;
+    }
 }
