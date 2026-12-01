@@ -5172,9 +5172,9 @@ public partial class NativeNotesWindow : Window
                 TranscriptBox.Text = string.Empty;
                 TranscriptStateText.Text =
                     "服务器尚未生成当前版本可读取的转写。";
-                if ((_transcriptTargetForLoad ?? target) is { } reapplyTarget)
+                if ((_transcriptTargetForLoad ?? target) is { } unavailableTarget)
                 {
-                    ReapplyTranscriptTargetAfterLoad(reapplyTarget);
+                    ReapplyTranscriptTargetAfterLoad(unavailableTarget);
                 }
                 return;
             }
@@ -5224,9 +5224,9 @@ public partial class NativeNotesWindow : Window
                 ? "服务器当前转写为空。"
                 : $"已读取服务器当前转写（{orderedSegments.Length} 段）。";
             _transcriptLoadedFor = key;
-            if ((_transcriptTargetForLoad ?? target) is { } reapplyTarget)
+            if ((_transcriptTargetForLoad ?? target) is { } loadedTarget)
             {
-                ReapplyTranscriptTargetAfterLoad(reapplyTarget);
+                ReapplyTranscriptTargetAfterLoad(loadedTarget);
             }
         }
         catch (Exception ex)
@@ -5244,10 +5244,10 @@ public partial class NativeNotesWindow : Window
             _transcriptLoadError = "服务器转写暂不可用";
             TranscriptStateText.Text = "服务器转写暂不可用；可稍后重试。";
             TranscriptBox.SelectionLength = 0;
-            if ((_transcriptTargetForLoad ?? target) is { } reapplyTarget)
+            if ((_transcriptTargetForLoad ?? target) is { } failedTarget)
             {
                 _appliedSearchTargetStale = true;
-                ReapplyTranscriptTargetAfterLoad(reapplyTarget);
+                ReapplyTranscriptTargetAfterLoad(failedTarget);
             }
             Services.Logger.Warn(
                 $"Native note transcript unavailable for note {source.SourceNoteId:D}:"
