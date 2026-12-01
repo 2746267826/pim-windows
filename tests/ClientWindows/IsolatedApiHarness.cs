@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -35,14 +37,17 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     public const string ContractBlob = "2cd4149bd0c7a38584c8d219a19e348f867fbba1";
     public const string ContractSha256 =
         "ac6a77a8c343a29ee5df93f197c1ba5f2c4753c361259043cd4c459a8a4b1d27";
-    public const string PostgresService = "postgresql-x64-17";
     public const int ApiPort = 5999;
-    private const short PgPort = 5432;
+    public const string PostgresSource =
+        "runner 镜像自带 PostgreSQL 17（PGBIN）：本轮 initdb 新数据目录 + pg_ctl 回环实例";
 
     private readonly List<IsolatedStep> _steps = [];
     private static readonly List<string> TraceLines = [];
     private Process? _apiProcess;
-    private bool _startedPostgres;
+    private StreamWriter? _apiStdoutWriter;
+    private StreamWriter? _apiStderrWriter;
+    private string? _pgDataDir;
+    private bool _pgCtlStarted;
     private bool _databaseCreated;
 
     private IsolatedApiEnvironment()
@@ -59,6 +64,8 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     public string DatabaseName { get; }
 
     public string ApiBaseUrl => $"http://127.0.0.1:{ApiPort}";
+
+    public int PgPort { get; private set; }
 
     public string ApiRepoDir => Path.Combine(Root, "pim-api");
 
@@ -119,13 +126,15 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         Directory.CreateDirectory(Root);
         Record("root", "ok", Root);
 
+        EnsureApprovedRunner();
         var (git, gitVersion) = RequireTool("git", ["--version"], "git");
         var (python, pythonVersion) = ResolvePython();
         var pgBin = ResolvePgBin();
         var (dotnet, dotnetVersion) = RequireTool("dotnet", ["--version"], "dotnet");
-        RequireTool("sc.exe", ["query", PostgresService], "sc.exe（服务控制）");
         RequireTool("psql.exe", ["--version"], "psql", pgBin);
         RequireTool("pg_isready.exe", ["--version"], "pg_isready", pgBin);
+        RequireTool("initdb.exe", ["--version"], "initdb", pgBin);
+        RequireTool("pg_ctl.exe", ["--version"], "pg_ctl", pgBin);
         RequireTool("createdb.exe", ["--version"], "createdb", pgBin);
         Record("tools", "ok",
             $"git={gitVersion} python={pythonVersion} dotnet={dotnetVersion} PGBIN={pgBin}");
@@ -146,6 +155,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         await StartPostgresAsync(pgBin, cancellationToken);
         await BuildApiAsync(dotnet, cancellationToken);
         await StartApiAsync(dotnet, nativeNotes, cancellationToken);
+        await RecordMigrationsAsync(pgBin, cancellationToken);
         await SeedAsync(python, nativeNotes, cancellationToken);
     }
 
@@ -200,6 +210,33 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         => (exception.InnerException is null ? exception.Message : exception.Message)
            .Replace('\r', ' ')
            .Replace('\n', ' ');
+
+    /// <summary>
+    /// 只允许在 GitHub 托管的 Windows runner 上装配：这套入口会启动 runner 预置的
+    /// PostgreSQL 服务并监听回环端口，不能被拿到本仓的人在任何机器上误跑。
+    /// </summary>
+    private void EnsureApprovedRunner()
+    {
+        var image = Environment.GetEnvironmentVariable("ImageOS");
+        var os = Environment.GetEnvironmentVariable("RUNNER_OS");
+        var runner = Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT");
+        var approved = string.Equals(os, "Windows", StringComparison.Ordinal)
+                       && !string.IsNullOrWhiteSpace(image)
+                       && string.Equals(
+                           runner ?? "github-hosted",
+                           "github-hosted",
+                           StringComparison.OrdinalIgnoreCase);
+        Record(
+            "runner",
+            approved ? "ok" : "failed",
+            $"RUNNER_OS={os} ImageOS={image} RUNNER_ENVIRONMENT={runner} "
+            + "（只允许 GitHub 托管 Windows runner）");
+        if (!approved)
+        {
+            throw new InvalidOperationException(
+                "隔离 API 装配只允许在 GitHub 托管的 Windows runner 上运行。");
+        }
+    }
 
     private static string ResolvePgBin()
     {
@@ -359,25 +396,71 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         PostgresVersion = (await Run(
             Path.Combine(pgBin, "postgres.exe"), ["--version"], Root, cancellationToken)).Trim();
 
-        var state = await Run("sc.exe", ["query", PostgresService], Root, cancellationToken);
-        if (!state.Contains("RUNNING", StringComparison.Ordinal))
+        // 本轮独立实例：镜像不启动自带服务（Disabled），这里用 PGBIN 的 initdb 建新数据目录，
+        // 再用 pg_ctl 在回环唯一端口上启动。Windows 版 initdb/pg_ctl 会自行获取受限令牌，
+        // 因此 runner 的管理员会话也能跑；两者都不动镜像服务配置。
+        PgPort = ResolveFreeLoopbackPort();
+        _pgDataDir = Path.Combine(Root, "pgdata");
+        var pgLog = Path.Combine(Root, "postgres.log");
+        // Windows 版 initdb 对 locale/encoding 组合比 Linux 挑剔：先试 ICU en-US，
+        // 不行再退回 C locale；两次都失败才按环境失败上报。
+        var initdbAttempts = new[]
         {
-            // 镜像里该服务是 Disabled。Windows 上直接以管理员身份跑 postgres.exe
-            // 会被“拒绝以管理员权限执行”挡下，因此用服务承载同机回环实例，
-            // 结束时恢复启动类型。
-            await Run("sc.exe", ["config", PostgresService, "start=", "demand"],
-                Root, cancellationToken);
-            var start = await Run("sc.exe", ["start", PostgresService], Root, cancellationToken);
-            _startedPostgres = true;
-            Record(
-                "postgres-start",
-                start.Contains("RUNNING", StringComparison.Ordinal) ? "ok" : "failed",
-                start.Trim().Replace('\n', ' '));
-        }
-        else
+            new[] { "--encoding=UTF8", "--locale-provider=icu", "--icu-locale=en-US" },
+            new[] { "--encoding=UTF8", "--locale=C" },
+        };
+        (int Code, string Output) initdb = (-1, string.Empty);
+        foreach (var extra in initdbAttempts)
         {
-            Record("postgres-start", "ok", "服务已运行（复用同机实例，库名本轮唯一）");
+            initdb = await RunToolAsync(
+                Path.Combine(pgBin, "initdb.exe"),
+                ["-D", _pgDataDir, "-U", "postgres", "--auth=trust", .. extra],
+                Root,
+                new Dictionary<string, string?> { ["PGPASSWORD"] = "root" },
+                cancellationToken,
+                TimeSpan.FromMinutes(5));
+            if (initdb.Code == 0)
+            {
+                Record("postgres-initdb", "ok",
+                    $"新数据目录 {_pgDataDir}（本轮唯一，结束删除）；initdb 参数 {string.Join(' ', extra)}");
+                break;
+            }
+
+            // 半成品数据目录会挡住下一次尝试，这里只清本轮自己的目录。
+            if (Directory.Exists(_pgDataDir))
+            {
+                Directory.Delete(_pgDataDir, recursive: true);
+            }
         }
+
+        if (initdb.Code != 0)
+        {
+            Record("postgres-initdb", "failed", TailOf(initdb.Output));
+            throw new InvalidOperationException("initdb 失败：" + TailOf(initdb.Output));
+        }
+
+        var start = await RunToolAsync(
+            Path.Combine(pgBin, "pg_ctl.exe"),
+            ["-D", _pgDataDir, "-l", pgLog,
+             "-o", $"-p {PgPort} -c listen_addresses=127.0.0.1",
+             "start", "-w", "-t", "120"],
+            Root,
+            new Dictionary<string, string?> { ["PGPASSWORD"] = "root" },
+            cancellationToken,
+            TimeSpan.FromMinutes(3));
+        if (start.Code != 0)
+        {
+            Record("postgres-start", "failed", TailOf(start.Output) + " | " + Tail(pgLog, 40));
+            throw new InvalidOperationException(
+                "pg_ctl start 失败：" + TailOf(start.Output) + "；实例日志：" + Tail(pgLog, 40));
+        }
+
+        _pgCtlStarted = true;
+        Record(
+            "postgres-start",
+            "ok",
+            $"pg_ctl start pid 已起（127.0.0.1:{PgPort}，datadir={_pgDataDir}，log={pgLog}）："
+            + start.Output.Trim().Replace('\n', ' '));
 
         var pgEnv = new Dictionary<string, string?> { ["PGPASSWORD"] = "root" };
         var ready = string.Empty;
@@ -386,7 +469,8 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         {
             var result = RunTool(
                 Path.Combine(pgBin, "pg_isready.exe"),
-                ["-h", "127.0.0.1", "-p", PgPort.ToString(CultureInfo.InvariantCulture), "-d", "postgres"],
+                ["-h", "127.0.0.1", "-p", PgPort.ToString(CultureInfo.InvariantCulture),
+                 "-U", "postgres", "-d", "postgres"],
                 Root,
                 pgEnv,
                 null);
@@ -407,7 +491,10 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             throw new InvalidOperationException($"PostgreSQL 未在 120s 内就绪：{PgIsReadyOutput}");
         }
 
-        Record("pg_isready", "ok", $"{PostgresVersion} / {PgIsReadyOutput}");
+        Record(
+            "pg_isready",
+            "ok",
+            $"{PostgresVersion} / 实例 127.0.0.1:{PgPort} / {PgIsReadyOutput}");
 
         var create = await RunToolAsync(
             Path.Combine(pgBin, "psql.exe"),
@@ -423,22 +510,51 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             throw new InvalidOperationException($"建空库失败：{create.Output.Trim()}");
         }
 
+        if (create.Code != 0)
+        {
+            // 本轮库名带随机后缀，撞名只可能是上一次清理没做干净。
+            // 这种情况按准备失败处理，不接手别人的库。
+            throw new InvalidOperationException(
+                $"本轮唯一库 {DatabaseName} 已存在，准备失败（不接手既有库）："
+                + create.Output.Trim());
+        }
+
         _databaseCreated = true;
         Record("database", "ok", $"空库 {DatabaseName}（本轮唯一，结束 DROP）");
     }
 
     private async Task BuildApiAsync(string dotnet, CancellationToken cancellationToken)
     {
+        // 子构建必须自己解析 SDK：test 进程继承下来的 MSBuild 环境变量
+        // （MSBUILD_EXE_PATH / MSBuildSDKsPath / …）会把 SDK 11 的 targets 塞进来，
+        // 而 runner 上的 11.0.100 在 .NET 8 宿主里加载不了，于是 MSB4062。
+        var sdk = await RunToolAsync(
+            dotnet,
+            ["--version"],
+            ApiRepoDir,
+            IsolatedBuildEnvironment(),
+            cancellationToken,
+            TimeSpan.FromMinutes(2));
+        var sdkVersion = sdk.Output.Trim().Replace('\n', ' ').Replace('\r', ' ');
+        var globalJson = File.Exists(Path.Combine(ApiRepoDir, "global.json"))
+            ? File.ReadAllText(Path.Combine(ApiRepoDir, "global.json")).Replace('\r', ' ')
+            : "(缺少 global.json)";
+        Record(
+            "api-sdk",
+            sdk.Code == 0 ? "ok" : "failed",
+            $"dotnet --version={sdkVersion}（在 API 检出目录内解析）；global.json={globalJson}");
+        if (sdk.Code != 0 || !sdkVersion.StartsWith("8.", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"API 子构建没有解析到 .NET 8 SDK（实际 {sdkVersion}）；global.json={globalJson}");
+        }
+
         var result = await RunToolAsync(
             dotnet,
             ["build", Path.Combine("src", "Pim.Api", "Pim.Api.csproj"),
-             "-c", "Release", "--nologo", "-v", "m"],
+             "-c", "Release", "--nologo", "-v", "m", "-nodeReuse:false"],
             ApiRepoDir,
-            new Dictionary<string, string?>
-            {
-                ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
-                ["DOTNET_NOLOGO"] = "1",
-            },
+            IsolatedBuildEnvironment(),
             cancellationToken,
             TimeSpan.FromMinutes(25));
         if (result.Code != 0)
@@ -447,7 +563,46 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             throw new InvalidOperationException("API 构建失败：" + TailOf(result.Output));
         }
 
-        Record("api-build", "ok", "dotnet build src/Pim.Api -c Release 成功");
+        Record(
+            "api-build",
+            "ok",
+            $"dotnet build src/Pim.Api -c Release 成功（SDK {sdkVersion}，独立构建进程、不复用节点）");
+    }
+
+    /// <summary>
+    /// 独立构建进程的环境：清掉 test 宿主注入的 MSBuild/SDK 解析键，
+    /// 关掉节点复用与构建服务，让子构建只按自己目录里的 global.json 选 SDK。
+    /// </summary>
+    private Dictionary<string, string?> IsolatedBuildEnvironment()
+    {
+        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
+            ["DOTNET_NOLOGO"] = "1",
+            ["DOTNET_CLI_HOME"] = Path.Combine(Root, "dotnet-cli-home"),
+            ["MSBUILDDISABLENODEREUSE"] = "1",
+            ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
+        };
+        foreach (var name in new[]
+                 {
+                     "MSBUILD_EXE_PATH",
+                     "MSBuildExtensionsPath",
+                     "MSBuildSDKsPath",
+                     "MSBuildExtensionsPath32",
+                     "MSBuildExtensionsPath64",
+                     "MSBuildToolsPath",
+                     "MSBuildToolsRoot",
+                     "DOTNET_MSBUILD_SDK_RESOLVER_CLI_DIR",
+                     "DOTNET_MSBUILD_SDK_RESOLVER_SDKS_DIR",
+                     "DOTNET_MSBUILD_SDK_RESOLVER_SDKS_VER",
+                     "DOTNET_HOST_PATH",
+                     "MSBuildStartupDirectory",
+                 })
+        {
+            environment[name] = null;
+        }
+
+        return environment;
     }
 
     private async Task StartApiAsync(
@@ -529,6 +684,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         Record("health", "ok", HealthOutput);
 
         var ready = string.Empty;
+        var readyOk = false;
         for (var attempt = 0; attempt < 60; attempt++)
         {
             using var response = await http.GetAsync($"{ApiBaseUrl}/health/ready", cancellationToken);
@@ -536,6 +692,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
                     + (await response.Content.ReadAsStringAsync(cancellationToken)).Trim();
             if (response.IsSuccessStatusCode)
             {
+                readyOk = true;
                 break;
             }
 
@@ -543,6 +700,14 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         }
 
         ReadyOutput = ready.Replace('\n', ' ');
+        if (!readyOk)
+        {
+            // 探针重试用尽仍非 200：按装配失败处理，不让窗口在未就绪的 API 上跑。
+            Record("health/ready", "failed", ReadyOutput);
+            throw new InvalidOperationException(
+                $"API /health/ready 在 120s 内未返回 2xx；最后一次={ReadyOutput}；日志：{Tail(ApiStdoutLog)}");
+        }
+
         Record("health/ready", "ok", ReadyOutput);
     }
 
@@ -621,7 +786,69 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             + $"清单={manifestPath}（凭据只留本机内存，不上传）");
     }
 
-    private static Process StartProcess(
+    /// <summary>
+    /// API 在开始监听前执行 <c>MigrateAsync</c>，迁移失败会以非零退出码结束。
+    /// 这里从同一轮 API 日志与库内清单两侧记录实际结果，证明 schema 已落到本轮空库。
+    /// </summary>
+    private async Task RecordMigrationsAsync(string pgBin, CancellationToken cancellationToken)
+    {
+        var log = ReadSharedText(ApiStdoutLog);
+        var migrationFailure = log.Contains("数据库迁移失败", StringComparison.Ordinal);
+        var applied = log.Contains("MigrateAsync", StringComparison.Ordinal);
+        var apiLogNote = migrationFailure
+            ? "API 日志含「数据库迁移失败」"
+            : "API 日志无「数据库迁移失败」";
+
+        var appliedCount = string.Empty;
+        var appliedOk = false;
+        var query = await RunToolAsync(
+            Path.Combine(pgBin, "psql.exe"),
+            ["-h", "127.0.0.1", "-p", PgPort.ToString(CultureInfo.InvariantCulture),
+             "-U", "postgres", "-d", DatabaseName, "-t", "-A", "-v", "ON_ERROR_STOP=1",
+             "-c", "SELECT count(*) FROM \"__EFMigrationsHistory\""],
+            Root,
+            new Dictionary<string, string?> { ["PGPASSWORD"] = "root" },
+            cancellationToken);
+        if (query.Code == 0)
+        {
+            appliedCount = query.Output.Trim();
+            appliedOk = int.TryParse(appliedCount, CultureInfo.InvariantCulture, out var count)
+                        && count > 0;
+        }
+
+        var detail =
+            $"库 {DatabaseName} 的 __EFMigrationsHistory 已应用 "
+            + (appliedOk ? $"{appliedCount} 条" : "条数不可读")
+            + "；"
+            + $"{apiLogNote}；API 已通过 /health/ready（迁移在监听前完成，失败会非零退出）"
+            + (applied ? "；日志含 MigrateAsync 调用" : string.Empty);
+        Record("migrations", migrationFailure ? "failed" : appliedOk ? "ok" : "unverified", detail);
+        if (migrationFailure)
+        {
+            throw new InvalidOperationException(
+                $"数据库迁移结果不可用：{detail}；API 日志：{Tail(ApiStdoutLog, 60)}");
+        }
+    }
+
+    /// <summary>本轮回环实例使用一个空闲端口，避免与镜像里可能残留的 5432 撞车。</summary>
+    private static int ResolveFreeLoopbackPort()
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            listener.Stop();
+            if (port is > 1024 and < 65000)
+            {
+                return port;
+            }
+        }
+
+        throw new InvalidOperationException("找不到可用的回环端口。");
+    }
+
+    private Process StartProcess(
         string fileName,
         IReadOnlyList<string> args,
         string workingDirectory,
@@ -645,31 +872,72 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
         foreach (var (key, value) in environment)
         {
-            info.Environment[key] = value;
+            if (value is null)
+            {
+                info.Environment.Remove(key);
+            }
+            else
+            {
+                info.Environment[key] = value;
+            }
         }
 
         var process = Process.Start(info)
             ?? throw new InvalidOperationException($"无法启动 {fileName}");
 
-        var stdout = new StreamWriter(stdoutPath, append: false, Encoding.UTF8) { AutoFlush = true };
-        var stderr = new StreamWriter(stderrPath, append: false, Encoding.UTF8) { AutoFlush = true };
+        // 活日志：写端与读端必须能同时打开，否则迁移/关联编号读回会被独占句柄挡住。
+        // 两个 writer 在进程输出 EOF 时释放，进程被杀时由 CleanupAsync 兜底释放。
+        var stdout = OpenSharedLog(stdoutPath);
+        var stderr = OpenSharedLog(stderrPath);
+        _apiStdoutWriter = stdout;
+        _apiStderrWriter = stderr;
         process.OutputDataReceived += (_, e) =>
         {
             if (e.Data is not null)
             {
                 stdout.WriteLine(e.Data);
+                return;
             }
+
+            ReleaseLogWriter(ref _apiStdoutWriter, stdout);
         };
         process.ErrorDataReceived += (_, e) =>
         {
             if (e.Data is not null)
             {
                 stderr.WriteLine(e.Data);
+                return;
             }
+
+            ReleaseLogWriter(ref _apiStderrWriter, stderr);
         };
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         return process;
+    }
+
+    private static StreamWriter OpenSharedLog(string path)
+    {
+        var stream = new FileStream(
+            path,
+            FileMode.Create,
+            FileAccess.Write,
+            FileShare.ReadWrite | FileShare.Delete);
+        return new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+    }
+
+    private static void ReleaseLogWriter(ref StreamWriter? field, StreamWriter writer)
+    {
+        try
+        {
+            writer.Flush();
+            writer.Dispose();
+        }
+        catch (Exception)
+        {
+        }
+
+        field = null;
     }
 
     private static async Task<string> Run(
@@ -735,7 +1003,14 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         {
             foreach (var (key, value) in environment)
             {
-                info.Environment[key] = value;
+                if (value is null)
+                {
+                    info.Environment.Remove(key);
+                }
+                else
+                {
+                    info.Environment[key] = value;
+                }
             }
         }
 
@@ -777,8 +1052,38 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
                 return "(日志文件不存在)";
             }
 
-            var all = File.ReadAllLines(path);
+            var all = ReadSharedLines(path);
             return string.Join('\n', all.Skip(Math.Max(0, all.Length - lines)));
+        }
+        catch (Exception exception)
+        {
+            return $"(读取日志失败：{exception.Message})";
+        }
+    }
+
+    /// <summary>读活日志：以 FileShare.ReadWrite|Delete 打开，避免与仍在写日志的进程互斥。</summary>
+    private static string[] ReadSharedLines(string path)
+    {
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var lines = new List<string>();
+        while (reader.ReadLine() is { } line)
+        {
+            lines.Add(line);
+        }
+
+        return [.. lines];
+    }
+
+    private static string ReadSharedText(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? string.Join('\n', ReadSharedLines(path)) : string.Empty;
         }
         catch (Exception exception)
         {
@@ -798,7 +1103,8 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         builder.AppendLine();
         builder.AppendLine($"- Windows SHA：`{WindowsSha()}`");
         builder.AppendLine($"- API 造数提交：`{SeedSha}`；产品基线：`{ProductBaselineSha}`");
-        builder.AppendLine($"- PostgreSQL：`{PostgresService}`（本轮唯一库 `{DatabaseName}`）");
+        builder.AppendLine(
+            $"- PostgreSQL：{PostgresSource}；`127.0.0.1:{PgPort}`，本轮唯一库 `{DatabaseName}`");
         builder.AppendLine($"- `pg_isready`：`{PgIsReadyOutput}`");
         builder.AppendLine($"- `/health`：`{HealthOutput}`");
         builder.AppendLine($"- `/health/ready`：`{ReadyOutput}`");
@@ -884,7 +1190,9 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             apiProductBaselineSha = ProductBaselineSha,
             apiBase = ApiBaseUrl,
             database = DatabaseName,
-            postgresService = PostgresService,
+            postgresSource = PostgresSource,
+            pgPort = PgPort,
+            pgDataDir = _pgDataDir,
             postgresVersion = PostgresVersion,
             pgIsReady = PgIsReadyOutput,
             health = HealthOutput,
@@ -937,6 +1245,15 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
                     await _apiProcess.WaitForExitAsync();
                 }
 
+                // 进程停后异步读取回调会补发 EOF(null)；等一小段时间让 writer 自行释放，
+                // 超时则由这里兜底释放，保证临时根可删。
+                for (var attempt = 0; attempt < 20
+                     && (_apiStdoutWriter is not null || _apiStderrWriter is not null);
+                     attempt++)
+                {
+                    await Task.Delay(50);
+                }
+
                 Record("cleanup-api", "ok", "API 进程已停止");
             }
             catch (Exception exception)
@@ -945,6 +1262,16 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             }
             finally
             {
+                if (_apiStdoutWriter is { } stdoutWriter)
+                {
+                    ReleaseLogWriter(ref _apiStdoutWriter, stdoutWriter);
+                }
+
+                if (_apiStderrWriter is { } stderrWriter)
+                {
+                    ReleaseLogWriter(ref _apiStderrWriter, stderrWriter);
+                }
+
                 _apiProcess.Dispose();
                 _apiProcess = null;
             }
@@ -982,17 +1309,23 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             }
         }
 
-        if (_startedPostgres)
+        if (_pgCtlStarted && _pgDataDir is not null)
         {
             try
             {
+                var pgBin = ResolvePgBin();
                 var stop = await RunToolAsync(
-                    "sc.exe", ["stop", PostgresService], Root, null, CancellationToken.None);
-                await RunToolAsync(
-                    "sc.exe", ["config", PostgresService, "start=", "disabled"],
-                    Root, null, CancellationToken.None);
-                Record("cleanup-postgres", stop.Code == 0 ? "ok" : "warn",
-                    "停止本轮启动的服务并恢复启动类型 Disabled");
+                    Path.Combine(pgBin, "pg_ctl.exe"),
+                    ["-D", _pgDataDir, "stop", "-m", "fast", "-w", "-t", "60"],
+                    Root,
+                    null,
+                    CancellationToken.None,
+                    TimeSpan.FromMinutes(2));
+                Record(
+                    "cleanup-postgres",
+                    stop.Code == 0 ? "ok" : "warn",
+                    "本轮 pg_ctl 实例已停止（数据目录随本轮临时根删除）："
+                    + stop.Output.Trim().Replace('\n', ' '));
             }
             catch (Exception exception)
             {

@@ -9,6 +9,10 @@ using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Xunit.Sdk;
+using Button = System.Windows.Controls.Button;
+using ComboBox = System.Windows.Controls.ComboBox;
+using ListBox = System.Windows.Controls.ListBox;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
 
@@ -100,8 +104,15 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                         () => { },
                         DispatcherPriority.ApplicationIdle);
 
-                    var count = await window.SearchForTestAsync(query, "all", "recent_edited");
-                    Assert.Equal(2, count);
+                    // 真实控件入口：文本框填关键词、排序选「最近编辑」、点「搜索服务器」。
+                    var box = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
+                    var sortBox = Assert.IsType<ComboBox>(window.FindName("ServerSearchSortBox"));
+                    var searchButton = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
+                    box.Text = query;
+                    sortBox.SelectedIndex = 1;
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "已加载 2 / 2 条");
+
                     Assert.Equal(2, window.SearchTotalCountForTest);
 
                     var items = window.SearchItemsForTest;
@@ -122,15 +133,27 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                         bodyLocation.Index is >= 1,
                         $"正文命中缺少块序号：field=body index={bodyLocation.Index}");
                     var bodyIndex = bodyLocation.Index!.Value;
+                    Assert.Equal(1, bodyIndex);
                     IsolatedApiEnvironment.Trace(
                         $"[ISOLATED-ACTION] search#1 account=甲 query={query} sort=recent_edited "
                         + $"items={items.Count} titles=[{string.Join(", ", items.Select(i => i.Title))}] "
                         + $"bodyHit=noteId:{jiaBody.NoteId} field=body index={bodyIndex} "
                         + $"status={window.SearchStatusForTest}");
 
+                    // 真实控件入口：在结果列表里选中正文命中行（按钮随之可用）。
+                    // 「打开所选结果」在空本机库上会弹 YesNo 系统确认框，无交互会话无法自动应答，
+                    // 因此打开动作走同一条 OpenServerSearchRowAsync 的确认替身入口；
+                    // 选择结果行本身仍由真实 ListBox/SelectionChanged 完成。
+                    var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(window.FindName("ServerSearchOpenButton"));
+                    results.SelectedItem = results.Items
+                        .OfType<object>()
+                        .First(row => RowServerNoteId(row) == jiaBody.NoteId);
+                    Assert.True(openButton.IsEnabled, "选中正文命中后「打开所选结果」应可用。");
                     Assert.True(
                         await window.OpenSearchResultForTestAsync(Guid.Parse(jiaBody.NoteId!)),
                         "打开甲的正文命中失败。");
+                    await WaitForSearchNoticeAsync(window);
                     var notice = Assert.IsType<string>(window.SearchNoticeForTest);
                     Assert.Contains("正文", notice, StringComparison.Ordinal);
                     Assert.Contains(
@@ -164,6 +187,19 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                         : blockText;
                     Assert.Contains(shortened, notice, StringComparison.Ordinal);
 
+                    // 控件落点：正文编辑区里必须真的选中了当轮块中的同一个词，
+                    // 而不是只在提示条上复述服务端编号。
+                    var landed = FlowEditorSelections(window)
+                        .Where(selection => selection.Selected.Contains("梯度", StringComparison.Ordinal))
+                        .ToList();
+                    Assert.True(
+                        landed.Count > 0,
+                        "打开正文命中后，窗口正文编辑区没有选中「梯度」；"
+                        + $"实际选中：{string.Join(" | ", FlowEditorSelections(window).Select(s => s.Selected))}");
+                    Assert.Contains(
+                        landed,
+                        selection => string.Equals(selection.Text, blockText, StringComparison.Ordinal));
+
                     // 打开服务器搜索结果的恢复路径只导入只读本机副本，不写 cloud-bindings.json；
                     // 这里记录实际状态，不把「有无绑定」当成验收断言。
                     var binding = await jiaStore.LoadCloudBindingAsync(
@@ -194,6 +230,8 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                             bindingPhase = binding?.Phase,
                             bodyIndex,
                             bodyBlockId = BlockIdAt(document.ServerSource.NoteJson, bodyIndex),
+                            bodyBlockText = blockText,
+                            landedSelection = landed.First().Selected,
                             notice,
                         }));
 
@@ -240,8 +278,15 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                         () => { },
                         DispatcherPriority.ApplicationIdle);
 
-                    var count = await window.SearchForTestAsync(query, "all", "recent_created");
-                    Assert.Equal(1, count);
+                    // 真实控件入口：同一关键词，排序切到「最近创建」，点「搜索服务器」。
+                    var box = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
+                    var sortBox = Assert.IsType<ComboBox>(window.FindName("ServerSearchSortBox"));
+                    var searchButton = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
+                    box.Text = query;
+                    sortBox.SelectedIndex = 2;
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "已加载 1 / 1 条");
+
                     var item = Assert.Single(window.SearchItemsForTest);
                     Assert.Equal(yiPrivate.NoteId, item.Id);
                     Assert.Equal(yiPrivate.Title, item.Title);
@@ -277,6 +322,84 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
         => manifest.Notes.TryGetValue(key, out var note) && note.NoteId is not null
             ? note
             : throw new XunitException($"当轮 seed-manifest 缺少 {key} 的 noteId。");
+
+    /// <summary>结果行是窗口私有记录；按反射读它携带的服务器 noteId，只用于选中真实行。</summary>
+    private static string? RowServerNoteId(object row)
+    {
+        var item = row.GetType().GetProperty("Item")?.GetValue(row);
+        return item?.GetType().GetProperty("Id")?.GetValue(item) as string;
+    }
+
+    private static async Task WaitForSearchStatusAsync(NativeNotesWindow window, string expected)
+    {
+        for (var attempt = 0; attempt < 320; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            var status = window.SearchStatusForTest;
+            if (status.Contains(expected, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new XunitException(
+            $"等待搜索状态「{expected}」超时；当前：{window.SearchStatusForTest}");
+    }
+
+    private static async Task WaitForSearchNoticeAsync(NativeNotesWindow window)
+    {
+        for (var attempt = 0; attempt < 320; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            if (window.SearchNoticeForTest is not null)
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new XunitException("等待打开正文命中后的定位提示超时。");
+    }
+
+    /// <summary>窗口正文编辑区实际选中的文字：用来核控件落点，而不只看提示文案。</summary>
+    private static IReadOnlyList<(string Text, string Selected)> FlowEditorSelections(
+        NativeNotesWindow window)
+    {
+        var selections = new List<(string, string)>();
+        var panel = window.FindName("DocumentFlowPanel") as FrameworkElement;
+        if (panel is null)
+        {
+            return selections;
+        }
+
+        foreach (var editor in Descendants<TextBox>(panel))
+        {
+            selections.Add((editor.Text, editor.SelectedText));
+        }
+
+        return selections;
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+        for (var index = 0; index < count; index++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, index);
+            if (child is T match)
+            {
+                yield return match;
+            }
+
+            foreach (var nested in Descendants<T>(child))
+            {
+                yield return nested;
+            }
+        }
+    }
 
     private static string BlockIdAt(string noteJson, int index)
     {
