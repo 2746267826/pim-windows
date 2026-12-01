@@ -1342,7 +1342,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             window.UpdateLayout();
             await Task.Delay(80);
             SetForegroundWindow(new WindowInteropHelper(window).Handle);
-            var start = handle.PointToScreen(new Point(
+            var start = handle.PointToScreen(new System.Windows.Point(
                 handle.ActualWidth / 2,
                 handle.ActualHeight / 2));
             RealPointer.MoveTo(start);
@@ -1350,7 +1350,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             RealPointer.Down();
             await Task.Delay(80);
             Assert.True(handle.IsMouseCaptured);
-            RealPointer.MoveTo(new Point(start.X + 50, start.Y));
+            RealPointer.MoveTo(new System.Windows.Point(start.X + 50, start.Y));
             await Task.Delay(120);
             RealPointer.MoveTo(start);
             await Task.Delay(120);
@@ -1368,7 +1368,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             await Task.Delay(80);
             RealPointer.Down();
             await Task.Delay(80);
-            RealPointer.MoveTo(new Point(start.X + 50, start.Y));
+            RealPointer.MoveTo(new System.Windows.Point(start.X + 50, start.Y));
             await Task.Delay(120);
             Assert.True(handle.IsMouseCaptured);
             handle.CancelDrag();
