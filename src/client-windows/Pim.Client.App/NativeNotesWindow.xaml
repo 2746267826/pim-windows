@@ -104,6 +104,11 @@
                                     Style="{StaticResource PimSecondaryButton}"
                                     Margin="0,6,0,0" Visibility="Collapsed"
                                     Click="OnServerSearchRetryClick" />
+                            <Expander x:Name="ServerSearchErrorDetails" Header="错误详情"
+                                      Margin="0,6,0,0" FontSize="11" Visibility="Collapsed">
+                                <TextBox x:Name="ServerSearchErrorDetailsText" IsReadOnly="True"
+                                         TextWrapping="Wrap" MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                            </Expander>
                             <ListBox x:Name="ServerSearchResultsList" Height="200"
                                      Margin="0,6,0,0"
                                      BorderBrush="{StaticResource PimBorderBrush}"
@@ -133,6 +138,11 @@
                                     Style="{StaticResource PimSecondaryButton}"
                                     Margin="0,6,0,0" Visibility="Collapsed"
                                     Click="OnServerSearchRetryClick" />
+                            <Expander x:Name="ServerSearchMoreErrorDetails" Header="错误详情"
+                                      Margin="0,6,0,0" FontSize="11" Visibility="Collapsed">
+                                <TextBox x:Name="ServerSearchMoreErrorDetailsText" IsReadOnly="True"
+                                         TextWrapping="Wrap" MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                            </Expander>
                         </StackPanel>
                     </Expander>
                     <Border x:Name="NotesListStatePanel" Margin="0,0,0,6" Padding="9,6"
@@ -471,6 +481,16 @@
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Visibility="Collapsed"
                                             Click="OnContinueRecording" />
+                                    <Button x:Name="ReturnToRecordingButton" Content="返回正在录音的笔记"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" MaxWidth="260" Visibility="Collapsed"
+                                            Click="OnReturnToRecordingNote">
+                                        <Button.ContentTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                                            </DataTemplate>
+                                        </Button.ContentTemplate>
+                                    </Button>
                                     <Button x:Name="AddPhotoButton" Content="添加照片"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Click="OnAddPhoto" />
