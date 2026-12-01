@@ -208,9 +208,9 @@ public sealed class LocalNoteStore
             var ordered = sort == LocalNoteSort.CreatedAtDescending
                 ? result
                     .OrderByDescending(note => note.CreatedAt)
-                    .ThenByDescending(note => note.UpdatedAt)
+                    .ThenByDescending(CompareEditTime)
                 : result
-                    .OrderByDescending(note => note.UpdatedAt)
+                    .OrderByDescending(CompareEditTime)
                     .ThenByDescending(note => note.CreatedAt);
             return new LocalNoteListResult(
                 ordered
@@ -279,9 +279,10 @@ public sealed class LocalNoteStore
                 {
                     continue;
                 }
-                if (newest is null || note.UpdatedAt > newest)
+                var editTime = note.UpdatedAt ?? note.CreatedAt;
+                if (newest is null || editTime > newest)
                 {
-                    newest = note.UpdatedAt;
+                    newest = editTime;
                     result = note.NoteId;
                 }
             }
@@ -2188,6 +2189,15 @@ public sealed class LocalNoteStore
             throw new LocalNoteStoreException("云端笔记绑定数据无效。");
         }
     }
+
+    /// <summary>
+    /// Comparison-only fallback for 最近编辑: a readable legacy note without
+    /// <c>updatedAt</c> is compared by its trustworthy creation time. The value
+    /// is never written back to <c>note.json</c>, the list row's edit state, or
+    /// the upload package.
+    /// </summary>
+    private static DateTimeOffset CompareEditTime(LocalNoteSummary note)
+        => note.UpdatedAt ?? note.CreatedAt;
 
     private static Guid? TryReadNoteIdFromPath(string notePath)
     {
