@@ -1053,6 +1053,17 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
+        // .NET 8 的 WaitForExitAsync 在 BeginOutputReadLine 之后会内部等输出 EOF；
+        // pg_ctl 退出后 postgres 守护进程仍持有管道，EOF 永不到来。这里直接等进程本身：
+        // 先订阅 Exited，再开 EnableRaisingEvents，最后复核 HasExited 兜住竞态。
+        var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        process.Exited += (_, _) => exited.TrySetResult(true);
+        process.EnableRaisingEvents = true;
+        if (process.HasExited)
+        {
+            exited.TrySetResult(true);
+        }
+
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(limit);
         try
@@ -1063,9 +1074,9 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
                 process.StandardInput.Close();
             }
 
-            await process.WaitForExitAsync(deadline.Token);
+            await exited.Task.WaitAsync(deadline.Token);
 
-            // 进程已退出：给异步读取回调一个很短的收尾窗口，然后不再等 EOF（可能永不到来）。
+            // 进程本身已退出：给异步读取回调一个有界收尾窗口，然后不再等 EOF（可能永不到来）。
             await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token);
             string captured;
             lock (outputSync)
@@ -1298,7 +1309,18 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
                 if (!_apiProcess.HasExited)
                 {
                     _apiProcess.Kill(entireProcessTree: true);
-                    await _apiProcess.WaitForExitAsync();
+                    // API 也用异步行事件读输出，WaitForExitAsync 会连带等输出 EOF；
+                    // 清理阶段改等 Exited 事件并给一个有界上限，避免清理本身挂死。
+                    var apiExited = new TaskCompletionSource<bool>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    _apiProcess.Exited += (_, _) => apiExited.TrySetResult(true);
+                    _apiProcess.EnableRaisingEvents = true;
+                    if (_apiProcess.HasExited)
+                    {
+                        apiExited.TrySetResult(true);
+                    }
+
+                    await apiExited.Task.WaitAsync(TimeSpan.FromSeconds(30));
                 }
 
                 // 进程停后异步读取回调会补发 EOF(null)；等一小段时间让 writer 自行释放，
