@@ -572,6 +572,18 @@ internal static class Program
             initialNote["createdAt"]?.ToString(),
             initialNote["updatedAt"]?.ToString(),
             ParseTime(initialNote["createdAt"]?.ToString()) == ParseTime(initialNote["updatedAt"]?.ToString()));
+        var initialKeys = initialNote["keys"]?.AsArray().Select(key => key?.ToString() ?? string.Empty).ToArray() ?? [];
+        var expectedKeys = new[]
+        {
+            "schemaVersion", "noteId", "createdAt", "updatedAt",
+            "currentVersionId", "title", "markdown", "materials", "serverSource",
+        };
+        Assertion(
+            assertions,
+            "legacy.createdOnly.noteFieldSet",
+            string.Join("/", expectedKeys),
+            string.Join("/", initialKeys),
+            expectedKeys.All(key => initialKeys.Contains(key, StringComparer.Ordinal)));
         Assertion(
             assertions,
             "legacy.createdOnly.currentVersionIsInitial",
@@ -621,10 +633,9 @@ internal static class Program
         Assertion(
             assertions,
             "legacy.noteUpdatedAtMatchesHeadVersionCreatedAt",
-            secondChain.HeadCreatedAt?.ToString(),
+            secondChain.HeadCreatedAt?.ToString("O") ?? "<null>",
             secondNote["updatedAt"]?.ToString(),
-            secondChain.HeadCreatedAt is { } headAt
-            && ParseTime(headAt.ToString()) == ParseTime(secondNote["updatedAt"]?.ToString()));
+            ParseTime(secondChain.HeadCreatedAt?.ToString("O")) == ParseTime(secondNote["updatedAt"]?.ToString()));
     }
 
     private sealed record VersionChain(
@@ -854,9 +865,9 @@ internal static class Program
             Assertion(
                 assertions,
                 "current.noteJsonKeepsReleaseFields",
-                "schemaVersion/noteId/createdAt/updatedAt/currentVersionId/title/markdown/materials",
+                "schemaVersion/noteId/createdAt/updatedAt/currentVersionId/title/markdown/materials/serverSource",
                 after.Note?["keys"]?.ToJsonString() ?? string.Empty,
-                new[] { "schemaVersion", "noteId", "createdAt", "updatedAt", "currentVersionId", "title", "markdown", "materials" }
+                new[] { "schemaVersion", "noteId", "createdAt", "updatedAt", "currentVersionId", "title", "markdown", "materials", "serverSource" }
                     .All(key => after.Note?["keys"]?.AsArray().Any(item => string.Equals(item?.ToString(), key, StringComparison.Ordinal)) == true));
 
             session.CloseNotesWindowAndStop();
@@ -944,14 +955,32 @@ internal static class Program
             TryShowLibrary(window);
             var ui = CaptureUi(window);
             steps.Add(SnapshotStep("known-opened", notesRoot, options, ui, ReadNoteState(notesRoot, noteId)));
+            // windows-v26.11.1262 的 NativeNotesWindow.xaml 用 DisplayMemberPath="Title"，
+            // 列表项只渲染标题；创建/编辑时间只存在于绑定对象与自动化 Name 里。
+            // 因此这里断言“列表含该行 + 该行携带夹具两时间”，而不是断言界面模板文本。
+            var summaryCreated = ParseTime(createdAt).ToString();
+            var summaryUpdated = ParseTime(updatedAt).ToString();
             Assertion(
                 assertions,
-                "known.releaseListsFixtureWithBothTimes",
-                $"{title} / 创建 {FormatListTimestamp(createdAt)} / 最后编辑 {FormatListTimestamp(updatedAt)}",
+                "known.releaseListsFixtureRow",
+                title,
+                string.Join(" | ", ui.AllTexts),
+                ui.AllTexts.Any(text => string.Equals(text, title, StringComparison.Ordinal)));
+            Assertion(
+                assertions,
+                "known.releaseRowExposesFixtureTimes",
+                $"CreatedAt = {summaryCreated} / UpdatedAt = {summaryUpdated}",
                 string.Join(" | ", ui.RowTexts),
                 ui.RowTexts.Any(row => row.Contains(title, StringComparison.Ordinal)
-                    && row.Contains("创建 " + FormatListTimestamp(createdAt), StringComparison.Ordinal)
-                    && row.Contains("最后编辑 " + FormatListTimestamp(updatedAt), StringComparison.Ordinal)));
+                    && row.Contains("CreatedAt = " + summaryCreated, StringComparison.Ordinal)
+                    && row.Contains("UpdatedAt = " + summaryUpdated, StringComparison.Ordinal)));
+            Assertion(
+                assertions,
+                "known.releaseListRendersTitlesOnly",
+                "旧发行列表不出现“创建/最后编辑”模板文本（DisplayMemberPath=Title）",
+                string.Join(" | ", ui.AllTexts),
+                !ui.AllTexts.Any(text => text.Contains("创建 ", StringComparison.Ordinal)
+                    || text.Contains("最后编辑 ", StringComparison.Ordinal)));
 
             // 库里有真实旧笔记，默认选中 updatedAt 最新的那条；必须显式选中夹具行，
             // 否则会把编辑写到真实旧笔记上。
@@ -1008,12 +1037,31 @@ internal static class Program
                 ">" + updatedAt,
                 after.Note?["updatedAt"]?.ToString(),
                 ParseTime(after.Note?["updatedAt"]?.ToString()) > ParseTime(updatedAt));
+            // 编辑后列表会被收起；重新展开再读，确认列表数据里的编辑时间就是 note.json 的值。
+            TryShowLibrary(window);
+            var expectedEdited = ParseTime(after.Note?["updatedAt"]?.ToString()).ToString();
+            string? editedRow = null;
+            var editedDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+            while (DateTime.UtcNow < editedDeadline)
+            {
+                editedRow = CaptureUi(window).RowTexts
+                    .FirstOrDefault(row => row.Contains(title, StringComparison.Ordinal));
+                if (editedRow is not null
+                    && editedRow.Contains("UpdatedAt = " + expectedEdited, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                Thread.Sleep(250);
+            }
+
             Assertion(
                 assertions,
-                "known.editedAtIsTheSourceValueForDisplay",
-                FormatListTimestamp(after.Note?["updatedAt"]?.ToString()),
-                string.Join(" | ", CaptureUi(window).RowTexts),
-                CaptureUi(window).RowTexts.Any(row => row.Contains("最后编辑 " + FormatListTimestamp(after.Note?["updatedAt"]?.ToString()), StringComparison.Ordinal)));
+                "known.afterEditRowExposesSourceUpdatedAt",
+                "UpdatedAt = " + expectedEdited,
+                editedRow ?? "<no fixture row>",
+                editedRow is not null
+                && editedRow.Contains("UpdatedAt = " + expectedEdited, StringComparison.Ordinal));
             // 夹具没有 Initial 检查点（标签源码的 CreateAsync 才会写 Initial）；
             // 这里只要求：唯一的根版本 + 新 ManualSave 接在它后面。
             var parentless = after.Versions.Count(version => version["parentVersionId"] is null);
@@ -1158,10 +1206,26 @@ internal static class Program
                     && text.Contains("最后编辑 " + expectedCreated, StringComparison.Ordinal)));
             Assertion(
                 assertions,
-                "unknown.currentShowsUnknownEditLabel",
-                "编辑时间未知",
+                "e139.currentShouldShowUnknownEditLabel",
+                "编辑时间未知（验收 v2 §10 / e139 要求：创建可信、编辑时间不可查的旧笔记）",
                 string.Join(" | ", currentUi.AllTexts),
                 currentUi.AllTexts.Any(text => text.Contains("编辑时间未知", StringComparison.Ordinal)));
+            Assertion(
+                assertions,
+                "unknown.currentKeepsVisibleReadFailure",
+                "1 篇本机笔记读取失败（标识 33333333）；已跳过坏文件但保留可见提示，可重试。",
+                string.Join(" | ", currentUi.AllTexts),
+                currentUi.AllTexts.Any(text => text.Contains("篇本机笔记读取失败", StringComparison.Ordinal)
+                    && text.Contains(noteId.ToString("N")[..8], StringComparison.Ordinal)));
+            scenario["unknownEditLabelGap"] = new JsonObject
+            {
+                ["status"] = "PRODUCT GAP, not harness defect",
+                ["requirement"] = "e139 / 验收 v2 §10：有可信创建时间且查不到最后编辑时间的旧笔记，界面显示「编辑时间未知」",
+                ["observed"] = "当前 #70 head 无「编辑时间未知」文案；读取失败行以 note.json mtime 同时填充创建/最后编辑时间",
+                ["where"] = "src/client-windows/Pim.Client.App/NativeNoteListPresentation.cs（创建/最后编辑固定输出 yyyy-MM-dd HH:mm，无未知回退）",
+                ["sourceSearch"] = "git grep \"编辑时间未知\" 在 src/、tests/、tools/ 中仅命中本取证工具自身的断言；产品源码与测试均无该文案",
+                ["crossCheck"] = "与 windows-pr70-86094a9b/review-disposition-e139.md「旧笔记未知态未实现、无用例」一致",
+            };
             scenario["readFailureTimes"] = new JsonObject
             {
                 ["noteJsonMtimeUtc"] = mtime.ToString("O"),
@@ -1217,6 +1281,17 @@ internal static class Program
                 string.Join(" | ", listUi.RowTexts),
                 listUi.RowTexts.Any(text => text.Contains("旧发行·A02往返", StringComparison.Ordinal))
                 && listUi.RowTexts.Any(text => text.Contains("甲二·已知编辑时间", StringComparison.Ordinal)));
+            var knownState = ReadNoteState(notesRoot, Guid.Parse("11111111-1111-4111-8111-111111111111"));
+            var knownCreatedText = FormatListTimestamp("2026-09-01T08:00:00+00:00");
+            var knownUpdatedText = FormatListTimestamp(knownState.Note?["updatedAt"]?.ToString());
+            Assertion(
+                assertions,
+                "mixed.listShowsKnownFixtureBothTimesFromSource",
+                $"甲二·已知编辑时间 / 创建 {knownCreatedText} / 最后编辑 {knownUpdatedText}（夹具被旧发行编辑后的源值）",
+                string.Join(" | ", listUi.RowTexts),
+                listUi.RowTexts.Any(text => text.Contains("甲二·已知编辑时间", StringComparison.Ordinal)
+                    && text.Contains("创建 " + knownCreatedText, StringComparison.Ordinal)
+                    && text.Contains("最后编辑 " + knownUpdatedText, StringComparison.Ordinal)));
             Assertion(
                 assertions,
                 "mixed.listKeepsReadFailureRow",
@@ -2472,6 +2547,18 @@ internal static class Program
                 if (scenario["blocked"] is { } blocked)
                 {
                     builder.AppendLine($"> BLOCKED：{blocked}");
+                    builder.AppendLine();
+                }
+
+                if (scenario["unknownEditLabelGap"] is JsonObject gap)
+                {
+                    builder.AppendLine("### 结论：e139「编辑时间未知」缺口");
+                    builder.AppendLine();
+                    foreach (var gapEntry in gap)
+                    {
+                        builder.AppendLine($"- {gapEntry.Key}：{Escape(gapEntry.Value?.ToString())}");
+                    }
+
                     builder.AppendLine();
                 }
 
