@@ -1,8 +1,6 @@
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -127,14 +125,16 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                     // 两次写入：材料检查点（正文未动）与标记写回（ManualSave）。
                     var versions = await store.ListVersionsAsync(created.NoteId);
                     Assert.Equal(4, versions.Count);
-                    var materialVersion = Assert.Single(versions.Where(version =>
-                        version.Reason == LocalNoteCheckpointReason.MaterialAdded));
+                    var materialVersion = Assert.Single(
+                        versions,
+                        version => version.Reason == LocalNoteCheckpointReason.MaterialAdded);
                     materialVersionId = materialVersion.VersionId;
                     Assert.Equal(MaterialSavedAt, materialVersion.CreatedAt);
                     Assert.Equal(BodyText, materialVersion.Markdown);
                     Assert.Contains(photo.MaterialId, materialVersion.MaterialIds);
-                    var currentVersion = Assert.Single(versions.Where(version =>
-                        version.VersionId == saved.CurrentVersionId));
+                    var currentVersion = Assert.Single(
+                        versions,
+                        version => version.VersionId == saved.CurrentVersionId);
                     Assert.Equal(LocalNoteCheckpointReason.ManualSave, currentVersion.Reason);
                     Assert.Equal(MaterialSavedAt, currentVersion.CreatedAt);
                     Assert.Equal(materialVersion.VersionId, currentVersion.ParentVersionId);
@@ -201,13 +201,6 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                         bundleNote.GetProperty("createdAtMillis").GetInt64());
                     Assert.False(bundleNote.TryGetProperty("updatedAtMillis", out _));
                     Assert.Equal(noteJson, await File.ReadAllTextAsync(notePath));
-
-                    throw new Xunit.Sdk.XunitException(
-                        "A02-PROBE-PHOTO "
-                        + DescribeSavedState(saved, versions, row, photo.MaterialId)
-                        + $"|bundleInputSha={Hash(bundle.InputJson)}"
-                        + $"|bundleManifestSha={Hash(bundle.ManifestJson)}"
-                        + $"|materialVersion={materialVersion.VersionId:N}");
                 }
                 finally
                 {
@@ -409,16 +402,6 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                         bundleNote.GetProperty("createdAtMillis").GetInt64());
                     Assert.False(bundleNote.TryGetProperty("updatedAtMillis", out _));
                     Assert.Equal(noteJson, await File.ReadAllTextAsync(notePath));
-
-                    throw new Xunit.Sdk.XunitException(
-                        "A02-PROBE-RECORDING "
-                        + DescribeSavedState(
-                            saved,
-                            await store.ListVersionsAsync(created.NoteId),
-                            row,
-                            recordingMaterialId)
-                        + $"|bundleInputSha={Hash(bundle.InputJson)}"
-                        + $"|bundleManifestSha={Hash(bundle.ManifestJson)}");
                 }
                 finally
                 {
@@ -618,40 +601,6 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
 
     private static string Format(DateTimeOffset value)
         => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
-
-    private static string DescribeSavedState(
-        LocalNoteDocument note,
-        IReadOnlyList<LocalNoteVersion> versions,
-        NativeNoteListRow row,
-        Guid materialId)
-    {
-        var material = note.Materials.Single(item => item.MaterialId == materialId);
-        return $"note={note.NoteId:N}"
-            + $"|created={note.CreatedAt:O}"
-            + $"|updated={note.UpdatedAt:O}"
-            + $"|currentVersion={note.CurrentVersionId:N}"
-            + $"|rowCreated={row.CreatedText}"
-            + $"|rowUpdated={row.UpdatedText}"
-            + $"|markdown={note.Markdown.Replace("\n", "\\n", StringComparison.Ordinal)}"
-            + $"|material={material.MaterialId:N}"
-            + $":{material.Kind}"
-            + $":{material.DisplayName}"
-            + $":{material.ContentSha256}"
-            + $":{material.Length}"
-            + $":{material.RecordingId?.ToString("N") ?? "-"}"
-            + "|versions="
-            + string.Join(
-                ",",
-                versions
-                    .OrderBy(version => version.CreatedAt)
-                    .ThenBy(version => version.Reason)
-                    .Select(version =>
-                        $"{version.Reason}@{version.CreatedAt:O}#{version.VersionId:N}"));
-    }
-
-    private static string Hash(string value)
-        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))
-            .ToLowerInvariant();
 
     private static byte[] OnePixelPng =>
     [
