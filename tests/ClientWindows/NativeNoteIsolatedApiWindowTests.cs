@@ -87,7 +87,8 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         Assert.NotNull(jiaBody.ReadBack?.CurrentVersionId);
         Assert.NotNull(yiPrivate.ReadBack?.CurrentVersionId);
 
-        var jiaApi = new ApiClient();
+        var offline = false;
+        var jiaApi = new ApiClient(() => new IsolatedConnectivityHandler(() => offline));
         var jiaAuth = new AuthService(
             jiaApi,
             Path.Combine(_root, "account-switch-token.json"));
@@ -106,6 +107,8 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
             await wpf.RunAsync(async () =>
             {
                 Guid jiaLocalNoteId;
+                Guid yiLocalNoteId;
+                string yiAccountId;
                 var window = new NativeNotesWindow();
                 try
                 {
@@ -263,7 +266,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     Assert.True(
                         await jiaAuth.LoginAsync(credentials.Yi!.Username, credentials.Yi.Password),
                         "乙无法用当轮凭据登录隔离 API。");
-                    var yiAccountId = Assert.IsType<string>(jiaAuth.CurrentUserId);
+                    yiAccountId = Assert.IsType<string>(jiaAuth.CurrentUserId);
                     Assert.NotEqual(jiaAccountId, yiAccountId);
                     Assert.Empty(window.SearchItemsForTest);
                     Assert.Empty(results.Items);
@@ -296,6 +299,9 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     Assert.Equal(yiPrivate.NoteId, yiCurrent!.Data!.Upload.NoteId);
                     Assert.Equal(yiPrivate.ReadBack!.CurrentVersionId, yiCurrent.Data.Upload.VersionId);
                     Assert.True(yiCurrent.Data.Upload.IsCurrent);
+                    Assert.True(await window.OpenSearchResultForTestAsync(Guid.Parse(yiPrivate.NoteId!)));
+                    yiLocalNoteId = Assert.IsType<Guid>(window.CurrentNoteIdForTest);
+                    Assert.NotEqual(jiaLocalNoteId, yiLocalNoteId);
 
                     IsolatedApiEnvironment.Trace(
                         $"[ISOLATED-ACCOUNT-SWITCH] sameWindow=true query={query} "
@@ -308,12 +314,80 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                 {
                     Close(window);
                 }
+
+                var reopenedStore = new LocalNoteStore(jiaStore.Root);
+                var persisted = await reopenedStore.LoadAsync(yiLocalNoteId);
+                var source = Assert.IsType<LocalNoteServerSource>(persisted.ServerSource);
+                Assert.Equal(yiAccountId, source.AccountId);
+                Assert.Equal(_isolated.ApiBaseUrl, source.ServerUrl);
+                Assert.Equal(yiPrivate.ReadBack!.CurrentVersionId, source.SourceVersionId.ToString("D"));
+
+                offline = true;
+                await using var reopenedServices = Services(reopenedStore, jiaApi, auth: jiaAuth);
+                SwapServices(reopenedServices);
+                var reopened = new NativeNotesWindow();
+                try
+                {
+                    reopened.Show();
+                    await reopened.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                    var box = Assert.IsType<TextBox>(reopened.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(reopened.FindName("ServerSearchButton"));
+                    var results = Assert.IsType<ListBox>(reopened.FindName("ServerSearchResultsList"));
+                    var open = Assert.IsType<Button>(reopened.FindName("ServerSearchOpenButton"));
+                    var retry = Assert.IsType<Button>(reopened.FindName("ServerSearchRetryButton"));
+
+                    box.Text = query;
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(reopened, "已断网 · 仅搜索本机缓存");
+                    var cached = Assert.Single(reopened.SearchItemsForTest);
+                    Assert.Equal(yiPrivate.NoteId, cached.Id);
+                    Assert.Equal("local-cache", cached.SourceState);
+                    Assert.Equal(yiPrivate.NoteId, Assert.Single(results.Items.OfType<object>().Select(RowServerNoteId)));
+                    Assert.True(reopened.SearchRetryVisibleForTest);
+                    results.SelectedIndex = 0;
+                    Assert.True(open.IsEnabled);
+                    open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchNoticeAsync(reopened);
+                    Assert.Equal(yiLocalNoteId, reopened.CurrentNoteIdForTest);
+                    Assert.NotEqual(jiaLocalNoteId, reopened.CurrentNoteIdForTest);
+
+                    await reopened.ReturnToSearchForTestAsync();
+                    offline = false;
+                    retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(reopened, "已加载 1 / 1 条");
+                    var online = Assert.Single(reopened.SearchItemsForTest);
+                    Assert.Equal(cached.Id, online.Id);
+                    Assert.NotEqual("local-cache", online.SourceState);
+                    Assert.False(reopened.SearchRetryVisibleForTest);
+                    var current = Assert.IsType<NoteMaterialVersionDto>(
+                        (await jiaApi.GetNativeNoteCurrentAsync(Guid.Parse(online.Id)))?.Data);
+                    Assert.Equal(source.SourceVersionId.ToString("D"), current.Upload.VersionId);
+                    IsolatedApiEnvironment.Trace(
+                        $"[ISOLATED-CACHE-REOPEN] serverNoteId={online.Id} sourceVersionId={current.Upload.VersionId} "
+                        + $"localNoteId={yiLocalNoteId:D} reopened=true offlineScope=yi reconnectSameId=true");
+                }
+                finally
+                {
+                    offline = false;
+                    Close(reopened);
+                    SwapServices(jiaServices);
+                }
             });
         }
         finally
         {
             SwapServices(jiaPrevious);
         }
+    }
+
+    private sealed class IsolatedConnectivityHandler(Func<bool> isOffline)
+        : DelegatingHandler(new HttpClientHandler { UseProxy = false })
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+            => isOffline()
+                ? Task.FromException<HttpResponseMessage>(new HttpRequestException("隔离回环连接已断开。"))
+                : base.SendAsync(request, cancellationToken);
     }
 
     [Fact]
