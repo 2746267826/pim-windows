@@ -62,6 +62,7 @@ public sealed class NativeNoteReviewGapTests
         var saveNew = MethodBody(code, "SaveNewInlineHandwritingAsync");
         var saveExisting = MethodBody(code, "SaveInlineHandwritingAsync");
         var resize = MethodBody(code, "ResizeInlineHandwritingAsync");
+        var persist = MethodBody(code, "PersistInlineHandwritingCanvasAsync");
 
         Assert.True(
             add.IndexOf("CaptureInlineInsertionPoint", StringComparison.Ordinal)
@@ -83,9 +84,10 @@ public sealed class NativeNoteReviewGapTests
         Assert.DoesNotContain("放大", code);
         Assert.DoesNotContain("原始尺寸", code);
         Assert.DoesNotContain("SetHandwritingDisplaySizeAsync", code);
-        Assert.Contains("ResizeHandwritingAsync(", resize);
+        Assert.Contains("PersistInlineHandwritingCanvasAsync(", resize);
         Assert.Contains("editor.ResizeCanvas(", resize);
-        Assert.Contains("InlineHandwritingEditor.TryCapture(", resize);
+        Assert.Contains("ResizeHandwritingAsync(", persist);
+        Assert.Contains("InlineHandwritingEditor.TryCapture(", persist);
         Assert.Contains("OnDocumentTextLostFocus", code);
         Assert.Contains("UpdateActiveFlowCaret", MethodBody(code, "OnDocumentTextLostFocus"));
         Assert.Contains("HandwritingResizeHandle", code);
