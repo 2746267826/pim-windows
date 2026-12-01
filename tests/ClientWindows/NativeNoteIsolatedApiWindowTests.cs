@@ -718,7 +718,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                     window.Show();
                     var row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上次上传中断");
                     Assert.Equal(version, row.RetryUploadVersionId);
-                    ClickUploadButton(window, row, "重试上传");
+                    await ClickUploadButtonAsync(window, row, "重试上传");
                     row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上传失败");
                     Assert.Equal(version, row.RetryUploadVersionId);
                     Assert.Equal(Visibility.Visible, row.UploadRetryVisibility);
@@ -726,7 +726,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                         await store.LoadCloudBindingAsync(note.NoteId, _isolated.ApiBaseUrl, accountId));
 
                     var heldPart = wire.HoldNextPhotoPartAsync();
-                    ClickUploadButton(window, row, "重试上传");
+                    await ClickUploadButtonAsync(window, row, "重试上传");
                     await heldPart.WaitAsync(TimeSpan.FromSeconds(20));
                     row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上传中");
                     Assert.Equal(Visibility.Visible, row.UploadCancelVisibility);
@@ -736,7 +736,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                     Assert.Equal(version, active.LastVersionId);
                     Assert.NotEqual(failedBinding.UploadAttemptId, active.UploadAttemptId);
 
-                    ClickUploadButton(window, row, "取消上传");
+                    await ClickUploadButtonAsync(window, row, "取消上传");
                     row = await WaitForUploadRowAsync(window, note.NoteId, "上传：已取消");
                     Assert.Equal(version, row.RetryUploadVersionId);
                     Assert.Equal(Visibility.Visible, row.UploadRetryVisibility);
@@ -787,7 +787,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                     window.Show();
                     var row = await WaitForUploadRowAsync(window, note.NoteId, "上传：已取消");
                     Assert.Equal(version, row.RetryUploadVersionId);
-                    ClickUploadButton(window, row, "重试上传");
+                    await ClickUploadButtonAsync(window, row, "重试上传");
                     row = await WaitForUploadRowAsync(window, note.NoteId, "上传：有未上传修改", wire);
                     Assert.Equal(newer.CurrentVersionId, row.Note.CurrentVersionId);
                     Assert.Equal(newer.UpdatedAt, row.Note.UpdatedAt);
@@ -897,7 +897,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
             + $"；分片和完成回执：{JsonSerializer.Serialize(new { parts = wire?.Parts, completions = wire?.Completions })}");
     }
 
-    private static void ClickUploadButton(NativeNotesWindow window, NativeNoteListRow row, string label)
+    private static async Task ClickUploadButtonAsync(NativeNotesWindow window, NativeNoteListRow previousRow, string label)
     {
         var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
         if (!list.IsVisible)
@@ -905,13 +905,30 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
             Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
-        list.ScrollIntoView(row);
-        window.UpdateLayout();
-        var container = Assert.IsAssignableFrom<FrameworkElement>(
-            list.ItemContainerGenerator.ContainerFromItem(row));
-        var button = Assert.Single(Descendants<Button>(container),
-            candidate => candidate.IsVisible && Equals(candidate.Content, label));
-        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+            // A list refresh can recreate the row while the test reads the persisted upload state.
+            var row = list.Items.OfType<NativeNoteListRow>().SingleOrDefault(candidate =>
+                candidate.Note.NoteId == previousRow.Note.NoteId
+                && candidate.RetryUploadVersionId == previousRow.RetryUploadVersionId
+                && candidate.UploadStatusText == previousRow.UploadStatusText);
+            if (row is not null)
+            {
+                list.ScrollIntoView(row);
+                window.UpdateLayout();
+                if (list.ItemContainerGenerator.ContainerFromItem(row) is FrameworkElement container
+                    && Descendants<Button>(container).SingleOrDefault(candidate =>
+                        candidate.IsVisible && candidate.IsEnabled && Equals(candidate.Content, label)) is { } button)
+                {
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    return;
+                }
+            }
+            await Task.Delay(50);
+        }
+
+        throw new XunitException($"未在笔记 {previousRow.Note.NoteId} 的「{previousRow.UploadStatusText}」行找到「{label}」按钮。");
     }
 
     private sealed record UploadPart(
