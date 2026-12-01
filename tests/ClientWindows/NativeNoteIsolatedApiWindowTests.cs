@@ -319,7 +319,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                 var persisted = await reopenedStore.LoadAsync(yiLocalNoteId);
                 var source = Assert.IsType<LocalNoteServerSource>(persisted.ServerSource);
                 Assert.Equal(yiAccountId, source.AccountId);
-                Assert.Equal(_isolated.ApiBaseUrl, source.ServerUrl);
+                Assert.Equal(jiaApi.CurrentBaseUrl, source.ServerUrl);
                 Assert.Equal(yiPrivate.ReadBack!.CurrentVersionId, source.SourceVersionId.ToString("D"));
 
                 offline = true;
