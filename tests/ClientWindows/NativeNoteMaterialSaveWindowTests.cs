@@ -273,21 +273,38 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                         CardTexts(window, photoId),
                         StringComparison.Ordinal);
                     var reloadedVersions = await reopened.ListVersionsAsync(created.NoteId);
-                    Assert.Contains(
+                    var materialVersion = Assert.Single(
                         reloadedVersions,
                         version => version.VersionId == materialVersionId
                             && version.Reason == LocalNoteCheckpointReason.MaterialAdded
                             && version.CreatedAt == MaterialSavedAt);
+                    var bodyVersion = Assert.Single(reloadedVersions,
+                        version => version.VersionId == materialVersion.ParentVersionId);
+                    var currentVersion = Assert.Single(reloadedVersions,
+                        version => version.VersionId == reloaded.CurrentVersionId);
+                    Assert.Equal(materialVersion.VersionId, currentVersion.ParentVersionId);
+                    Assert.Equal(BodyText, bodyVersion.Markdown);
+                    Assert.Equal(bodyVersion.Markdown, materialVersion.Markdown);
+                    Assert.Equal(BodyEditedAt, bodyVersion.ContentUpdatedAt);
+                    Assert.Equal(MaterialSavedAt, materialVersion.ContentUpdatedAt);
+                    Assert.Equal(MaterialSavedAt, currentVersion.ContentUpdatedAt);
 
-                    var rebundled = await new ServerNoteMaterialBundleBuilder(reopened)
-                        .BuildAsync(created.NoteId, reloaded.CurrentVersionId);
+                    var bundleBuilder = new ServerNoteMaterialBundleBuilder(reopened);
+                    var rebundled = await bundleBuilder.BuildAsync(created.NoteId, currentVersion.VersionId);
                     Assert.Equal(bundleInput, rebundled.InputJson);
                     Assert.Equal(bundleManifest, rebundled.ManifestJson);
                     Assert.Equal(noteJson, await File.ReadAllTextAsync(notePath));
 
-                    var materialBundle = await new ServerNoteMaterialBundleBuilder(reopened)
-                        .BuildAsync(created.NoteId, materialVersionId);
-                    await TraceFrozenBundleAsync("photo-material-checkpoint", materialBundle, CreatedAt, MaterialSavedAt);
+                    var bodyBundle = await bundleBuilder.BuildAsync(created.NoteId, bodyVersion.VersionId);
+                    var materialBundle = await bundleBuilder.BuildAsync(created.NoteId, materialVersion.VersionId);
+                    Assert.DoesNotContain(bodyBundle.Files, file => file.Kind == "Photo");
+                    var checkpointPhoto = Assert.Single(materialBundle.Files, file => file.Kind == "Photo");
+                    var cardPhoto = Assert.Single(rebundled.Files, file => file.Kind == "Photo");
+                    Assert.Equal(checkpointPhoto.Path, cardPhoto.Path);
+                    Assert.Equal(checkpointPhoto.Sha256, cardPhoto.Sha256);
+                    await TraceFrozenBundleAsync("photo-body-parent", bodyBundle, bodyVersion, CreatedAt);
+                    await TraceFrozenBundleAsync("photo-material-checkpoint", materialBundle, materialVersion, CreatedAt);
+                    await TraceFrozenBundleAsync("photo-current-card", rebundled, currentVersion, CreatedAt);
                 }
                 finally
                 {
@@ -302,8 +319,10 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
     }
 
     internal static async Task TraceFrozenBundleAsync(
-        string fixture, ServerNoteMaterialBundle bundle, DateTimeOffset createdAt, DateTimeOffset editedAt)
+        string fixture, ServerNoteMaterialBundle bundle, LocalNoteVersion version, DateTimeOffset createdAt)
     {
+        Assert.Equal(version.NoteId, bundle.NoteId);
+        Assert.Equal(version.VersionId, bundle.VersionId);
         using var buffer = new MemoryStream();
         using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
         {
@@ -334,8 +353,11 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
             fixture,
             noteId = bundle.NoteId,
             versionId = bundle.VersionId,
+            parentVersionId = version.ParentVersionId,
+            reason = version.Reason.ToString(),
             createdAt,
-            editedAt,
+            versionCreatedAt = version.CreatedAt,
+            editedAt = version.ContentUpdatedAt,
             sha256 = Convert.ToHexString(SHA256.HashData(zip)).ToLowerInvariant(),
             zipBase64 = Convert.ToBase64String(zip),
         }));

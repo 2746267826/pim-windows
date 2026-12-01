@@ -796,8 +796,9 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                         .BuildAsync(note.NoteId, version);
                     Assert.Equal(bundle.InputJson, reopenedBundle.InputJson);
                     Assert.Equal(bundle.ManifestJson, reopenedBundle.ManifestJson);
+                    var reopenedVersion = await reopenedStore.LoadVersionAsync(note.NoteId, version);
                     await NativeNoteMaterialSaveWindowTests.TraceFrozenBundleAsync(
-                        "photo-window-reopen", reopenedBundle, createdAt, photoSavedAt);
+                        "photo-window-reopen", reopenedBundle, reopenedVersion, createdAt);
                 }
                 finally
                 {
