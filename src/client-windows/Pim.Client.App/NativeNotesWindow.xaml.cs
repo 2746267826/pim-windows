@@ -226,11 +226,8 @@ public partial class NativeNotesWindow : Window
 
                         var noteId = _noteCreation.NoteId ?? (await _store.CreateAsync()).NoteId;
                         _noteCreation.NoteId = noteId;
-                        if (await OpenNoteFromEntryCoreAsync(noteId, choice, CreateNewNoteAsync))
-                        {
-                            _noteCreation.NoteId = null;
-                        }
-                        else if (!_closed && !_closing && choice != _noteChoiceGeneration)
+                        if (!await OpenNoteFromEntryCoreAsync(noteId, choice, CreateNewNoteAsync)
+                            && !_closed && !_closing && choice != _noteChoiceGeneration)
                         {
                             _noteCreation.NoteId = null;
                             await RefreshNotesAsync(SearchBox.Text);
@@ -473,6 +470,10 @@ public partial class NativeNotesWindow : Window
             RestoreSelectedNote(note.NoteId);
             UpdateMaterials();
             ShowDocument();
+            if (_noteCreation.NoteId == note.NoteId)
+            {
+                _noteCreation.NoteId = null;
+            }
         }
         finally
         {
@@ -1436,11 +1437,11 @@ public partial class NativeNotesWindow : Window
 
     internal async Task<bool> OpenNoteAsync(Guid noteId)
     {
-        await EnsureInitialLibraryLoadAsync();
         var choice = ++_noteChoiceGeneration;
         var opened = false;
         try
         {
+            await EnsureInitialLibraryLoadAsync();
             await TryRunNoteOperationAsync(
                 async () =>
                 {
@@ -1471,7 +1472,10 @@ public partial class NativeNotesWindow : Window
         }
         catch (Exception ex)
         {
-            ShowFailure("打开笔记失败", ex, () => OpenNoteAsync(noteId));
+            if (IsCurrentNoteChoice(choice))
+            {
+                ShowFailure("打开笔记失败", ex, () => OpenNoteAsync(noteId));
+            }
         }
 
         return opened;
@@ -2494,6 +2498,7 @@ public partial class NativeNotesWindow : Window
     {
         DeleteHandwritingButton.IsEnabled = _current is { IsServerSourceReadOnly: false }
             && !_finishing
+            && !_closing
             && MaterialsList.SelectedItem is LocalNoteMaterial { Kind: LocalNoteMaterialKind.Handwriting };
     }
 
@@ -2501,7 +2506,8 @@ public partial class NativeNotesWindow : Window
     {
         var hasCurrent = _current is not null;
         var readOnly = hasCurrent && _current!.IsServerSourceReadOnly;
-        var canEdit = hasCurrent && !_finishing;
+        var canInteract = !_finishing && !_closing;
+        var canEdit = hasCurrent && canInteract;
         var recordingState = _recording.CurrentState;
         var stopping = recordingState.Phase == WindowsRecordingPhase.Stopping;
         TitleBox.IsEnabled = canEdit;
@@ -2514,15 +2520,15 @@ public partial class NativeNotesWindow : Window
         AddPhotoButton.IsEnabled = canEdit && !readOnly;
         AddHandwritingButton.IsEnabled = canEdit && !readOnly && !HasOpenInlineHandwritingEditor();
         AddRecordingButton.IsEnabled = canEdit && !readOnly;
-        ImportPackageButton.IsEnabled = !_finishing;
+        ImportPackageButton.IsEnabled = canInteract;
         ExportButton.IsEnabled = canEdit;
-        RecordButton.IsEnabled = !_finishing
+        RecordButton.IsEnabled = canInteract
             && !stopping
             && (recordingState.IsRecording || canEdit && !readOnly);
         var recordingNoteId = recordingState.IsRecording ? recordingState.NoteId : null;
         var recordingInAnotherNote = recordingNoteId.HasValue && recordingNoteId != _current?.NoteId;
         ReturnToRecordingButton.Visibility = recordingInAnotherNote ? Visibility.Visible : Visibility.Collapsed;
-        ReturnToRecordingButton.IsEnabled = !_finishing;
+        ReturnToRecordingButton.IsEnabled = canInteract;
         if (recordingInAnotherNote)
         {
             var recordingTitle = _notes.FirstOrDefault(note => note.NoteId == recordingNoteId)?.Title;
@@ -2532,13 +2538,13 @@ public partial class NativeNotesWindow : Window
         }
         FinishButton.IsEnabled = canEdit;
         CloudPanelToggleButton.IsEnabled = canEdit;
-        NotesList.IsEnabled = !_finishing;
-        SearchBox.IsEnabled = !_finishing;
-        NewNoteButton.IsEnabled = !_finishing;
-        LibraryToggleButton.IsEnabled = !_finishing;
-        DocumentFlowPanel.IsEnabled = !_finishing;
-        MaterialsList.IsEnabled = !_finishing;
-        CloudPanel.IsEnabled = !_finishing;
+        NotesList.IsEnabled = canInteract;
+        SearchBox.IsEnabled = canInteract;
+        NewNoteButton.IsEnabled = canInteract;
+        LibraryToggleButton.IsEnabled = canInteract;
+        DocumentFlowPanel.IsEnabled = canInteract;
+        MaterialsList.IsEnabled = canInteract;
+        CloudPanel.IsEnabled = canInteract;
         UpdateDeleteHandwritingButtonState();
     }
 
@@ -4013,6 +4019,12 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        if (_closing)
+        {
+            e.Cancel = true;
+            return;
+        }
+
         if (_finishing)
         {
             e.Cancel = true;
@@ -4021,7 +4033,7 @@ public partial class NativeNotesWindow : Window
         }
 
         _saveTimer.Stop();
-        if (!_allowClose && _recording.IsRecording)
+        if (_recording.IsRecording)
         {
             var keepRecording = _confirm(
                 "录音仍在进行。关闭窗口会保留录音，可从托盘「停止并保存本次录音」结束。\n\n是否继续关闭窗口？",
@@ -4053,24 +4065,23 @@ public partial class NativeNotesWindow : Window
                 || !string.Equals(_current.Markdown, GetDocumentMarkdown(), StringComparison.Ordinal)))
         {
             e.Cancel = true;
-            if (_closing)
+            _closing = true;
+            ApplyEditorInteractionState();
+            SaveStateText.Text = "正在保存后关闭…";
+            if (await SavePendingAsync())
             {
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    _allowClose = true;
+                    Close();
+                });
                 return;
             }
 
-            _closing = true;
-            SaveStateText.Text = "正在保存后关闭…";
-            var saved = await SavePendingAsync();
             _closing = false;
-            if (saved)
-            {
-                _allowClose = true;
-                Close();
-            }
-            else
-            {
-                SaveStateText.Text = "保存失败，窗口保持打开以保护当前正文";
-            }
+            RestoreSelectedNote(_current?.NoteId);
+            ShowDocument();
+            SaveStateText.Text = "保存失败，窗口保持打开以保护当前正文";
         }
     }
 

@@ -248,6 +248,8 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 Assert.False(closed.Task.IsCompleted);
                 titleCanBeEdited = title.IsEnabled && !title.IsReadOnly;
                 bodyCanBeEdited = editor.IsEnabled && !editor.IsReadOnly;
+                window.Close();
+                Assert.False(closed.Task.IsCompleted);
             }
             finally
             {
@@ -260,6 +262,42 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             Assert.Equal("关窗前的正文", saved.Markdown);
             Assert.False(titleCanBeEdited, "关窗等待落盘时标题仍可编辑。");
             Assert.False(bodyCanBeEdited, "关窗等待落盘时正文仍可编辑。");
+        });
+    }
+
+    [Fact]
+    public async Task FailedCloseSaveLeavesTheOriginalDraftEditableAndCanBeRetried()
+    {
+        await WithNoteEntryWindowAsync(async (window, store, _, _) =>
+        {
+            var note = await store.CreateAsync("原篇");
+            Assert.True(await window.OpenNoteAsync(note.NoteId));
+            var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
+            var editor = BodyEditor(window);
+            title.Text = "等待保存的标题";
+            editor.Text = "等待保存的正文";
+
+            var saveState = Assert.IsType<TextBlock>(window.FindName("SaveStateText"));
+            var notePath = Path.Combine(store.Root, "notes", note.NoteId.ToString("N"), "note.json");
+            using (File.Open(notePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                window.Close();
+                await WaitForAsync(() => saveState.Text == "保存失败，窗口保持打开以保护当前正文");
+                Assert.True(window.IsVisible);
+                Assert.True(title.IsVisible && title.IsEnabled && !title.IsReadOnly);
+                Assert.True(editor.IsVisible && editor.IsEnabled && !editor.IsReadOnly);
+                Assert.Equal("等待保存的标题", title.Text);
+                Assert.Equal("等待保存的正文", editor.Text);
+            }
+
+            editor.Text += "及失败后追加的文字";
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.Closed += (_, _) => closed.SetResult();
+            window.Close();
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var saved = await new LocalNoteStore(store.Root).LoadAsync(note.NoteId);
+            Assert.Equal("等待保存的标题", saved.Title);
+            Assert.Equal("等待保存的正文及失败后追加的文字", saved.Markdown);
         });
     }
 
