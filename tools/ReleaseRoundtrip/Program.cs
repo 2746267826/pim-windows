@@ -427,6 +427,7 @@ internal static class Program
                 return;
             }
 
+            var bodyTitle = WaitForTitleBox(window, TimeSpan.FromSeconds(10));
             TrySetValue(bodyEditor, "梯度下降 旧发行正文");
             var firstEdit = WaitForNoteState(
                 notesRoot,
@@ -760,6 +761,11 @@ internal static class Program
                 return;
             }
 
+            if (!TryShowLibrary(window))
+            {
+                Write("current-on-legacy: library panel did not expand; rows may be unavailable");
+            }
+
             var before = ReadNoteState(notesRoot, Guid.Parse(legacyNote["noteId"]!.ToString()));
             var uiBefore = CaptureUi(window);
             steps.Add(SnapshotStep("current-opened-legacy", notesRoot, options, uiBefore, before));
@@ -935,6 +941,7 @@ internal static class Program
                 return;
             }
 
+            TryShowLibrary(window);
             var ui = CaptureUi(window);
             steps.Add(SnapshotStep("known-opened", notesRoot, options, ui, ReadNoteState(notesRoot, noteId)));
             Assertion(
@@ -1095,6 +1102,7 @@ internal static class Program
                 return;
             }
 
+            TryShowLibrary(window);
             var legacyUi = CaptureUi(window);
             steps.Add(SnapshotStep("unknown-legacy-list", notesRoot, options, legacyUi, ReadNoteState(notesRoot, noteId)));
             Assertion(
@@ -1121,6 +1129,7 @@ internal static class Program
                 return;
             }
 
+            TryShowLibrary(currentWindow);
             var currentUi = CaptureUi(currentWindow);
             steps.Add(SnapshotStep("unknown-current-list", notesRoot, options, currentUi, ReadNoteState(notesRoot, noteId)));
             var expectedCreated = FormatListTimestamp(mtime.ToString("O"));
@@ -1188,6 +1197,7 @@ internal static class Program
                 return;
             }
 
+            TryShowLibrary(window);
             var listUi = CaptureUi(window);
             steps.Add(SnapshotStep("mixed-list-default", notesRoot, options, listUi, null));
             Assertion(
@@ -1626,8 +1636,24 @@ internal static class Program
             return byId;
         }
 
+        // 回退：必须位于笔记列表正上方且水平不出左栏，避免在左栏收起时
+        // 把主编辑区的标题框误认成搜索框（会直接改写真实笔记）。
+        var list = FindNotesList(window);
+        var listRect = list is null ? System.Windows.Rect.Empty : GetRect(list);
+        if (listRect.IsEmpty)
+        {
+            return null;
+        }
+
         return EditableEdits(window)
-            .Where(edit => GetRect(edit).Left < 330)
+            .Where(edit =>
+            {
+                var rect = GetRect(edit);
+                return !rect.IsEmpty
+                    && rect.Left >= listRect.Left - 6
+                    && rect.Right <= listRect.Right + 6
+                    && rect.Bottom <= listRect.Top;
+            })
             .OrderBy(edit => GetRect(edit).Top)
             .FirstOrDefault();
     }
@@ -1647,6 +1673,40 @@ internal static class Program
         }
 
         return null;
+    }
+
+    private static bool TryShowLibrary(AutomationElement window)
+    {
+        if (FindNotesList(window) is not null)
+        {
+            return true;
+        }
+
+        var toggle = FindByAutomationId(window, "LibraryToggleButton")
+            ?? SafeFindFirst(
+                window,
+                TreeScope.Descendants,
+                new AndCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                    new PropertyCondition(AutomationElement.NameProperty, "笔记列表")));
+        if (toggle is null || !TryInvoke(toggle))
+        {
+            return false;
+        }
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (FindNotesList(window) is not null)
+            {
+                Write("library panel expanded");
+                return true;
+            }
+
+            Thread.Sleep(250);
+        }
+
+        return false;
     }
 
     private static AutomationElement? WaitForSearchBox(AutomationElement window, TimeSpan timeout)
@@ -1671,21 +1731,19 @@ internal static class Program
         var titleBox = FindTitleBox(window);
         var titleRect = titleBox is null ? System.Windows.Rect.Empty : GetRect(titleBox);
         var candidates = EditableEdits(window)
-            .Where(edit => !ReferenceEquals(edit, titleBox))
             .Where(edit =>
             {
                 var rect = GetRect(edit);
                 if (rect.IsEmpty)
                 {
-                    return true;
-                }
-
-                if (rect.Left < 330)
-                {
                     return false;
                 }
 
-                return !(titleRect.Height > 0 && rect.Top < titleRect.Bottom - 2);
+                // 标题框下方的正文编辑区；窗口变窄时左栏会收成 overlay，
+                // 文档区从 x≈75 开始，所以不能用左边界排除。
+                return titleRect.Height > 0
+                    ? rect.Top >= titleRect.Bottom
+                    : rect.Top > 240;
             })
             .Select(edit => (Element: edit, Area: AreaOf(edit)))
             .OrderByDescending(pair => pair.Area)
