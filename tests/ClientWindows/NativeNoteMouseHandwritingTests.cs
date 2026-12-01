@@ -8,6 +8,7 @@ using System.Windows.Ink;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
@@ -32,23 +33,29 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
             var store = new LocalNoteStore(Path.Combine(_root, "notes"));
             var note = await store.CreateAsync("D08 鼠标手写");
             note = await store.SaveAsync(note.NoteId, note.Title, "开头正文\n\n结尾正文");
-            await using var recording = new WindowsRecordingService(store);
-            var cloud = new CloudNoteMaterialService(
-                new ApiClient(),
-                store,
-                () => null);
-            var window = new NativeNotesWindow(store, recording, cloud)
-            {
-                Width = 1_000,
-                Height = 820,
-                Left = 20,
-                Top = 20,
-                WindowStartupLocation = WindowStartupLocation.Manual,
-            };
+            var appServices = typeof(App).GetProperty(
+                nameof(App.Services),
+                BindingFlags.Public | BindingFlags.Static)!;
+            var previousServices = (IServiceProvider?)appServices.GetValue(null);
+            ServiceProvider? services = null;
+            NativeNotesWindow window = null!;
             var originalStrokeId = Guid.Empty;
             IReadOnlyList<(double X, double Y)> originalPoints = [];
             try
             {
+                services = BuildServices(
+                    store,
+                    new WindowsRecordingService(store),
+                    new CloudNoteMaterialService(new ApiClient(), store, () => null));
+                appServices.SetValue(null, services);
+                window = new NativeNotesWindow
+                {
+                    Width = 1_000,
+                    Height = 820,
+                    Left = 20,
+                    Top = 20,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                };
                 window.Show();
                 window.Activate();
                 Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
@@ -116,7 +123,16 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
             }
             finally
             {
-                ForceClose(window);
+                if (window is not null)
+                {
+                    ForceClose(window);
+                }
+
+                appServices.SetValue(null, previousServices);
+                if (services is not null)
+                {
+                    await services.DisposeAsync();
+                }
             }
 
             var reopenedStore = new LocalNoteStore(store.Root);
@@ -133,15 +149,15 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
                 originalPoints,
                 parsedStroke.Points.Select(point => (point.X, point.Y)).ToArray());
 
-            await using var reopenedRecording = new WindowsRecordingService(reopenedStore);
-            var reopenedCloud = new CloudNoteMaterialService(
-                new ApiClient(),
+            services = BuildServices(
                 reopenedStore,
-                () => null);
-            var reopenedWindow = new NativeNotesWindow(
-                reopenedStore,
-                reopenedRecording,
-                reopenedCloud)
+                new WindowsRecordingService(reopenedStore),
+                new CloudNoteMaterialService(
+                    new ApiClient(),
+                    reopenedStore,
+                    () => null));
+            appServices.SetValue(null, services);
+            var reopenedWindow = new NativeNotesWindow()
             {
                 Width = 1_000,
                 Height = 820,
@@ -172,6 +188,11 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
             finally
             {
                 ForceClose(reopenedWindow);
+                appServices.SetValue(null, previousServices);
+                if (services is not null)
+                {
+                    await services.DisposeAsync();
+                }
             }
         });
     }
@@ -326,6 +347,16 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
             .SetValue(window, true);
         window.Close();
     }
+
+    private static ServiceProvider BuildServices(
+        LocalNoteStore store,
+        WindowsRecordingService recording,
+        CloudNoteMaterialService cloud)
+        => new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .BuildServiceProvider();
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr windowHandle);
