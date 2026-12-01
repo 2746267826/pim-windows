@@ -1332,6 +1332,33 @@ public partial class NativeNotesWindow : Window
             savePendingFirst: true);
     }
 
+    internal async Task<CloudNoteMaterialSyncResult> UploadCurrentVersionForTestAsync()
+    {
+        CloudNoteMaterialSyncResult? result = null;
+        var started = await _operations.TryRunExclusiveAsync(
+            async () => result = await UploadCurrentVersionCoreAsync());
+        if (!started)
+        {
+            throw new InvalidOperationException("当前笔记操作尚未结束，上传未开始。");
+        }
+
+        return result
+            ?? throw new InvalidOperationException("上传没有返回固定版本回执。");
+    }
+
+    internal async Task<LocalNotePayloadCleanupResult?> ReconcileCleanupFromRetryEntryForTestAsync()
+    {
+        LocalNotePayloadCleanupResult? result = null;
+        var started = await _operations.TryRunExclusiveAsync(
+            async () => result = await ReconcileCleanupCoreAsync());
+        if (!started)
+        {
+            throw new InvalidOperationException("当前笔记操作尚未结束，清理核对未开始。");
+        }
+
+        return result;
+    }
+
     internal async Task ToggleRecordingAsync()
     {
         if (_current is null)
@@ -3992,32 +4019,7 @@ public partial class NativeNotesWindow : Window
         try
         {
             await TryRunNoteOperationAsync(
-                async () =>
-                {
-                    if (!await SavePendingCoreAsync() || _current is null)
-                    {
-                        return;
-                    }
-
-                    CloudStatusText.Text = "正在校验并上传当前固定版本…";
-                    var result = await _cloud.UploadVersionAsync(
-                        _current.NoteId,
-                        _current.CurrentVersionId,
-                        userConfirmedStorage: true);
-                    CloudStatusText.Text = (result.Upload.HasConflict
-                        ? $"已上传 {result.Upload.VersionId[..8]}，但服务器当前版本已被另一端更新；双方版本均保留。"
-                        : $"已上传并完成固定版本 {result.Upload.VersionId[..8]}。")
-                        + (result.Cleanup is { Attempted: true } cleanup
-                            ? " " + DescribeCleanup(cleanup)
-                            : string.Empty);
-                    if (result.Cleanup is { } completedCleanup)
-                    {
-                        await ReloadCurrentAfterPayloadChangeAsync(completedCleanup);
-                    }
-                    await RefreshCloudVersionsAsync(showErrors: false);
-                    await RefreshProcessingStatusAsync(showErrors: false);
-                    await RefreshCloudResultsAsync(showErrors: false);
-                },
+                UploadCurrentVersionCoreAsync,
                 "正在结束并保存当前笔记，云端上传未开始。");
         }
         catch (Exception ex)
@@ -4025,6 +4027,34 @@ public partial class NativeNotesWindow : Window
             CloudStatusText.Text = "云端上传未完成；本机固定版本未修改。";
             ShowFailure("上传当前固定版本失败", ex);
         }
+    }
+
+    private async Task<CloudNoteMaterialSyncResult> UploadCurrentVersionCoreAsync()
+    {
+        if (!await SavePendingCoreAsync() || _current is null)
+        {
+            throw new InvalidOperationException("当前笔记没有可上传的固定版本。");
+        }
+
+        CloudStatusText.Text = "正在校验并上传当前固定版本…";
+        var result = await _cloud.UploadVersionAsync(
+            _current.NoteId,
+            _current.CurrentVersionId,
+            userConfirmedStorage: true);
+        CloudStatusText.Text = (result.Upload.HasConflict
+            ? $"已上传 {result.Upload.VersionId[..8]}，但服务器当前版本已被另一端更新；双方版本均保留。"
+            : $"已上传并完成固定版本 {result.Upload.VersionId[..8]}。")
+            + (result.Cleanup is { Attempted: true } cleanup
+                ? " " + DescribeCleanup(cleanup)
+                : string.Empty);
+        if (result.Cleanup is { } completedCleanup)
+        {
+            await ReloadCurrentAfterPayloadChangeAsync(completedCleanup);
+        }
+        await RefreshCloudVersionsAsync(showErrors: false);
+        await RefreshProcessingStatusAsync(showErrors: false);
+        await RefreshCloudResultsAsync(showErrors: false);
+        return result;
     }
 
     private async void OnRefreshCloud(object sender, RoutedEventArgs e)
@@ -4453,28 +4483,32 @@ public partial class NativeNotesWindow : Window
         try
         {
             await TryRunNoteOperationAsync(
-                async () =>
-                {
-                    if (_current is null)
-                    {
-                        return;
-                    }
-
-                    var cleanup = await _cloud.ReconcileResolvedCleanupAsync(_current.NoteId);
-                    CloudStatusText.Text = cleanup is null
-                        ? "没有待核对的本机清理项。"
-                        : "清理核对：" + DescribeCleanup(cleanup);
-                    if (cleanup is not null)
-                    {
-                        await ReloadCurrentAfterPayloadChangeAsync(cleanup);
-                    }
-                },
+                ReconcileCleanupCoreAsync,
                 "正在结束并保存当前笔记，本机清理核对未开始。");
         }
         catch (Exception ex)
         {
             ShowFailure("核对本机清理失败；本机原件未被静默删除", ex);
         }
+    }
+
+    private async Task<LocalNotePayloadCleanupResult?> ReconcileCleanupCoreAsync()
+    {
+        if (_current is null)
+        {
+            return null;
+        }
+
+        var cleanup = await _cloud.ReconcileResolvedCleanupAsync(_current.NoteId);
+        CloudStatusText.Text = cleanup is null
+            ? "没有待核对的本机清理项。"
+            : "清理核对：" + DescribeCleanup(cleanup);
+        if (cleanup is not null)
+        {
+            await ReloadCurrentAfterPayloadChangeAsync(cleanup);
+        }
+
+        return cleanup;
     }
 
     private async Task ReloadCurrentAfterPayloadChangeAsync(

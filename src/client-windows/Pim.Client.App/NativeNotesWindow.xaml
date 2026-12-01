@@ -348,7 +348,8 @@
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,8,0,6"
                                             Click="OnPromoteCloudVersion" />
-                                    <Button Content="核对并重试清理"
+                                    <Button x:Name="ReconcileCleanupButton"
+                                            Content="核对并重试清理"
                                             Style="{StaticResource PimSecondaryButton}"
                                             HorizontalAlignment="Left"
                                             Margin="0,0,0,10"
