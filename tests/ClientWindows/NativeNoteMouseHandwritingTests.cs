@@ -1,0 +1,373 @@
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Ink;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Pim.Client.App;
+using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.Notes;
+using Xunit;
+using Button = System.Windows.Controls.Button;
+
+namespace Pim.Client.App.Tests;
+
+[Collection(WpfApplicationCollection.Name)]
+public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) : IDisposable
+{
+    private readonly string _root = Path.Combine(
+        Path.GetTempPath(),
+        "pim-d08-mouse-handwriting-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task FormalBodyCardMouseStrokeEraserUndoAndReopenReadBack()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+            var note = await store.CreateAsync("D08 鼠标手写");
+            note = await store.SaveAsync(note.NoteId, note.Title, "开头正文\n\n结尾正文");
+            await using var recording = new WindowsRecordingService(store);
+            var cloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                store,
+                () => null);
+            var window = new NativeNotesWindow(store, recording, cloud)
+            {
+                Width = 1_000,
+                Height = 820,
+                Left = 20,
+                Top = 20,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+            };
+            var originalStrokeId = Guid.Empty;
+            IReadOnlyList<(double X, double Y)> originalPoints = [];
+            try
+            {
+                window.Show();
+                window.Activate();
+                Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                window.UpdateLayout();
+
+                var addButton = Assert.IsType<Button>(
+                    window.FindName("AddHandwritingButton"));
+                addButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var editor = await WaitForInlineEditorAsync(window);
+                window.UpdateLayout();
+                var canvas = editor.Canvas;
+                Assert.True(canvas.IsVisible);
+                Assert.True(canvas.ActualWidth >= 600);
+                Assert.True(canvas.ActualHeight >= 300);
+
+                await DrawWithRealPointerAsync(
+                    window,
+                    canvas,
+                    new Point(80, 160),
+                    new Point(170, 160),
+                    new Point(260, 160),
+                    new Point(350, 160));
+                Assert.Equal(1, editor.Editor.Strokes.Count);
+                Assert.Equal(1, canvas.Strokes.Count);
+                var original = Assert.Single(editor.Editor.Strokes);
+                originalStrokeId = original.Id;
+                originalPoints = original.Points
+                    .Select(point => (point.X, point.Y))
+                    .ToArray();
+
+                var eraserButton = FindButton(editor, "橡皮");
+                Assert.True(
+                    eraserButton is not null,
+                    "正式正文卡片缺少橡皮入口，无法完成 D08 鼠标擦除。");
+                eraserButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(InkCanvasEditingMode.None, canvas.EditingMode);
+
+                await EraseWithRealPointerAsync(
+                    window,
+                    canvas,
+                    new Point(215, 100),
+                    new Point(215, 220));
+                Assert.Equal(2, editor.Editor.Strokes.Count);
+                Assert.Equal(2, canvas.Strokes.Count);
+
+                var undoButton = Assert.IsType<Button>(FindButton(editor, "撤销"));
+                undoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(1, editor.Editor.Strokes.Count);
+                Assert.Equal(1, canvas.Strokes.Count);
+                Assert.Equal(originalStrokeId, Assert.Single(editor.Editor.Strokes).Id);
+                Assert.Equal(
+                    originalPoints,
+                    editor.Editor.Strokes.Single().Points
+                        .Select(point => (point.X, point.Y))
+                        .ToArray());
+
+                var beforeSave = await store.LoadAsync(note.NoteId);
+                var saveButton = Assert.IsType<Button>(FindButton(editor, "保存手写"));
+                saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var saved = await WaitForVersionChangeAsync(
+                    store,
+                    note.NoteId,
+                    beforeSave.CurrentVersionId);
+                Assert.NotEqual(beforeSave.CurrentVersionId, saved.CurrentVersionId);
+            }
+            finally
+            {
+                ForceClose(window);
+            }
+
+            var reopenedStore = new LocalNoteStore(store.Root);
+            var reopenedNote = await reopenedStore.LoadAsync(note.NoteId);
+            var source = Assert.Single(reopenedNote.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.HandwritingSource));
+            var sourceText = await File.ReadAllTextAsync(
+                Path.Combine(reopenedStore.Root, source.RelativePath),
+                new UTF8Encoding(false, true));
+            var parsed = LocalInkDocumentCodec.Parse(sourceText);
+            var parsedStroke = Assert.Single(parsed.Strokes);
+            Assert.Equal(originalStrokeId, parsedStroke.Id);
+            Assert.Equal(
+                originalPoints,
+                parsedStroke.Points.Select(point => (point.X, point.Y)).ToArray());
+
+            await using var reopenedRecording = new WindowsRecordingService(reopenedStore);
+            var reopenedCloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                reopenedStore,
+                () => null);
+            var reopenedWindow = new NativeNotesWindow(
+                reopenedStore,
+                reopenedRecording,
+                reopenedCloud)
+            {
+                Width = 1_000,
+                Height = 820,
+                Left = 20,
+                Top = 20,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+            };
+            try
+            {
+                reopenedWindow.Show();
+                reopenedWindow.Activate();
+                Assert.True(await reopenedWindow.OpenNoteForTestAsync(note.NoteId));
+                reopenedWindow.UpdateLayout();
+
+                var editButton = await WaitForButtonAsync(
+                    reopenedWindow,
+                    "在正文中编辑笔迹");
+                editButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var reopenedEditor = await WaitForInlineEditorAsync(reopenedWindow);
+                reopenedWindow.UpdateLayout();
+                var reopenedStroke = Assert.Single(reopenedEditor.Editor.Strokes);
+                Assert.Equal(originalStrokeId, reopenedStroke.Id);
+                Assert.Equal(
+                    originalPoints,
+                    reopenedStroke.Points.Select(point => (point.X, point.Y)).ToArray());
+                Assert.Equal(1, reopenedEditor.Canvas.Strokes.Count);
+            }
+            finally
+            {
+                ForceClose(reopenedWindow);
+            }
+        });
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_root))
+            {
+                Directory.Delete(_root, recursive: true);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static async Task<InlineHandwritingEditor> WaitForInlineEditorAsync(
+        NativeNotesWindow window)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            window.UpdateLayout();
+            var editor = FindVisualChildren<InlineHandwritingEditor>(window)
+                .FirstOrDefault();
+            if (editor is not null
+                && editor.Canvas.IsVisible
+                && editor.Canvas.ActualWidth >= 600)
+            {
+                return editor;
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new InvalidOperationException("等待正文内手写编辑器超时。");
+    }
+
+    private static async Task<Button> WaitForButtonAsync(
+        DependencyObject root,
+        string content)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (root is FrameworkElement element)
+            {
+                element.UpdateLayout();
+            }
+
+            var button = FindButton(root, content);
+            if (button is not null)
+            {
+                return button;
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new InvalidOperationException($"等待按钮“{content}”超时。");
+    }
+
+    private static Button? FindButton(DependencyObject root, string content)
+        => FindVisualChildren<Button>(root)
+            .FirstOrDefault(button => Equals(button.Content, content));
+
+    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject parent)
+        where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T match)
+            {
+                yield return match;
+            }
+
+            foreach (var nested in FindVisualChildren<T>(child))
+            {
+                yield return nested;
+            }
+        }
+    }
+
+    private static async Task DrawWithRealPointerAsync(
+        Window window,
+        InkCanvas canvas,
+        params Point[] points)
+    {
+        await MoveAndPressAsync(window, canvas, points);
+        RealPointer.Up();
+        await Task.Delay(250);
+    }
+
+    private static async Task EraseWithRealPointerAsync(
+        Window window,
+        InkCanvas canvas,
+        params Point[] points)
+    {
+        await MoveAndPressAsync(window, canvas, points);
+        RealPointer.Up();
+        await Task.Delay(250);
+    }
+
+    private static async Task MoveAndPressAsync(
+        Window window,
+        InkCanvas canvas,
+        Point[] points)
+    {
+        SetForegroundWindow(new WindowInteropHelper(window).Handle);
+        canvas.BringIntoView();
+        window.UpdateLayout();
+        await Task.Delay(100);
+
+        RealPointer.MoveTo(canvas.PointToScreen(points[0]));
+        await Task.Delay(100);
+        RealPointer.Down();
+        await Task.Delay(100);
+        foreach (var point in points.Skip(1))
+        {
+            RealPointer.MoveTo(canvas.PointToScreen(point));
+            await Task.Delay(100);
+        }
+    }
+
+    private static async Task<LocalNoteDocument> WaitForVersionChangeAsync(
+        LocalNoteStore store,
+        Guid noteId,
+        Guid previousVersionId)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (DateTime.UtcNow < deadline)
+        {
+            var note = await store.LoadAsync(noteId);
+            if (note.CurrentVersionId != previousVersionId)
+            {
+                return note;
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new InvalidOperationException("等待正文手写保存为新的固定版本超时。");
+    }
+
+    private static void ForceClose(NativeNotesWindow window)
+    {
+        typeof(NativeNotesWindow)
+            .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(window, true);
+        window.Close();
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr windowHandle);
+
+    private static class RealPointer
+    {
+        private const uint LeftDown = 0x0002;
+        private const uint LeftUp = 0x0004;
+
+        public static void MoveTo(Point point)
+        {
+            if (!SetCursorPos(
+                    (int)Math.Round(point.X),
+                    (int)Math.Round(point.Y)))
+            {
+                throw new InvalidOperationException(
+                    "SetCursorPos 失败；当前 Windows runner 不能注入鼠标指针。");
+            }
+        }
+
+        public static void Down() => mouse_event(
+            LeftDown,
+            0,
+            0,
+            0,
+            UIntPtr.Zero);
+
+        public static void Up() => mouse_event(
+            LeftUp,
+            0,
+            0,
+            0,
+            UIntPtr.Zero);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetCursorPos(int x, int y);
+
+        [DllImport("user32.dll")]
+        private static extern void mouse_event(
+            uint flags,
+            uint dx,
+            uint dy,
+            uint data,
+            UIntPtr extraInfo);
+    }
+}
