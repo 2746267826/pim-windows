@@ -189,6 +189,12 @@ public sealed class NoteSearchState
             }
             if (!_noteIds.Add(noteId))
             {
+                var existing = _items.FirstOrDefault(candidate =>
+                    string.Equals(candidate.Id, item.Id, StringComparison.Ordinal));
+                if (existing is not null)
+                {
+                    MergeSearchSources(existing, item);
+                }
                 continue;
             }
 
@@ -206,6 +212,32 @@ public sealed class NoteSearchState
         ErrorMessage = null;
         IsLoading = false;
         return true;
+    }
+
+    private static void MergeSearchSources(SearchResult target, SearchResult incoming)
+    {
+        var locations = target.FieldLocations ?? [];
+        var seen = locations
+            .Select(location => (location.Field, location.Index, location.Label))
+            .ToHashSet();
+        foreach (var location in incoming.FieldLocations ?? [])
+        {
+            if (seen.Add((location.Field, location.Index, location.Label)))
+            {
+                locations.Add(location);
+            }
+        }
+        target.FieldLocations = locations;
+
+        var matchedFields = target.MatchedFields ?? [];
+        foreach (var field in incoming.MatchedFields ?? [])
+        {
+            if (!matchedFields.Contains(field, StringComparer.Ordinal))
+            {
+                matchedFields.Add(field);
+            }
+        }
+        target.MatchedFields = matchedFields;
     }
 
     public bool ApplyPendingOverlay(

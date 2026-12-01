@@ -18,11 +18,14 @@ using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Button = System.Windows.Controls.Button;
+using ComboBox = System.Windows.Controls.ComboBox;
+using ComboBoxItem = System.Windows.Controls.ComboBoxItem;
 using Expander = System.Windows.Controls.Expander;
 using ListBox = System.Windows.Controls.ListBox;
 using Point = System.Windows.Point;
 using ScrollViewer = System.Windows.Controls.ScrollViewer;
 using StackPanel = System.Windows.Controls.StackPanel;
+using TabControl = System.Windows.Controls.TabControl;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
@@ -79,6 +82,24 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.True(byNote.ContainsKey(bodyNote.ToString("D")));
                     Assert.Equal(1, byNote[bodyNote.ToString("D")].Count);
                     Assert.Equal(1, byNote[transcriptNote.ToString("D")].Count);
+                    Assert.Equal(
+                        new[] { "body", "title" },
+                        byNote[bodyNote.ToString("D")][0]
+                            .FieldLocations!
+                            .Select(location => location.Field)
+                            .ToArray());
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var sourceBox = Assert.IsType<ComboBox>(
+                        window.FindName("ServerSearchSourceBox"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    Assert.Equal(
+                        new[] { "正文 · 第 1 块", "标题" },
+                        sourceBox.Items
+                            .OfType<ComboBoxItem>()
+                            .Select(item => item.Content?.ToString())
+                            .ToArray());
                     Assert.Equal("note", Assert.Single(handler.SearchRequests).Scope);
                     Assert.Equal("/api/v1/search", Assert.Single(handler.SearchRequests).Path);
                     Assert.Equal("梯度", Assert.Single(handler.SearchRequests).Query);
@@ -111,6 +132,742 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Contains("已加载 2 / 2 条", window.SearchStatusForTest, StringComparison.Ordinal);
                     Assert.False(window.SearchReturnVisibleForTest);
                     Assert.Single(handler.SearchRequests);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-04：同一篇笔记命中总结和概览两个来源时，用户必须能在真实结果行上
+    /// 选定具体来源；打开后进入对应页签并在实际内容中定位、高亮，而不是按
+    /// 固定字段优先级跳到别的来源。
+    /// </summary>
+    [Fact]
+    public async Task SearchMultiSourceHitUsesTheSelectedSourcePageAndRealContent()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var serverNoteId = Guid.NewGuid();
+        var imported = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                serverNoteId,
+                Guid.NewGuid(),
+                "材料定位",
+                "正文没有命中词。",
+                AccountA,
+                DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+                summary: "总结：梯度裁剪参数。",
+                overview: "概览：梯度用于训练。",
+                tags: ["训练", "梯度"]));
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                HitSources(
+                    serverNoteId,
+                    "材料定位",
+                    "……梯度裁剪参数……",
+                    ("summary", "总结", null),
+                    ("overview", "概览", null)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var sourceBox = Assert.IsType<ComboBox>(
+                        window.FindName("ServerSearchSourceBox"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 80);
+
+                    Assert.Equal(
+                        new[] { "总结", "概览" },
+                        sourceBox.Items
+                            .OfType<ComboBoxItem>()
+                            .Select(item => item.Content?.ToString())
+                            .ToArray());
+                    sourceBox.SelectedIndex = 1;
+                    await PumpAsync(window, 50);
+
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == imported.NoteId
+                              && window.SearchNoticeForTest is not null,
+                        "打开多来源同篇命中");
+                    await PumpAsync(window, 120);
+
+                    var tabs = Assert.IsType<TabControl>(
+                        window.FindName("NoteContentTabs"));
+                    Assert.Equal(2, tabs.SelectedIndex);
+                    var overview = Assert.IsType<TextBox>(
+                        window.FindName("OverviewBox"));
+                    Assert.Contains("梯度", overview.Text, StringComparison.Ordinal);
+                    Assert.Equal("梯度", overview.SelectedText);
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("命中“概览”", notice, StringComparison.Ordinal);
+                    Assert.Contains("已定位", notice, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-04：标签命中进入总结页头部，并在真实标签文本中选中命中词，
+    /// 不能只在结果摘录里标记。
+    /// </summary>
+    [Fact]
+    public async Task SearchTagHitHighlightsTheRealTagInSummaryHeader()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var serverNoteId = Guid.NewGuid();
+        var imported = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                serverNoteId,
+                Guid.NewGuid(),
+                "标签材料",
+                "正文没有命中词。",
+                AccountA,
+                DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+                tags: ["训练", "梯度"]));
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                Hit(serverNoteId, "标签材料", "训练、梯度", ("tags", "标签", null)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 80);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == imported.NoteId
+                              && window.SearchNoticeForTest is not null,
+                        "打开标签命中");
+                    await PumpAsync(window, 120);
+
+                    var tabs = Assert.IsType<TabControl>(
+                        window.FindName("NoteContentTabs"));
+                    Assert.Equal(1, tabs.SelectedIndex);
+                    var tags = Assert.IsType<TextBox>(window.FindName("TagsBox"));
+                    Assert.Contains("梯度", tags.Text, StringComparison.Ordinal);
+                    Assert.Equal("梯度", tags.SelectedText);
+                    var summaryHit = Assert.IsType<TextBlock>(
+                        window.FindName("SummaryHitText"));
+                    Assert.Equal(Visibility.Visible, summaryHit.Visibility);
+                    Assert.Contains("标签", summaryHit.Text, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-04：总结命中进入总结页并选中服务器当前固定版本里的真实总结文本，
+    /// 不能只停在结果摘录或正文页。
+    /// </summary>
+    [Fact]
+    public async Task SearchSummaryHitLandsOnSummaryPageAndHighlightsRealContent()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var serverNoteId = Guid.NewGuid();
+        var imported = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                serverNoteId,
+                Guid.NewGuid(),
+                "总结材料",
+                "正文没有命中词。",
+                AccountA,
+                DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+                summary: "总结：梯度裁剪参数。"));
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                Hit(serverNoteId, "总结材料", "……梯度裁剪参数……", ("summary", "总结", null)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 80);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == imported.NoteId
+                              && window.SearchNoticeForTest is not null,
+                        "打开总结命中");
+                    await PumpAsync(window, 120);
+
+                    var tabs = Assert.IsType<TabControl>(
+                        window.FindName("NoteContentTabs"));
+                    Assert.Equal(1, tabs.SelectedIndex);
+                    var summary = Assert.IsType<TextBox>(
+                        window.FindName("SummaryBox"));
+                    Assert.Contains("梯度裁剪参数", summary.Text, StringComparison.Ordinal);
+                    Assert.Equal("梯度", summary.SelectedText);
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("命中“总结”", notice, StringComparison.Ordinal);
+                    Assert.Contains("已定位", notice, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-04：手写识别文字命中定位到对应材料卡片。视觉证据的序号是 0 基
+    /// ordinal，不能落到第一张卡；卡片上还要直接显示服务器返回的识别片段。
+    /// </summary>
+    [Fact]
+    public async Task SearchHandwritingHitOpensTheOrdinalCardAndShowsRecognizedSnippet()
+    {
+        var clock = DateTimeOffset.Parse("2026-12-01T00:00:00Z");
+        var store = new LocalNoteStore(
+            Path.Combine(_root, "notes"),
+            clock: () => clock = clock.AddSeconds(1));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("手写定位");
+        note = await store.SaveAsync(note.NoteId, note.Title, "正文没有命中词。");
+        await using (var first = new MemoryStream(PhotoBytes()))
+        {
+            note = await store.AddMaterialsAsync(
+                note.NoteId,
+                [
+                    new LocalNoteMaterialInput(
+                        first,
+                        "手写-01.png",
+                        LocalNoteMaterialKind.Handwriting,
+                        "image/png",
+                        320,
+                        160),
+                ]);
+        }
+        await using (var second = new MemoryStream(PhotoBytes()))
+        {
+            note = await store.AddMaterialsAsync(
+                note.NoteId,
+                [
+                    new LocalNoteMaterialInput(
+                        second,
+                        "手写-02.png",
+                        LocalNoteMaterialKind.Handwriting,
+                        "image/png",
+                        320,
+                        160),
+                ]);
+        }
+        var expected = Assert.Single(
+            note.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting
+                && material.DisplayName == "手写-02.png"));
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "林岚",
+            items:
+            [
+                // image/handwriting ordinals are zero-based in vision evidence.
+                Hit(note.NoteId, "手写定位", "……林岚的签名……", ("handwriting", "手写文字", 1)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var materialsList = Assert.IsType<ListBox>(
+                        window.FindName("MaterialsList"));
+                    Assert.Equal(1, await window.SearchForTestAsync("林岚"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 80);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId
+                              && window.SearchNoticeForTest is not null
+                              && materialsList.SelectedItem is LocalNoteMaterial,
+                        "打开手写材料命中");
+                    await PumpAsync(window, 150);
+
+                    var tabs = Assert.IsType<TabControl>(
+                        window.FindName("NoteContentTabs"));
+                    Assert.Equal(0, tabs.SelectedIndex);
+                    var selected = Assert.IsType<LocalNoteMaterial>(
+                        materialsList.SelectedItem);
+                    Assert.Equal(expected.MaterialId, selected.MaterialId);
+                    Assert.Equal("手写-02.png", selected.DisplayName);
+
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("命中“手写文字”", notice, StringComparison.Ordinal);
+                    Assert.Contains("命中识别片段", notice, StringComparison.Ordinal);
+                    Assert.Contains("林岚", notice, StringComparison.Ordinal);
+
+                    var flowPanel = Assert.IsType<StackPanel>(
+                        window.FindName("DocumentFlowPanel"));
+                    var cardSnippet = FindVisualChildren<TextBlock>(flowPanel)
+                        .FirstOrDefault(text =>
+                            text.Text.Contains("命中识别片段：", StringComparison.Ordinal)
+                            && text.Text.Contains("林岚", StringComparison.Ordinal));
+                    Assert.NotNull(cardSnippet);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-03：相关程度排序由服务器决定。即使服务端返回的编辑时间顺序被
+    /// 有意打乱，WPF 也必须按响应行序显示，不能自行按时间重排。
+    /// </summary>
+    [Fact]
+    public async Task RelevanceOrderKeepsTheServerRowOrderWhenTimesAreShuffled()
+    {
+        var (store, _, _, _) = await StoreWithLocalCopiesAsync();
+        var oldest = Hit(Guid.NewGuid(), "旧-行一", "梯度", ("body", "正文", 1));
+        oldest.UpdatedAt = DateTimeOffset.Parse("2026-10-01T00:00:00Z");
+        var newest = Hit(Guid.NewGuid(), "新-行二", "梯度", ("body", "正文", 1));
+        newest.UpdatedAt = DateTimeOffset.Parse("2026-12-01T00:00:00Z");
+        var middle = Hit(Guid.NewGuid(), "中-行三", "梯度", ("body", "正文", 1));
+        middle.UpdatedAt = DateTimeOffset.Parse("2026-11-01T00:00:00Z");
+        var expectedIds = new[] { oldest, newest, middle }
+            .Select(item => item.Id)
+            .ToArray();
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            sort: "relevance",
+            items: [oldest, newest, middle],
+            totalCount: 3,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    Assert.Equal(3, await window.SearchForTestAsync("梯度"));
+                    Assert.Equal(expectedIds, window.SearchResultRowIdsForTest);
+                    Assert.Equal("relevance", Assert.Single(handler.SearchRequests).Sort);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-04：转写命中用正式的处理状态与 ASR 分段接口读取当前转写，
+    /// 进入转写页并选中真实命中片段，不能落回普通正文或只显示摘录。
+    /// </summary>
+    [Fact]
+    public async Task SearchTranscriptHitLandsOnTranscriptPageAndHighlightsRealSegment()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var serverNoteId = Guid.NewGuid();
+        var versionId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        var transcriptSegments = Enumerable.Range(0, 25)
+            .Select(index => (
+                Index: index,
+                Transcript: index == 21
+                    ? "这里提到梯度用于训练"
+                    : $"转写片段 {index:D2}"))
+            .ToArray();
+        var imported = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                serverNoteId,
+                versionId,
+                "转写材料",
+                "正文没有命中词。",
+                AccountA,
+                DateTimeOffset.Parse("2026-12-01T00:00:00Z")));
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                // The formal search location is one-based (ASR step 21 -> 22).
+                Hit(serverNoteId, "转写材料", "……这里提到梯度……", ("transcript", "转写", 22)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+        handler.EnqueueProcessingStatus(
+            ProcessingStatus(serverNoteId, versionId, taskId));
+        handler.EnqueueAsrSegments(Segments(transcriptSegments));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var transcript = Assert.IsType<TextBox>(
+                        window.FindName("TranscriptBox"));
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 80);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == imported.NoteId
+                              && transcript.Text.Contains("梯度", StringComparison.Ordinal)
+                              && transcript.SelectedText == "梯度",
+                        "读取转写并定位真实片段");
+
+                    var tabs = Assert.IsType<TabControl>(
+                        window.FindName("NoteContentTabs"));
+                    Assert.Equal(3, tabs.SelectedIndex);
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("命中“转写”", notice, StringComparison.Ordinal);
+                    Assert.Contains("已定位", notice, StringComparison.Ordinal);
+                    Assert.Contains("梯度用于训练", transcript.Text, StringComparison.Ordinal);
+                    Assert.Contains("转写片段 24", transcript.Text, StringComparison.Ordinal);
+                    Assert.Equal(
+                        transcript.Text.IndexOf("梯度", StringComparison.Ordinal),
+                        transcript.SelectionStart);
+                    Assert.Equal(
+                        new[] { (0, 20), (20, 20) },
+                        handler.SegmentRequests
+                            .Select(request => (request.Offset, request.Limit))
+                            .ToArray());
+                    Assert.Contains(
+                        (serverNoteId, versionId),
+                        handler.ProcessingRequests);
+                    Assert.All(
+                        handler.ProcessingRequests,
+                        request => Assert.Equal((serverNoteId, versionId), request));
+                    Assert.All(
+                        handler.SegmentRequests,
+                        request => Assert.Equal(taskId, request.TaskId));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-09：旧版本的转写步骤已不存在时，即使当前转写别处出现同一个词，
+    /// 也不得把它当成原命中高亮；必须明确提示该处已更新。
+    /// </summary>
+    [Fact]
+    public async Task StaleTranscriptStepDoesNotHighlightTheSameWordInAnotherSegment()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var serverNoteId = Guid.NewGuid();
+        var versionId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        var transcriptSegments = Enumerable.Range(0, 8)
+            .Select(index => (
+                Index: index,
+                Transcript: index == 2
+                    ? "旧转写里提到梯度"
+                    : $"新转写片段 {index:D2}"))
+            .ToArray();
+        var imported = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                serverNoteId,
+                versionId,
+                "旧转写命中",
+                "正文没有命中词。",
+                AccountA,
+                DateTimeOffset.Parse("2026-12-01T00:00:00Z")));
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                // 99 no longer exists after the server changed the transcript.
+                Hit(serverNoteId, "旧转写命中", "……旧转写里提到梯度……", ("transcript", "转写", 99)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+        handler.EnqueueProcessingStatus(
+            ProcessingStatus(serverNoteId, versionId, taskId));
+        handler.EnqueueAsrSegments(Segments(transcriptSegments));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var transcript = Assert.IsType<TextBox>(
+                        window.FindName("TranscriptBox"));
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 80);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == imported.NoteId
+                              && transcript.Text.Contains("梯度", StringComparison.Ordinal)
+                              && window.SearchNoticeForTest is not null,
+                        "读取新转写并检查旧步骤");
+                    await PumpAsync(window, 120);
+
+                    var tabs = Assert.IsType<TabControl>(
+                        window.FindName("NoteContentTabs"));
+                    Assert.Equal(3, tabs.SelectedIndex);
+                    Assert.Equal(0, transcript.SelectionLength);
+                    Assert.Equal(string.Empty, transcript.SelectedText);
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("该处已更新", notice, StringComparison.Ordinal);
+                    Assert.Contains("未高亮过期位置", notice, StringComparison.Ordinal);
+                    Assert.DoesNotContain("已定位", notice, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-04/A04-09：标题命中进入总结页并在头部标出真实命中；阅读期间标题
+    /// 有效内容变化后，原选中片段若已不存在必须撤回过期高亮并给出“该处已
+    /// 更新”，不能继续选中旧位置。
+    /// </summary>
+    [Fact]
+    public async Task SearchTitleHitLandsInSummaryHeaderAndWithdrawsStaleTitleHighlight()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("季度梯度复盘");
+        note = await store.SaveAsync(note.NoteId, note.Title, "正文没有命中词。");
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                Hit(note.NoteId, note.Title, "季度梯度复盘", ("title", "标题", null)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var sourceBox = Assert.IsType<ComboBox>(
+                        window.FindName("ServerSearchSourceBox"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var titleBox = Assert.IsType<TextBox>(window.FindName("TitleBox"));
+
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 80);
+                    sourceBox.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId
+                              && window.SearchNoticeForTest is not null,
+                        "打开标题命中");
+                    await PumpAsync(window, 250);
+
+                    var tabs = Assert.IsType<TabControl>(
+                        window.FindName("NoteContentTabs"));
+                    Assert.Equal(1, tabs.SelectedIndex);
+                    Assert.Equal("梯度", titleBox.SelectedText);
+                    var summaryHit = Assert.IsType<TextBlock>(
+                        window.FindName("SummaryHitText"));
+                    Assert.Equal(Visibility.Visible, summaryHit.Visibility);
+                    Assert.Contains("标题", summaryHit.Text, StringComparison.Ordinal);
+
+                    titleBox.Text = "季度复盘";
+                    await PumpAsync(window, 120);
+                    Assert.Equal(0, titleBox.SelectionLength);
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("该处已更新", notice, StringComparison.Ordinal);
+                    Assert.DoesNotContain("已选中关键词", notice, StringComparison.Ordinal);
                 }
                 finally
                 {
@@ -1461,11 +2218,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
     /// <summary>
     /// A04-04：用真实结果列表、打开按钮和返回按钮走一遍。返回时必须保留
-    /// 原选中结果、查询/匹配/排序条件、已加载两页的完整有序身份，以及
+    /// 原选中结果、查询/匹配/排序条件、已加载三页的完整有序身份，以及
     /// 搜索结果列表和笔记列表的实际滚动视口。
     /// </summary>
     [Fact]
-    public async Task SearchOpenAndReturnRestoreSelectedHitAndRealViewportsAcrossLoadedPages()
+    public async Task SearchOpenAndReturnRestoreSelectedHitAndRealViewportsAcrossThreeLoadedPages()
     {
         var (store, bodyNote, transcriptNote, _) = await StoreWithLocalCopiesAsync();
         for (var index = 0; index < 24; index++)
@@ -1474,9 +2231,10 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         }
 
         var pageOneIds = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToArray();
-        pageOneIds[18] = bodyNote;
         var pageTwoIds = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToArray();
-        pageTwoIds[5] = transcriptNote;
+        pageTwoIds[5] = bodyNote;
+        var pageThreeIds = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid()).ToArray();
+        pageThreeIds[2] = transcriptNote;
         var handler = new SearchHandler();
         handler.EnqueuePage(Page(
             query: "梯度",
@@ -1485,12 +2243,12 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             items: pageOneIds
                 .Select((id, index) => Hit(
                     id,
-                    index == 18 ? "甲-正文命中" : $"结果一-{index:D2}",
+                    $"结果一-{index:D2}",
                     "……梯度下降……",
                     ("body", "正文", 1)))
                 .ToList(),
-            totalCount: 40,
-            totalPages: 2));
+            totalCount: 45,
+            totalPages: 3));
         handler.EnqueuePage(Page(
             query: "梯度",
             match: "any",
@@ -1503,8 +2261,22 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     "……梯度……",
                     ("body", "正文", 1)))
                 .ToList(),
-            totalCount: 40,
-            totalPages: 2));
+            totalCount: 45,
+            totalPages: 3));
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            match: "any",
+            sort: "recent_created",
+            page: 3,
+            items: pageThreeIds
+                .Select((id, index) => Hit(
+                    id,
+                    index == 2 ? "甲-材料命中" : $"结果三-{index:D2}",
+                    "……梯度……",
+                    ("body", "正文", 1)))
+                .ToList(),
+            totalCount: 45,
+            totalPages: 3));
 
         await using var provider = Services(store, handler, () => Scope(AccountA));
         var previous = SwapServices(provider);
@@ -1538,11 +2310,15 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         "any",
                         "recent_created"));
                     moreButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await WaitForStatusAsync(window, "已加载 40 / 40 条");
+                    await WaitForStatusAsync(window, "已加载 40 / 45 条");
+                    Assert.True(window.SearchMoreVisibleForTest);
+                    moreButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 45 / 45 条");
                     Assert.False(window.SearchMoreVisibleForTest);
 
                     var allIds = pageOneIds
                         .Concat(pageTwoIds)
+                        .Concat(pageThreeIds)
                         .Select(id => id.ToString("D"))
                         .ToArray();
                     Assert.Equal(allIds, window.SearchResultRowIdsForTest);
@@ -1562,9 +2338,14 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         notesScroll.VerticalOffset > 0,
                         "笔记列表需要非零视口才能验证返回位置。");
 
-                    resultsList.SelectedIndex = 18;
+                    resultsList.SelectedIndex = 25;
                     await PumpAsync(window, 100);
                     Assert.Equal(bodyNote.ToString("D"), window.SelectedSearchResultIdForTest);
+                    Assert.Contains(
+                        "正文",
+                        window.SearchRowLabelForTest(bodyNote.ToString("D"))
+                            ?? string.Empty,
+                        StringComparison.Ordinal);
                     var resultsOffsetBeforeOpen = resultsScroll.VerticalOffset;
                     var notesOffsetBeforeOpen = notesScroll.VerticalOffset;
 
@@ -1604,14 +2385,17 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         0d,
                         1d);
                     Assert.Equal(allIds, window.SearchResultRowIdsForTest);
-                    Assert.Equal(40, window.SearchItemsForTest.Count);
+                    Assert.Equal(45, window.SearchItemsForTest.Count);
                     Assert.Contains(
-                        "已加载 40 / 40 条",
+                        "已加载 45 / 45 条",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
                     Assert.Single(
                         handler.SearchRequests,
                         request => request.Page == "2");
+                    Assert.Single(
+                        handler.SearchRequests,
+                        request => request.Page == "3");
                 }
                 finally
                 {
@@ -2117,20 +2901,26 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         string title,
         string snippet,
         (string Field, string Label, int? Index) location)
+        => HitSources(id, title, snippet, location);
+
+    private static SearchResult HitSources(
+        Guid id,
+        string title,
+        string snippet,
+        params (string Field, string Label, int? Index)[] locations)
         => new()
         {
             Domain = "note",
-            FieldLocations =
-            [
-                new SearchFieldLocation
+            FieldLocations = locations
+                .Select(location => new SearchFieldLocation
                 {
                     Field = location.Field,
                     Index = location.Index,
                     Label = location.Label,
-                },
-            ],
+                })
+                .ToList(),
             Id = id.ToString("D"),
-            MatchedFields = [location.Field],
+            MatchedFields = locations.Select(location => location.Field).ToList(),
             ModuleName = "notes",
             Snippet = snippet,
             Title = title,
@@ -2179,10 +2969,86 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         };
     }
 
+    private static NoteProcessingStatusDto ProcessingStatus(
+        Guid noteId,
+        Guid versionId,
+        Guid taskId)
+    {
+        var now = DateTimeOffset.Parse("2026-12-01T00:00:00Z");
+        return new NoteProcessingStatusDto
+        {
+            Artifacts = [],
+            Asr = new NoteProcessingChainDto
+            {
+                CompletedItems = 1,
+                Errors = [],
+                FailedItems = 0,
+                HasResult = true,
+                Kind = NoteProcessingTaskKind.Asr,
+                State = NoteProcessingChainState.Succeeded,
+                TaskCreated = true,
+                TaskId = taskId.ToString("D"),
+                TotalItems = 1,
+            },
+            AutoProcessingEnabled = true,
+            AutoStarted = true,
+            CreatedAt = now,
+            Derived = new NoteProcessingChainDto
+            {
+                CompletedItems = 0,
+                Errors = [],
+                FailedItems = 0,
+                HasResult = false,
+                Kind = NoteProcessingTaskKind.Derived,
+                State = NoteProcessingChainState.NotApplicable,
+                TaskCreated = false,
+                TotalItems = 0,
+            },
+            IncrementalScopeSupported = false,
+            Issues = [],
+            ManualStartAvailable = false,
+            NoteId = noteId.ToString("D"),
+            ProcessingId = Guid.NewGuid().ToString("D"),
+            Scope = "note",
+            State = NoteProcessingState.Completed,
+            UpdatedAt = now,
+            VersionId = versionId.ToString("D"),
+        };
+    }
+
+    private static NoteAsrSegmentsDto Segments(
+        params (int Index, string Transcript)[] segments)
+        => new()
+        {
+            Items = segments
+                .Select(segment => new NoteAsrSegmentDto
+                {
+                    Attempts = [],
+                    ChunkIndex = 0,
+                    Index = segment.Index,
+                    RecordingId = Guid.NewGuid().ToString("D"),
+                    RecordingOffsetSamples = 0,
+                    RecordingSegment = 1,
+                    Samples = 16_000,
+                    SourceFileIndex = 0,
+                    SourceOffsetSamples = 0,
+                    SourcePath = "recording.wav",
+                    SourceSha256 = Hash(Encoding.UTF8.GetBytes("recording.wav")),
+                    Status = "Succeeded",
+                    TimelineOffsetSamples = 0,
+                    Transcript = segment.Transcript,
+                })
+                .ToList(),
+            Offset = 0,
+            Total = segments.Length,
+        };
+
     private sealed class SearchHandler : HttpMessageHandler
     {
         private readonly Queue<Func<HttpResponseMessage>> _responses = new();
         private readonly Dictionary<Guid, List<NoteMaterialUploadDto>> _versions = [];
+        private NoteProcessingStatusDto? _processingStatus;
+        private NoteAsrSegmentsDto? _asrSegments;
 
         public List<(string Path, string Scope, string Query, string Sort, string Page)> Requests
         {
@@ -2193,6 +3059,10 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             => Requests
                 .Where(request => request.Path == "/api/v1/search")
                 .ToList();
+
+        public List<(Guid NoteId, Guid VersionId)> ProcessingRequests { get; } = [];
+
+        public List<(Guid TaskId, int Offset, int Limit)> SegmentRequests { get; } = [];
 
         public void EnqueuePage(GlobalSearchResultApiResponse response)
             => _responses.Enqueue(() => Json(response));
@@ -2208,6 +3078,12 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             Guid noteId,
             params NoteMaterialUploadDto[] versions)
             => _versions[noteId] = versions.ToList();
+
+        public void EnqueueProcessingStatus(NoteProcessingStatusDto status)
+            => _processingStatus = status;
+
+        public void EnqueueAsrSegments(NoteAsrSegmentsDto segments)
+            => _asrSegments = segments;
 
         /// <summary>
         /// A malformed JSON body: exercises the client-side parse failure path
@@ -2226,8 +3102,72 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             var path = request.RequestUri!.AbsolutePath;
             if (path != "/api/v1/search")
             {
-                if (TryReadVersionsNoteId(path, out var noteId)
-                    && _versions.TryGetValue(noteId, out var versions))
+                if (path == "/api/v1/native-notes/processing"
+                    && _processingStatus is not null)
+                {
+                    var processingQuery = ParseQuery(request.RequestUri.Query);
+                    if (Guid.TryParse(
+                            processingQuery.GetValueOrDefault("noteId"),
+                            out var processingNoteId)
+                        && Guid.TryParse(
+                            processingQuery.GetValueOrDefault("versionId"),
+                            out var processingVersionId))
+                    {
+                        ProcessingRequests.Add(
+                            (processingNoteId, processingVersionId));
+                    }
+                    return Task.FromResult(Json(
+                        new NoteProcessingStatusDtoApiResponse
+                        {
+                            Code = 0,
+                            Data = _processingStatus,
+                            Message = "ok",
+                            Timestamp = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+                        }));
+                }
+                if (path.StartsWith(
+                        "/api/v1/native-notes/asr-tasks/",
+                        StringComparison.Ordinal)
+                    && path.EndsWith("/segments", StringComparison.Ordinal)
+                    && _asrSegments is not null)
+                {
+                    const string prefix = "/api/v1/native-notes/asr-tasks/";
+                    var segmentTaskPart = path[prefix.Length..^"/segments".Length];
+                    var segmentQuery = ParseQuery(request.RequestUri.Query);
+                    var segmentOffset = int.TryParse(
+                        segmentQuery.GetValueOrDefault("offset"),
+                        out var requestedOffset)
+                        ? requestedOffset
+                        : 0;
+                    var segmentLimit = int.TryParse(
+                        segmentQuery.GetValueOrDefault("limit"),
+                        out var requestedLimit)
+                        ? requestedLimit
+                        : 10;
+                    if (Guid.TryParse(segmentTaskPart, out var segmentTaskId))
+                    {
+                        SegmentRequests.Add(
+                            (segmentTaskId, segmentOffset, segmentLimit));
+                    }
+                    return Task.FromResult(Json(
+                        new NoteAsrSegmentsDtoApiResponse
+                        {
+                            Code = 0,
+                            Data = new NoteAsrSegmentsDto
+                            {
+                                Items = _asrSegments.Items
+                                    .Skip(segmentOffset)
+                                    .Take(segmentLimit)
+                                    .ToList(),
+                                Offset = segmentOffset,
+                                Total = _asrSegments.Total,
+                            },
+                            Message = "ok",
+                            Timestamp = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+                        }));
+                }
+                if (TryReadVersionsNoteId(path, out var versionNoteId)
+                    && _versions.TryGetValue(versionNoteId, out var versions))
                 {
                     return Task.FromResult(Json(
                         new NoteMaterialUploadDtoIReadOnlyListApiResponse
@@ -2368,7 +3308,10 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         string title,
         string markdown,
         string? accountId,
-        DateTimeOffset contentUpdatedAt)
+        DateTimeOffset contentUpdatedAt,
+        string? summary = null,
+        string? overview = null,
+        IReadOnlyList<string>? tags = null)
     {
         var blockId = Guid.NewGuid().ToString("D");
         var createdAt = DateTimeOffset.Parse("2026-11-01T00:00:00Z");
@@ -2386,16 +3329,30 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 ["kind"] = "markdown",
                 ["text"] = markdown,
             }),
-        }.ToJsonString(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        };
+        if (summary is not null)
+        {
+            noteJson["summary"] = summary;
+        }
+        if (overview is not null)
+        {
+            noteJson["overview"] = overview;
+        }
+        if (tags is { Count: > 0 })
+        {
+            noteJson["tags"] = new JsonArray(tags.Select(tag => JsonValue.Create(tag)).ToArray());
+        }
+        var noteJsonText = noteJson.ToJsonString(
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
         var inputJson = new JsonObject
         {
             ["schemaVersion"] = 1,
             ["id"] = versionId.ToString("D"),
             ["createdAtMillis"] = createdAt.ToUnixTimeMilliseconds(),
-            ["note"] = JsonNode.Parse(noteJson),
+            ["note"] = JsonNode.Parse(noteJsonText),
             ["recordings"] = new JsonArray(),
         }.ToJsonString(new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        var noteBytes = Encoding.UTF8.GetBytes(noteJson);
+        var noteBytes = Encoding.UTF8.GetBytes(noteJsonText);
         var markdownBytes = Encoding.UTF8.GetBytes(markdown);
         var manifestJson = JsonSerializer.Serialize(new
         {
@@ -2437,13 +3394,13 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             versionId,
             inputJson,
             manifestJson,
-            noteJson,
+            noteJsonText,
             markdown,
             [
                 new LocalNoteServerSourceBlock(
                     blockId,
                     "markdown",
-                    JsonNode.Parse(noteJson)!["blocks"]![0]!.ToJsonString(),
+                    JsonNode.Parse(noteJsonText)!["blocks"]![0]!.ToJsonString(),
                     []),
             ],
             [
@@ -2458,7 +3415,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     null,
                     null,
                     null,
-                    noteJson),
+                    noteJsonText),
                 new LocalNoteServerSourceFile(
                     "document.md",
                     "Markdown",
@@ -2693,6 +3650,25 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         }
 
         return null;
+    }
+
+    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject parent)
+        where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(parent);
+        for (var index = 0; index < count; index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T match)
+            {
+                yield return match;
+            }
+
+            foreach (var nested in FindVisualChildren<T>(child))
+            {
+                yield return nested;
+            }
+        }
     }
 
     private static byte[] PhotoBytes()
