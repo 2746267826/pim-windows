@@ -9,6 +9,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
+using Pim.Client.App.Services;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services.Notes;
 using Point = System.Windows.Point;
