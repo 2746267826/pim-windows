@@ -1158,7 +1158,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     new LocalInkPoint(40, 50, 0.65),
                     new LocalInkPoint(280, 210, 0.35),
                 ],
-                "#FF445566",
+                "#445566",
                 7);
             var seed = await SeedOneHandwritingCardAsync(
                 "D02 旧版 marker 撤销",
@@ -1323,14 +1323,10 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             await window.AwaitInitializationForTestAsync();
             await window.LoadNoteForTestAsync(seed.Note.NoteId);
             window.UpdateLayout();
-            for (var attempt = 0;
-                 attempt < 6 && Math.Abs(window.InlineHandwritingAvailableWidthForTest() - 400) > 1;
-                 attempt++)
-            {
-                window.Width += 400 - window.InlineHandwritingAvailableWidthForTest();
-                window.UpdateLayout();
-            }
-
+            var flowPanel = Assert.IsType<StackPanel>(
+                window.FindName("DocumentFlowPanel"));
+            flowPanel.Width = 456;
+            window.UpdateLayout();
             Assert.InRange(window.InlineHandwritingAvailableWidthForTest(), 399, 401);
             await WaitForInlineHandwritingHandlesAsync(window, 1);
             var card = FindInlineHandwritingCard(window, seed.Preview.MaterialId);
