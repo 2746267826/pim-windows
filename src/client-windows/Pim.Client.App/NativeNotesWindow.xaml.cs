@@ -1246,7 +1246,7 @@ public partial class NativeNotesWindow : Window
             serverNoteId,
             _noteSearch.Criteria?.Query ?? string.Empty,
             selectedSource?.Field ?? PreferredServerSearchField(row.Item),
-            selectedSource?.Index ?? PreferredServerSearchIndex(row.Item),
+            selectedSource is null ? PreferredServerSearchIndex(row.Item) : selectedSource.Index,
             Snippet: row.Item.Snippet,
             OpenConflict: string.Equals(row.Item.SourceState, "conflict", StringComparison.Ordinal));
         try
@@ -1623,8 +1623,11 @@ public partial class NativeNotesWindow : Window
         var card = LocateSearchMaterialCard(target);
         _appliedSearchTargetStale = card is null;
         ClearMaterialSearchSnippet();
-        if (card is not null
-            && !string.IsNullOrWhiteSpace(target.Snippet)
+        if (card is null)
+        {
+            MaterialsList.SelectedItem = null;
+        }
+        else if (!string.IsNullOrWhiteSpace(target.Snippet)
             && FindSearchMaterial(target) is { } material)
         {
             _materialSearchSnippetMaterialId = material.MaterialId;
@@ -1637,7 +1640,7 @@ public partial class NativeNotesWindow : Window
             + (card is null
                 ? "。本机材料卡片中没有找到对应条目；可到右侧“云端记录与分析”核对服务器结果。"
                 : $"。已定位并滚动到本机材料卡片：{card}（材料内容不参与本机文字编辑）。")
-            + (string.IsNullOrWhiteSpace(target.Snippet)
+            + (card is null || string.IsNullOrWhiteSpace(target.Snippet)
                 ? string.Empty
                 : $" 命中识别片段：{ShortenForNotice(target.Snippet)}");
     }
@@ -2073,18 +2076,18 @@ public partial class NativeNotesWindow : Window
             .OrderBy(material => material.AddedAt)
             .ThenBy(material => material.MaterialId)
             .ToList();
-        if (matches.Count == 0)
-        {
-            return null;
-        }
-
         // Vision evidence indexes image/handwriting ordinals from zero; text
         // sources (body blocks and ASR segments) report a one-based position.
-        var requested = target.Index is { } index
-            ? target.Field is "image" or "handwriting" ? index + 1 : index
-            : 1;
-        var ordinal = Math.Clamp(requested, 1, matches.Count);
-        return matches[ordinal - 1];
+        var ordinal = target.Index.GetValueOrDefault();
+        if (target.Index is not null && target.Field is not ("image" or "handwriting"))
+        {
+            if (ordinal <= 0)
+            {
+                return null;
+            }
+            ordinal--;
+        }
+        return ordinal >= 0 && ordinal < matches.Count ? matches[ordinal] : null;
     }
 
     private static string ShortenForNotice(string text)
