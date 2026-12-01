@@ -20,6 +20,7 @@ using Xunit.Sdk;
 using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
 using ListBox = System.Windows.Controls.ListBox;
+using MenuItem = System.Windows.Controls.MenuItem;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
@@ -329,6 +330,188 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         finally
         {
             SwapServices(yiPrevious);
+        }
+    }
+
+    [Fact]
+    public async Task IsolatedApiSearchScopesApplyInTheWindowAndChangedResultsRequireANewPageSet()
+    {
+        var api = new ApiClient();
+        var auth = new AuthService(api, Path.Combine(_root, "jia-token-search.json"))
+        {
+            ServerUrl = _isolated.ApiBaseUrl,
+        };
+        var credentials = _isolated.Credentials.Jia!;
+        Assert.True(await auth.LoginAsync(credentials.Username, credentials.Password));
+        var accountId = Assert.IsType<string>(auth.CurrentUserId);
+        var store = new LocalNoteStore(Path.Combine(_root, "search-window"));
+        await using var provider = Services(store, api, accountId);
+        var previous = SwapServices(provider);
+
+        const string pageQuery = "窗口分页修订";
+        var clock = new DateTimeOffset(2026, 10, 4, 0, 0, 0, TimeSpan.Zero);
+        var publisherStore = new LocalNoteStore(Path.Combine(_root, "search-publisher"), clock: () => clock);
+        var publisher = new CloudNoteMaterialService(
+            api, publisherStore, () => new CloudNoteAccountScope(_isolated.ApiBaseUrl, accountId));
+        var published = new List<LocalNoteDocument>();
+        async Task<LocalNoteDocument> PublishAsync(string title)
+        {
+            clock = clock.AddMinutes(1);
+            var note = await publisherStore.CreateAsync(title);
+            note = await publisherStore.SaveAsync(note.NoteId, note.Title, pageQuery);
+            var sent = await publisher.UploadVersionAsync(note.NoteId, note.CurrentVersionId, userConfirmedStorage: true);
+            Assert.Equal("Uploaded", sent.Upload.Phase);
+            return note;
+        }
+
+        try
+        {
+            for (var index = 0; index < 21; index++)
+            {
+                published.Add(await PublishAsync($"分页样例 {index:D2}"));
+            }
+
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+                    var searchButton = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
+                    var searchPanel = Assert.IsType<System.Windows.Controls.Expander>(window.FindName("ServerSearchExpander"));
+                    if (!searchPanel.IsVisible)
+                    {
+                        Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    searchPanel.IsExpanded = true;
+                    await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+                    Assert.True(searchButton.IsVisible && searchButton.IsEnabled);
+                    var box = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
+                    var match = Assert.IsType<ComboBox>(window.FindName("ServerSearchMatchBox"));
+                    var sort = Assert.IsType<ComboBox>(window.FindName("ServerSearchSortBox"));
+                    var scopes = Assert.IsType<MenuItem>(window.FindName("ServerSearchFieldOptions"))
+                        .Items.OfType<MenuItem>().ToDictionary(item => Assert.IsType<string>(item.Tag));
+                    Assert.Equal(NoteSearchCriteria.DefaultNoteFields.Split(','), scopes.Keys);
+                    Assert.All(scopes.Values, item => Assert.True(item.IsChecked));
+
+                    var queries = _isolated.Manifest.Queries;
+                    var scopeCases = new[]
+                    {
+                        ("title", queries["titleUnique"]), ("body", queries["bodyUnique"]),
+                        ("summary", queries["summaryUnique"]), ("overview", queries["overviewUnique"]),
+                        ("tags", queries["tagUnique"]),
+                    };
+                    foreach (var (field, query) in scopeCases)
+                    {
+                        SelectScopes(field);
+                        await SearchAsync(query, "已加载 1 / 1 条");
+                        var hit = Assert.Single(window.SearchItemsForTest);
+                        var location = Assert.Single(hit.FieldLocations!);
+                        Assert.Equal(field, location.Field);
+                        Assert.True(Guid.TryParse(location.VersionId, out var versionId));
+                        var current = Assert.IsType<NoteMaterialVersionDto>(
+                            (await api.GetNativeNoteCurrentAsync(Guid.Parse(hit.Id)))?.Data);
+                        Assert.Equal(versionId.ToString("D"), current.Upload.VersionId);
+                        IsolatedApiEnvironment.Trace($"[ISOLATED-SEARCH-SCOPE] field={field} noteId={hit.Id} version={versionId:D}");
+                    }
+
+                    var crossFieldQuery = queries["summaryUnique"] + " " + queries["tagUnique"];
+                    SelectScopes("summary", "tags");
+                    await SearchAsync(crossFieldQuery, "已加载 1 / 1 条");
+                    var material = Assert.Single(window.SearchItemsForTest);
+                    Assert.Equal(RequireNote(_isolated.Manifest, "jia_material").NoteId, material.Id);
+                    Assert.Equal(new[] { "summary", "tags" }, material.FieldLocations!.Select(item => item.Field));
+                    scopes["tags"].IsChecked = false;
+                    scopes["tags"].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "没有找到匹配内容");
+                    Assert.Empty(window.SearchItemsForTest);
+                    match.SelectedIndex = 1;
+                    await SearchAsync(crossFieldQuery, "已加载 1 / 1 条");
+                    Assert.Equal("summary", Assert.Single(Assert.Single(window.SearchItemsForTest).FieldLocations!).Field);
+
+                    scopes["summary"].IsChecked = false;
+                    scopes["summary"].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "没有找到匹配内容");
+                    Assert.Empty(window.SearchItemsForTest);
+
+                    SelectScopes("body");
+                    match.SelectedIndex = 0;
+                    sort.SelectedIndex = 2;
+                    await SearchAsync(pageQuery, "已加载 20 / 21 条");
+                    var staleOrder = published.AsEnumerable().Reverse().Take(20)
+                        .Select(note => note.NoteId.ToString("D")).ToArray();
+                    Assert.Equal(staleOrder, window.SearchResultRowIdsForTest);
+                    var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
+                    results.SelectedIndex = 4;
+                    var selectedId = staleOrder[4];
+
+                    var departed = published[^1];
+                    var changed = await publisherStore.SaveAsync(departed.NoteId, departed.Title, "替换原稿");
+                    Assert.Equal("Uploaded", (await publisher.UploadVersionAsync(
+                        departed.NoteId, changed.CurrentVersionId, userConfirmedStorage: true)).Upload.Phase);
+                    var arrived = await PublishAsync("分页新增样例");
+
+                    var more = Assert.IsType<Button>(window.FindName("ServerSearchMoreButton"));
+                    Assert.True(more.IsVisible && more.IsEnabled);
+                    more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "40901");
+                    Assert.Equal(staleOrder, window.SearchResultRowIdsForTest);
+                    Assert.Equal(selectedId, window.SelectedSearchResultIdForTest);
+                    var failure = Assert.Single(await new NoteSearchFailureLog(
+                        Path.Combine(store.Root, "search-failures.jsonl")).ReadAsync());
+                    Assert.Equal("40901", failure.Code);
+                    Assert.False(string.IsNullOrWhiteSpace(failure.CorrelationId));
+                    var serverLog = await _isolated.WaitForRequestLogAsync(failure.CorrelationId!);
+                    Assert.Equal(409, serverLog.GetProperty("StatusCode").GetInt32());
+
+                    var restart = Assert.IsType<Button>(window.FindName("ServerSearchMoreRetryButton"));
+                    Assert.True(restart.IsVisible && restart.IsEnabled);
+                    Assert.Equal("重新搜索", restart.Content);
+                    restart.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "已加载 20 / 21 条");
+                    Assert.Equal(selectedId, window.SelectedSearchResultIdForTest);
+                    Assert.True(more.IsVisible && more.IsEnabled);
+                    more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "已加载 21 / 21 条");
+                    var expected = new[] { arrived }.Concat(published.Take(20).Reverse())
+                        .Select(note => note.NoteId.ToString("D")).ToArray();
+                    Assert.Equal(expected, window.SearchResultRowIdsForTest);
+                    Assert.Equal(selectedId, window.SelectedSearchResultIdForTest);
+                    Assert.Equal(pageQuery, box.Text);
+                    Assert.Equal(2, sort.SelectedIndex);
+                    Assert.Equal(0, match.SelectedIndex);
+                    Assert.Equal(new[] { "body" }, scopes.Where(pair => pair.Value.IsChecked).Select(pair => pair.Key));
+                    Assert.Equal(failure, Assert.Single(await new NoteSearchFailureLog(
+                        Path.Combine(store.Root, "search-failures.jsonl")).ReadAsync()));
+                    IsolatedApiEnvironment.Trace($"[ISOLATED-SEARCH-RESTART] correlationId={failure.CorrelationId} selected={selectedId}"
+                        + $" departed={departed.NoteId:D} arrived={arrived.NoteId:D} ids={string.Join(',', expected)}");
+
+                    void SelectScopes(params string[] fields)
+                    {
+                        foreach (var (field, scope) in scopes)
+                        {
+                            scope.IsChecked = fields.Contains(field, StringComparer.Ordinal);
+                        }
+                    }
+
+                    async Task SearchAsync(string query, string status)
+                    {
+                        box.Text = query;
+                        searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        await WaitForSearchStatusAsync(window, status);
+                    }
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
         }
     }
 

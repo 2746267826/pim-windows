@@ -17,7 +17,7 @@ namespace Pim.Client.App.Tests;
 /// Windows 同作业隔离 API 的测试侧装配入口。
 ///
 /// <para>
-/// 本 job 内自建一次性实例：从公开 <c>pim-api</c> 检出固定造数提交，
+/// 本 job 内自建一次性实例：从公开 <c>pim-api</c> 检出固定产品和造数提交，
 /// 用 runner 预装的 Windows 原生 PostgreSQL（本轮唯一库名、存储/密钥/日志全落 runner 临时目录）
 /// 起回环 API，跑 <c>A02A04_SEED_ONLY=1</c> 造数，再把当轮身份交给真实 WPF 用例。
 /// 所有环境准备都在 <see cref="StartAsync"/> 内完成，STA 窗口步骤之前不再做任何装配。
@@ -33,10 +33,10 @@ namespace Pim.Client.App.Tests;
 internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 {
     public const string SeedSha = "a0c91a060ed96a2d665095435f6366e1489d5a93";
-    public const string ProductBaselineSha = "20edae19b56d86711a135655faf4f89dcfe9ed13";
-    public const string ContractBlob = "25d410c821a2cc9400c8356a24373c1a9a68e294";
+    public const string ProductBaselineSha = "ca7c4b7b48ae77c95e1a81ebb823ad7a82aee53e";
+    public const string ContractBlob = "85798f656935cdc264c2dcd32b4e7d33189083b3";
     public const string ContractSha256 =
-        "e4b80329b98342c3df1f7ff7ea205f91d9d54fc1d49ad23f36573b64a9ec2fa8";
+        "2296055f5decb2f248cf5d537efc0f8cb9f3c50be60fc89aaacbe765ea6bd9d7";
     public const int ApiPort = 5999;
     public const string PostgresSource =
         "runner 镜像自带 PostgreSQL 17（PGBIN）：本轮 initdb 新数据目录 + pg_ctl 回环实例";
@@ -68,6 +68,8 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     public int PgPort { get; private set; }
 
     public string ApiRepoDir => Path.Combine(Root, "pim-api");
+
+    private string SeedScript => Path.Combine(Root, "api-acceptance.py");
 
     public string ConnectionString =>
         $"Host=127.0.0.1;Port={PgPort};Database={DatabaseName};Username=postgres;Password=root";
@@ -327,17 +329,19 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         await Run(git, ["remote", "add", "origin", "https://github.com/2746267826/pim-api.git"],
             ApiRepoDir, cancellationToken);
 
-        var seed = await FetchCommitAsync(git, SeedSha, cancellationToken);
-        if (!string.Equals(seed, SeedSha, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException($"造数提交校验收不到 {SeedSha}，实际 {seed}");
-        }
+        await FetchCommitAsync(git, SeedSha, cancellationToken);
+        await Run(git, ["checkout", "-q", "--detach", SeedSha], ApiRepoDir, cancellationToken);
+        File.Copy(Path.Combine(ApiRepoDir, "scripts", "ci", "api-acceptance.py"), SeedScript);
 
-        await Run(git, ["checkout", "-q", "--detach", "FETCH_HEAD"], ApiRepoDir, cancellationToken);
-        Record(
-            "checkout",
-            "ok",
-            "pim-api HEAD=" + (await Run(git, ["rev-parse", "HEAD"], ApiRepoDir, cancellationToken)).Trim());
+        await FetchCommitAsync(git, ProductBaselineSha, cancellationToken);
+        await Run(git, ["checkout", "-q", "--detach", ProductBaselineSha], ApiRepoDir, cancellationToken);
+        var product = (await Run(git, ["rev-parse", "HEAD"], ApiRepoDir, cancellationToken)).Trim();
+        if (product != ProductBaselineSha)
+        {
+            throw new InvalidOperationException($"产品检出 {product} 与固定版本 {ProductBaselineSha} 不一致。");
+        }
+        BaselineVerification = $"产品检出 {product}，同轮造数脚本来自 {SeedSha}";
+        Record("checkout", "ok", BaselineVerification);
 
         var blob = (await Run(
             git,
@@ -359,27 +363,6 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             throw new InvalidOperationException($"固定契约校验失败：{ContractVerification}");
         }
 
-        try
-        {
-            var baseline = await FetchCommitAsync(git, ProductBaselineSha, cancellationToken);
-            var diff = await Run(
-                git,
-                ["diff", "--stat", baseline, SeedSha, "--", "src", "contract"],
-                ApiRepoDir,
-                cancellationToken);
-            BaselineVerification = string.IsNullOrWhiteSpace(diff)
-                ? $"产品基线 {ProductBaselineSha} 与造数提交的 src/contract 逐字节一致"
-                : $"产品基线差异：{diff.Trim()}";
-            Record("baseline", "ok", BaselineVerification);
-        }
-        catch (Exception exception)
-        {
-            // 基线比较只是形状校验；网络抖动不制造产品失败，但如实记未取到。
-            BaselineVerification = "NOT-VERIFIED（基线提交下载失败）：" + Describe(exception);
-            Record("baseline", "unverified", BaselineVerification);
-        }
-
-        await Run(git, ["checkout", "-q", "--detach", SeedSha], ApiRepoDir, cancellationToken);
     }
 
     private async Task<string> FetchCommitAsync(
@@ -765,7 +748,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
         var result = await RunToolAsync(
             python,
-            ["scripts/ci/api-acceptance.py"],
+            [SeedScript],
             ApiRepoDir,
             seedEnv,
             cancellationToken,
@@ -834,7 +817,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             [
                 script,
                 "--acceptance-script",
-                Path.Combine(ApiRepoDir, "scripts", "ci", "api-acceptance.py"),
+                SeedScript,
                 "--api-base",
                 ApiBaseUrl,
                 "--credentials",
