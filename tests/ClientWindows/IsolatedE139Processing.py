@@ -36,15 +36,20 @@ def exercise(api, model_url, credentials, note_id, version_id, query):
 
     token = request("POST", "/api/v1/auth/login", body=credentials)["accessToken"]
     model = request("POST", "/api/v1/ai/models", token, {
-        "name": "e139 Windows processing", "model": "e139-windows-text",
-        "baseUrl": model_url + "/v1/", "enabled": True, "capabilities": ["Text"],
+        "name": "e139 Windows processing", "model": "e139-windows-vision",
+        "baseUrl": model_url + "/v1/", "enabled": True, "capabilities": ["Text", "Vision"],
         "timeoutSeconds": 30, "maxOutputTokens": 1024, "apiKey": uuid.uuid4().hex,
     })
     settings = request("GET", SETTINGS, token)
     request("PUT", SETTINGS, token, {
         "expectedRevision": settings["revision"], "enabled": True,
-        "textModelId": model["id"], "noteOrganizationModelId": model["id"],
+        "textModelId": model["id"], "visionModelId": model["id"],
+        "noteOrganizationModelId": model["id"],
     })
+    configured = request("GET", SETTINGS, token)
+    require(configured["enabled"] and configured["visionModelId"] == model["id"]
+            and configured["noteOrganizationModelId"] == model["id"],
+            "The isolated photo organization model is not enabled")
     state_path = f"{PROCESSING}?noteId={note_id}&versionId={version_id}"
     current_path = f"/api/v1/native-notes/{note_id}/current"
     current = request("GET", current_path, token)
