@@ -703,6 +703,10 @@ public class ContractBoundaryBehaviorTests
     private const string IntEnvelopeBody =
         "{\"code\":0,\"data\":0,\"message\":\"\",\"timestamp\":\"2026-10-14T00:00:00Z\"}";
 
+    /// <summary>契约 <c>ApiVersionResponse</c> 是裸对象（不是 <c>ApiResponse</c> 信封）。</summary>
+    private const string ApiVersionBody =
+        "{\"version\":\"26.11.1073\",\"capabilities\":[]}";
+
     private sealed record OperationCase(
         string Method,
         string Path,
@@ -725,6 +729,9 @@ public class ContractBoundaryBehaviorTests
         new("POST", "/api/v1/auth/refresh",
             new RefreshRequest { RefreshToken = "r" },
             (api, req) => api.RefreshTokenAsync((RefreshRequest)req!)),
+        new("GET", "/api/version", null,
+            (api, _) => api.GetApiVersionAsync(),
+            ResponseBody: ApiVersionBody),
         new("POST", "/api/v1/daemon/heartbeat",
             new DaemonHeartbeatRequest
             {

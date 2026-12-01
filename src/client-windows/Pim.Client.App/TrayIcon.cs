@@ -393,7 +393,13 @@ public partial class TrayIcon : IDisposable
     private static string ResolveServerUrl(string? serverUrl)
     {
         if (!string.IsNullOrWhiteSpace(serverUrl)) return serverUrl!.Trim();
-        try { return DaemonConfig.Load().ServerUrl?.Trim() ?? ClientDefaults.DefaultServerUrl; }
+        try
+        {
+            var persisted = DaemonConfig.Load().ServerUrl?.Trim();
+            return string.IsNullOrWhiteSpace(persisted)
+                ? ClientDefaults.DefaultServerUrl
+                : persisted;
+        }
         catch { return ClientDefaults.DefaultServerUrl; }
     }
 

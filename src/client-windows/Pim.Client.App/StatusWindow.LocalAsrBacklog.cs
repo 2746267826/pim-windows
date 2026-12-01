@@ -78,7 +78,11 @@ public partial class StatusWindow
 
         try
         {
-            var serverUrl = ApiClient.NormalizeServerUrl(_authService.ServerUrl);
+            if (!ServerTargetUrl.TryNormalize(_authService.ServerUrl, out var serverUrl, out _))
+            {
+                return null;
+            }
+
             return new LocalAccountScope(serverUrl, _authService.CurrentUserId);
         }
         catch (ArgumentException)

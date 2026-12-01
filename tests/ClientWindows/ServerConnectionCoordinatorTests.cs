@@ -1,0 +1,451 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using Pim.Client.Core.Services;
+using Xunit;
+
+namespace Pim.UnitTests.ClientWindows;
+
+public sealed class ServerConnectionCoordinatorTests : IDisposable
+{
+    private readonly string _dir;
+    private readonly string _tokenPath;
+
+    public ServerConnectionCoordinatorTests()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "pim-l09-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
+        _tokenPath = Path.Combine(_dir, "token.json");
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public async Task ConnectAndContinue_SavesTargetProbesApiVersionAndSwitchesAuthTarget()
+    {
+        var handler = new AccountHandler();
+        var preferences = new InMemoryPreferencesStore();
+        var api = new ApiClient(() => handler);
+        var auth = new AuthService(api, _tokenPath);
+        var coordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+
+        var result = await coordinator.ConnectAndContinueAsync("https://pim.example.test");
+
+        Assert.True(result.Success);
+        Assert.Equal("https://pim.example.test", result.ServerUrl);
+        Assert.Equal("26.11.1073", result.ServerVersion);
+        Assert.Equal("https://pim.example.test", preferences.ServerUrl);
+        Assert.Equal("https://pim.example.test/api/v1", auth.ServerUrl);
+        var probe = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Get, probe.Method);
+        Assert.Equal("/api/version", probe.Path);
+        Assert.Equal("pim.example.test", probe.Host);
+        Assert.Null(probe.Authorization);
+
+        // 输入不带协议时，远程地址按现有规则补 https；本机地址仍补 http。
+        Assert.True(ServerTargetUrl.TryNormalize("127.0.0.1:5858", out var local, out _));
+        Assert.Equal("http://127.0.0.1:5858", local);
+    }
+
+    [Fact]
+    public async Task ConnectAndContinue_SaveFailureKeepsCommittedTargetAndOldSession()
+    {
+        var handler = new AccountHandler();
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://old.example.test",
+        };
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://old.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("old-user", "synthetic-password"));
+        Assert.True(auth.IsAuthenticated);
+
+        preferences.FailSave = true;
+        var coordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+        var requestCount = handler.Requests.Count;
+
+        var result = await coordinator.ConnectAndContinueAsync("https://new.example.test");
+
+        Assert.False(result.Success);
+        Assert.Equal(ServerConnectFailure.SaveFailed, result.Failure);
+        Assert.Equal("https://old.example.test", preferences.ServerUrl);
+        Assert.True(auth.IsAuthenticated);
+        Assert.Equal("https://old.example.test/api/v1", auth.ServerUrl);
+        Assert.Equal(requestCount, handler.Requests.Count);
+        Assert.True(File.Exists(_tokenPath));
+    }
+
+    [Fact]
+    public async Task ConnectAndContinue_ProbeFailureStillCommitsTargetAndClearsOldSession()
+    {
+        var handler = new AccountHandler { FailVersion = true };
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://old.example.test",
+        };
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://old.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("old-user", "synthetic-password"));
+
+        var coordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+
+        var result = await coordinator.ConnectAndContinueAsync("https://new.example.test");
+
+        Assert.False(result.Success);
+        Assert.Equal(ServerConnectFailure.Unreachable, result.Failure);
+        Assert.Equal("https://new.example.test", preferences.ServerUrl);
+        Assert.False(auth.IsAuthenticated);
+        Assert.False(File.Exists(_tokenPath));
+        Assert.Equal("https://new.example.test/api/v1", auth.ServerUrl);
+    }
+
+    [Fact]
+    public async Task Login_UsesGeneratedLoginOperationAndPersistsServerBoundToken()
+    {
+        var handler = new AccountHandler();
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://pim.example.test",
+        };
+        var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
+        var coordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+
+        var result = await coordinator.LoginAsync("alice@example.test", "synthetic-password");
+
+        Assert.True(result.Success);
+        Assert.True(auth.IsAuthenticated);
+        Assert.Equal("alice@example.test", auth.CurrentUsername);
+        Assert.Equal("alice@example.test", preferences.LastUsername);
+        var login = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, login.Method);
+        Assert.Equal("/api/v1/auth/login", login.Path);
+        Assert.Contains("\"username\":\"alice@example.test\"", login.Body);
+        Assert.Contains("\"password\":\"synthetic-password\"", login.Body);
+        Assert.True(File.Exists(_tokenPath));
+        using var token = JsonDocument.Parse(await File.ReadAllTextAsync(_tokenPath));
+        Assert.Equal(
+            "https://pim.example.test/api/v1",
+            token.RootElement.GetProperty("ServerBaseUrl").GetString());
+    }
+
+    [Fact]
+    public async Task Login_LogoutDuringInFlightLoginDiscardsLateResponse()
+    {
+        var handler = new AccountHandler { DelayLogin = true };
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://pim.example.test",
+        };
+        var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
+        var coordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+
+        var login = coordinator.LoginAsync("late-user", "synthetic-password");
+        await handler.LoginReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        coordinator.Logout();
+        handler.ReleaseLogin.TrySetResult();
+
+        var late = await login.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(late.Success);
+        Assert.False(auth.IsAuthenticated);
+        Assert.Null(auth.CurrentUsername);
+        Assert.False(File.Exists(_tokenPath));
+    }
+
+    [Fact]
+    public async Task Restore_ExpiredTokenRefreshesGeneratedOperationAndKeepsServerBinding()
+    {
+        var handler = new AccountHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://pim.example.test");
+        var auth = new AuthService(api, _tokenPath);
+
+        await WriteTokenAsync(
+            accessToken: "expired-access",
+            refreshToken: "refresh-old",
+            expiresAt: DateTimeOffset.UtcNow.AddMinutes(-30),
+            serverBaseUrl: "https://pim.example.test/api/v1");
+
+        var result = await auth.TryRestoreTokenDetailedAsync();
+
+        Assert.Equal(Pim.Client.Core.Models.TokenRestoreResult.Success, result);
+        Assert.True(auth.IsAuthenticated);
+        var refresh = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, refresh.Method);
+        Assert.Equal("/api/v1/auth/refresh", refresh.Path);
+        using var token = JsonDocument.Parse(await File.ReadAllTextAsync(_tokenPath));
+        Assert.Equal("access-refreshed", token.RootElement.GetProperty("AccessToken").GetString());
+        Assert.Equal(
+            "https://pim.example.test/api/v1",
+            token.RootElement.GetProperty("ServerBaseUrl").GetString());
+    }
+
+    [Fact]
+    public async Task Restore_ValidBoundTokenRecoversSessionWithoutNetwork()
+    {
+        var handler = new AccountHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://pim.example.test");
+        var first = new AuthService(api, _tokenPath);
+        Assert.True(await first.LoginAsync("alice@example.test", "synthetic-password"));
+        Assert.True(File.Exists(_tokenPath));
+        var requestCount = handler.Requests.Count;
+
+        var reopenedApi = new ApiClient(() => handler);
+        reopenedApi.SetBaseUrl("https://pim.example.test");
+        var reopened = new AuthService(reopenedApi, _tokenPath);
+        var result = await reopened.TryRestoreTokenDetailedAsync();
+
+        Assert.Equal(Pim.Client.Core.Models.TokenRestoreResult.Success, result);
+        Assert.True(reopened.IsAuthenticated);
+        Assert.Equal("login-user", reopened.CurrentUsername);
+        Assert.Equal(requestCount, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Restore_NetworkFailureKeepsCredentialFileForReopen()
+    {
+        var handler = new AccountHandler { FailRefresh = true };
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://pim.example.test");
+        var auth = new AuthService(api, _tokenPath);
+
+        await WriteTokenAsync(
+            accessToken: "expired-access",
+            refreshToken: "refresh-old",
+            expiresAt: DateTimeOffset.UtcNow.AddMinutes(-30),
+            serverBaseUrl: "https://pim.example.test/api/v1");
+
+        var first = await auth.TryRestoreTokenDetailedAsync();
+
+        Assert.Equal(Pim.Client.Core.Models.TokenRestoreResult.PendingNetwork, first);
+        Assert.True(File.Exists(_tokenPath));
+        Assert.False(auth.IsAuthenticated);
+        Assert.Equal("offline-user", auth.CurrentUsername);
+
+        // “重开”等价于新进程用同一份 token 再恢复：仍然保留凭据，不把一次超时当登出。
+        var reopened = new AuthService(new ApiClient(() => handler), _tokenPath);
+        var second = await reopened.TryRestoreTokenDetailedAsync();
+        Assert.Equal(Pim.Client.Core.Models.TokenRestoreResult.PendingNetwork, second);
+        Assert.True(File.Exists(_tokenPath));
+    }
+
+    [Fact]
+    public async Task Restore_TokenFromDifferentServerIsDiscardedWithoutAnyRequest()
+    {
+        var handler = new AccountHandler();
+        var apiA = new ApiClient(() => handler);
+        apiA.SetBaseUrl("https://one.example.test");
+        var authA = new AuthService(apiA, _tokenPath);
+        Assert.True(await authA.LoginAsync("user-a", "synthetic-password"));
+        Assert.True(File.Exists(_tokenPath));
+        var requestCount = handler.Requests.Count;
+
+        var apiB = new ApiClient(() => handler);
+        apiB.SetBaseUrl("https://two.example.test");
+        var authB = new AuthService(apiB, _tokenPath);
+
+        var result = await authB.TryRestoreTokenDetailedAsync();
+
+        Assert.Equal(Pim.Client.Core.Models.TokenRestoreResult.NoSavedToken, result);
+        Assert.False(authB.IsAuthenticated);
+        Assert.False(File.Exists(_tokenPath));
+        Assert.Equal(requestCount, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Restore_LegacyTokenWithoutServerIdentityIsDiscarded()
+    {
+        await File.WriteAllTextAsync(
+            _tokenPath,
+            JsonSerializer.Serialize(new
+            {
+                AccessToken = "legacy-access",
+                RefreshToken = "legacy-refresh",
+                ExpiresAt = DateTimeOffset.UtcNow.AddHours(2),
+                UserId = "legacy-user",
+                Username = "legacy",
+                DisplayName = "Legacy",
+            }));
+        var handler = new AccountHandler();
+        var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
+
+        var result = await auth.TryRestoreTokenDetailedAsync();
+
+        Assert.Equal(Pim.Client.Core.Models.TokenRestoreResult.NoSavedToken, result);
+        Assert.False(auth.IsAuthenticated);
+        Assert.False(File.Exists(_tokenPath));
+        Assert.Empty(handler.Requests);
+    }
+
+    private async Task WriteTokenAsync(
+        string accessToken,
+        string refreshToken,
+        DateTimeOffset expiresAt,
+        string serverBaseUrl)
+    {
+        await File.WriteAllTextAsync(
+            _tokenPath,
+            JsonSerializer.Serialize(new
+            {
+                AccessToken = accessToken,
+                RefreshToken = refreshToken,
+                ExpiresAt = expiresAt,
+                ServerBaseUrl = serverBaseUrl,
+                UserId = "offline-user-id",
+                Username = "offline-user",
+                DisplayName = "Offline User",
+            }));
+    }
+
+    private sealed class InMemoryPreferencesStore : IAccountPreferencesStore
+    {
+        public string? ServerUrl { get; set; }
+        public bool FailSave { get; set; }
+        public string? LastUsername { get; private set; }
+        public string? LastUsernameServerUrl { get; private set; }
+
+        public string? ReadServerUrl() => ServerUrl;
+
+        public bool TryWriteServerUrl(string serverUrl, out string? error)
+        {
+            if (FailSave)
+            {
+                error = "synthetic save failure";
+                return false;
+            }
+
+            ServerUrl = serverUrl;
+            error = null;
+            return true;
+        }
+
+        public string? ReadLastUsername(string serverUrl)
+            => ServerTargetUrl.AreSameTarget(LastUsernameServerUrl, serverUrl)
+                ? LastUsername
+                : null;
+
+        public bool TryWriteLastUsername(string serverUrl, string username, out string? error)
+        {
+            LastUsername = username;
+            LastUsernameServerUrl = serverUrl;
+            error = null;
+            return true;
+        }
+    }
+
+    private sealed class AccountHandler : HttpMessageHandler
+    {
+        public List<RecordedRequest> Requests { get; } = [];
+        public TaskCompletionSource LoginReceived { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseLogin { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool DelayLogin { get; init; }
+        public bool FailVersion { get; init; }
+        public bool FailRefresh { get; init; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var body = request.Content is null
+                ? null
+                : await request.Content.ReadAsStringAsync(cancellationToken);
+            var uri = request.RequestUri!;
+            Requests.Add(new RecordedRequest(
+                request.Method,
+                uri.Host,
+                uri.AbsolutePath,
+                body,
+                request.Headers.Authorization?.Parameter));
+
+            if (uri.AbsolutePath == "/api/version")
+            {
+                return FailVersion
+                    ? Json(HttpStatusCode.InternalServerError, "{\"message\":\"down\"}")
+                    : Json(
+                        HttpStatusCode.OK,
+                        "{\"version\":\"26.11.1073\",\"capabilities\":[\"androidEmbedV1\"]}");
+            }
+
+            if (uri.AbsolutePath == "/api/v1/auth/login")
+            {
+                LoginReceived.TrySetResult();
+                if (DelayLogin)
+                {
+                    await ReleaseLogin.Task.WaitAsync(cancellationToken);
+                }
+
+                return Json(HttpStatusCode.OK, AuthEnvelope("login-user"));
+            }
+
+            if (uri.AbsolutePath == "/api/v1/auth/refresh")
+            {
+                if (FailRefresh)
+                {
+                    throw new HttpRequestException("synthetic network failure");
+                }
+
+                return Json(HttpStatusCode.OK, AuthEnvelope("offline-user"));
+            }
+
+            return Json(HttpStatusCode.NotFound, "{\"message\":\"not found\"}");
+        }
+
+        private string AuthEnvelope(string username)
+        {
+            return $$"""
+                {
+                  "code": 0,
+                  "message": "ok",
+                  "timestamp": "2026-12-01T00:00:00Z",
+                  "data": {
+                    "accessToken": "access-refreshed",
+                    "refreshToken": "refresh-new",
+                    "expiresAt": "{{DateTimeOffset.UtcNow.AddHours(2):O}}",
+                    "user": {
+                      "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                      "username": "{{username}}",
+                      "displayName": "Account User",
+                      "role": "user"
+                    }
+                  }
+                }
+                """;
+        }
+
+        private static HttpResponseMessage Json(HttpStatusCode status, string json)
+            => new(status)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            };
+    }
+
+    private sealed record RecordedRequest(
+        HttpMethod Method,
+        string Host,
+        string Path,
+        string? Body,
+        string? Authorization);
+}

@@ -32,6 +32,12 @@ public class AuthService
     public event Action<TokenSaveStatus>? TokenSaveFailed;
 
     /// <summary>
+    /// 登录、退出、服务器目标变化或续期成功（含暂时离线后的恢复）后触发。
+    /// 监听方用它把本机运行作用域（如本地 ASR）重新绑定到当前账号。
+    /// </summary>
+    public event Action? SessionChanged;
+
+    /// <summary>
     /// 到期前续期的提前量（WO-ISSUES-396-400-20261007 REQ-5 / issue #400）。
     /// access token 有效期约 15 分钟，客户端循环最快 30 秒一跑，
     /// 提前 2 分钟续期保证在令牌失效**之前**就换好新令牌，不再制造 401。
@@ -84,50 +90,67 @@ public class AuthService
         get => _apiClient.CurrentBaseUrl;
         set
         {
-            if (_apiClient.IsSameDeployment(value))
+            if (!ServerTargetUrl.TryNormalize(value, out var normalized, out var error))
+            {
+                throw new ArgumentException(error, nameof(value));
+            }
+
+            if (_apiClient.IsSameDeployment(normalized))
             {
                 return;
             }
 
-            InvalidateSessionForServerChange();
-            _apiClient.SetBaseUrl(value);
+            lock (_saveLock)
+            {
+                if (_apiClient.IsSameDeployment(normalized))
+                {
+                    return;
+                }
+
+                // 先清旧会话（内存 + 持久化凭据），再把 HTTP 边界指向新目标。
+                // 目标变化时绝不能把旧 Bearer 带到新部署，也不能让旧 token.json 留在原处。
+                // SetBaseUrl 会重建 HttpClient，且只在同一 canonical deployment 下保留 Authorization；
+                // 这里不再额外调用 ClearAccessToken，避免一次目标变化触发两个 scope 事件。
+                ClearSessionLocked(clearHttpAuthorization: false);
+                try
+                {
+                    _apiClient.SetBaseUrl(normalized);
+                }
+                catch
+                {
+                    // 地址应用失败时旧 HttpClient 仍在；必须清掉旧 Bearer，不能出现
+                    // “AuthService 已登出、底层客户端却还能带旧令牌”的状态。
+                    _apiClient.ClearAccessToken();
+                    throw;
+                }
+            }
+
+            SessionChanged?.Invoke();
         }
     }
 
-    public async Task<bool> LoginAsync(string username, string password)
+    public async Task<bool> LoginAsync(
+        string username,
+        string password,
+        CancellationToken cancellationToken = default)
     {
+        int requestEpoch;
+        string requestServer;
+        lock (_saveLock)
+        {
+            requestEpoch = Volatile.Read(ref _sessionEpoch);
+            requestServer = _apiClient.CurrentBaseUrl;
+        }
+
         var result = await _apiClient.LoginAsync(new LoginRequest
         {
             Username = username,
             Password = password,
-        });
+        }, cancellationToken).ConfigureAwait(false);
 
         if (result?.Data is null) return false;
 
-        ApplyTokensAndSave(result.Data);
-        return true;
-    }
-
-    public async Task<string?> RegisterAsync(
-        string username, string email, string password, string? displayName)
-    {
-        var result = await _apiClient.RegisterAsync(new RegisterRequest
-        {
-            Username = username,
-            Email = email,
-            Password = password,
-            DisplayName = displayName,
-        });
-
-        if (result is { Code: 0, Data: not null })
-        {
-            ApplyTokensAndSave(result.Data);
-            return null;
-        }
-
-        return result is null
-            ? "服务器无响应"
-            : $"错误码 {result.Code}: {result.Message}";
+        return ApplyTokensAndSave(result.Data, requestEpoch, requestServer);
     }
 
     public async Task<TokenRestoreResult> TryRestoreTokenDetailedAsync()
@@ -140,23 +163,51 @@ public class AuthService
             if (load.Data is null) return TokenRestoreResult.NoSavedToken;
             var data = load.Data;
 
-            _accessToken = data.AccessToken;
-            _refreshToken = data.RefreshToken;
-            _accessTokenExpiry = data.ExpiresAt;
-            CurrentUserId = data.UserId;
-            CurrentUsername = data.Username;
-            CurrentDisplayName = data.DisplayName;
+            var currentServer = _apiClient.CurrentBaseUrl;
 
-            if (!string.IsNullOrEmpty(_accessToken))
+            // L09：持久化令牌必须带服务器身份。旧版 token.json 没有该字段，
+            // 无法证明它属于当前目标；宁可要求重新登录，也不能把旧身份发到新服务器。
+            if (string.IsNullOrWhiteSpace(data.ServerBaseUrl)
+                || !ServerTargetUrl.AreSameTarget(data.ServerBaseUrl, currentServer))
             {
-                _apiClient.SetAccessToken(_accessToken);
+                System.Diagnostics.Debug.WriteLine(
+                    "[AuthService] Persisted token has no matching server target; discarding it");
+                TryDeleteTokenFile();
+                return TokenRestoreResult.NoSavedToken;
             }
-            _apiClient.RenewTokenAsync = RefreshAsync;
-            _apiClient.IsTokenRenewalDue = () => IsAccessTokenRenewalDue;
+
+            int loadEpoch;
+            lock (_saveLock)
+            {
+                if (!string.Equals(
+                        _apiClient.CurrentBaseUrl,
+                        currentServer,
+                        StringComparison.Ordinal))
+                {
+                    return TokenRestoreResult.NoSavedToken;
+                }
+
+                loadEpoch = Volatile.Read(ref _sessionEpoch);
+                _accessToken = data.AccessToken;
+                _refreshToken = data.RefreshToken;
+                _accessTokenExpiry = data.ExpiresAt;
+                CurrentUserId = data.UserId;
+                CurrentUsername = data.Username;
+                CurrentDisplayName = data.DisplayName;
+
+                if (!string.IsNullOrEmpty(_accessToken))
+                {
+                    _apiClient.SetAccessToken(_accessToken);
+                }
+
+                _apiClient.RenewTokenAsync = RefreshAsync;
+                _apiClient.IsTokenRenewalDue = () => IsAccessTokenRenewalDue;
+            }
+
+            SessionChanged?.Invoke();
 
             // 历史（或非 Windows）明文成功加载后立即安全迁移：内存里已是本次会话的凭据，
             // 复用同一条「加密 + 临时文件 + 原子替换」路径。失败不删原文件、不影响本次恢复。
-            var loadEpoch = Volatile.Read(ref _sessionEpoch);
             if (load.WasPlaintext && _protector.ShouldMigratePlaintext)
             {
                 TokenSaveStatus? migrationFailure;
@@ -229,7 +280,7 @@ public class AuthService
         TokenSaveStatus? failure = null;
         // 调用方必须已持有 _saveLock：加密、写盘与会话状态变更在同一临界区内，
         // 并发登录/续期/登出不会交错出「半新半旧」或「登出后旧会话写回」。
-            if (Volatile.Read(ref _sessionEpoch) != epoch) return null;
+        if (Volatile.Read(ref _sessionEpoch) != epoch) return null;
         try
         {
             var data = new PersistedToken
@@ -237,6 +288,7 @@ public class AuthService
                 AccessToken = _accessToken!,
                 RefreshToken = _refreshToken!,
                 ExpiresAt = _accessTokenExpiry,
+                ServerBaseUrl = _apiClient.CurrentBaseUrl,
                 UserId = CurrentUserId,
                 Username = CurrentUsername,
                 DisplayName = CurrentDisplayName
@@ -312,18 +364,33 @@ public class AuthService
     }
 
     /// <summary>
-    /// 登录/注册成功：换代 + Apply + 落盘在同一临界区内完成，避免与 Logout/续期交错。
+    /// 登录成功：先确认响应确实来自发起登录时的服务器与会话代次，再换代 + Apply + 落盘。
+    /// 登录期间用户切换目标/退出时，迟到的响应不得把旧身份写进新目标。
     /// </summary>
-    private void ApplyTokensAndSave(AuthResponse data)
+    private bool ApplyTokensAndSave(
+        AuthResponse data,
+        int expectedEpoch,
+        string expectedServer)
     {
         TokenSaveStatus? failure;
         lock (_saveLock)
         {
+            if (Volatile.Read(ref _sessionEpoch) != expectedEpoch
+                || !string.Equals(
+                    _apiClient.CurrentBaseUrl,
+                    expectedServer,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+
             var epoch = Interlocked.Increment(ref _sessionEpoch);
             ApplyTokens(data);
             failure = SaveTokenLocked(epoch);
         }
         if (failure is { } status) TokenSaveFailed?.Invoke(status);
+        SessionChanged?.Invoke();
+        return true;
     }
 
     private void WriteTokenFileAtomically(byte[] toWrite)
@@ -386,10 +453,12 @@ public class AuthService
         // 请求期间若发生 Logout/新登录，旧响应/旧令牌不得再复活或覆盖凭据。
         string localRefreshToken;
         int requestEpoch;
+        string requestServer;
         lock (_saveLock)
         {
             requestEpoch = Volatile.Read(ref _sessionEpoch);
             localRefreshToken = _refreshToken!;
+            requestServer = _apiClient.CurrentBaseUrl;
         }
 
         try
@@ -410,6 +479,15 @@ public class AuthService
                 {
                     return false;
                 }
+
+                if (!string.Equals(
+                        _apiClient.CurrentBaseUrl,
+                        requestServer,
+                        StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
                 // 会话仍有效：应用新令牌并落盘，锁外再触发失败事件。
                 _accessToken = result.Data.AccessToken;
                 _refreshToken = result.Data.RefreshToken;
@@ -418,19 +496,23 @@ public class AuthService
                 failure = SaveTokenLocked(requestEpoch);
             }
             if (failure is { } refreshFailure) TokenSaveFailed?.Invoke(refreshFailure);
+            SessionChanged?.Invoke();
             return true;
         }
         catch (System.Net.Http.HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
         {
             // 401 只代表本会话的 refresh token 失效：请求期间若已换代（新登录/登出），不得踢掉新会话。
             // epoch 比较与 Logout 必须同一临界区，防比较后新登录的 TOCTOU；Monitor 可重入，锁内调 Logout 安全。
+            var loggedOut = false;
             lock (_saveLock)
             {
                 if (Volatile.Read(ref _sessionEpoch) == requestEpoch)
                 {
-                    Logout();
+                    ClearSessionLocked();
+                    loggedOut = true;
                 }
             }
+            if (loggedOut) SessionChanged?.Invoke();
             return false;
         }
         catch (Exception ex)
@@ -440,34 +522,35 @@ public class AuthService
         }
     }
 
-    private void InvalidateSessionForServerChange()
+    private void ClearSessionLocked(bool clearHttpAuthorization = true)
     {
-        lock (_saveLock)
+        Interlocked.Increment(ref _sessionEpoch);
+        _accessToken = null;
+        _refreshToken = null;
+        _accessTokenExpiry = default;
+        CurrentUserId = null;
+        CurrentUsername = null;
+        CurrentDisplayName = null;
+        if (clearHttpAuthorization)
         {
-            Interlocked.Increment(ref _sessionEpoch);
-            _accessToken = null;
-            _refreshToken = null;
-            _accessTokenExpiry = default;
-            CurrentUserId = null;
-            CurrentUsername = null;
-            CurrentDisplayName = null;
-            try { File.Delete(_tokenPath); } catch { }
+            _apiClient.ClearAccessToken();
         }
+        TryDeleteTokenFile();
     }
 
     public void Logout()
     {
         lock (_saveLock)
         {
-            Interlocked.Increment(ref _sessionEpoch);
-            _accessToken = null;
-            _refreshToken = null;
-            CurrentUserId = null;
-            CurrentUsername = null;
-            CurrentDisplayName = null;
-            _apiClient.ClearAccessToken();
-            try { File.Delete(_tokenPath); } catch { }
+            ClearSessionLocked();
         }
+
+        SessionChanged?.Invoke();
+    }
+
+    private void TryDeleteTokenFile()
+    {
+        try { File.Delete(_tokenPath); } catch { }
     }
 
     private class PersistedToken
@@ -475,6 +558,7 @@ public class AuthService
         public string AccessToken { get; set; } = string.Empty;
         public string RefreshToken { get; set; } = string.Empty;
         public DateTimeOffset ExpiresAt { get; set; }
+        public string? ServerBaseUrl { get; set; }
         public string? UserId { get; set; }
         public string? Username { get; set; }
         public string? DisplayName { get; set; }

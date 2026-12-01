@@ -47,12 +47,40 @@ public partial class StatusWindow : Window
         _modelInstallStore = App.Services.GetRequiredService<ModelInstallStore>();
         _runtimeInstallStore = App.Services.GetRequiredService<RuntimeInstallStore>();
         InitializeLocalAsrBacklog();
+        _authService.SessionChanged += OnAuthSessionChanged;
+        Closed += (_, _) => _authService.SessionChanged -= OnAuthSessionChanged;
 
         var config = DaemonConfig.Load();
-        ServerUrlBox.Text = config.ServerUrl;
+        ServerUrlBox.Text = ServerTargetUrl.TryNormalize(config.ServerUrl, out var normalized, out _)
+            ? normalized
+            : string.IsNullOrWhiteSpace(config.ServerUrl)
+                ? ClientDefaults.DefaultServerUrl
+                : config.ServerUrl;
         AutoStartCheckBox.IsChecked = config.AutoStart;
         OnLocalModelsRefresh(this, new RoutedEventArgs());
         RefreshAll();
+    }
+
+    private void OnAuthSessionChanged()
+    {
+        Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            if (!IsLoaded)
+            {
+                return;
+            }
+
+            try
+            {
+                await SyncLocalAsrBacklogScopeAsync();
+                RefreshAll();
+            }
+            catch (Exception ex)
+            {
+                Pim.Client.App.Services.Logger.Warn(
+                    $"Status window session refresh failed: {ex.GetType().Name}");
+            }
+        }));
     }
 
     private void RefreshAll()
@@ -74,11 +102,20 @@ public partial class StatusWindow : Window
         {
             AccountSummaryText.Text = $"{_authService.CurrentUsername} 已登录 · {_authService.ServerUrl}";
             LoginButton.Visibility = Visibility.Collapsed;
+            LogoutButton.Visibility = Visibility.Visible;
+        }
+        else if (_authService.HasSavedToken)
+        {
+            AccountSummaryText.Text =
+                $"暂时离线：保留上次登录 · {_authService.ServerUrl}（网络恢复后自动续期）";
+            LoginButton.Visibility = Visibility.Visible;
+            LogoutButton.Visibility = Visibility.Visible;
         }
         else
         {
             AccountSummaryText.Text = "未登录 · 上传到 PIM API 需要账户";
             LoginButton.Visibility = Visibility.Visible;
+            LogoutButton.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -435,26 +472,43 @@ public partial class StatusWindow : Window
 
     private void OnRefresh(object sender, RoutedEventArgs e) => RefreshAll();
 
-    private void OnSaveServerUrl(object sender, RoutedEventArgs e)
+    private async void OnSaveServerUrl(object sender, RoutedEventArgs e)
     {
         var url = ServerUrlBox.Text.Trim();
         if (string.IsNullOrEmpty(url)) return;
-        var normalizedUrl = ApiClient.NormalizeServerUrl(url);
 
-        if (!Uri.TryCreate(normalizedUrl, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        if (!ServerTargetUrl.TryNormalize(url, out var normalizedUrl, out var formatError))
         {
-            MessageBox.Show("请输入有效的服务器地址，例如 http://localhost:5858 或 https://example.com。", "PIM", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(
+                formatError + "\n例如 http://localhost:5858 或 https://example.com。",
+                "PIM",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
             return;
         }
 
+        var config = DaemonConfig.Load();
+        var previousUrl = config.ServerUrl;
+        config.ServerUrl = normalizedUrl;
+        if (!config.TrySave(out var saveError))
+        {
+            // 保存失败必须保留已提交目标与旧会话，且不再继续登录。
+            MessageBox.Show(
+                $"服务器地址未保存：{saveError}",
+                "PIM",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            return;
+        }
+
+        var targetChanged = !ServerTargetUrl.AreSameTarget(previousUrl, normalizedUrl);
         try
         {
-            _authService.ServerUrl = normalizedUrl;
+            if (targetChanged)
+            {
+                _authService.ServerUrl = normalizedUrl;
+            }
 
-            var config = DaemonConfig.Load();
-            config.ServerUrl = normalizedUrl;
-            config.Save();
             ServerUrlBox.Text = normalizedUrl;
         }
         catch (Exception ex)
@@ -463,18 +517,55 @@ public partial class StatusWindow : Window
             return;
         }
 
-        MessageBox.Show($"服务器地址已更新为：\n{normalizedUrl}", "PIM", MessageBoxButton.OK, MessageBoxImage.Information);
-        RefreshAll();
+        if (targetChanged)
+        {
+            await SyncLocalAsrBacklogScopeAsync();
+            RefreshAll();
+            MessageBox.Show(
+                $"服务器地址已更新为：\n{normalizedUrl}\n旧会话已清除，请重新登录。",
+                "PIM",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            var loginWindow = new LoginWindow();
+            if (loginWindow.ShowDialog() == true)
+            {
+                await SyncLocalAsrBacklogScopeAsync();
+                RefreshAll();
+            }
+        }
+        else
+        {
+            MessageBox.Show($"服务器地址已更新为：\n{normalizedUrl}", "PIM", MessageBoxButton.OK, MessageBoxImage.Information);
+            RefreshAll();
+        }
     }
 
-    private void OnLogin(object sender, RoutedEventArgs e)
+    private async void OnLogin(object sender, RoutedEventArgs e)
     {
         var loginWindow = new LoginWindow();
         var result = loginWindow.ShowDialog();
         if (result == true)
         {
+            await SyncLocalAsrBacklogScopeAsync();
             RefreshAll();
         }
+    }
+
+    private async void OnLogout(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(
+            "退出登录会清除本机保存的令牌，但保留服务器地址与未上传的本地内容。继续？",
+            "PIM",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        _authService.Logout();
+        await SyncLocalAsrBacklogScopeAsync();
+        RefreshAll();
     }
 
     private async void OnManualSync(object sender, RoutedEventArgs e)

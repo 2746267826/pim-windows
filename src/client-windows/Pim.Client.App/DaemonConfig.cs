@@ -1,15 +1,23 @@
 using System.IO;
 using System.Text.Json;
-using Pim.Client.Core;
 using Pim.Client.Core.Models;
 
 namespace Pim.Client.App;
 
 public class DaemonConfig
 {
-    public string ServerUrl { get; set; } = ClientDefaults.DefaultServerUrl;
+    /// <summary>
+    /// 用户已提交的服务器根地址。空串表示尚未完成 L09 首启配置；
+    /// 实际请求仍由 <c>ApiClient</c> 在未配置时使用本机默认地址。
+    /// </summary>
+    public string ServerUrl { get; set; } = "";
     public bool AutoStart { get; set; } = true;
     public TrackerConfig Tracker { get; set; } = new();
+
+    /// <summary>最近一次成功登录的账号名，仅用于同一服务器目标的重新登录预填。</summary>
+    public string LastUsername { get; set; } = "";
+
+    public string LastUsernameServerUrl { get; set; } = "";
 
     private static readonly string Dir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM");
@@ -29,7 +37,7 @@ public class DaemonConfig
         return new();
     }
 
-    public void Save()
+    public bool TrySave(out string? error)
     {
         try
         {
@@ -39,7 +47,18 @@ public class DaemonConfig
             File.WriteAllText(tmp, json);
             // Atomic replace: move temp over target
             File.Move(tmp, FilePath, overwrite: true);
+            error = null;
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public void Save()
+    {
+        TrySave(out _);
     }
 }

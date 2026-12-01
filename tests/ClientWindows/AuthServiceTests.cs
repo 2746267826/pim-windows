@@ -58,6 +58,7 @@ public class AuthServiceTests : IDisposable
             AccessToken = "valid-access-token",
             RefreshToken = "valid-refresh-token",
             ExpiresAt = DateTimeOffset.UtcNow.AddHours(2),
+            ServerBaseUrl = "http://127.0.0.1:5858/api/v1",
             UserId = "user-123",
             Username = "testuser",
             DisplayName = "Test User"
@@ -86,6 +87,7 @@ public class AuthServiceTests : IDisposable
             AccessToken = "expired-access-token",
             RefreshToken = "my-refresh-token",
             ExpiresAt = DateTimeOffset.UtcNow.AddHours(-2),
+            ServerBaseUrl = "http://127.0.0.1:59999/api/v1",
             UserId = "user-456",
             Username = "offline-user",
             DisplayName = "Offline User"

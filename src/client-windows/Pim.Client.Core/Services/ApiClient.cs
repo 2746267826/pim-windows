@@ -204,6 +204,18 @@ public class ApiClient
     public Task<AuthResponseApiResponse?> LoginAsync(LoginRequest request, CancellationToken ct = default)
         => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Login, request, ct);
 
+    /// <summary>
+    /// <c>GET /api/version</c>（匿名）。L09 首启“连接并继续”用它验证目标确实是可用的 PIM API；
+    /// 路径来自生成物，不手写接口地址。
+    /// </summary>
+    public Task<ApiVersionResponse?> GetApiVersionAsync(CancellationToken ct = default)
+        => SendAsync<ApiVersionResponse>(
+            ContractOperation.GetApiVersion,
+            null,
+            null,
+            ct,
+            allowTokenRenewal: false);
+
     /// <summary><c>POST /api/v1/auth/register</c>（匿名）。</summary>
     public Task<AuthResponseApiResponse?> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
         => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Register, request, ct);

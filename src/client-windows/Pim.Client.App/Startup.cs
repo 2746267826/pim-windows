@@ -130,7 +130,7 @@ public static class Startup
         return services.BuildServiceProvider();
     }
 
-    private static LocalAccountScope? CurrentLocalAsrScope(AuthService auth)
+    internal static LocalAccountScope? CurrentLocalAsrScope(AuthService auth)
     {
         if (!auth.IsAuthenticated || string.IsNullOrWhiteSpace(auth.CurrentUserId))
         {
@@ -139,7 +139,11 @@ public static class Startup
 
         try
         {
-            var serverUrl = ApiClient.NormalizeServerUrl(auth.ServerUrl);
+            if (!ServerTargetUrl.TryNormalize(auth.ServerUrl, out var serverUrl, out _))
+            {
+                return null;
+            }
+
             return new LocalAccountScope(serverUrl, auth.CurrentUserId);
         }
         catch (ArgumentException)
