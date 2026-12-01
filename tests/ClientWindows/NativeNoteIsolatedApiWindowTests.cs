@@ -354,7 +354,8 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     await reopened.ReturnToSearchForTestAsync();
                     offline = false;
                     retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await WaitForSearchStatusAsync(reopened, "已加载 1 / 1 条");
+                    await WaitForSearchStatusAsync(reopened, "命中字段与摘录均由服务器返回");
+                    Assert.Contains("已加载 1 / 1 条", reopened.SearchStatusForTest, StringComparison.Ordinal);
                     var online = Assert.Single(reopened.SearchItemsForTest);
                     Assert.Equal(cached.Id, online.Id);
                     Assert.NotEqual("local-cache", online.SourceState);
