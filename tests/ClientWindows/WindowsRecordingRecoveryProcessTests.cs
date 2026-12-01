@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Xunit.Abstractions;
@@ -156,6 +157,74 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
             SearchOption.TopDirectoryOnly));
     }
 
+    [Fact]
+    public async Task KilledSecondRecordingRecoversBothInterruptedIdentities()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("同篇两次进程中断");
+        var first = await StartRecordingAndKillAsync(note.NoteId);
+        var firstRecovery = await RunHostAsync(
+            "recover",
+            ["--root", _root, "--result", Path.Combine(_root, "recover-first.json")]);
+        var firstNote = Assert.Single(firstRecovery.Notes);
+        Assert.Equal(first.RecordingId, Assert.Single(firstNote.Materials).RecordingId);
+        Assert.Single(firstNote.InterruptedRecordings);
+
+        var second = await StartRecordingAndKillAsync(note.NoteId);
+        Assert.NotEqual(first.RecordingId, second.RecordingId);
+        Assert.Equal(2, second.SegmentNumber);
+
+        var recovery = await RunHostAsync(
+            "recover",
+            ["--root", _root, "--result", Path.Combine(_root, "recover-both.json")]);
+        var recovered = Assert.Single(recovery.Notes);
+        Assert.Equal(2, recovered.InterruptedRecordings.Count);
+        Assert.Equal(
+            [first.RecordingId, second.RecordingId],
+            recovered.InterruptedRecordings
+                .Select(recording => recording.RecordingId));
+        Assert.Equal(
+            [1, 2],
+            recovered.InterruptedRecordings
+                .Select(recording => recording.RecordingNumber));
+        Assert.Equal(2, recovered.Materials.Count);
+        var firstMaterial = Assert.Single(
+            recovered.Materials,
+            material => material.RecordingId == first.RecordingId);
+        var secondMaterial = Assert.Single(
+            recovered.Materials,
+            material => material.RecordingId == second.RecordingId);
+        Assert.Equal(1, firstMaterial.RecordingSegment);
+        Assert.Equal(1, secondMaterial.RecordingSegment);
+        Assert.True(firstMaterial.WavDataBytes > 0);
+        Assert.True(secondMaterial.WavDataBytes > 0);
+        Assert.Equal(
+            firstMaterial.ContentSha256,
+            firstMaterial.FileSha256);
+        Assert.Equal(
+            secondMaterial.ContentSha256,
+            secondMaterial.FileSha256);
+
+        var identities = recovered.Materials
+            .Select(material => material.MaterialId)
+            .OrderBy(id => id)
+            .ToArray();
+        var repeated = await RunHostAsync(
+            "recover",
+            ["--root", _root, "--result", Path.Combine(_root, "recover-both-again.json")]);
+        var repeatedNote = Assert.Single(repeated.Notes);
+        Assert.Equal(2, repeatedNote.InterruptedRecordings.Count);
+        Assert.Equal(
+            identities,
+            repeatedNote.Materials
+                .Select(material => material.MaterialId)
+                .OrderBy(id => id));
+        Assert.Equal(
+            [first.RecordingId, second.RecordingId],
+            repeatedNote.InterruptedRecordings
+                .Select(recording => recording.RecordingId));
+    }
+
     public void Dispose()
     {
         try
@@ -183,6 +252,7 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
         var ready = await WaitForJsonAsync(readyPath, process, TimeSpan.FromSeconds(60));
         var recordingId = ready.GetProperty("recordingId").GetGuid();
         var processId = ready.GetProperty("processId").GetInt32();
+        var segmentNumber = ready.GetProperty("segmentNumber").GetInt32();
         var wavPath = Assert.Single(
             Directory.GetFiles(Path.Combine(_root, "recordings"), "*.wav"));
         var bytes = await ReadSharedBytesAsync(wavPath);
@@ -195,7 +265,12 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
         process.Kill(entireProcessTree: true);
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(process.HasExited);
-        return new StartedRecording(recordingId, processId, unsealedBytes, declared);
+        return new StartedRecording(
+            recordingId,
+            processId,
+            segmentNumber,
+            unsealedBytes,
+            declared);
     }
 
     private static async Task<byte[]> ReadSharedBytesAsync(string path)
@@ -286,6 +361,7 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
     private sealed record StartedRecording(
         Guid RecordingId,
         int ProcessId,
+        int SegmentNumber,
         long UnsealedDataBytes,
         uint DeclaredDataBytes);
 
@@ -311,7 +387,20 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
         string ListDisplayTitle,
         bool HasInterruptedRecording,
         int MaterialCount,
-        IReadOnlyList<RecoveredMaterial> Materials);
+        IReadOnlyList<RecoveredMaterial> Materials,
+        IReadOnlyList<RecoveredInterruptedRecording>? InterruptedRecordingItems = null)
+    {
+        [JsonPropertyName("interruptedRecordings")]
+        public IReadOnlyList<RecoveredInterruptedRecording> InterruptedRecordings
+            => InterruptedRecordingItems ?? [];
+    }
+
+    private sealed record RecoveredInterruptedRecording(
+        Guid RecordingId,
+        int RecordingNumber,
+        int NextRecordingSegment,
+        int? RecoveredSegmentCount,
+        int? PendingSegmentCount);
 
     private sealed record RecoveredMaterial(
         Guid MaterialId,

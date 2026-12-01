@@ -195,6 +195,10 @@
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Visibility="Collapsed"
                                             Click="OnContinueRecording" />
+                                    <ComboBox x:Name="InterruptedRecordingPicker" Width="150" Height="32"
+                                              Margin="0,0,6,6" Visibility="Collapsed"
+                                              DisplayMemberPath="DisplayLabel"
+                                              ToolTip="选择要继续的中断录音" />
                                     <Button x:Name="AddPhotoButton" Content="添加照片"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Click="OnAddPhoto" />

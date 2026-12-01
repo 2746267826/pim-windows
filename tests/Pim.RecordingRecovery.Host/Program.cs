@@ -244,14 +244,26 @@ internal static class Program
         }
 
         var listDisplayProperty = summary.GetType().GetProperty("ListDisplayTitle");
-        var interruptedProperty = note.GetType().GetProperty("InterruptedRecording");
+        var interruptedRecordings = note.EffectiveInterruptedRecordings
+            .Select(recording => new
+            {
+                recordingId = recording.RecordingId,
+                recordingNumber = recording.RecordingNumber,
+                nextRecordingSegment = recording.NextRecordingSegment,
+                recoveredSegmentCount = recording.RecoveredSegmentCount,
+                pendingSegmentCount = recording.PendingSegmentCount,
+                interruptedAt = recording.InterruptedAt,
+                reason = recording.Reason,
+            })
+            .ToArray();
         return new
         {
             noteId = note.NoteId,
             title = note.Title,
             listDisplayTitle = listDisplayProperty?.GetValue(summary) as string
                 ?? summary.Title,
-            hasInterruptedRecording = interruptedProperty?.GetValue(note) is not null,
+            hasInterruptedRecording = interruptedRecordings.Length > 0,
+            interruptedRecordings,
             materialCount = note.Materials.Count,
             materials,
         };

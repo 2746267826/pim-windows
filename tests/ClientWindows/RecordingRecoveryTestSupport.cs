@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using Pim.Client.App;
 using Pim.Client.Core.Services.Notes;
@@ -101,6 +102,22 @@ internal static class RecordingRecoveryTestArtifacts
         return bytes.Length >= 44 ? BitConverter.ToUInt32(bytes, 40) : 0;
     }
 
+    public static async Task AssertMaterialBytesAsync(
+        LocalNoteStore store,
+        Guid noteId,
+        LocalNoteMaterial material,
+        byte[] expectedPcm)
+    {
+        var resolved = await store.ResolveMaterialFileAsync(noteId, material.MaterialId);
+        var bytes = await File.ReadAllBytesAsync(resolved.AbsolutePath);
+        Xunit.Assert.Equal(44 + expectedPcm.Length, bytes.LongLength);
+        Xunit.Assert.Equal((uint)expectedPcm.Length, BitConverter.ToUInt32(bytes, 40));
+        Xunit.Assert.Equal(expectedPcm, bytes[44..]);
+        Xunit.Assert.Equal(
+            material.ContentSha256,
+            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+    }
+
     private static void WriteHeader(BinaryWriter writer, long dataBytes)
     {
         writer.Write(Encoding.ASCII.GetBytes("RIFF"));
@@ -183,4 +200,64 @@ internal sealed class StartFailureRecoveryCapture : IAudioCaptureBackend
     public void Dispose()
     {
     }
+}
+
+internal sealed class StartFailureThenSuccessCaptureFactory : IAudioCaptureBackendFactory
+{
+    public StartFailureRecoveryCapture? Failed { get; private set; }
+
+    public RecoveryTestCapture? Last { get; private set; }
+
+    public int CreateCount { get; private set; }
+
+    public IAudioCaptureBackend Create(
+        int sampleRate,
+        short channels,
+        short bitsPerSample)
+    {
+        CreateCount++;
+        if (CreateCount == 1)
+        {
+            return Failed = new StartFailureRecoveryCapture();
+        }
+
+        return Last = new RecoveryTestCapture();
+    }
+}
+
+internal sealed class BlockingStartCaptureFactory : IAudioCaptureBackendFactory
+{
+    public BlockingStartCapture? Last { get; private set; }
+
+    public IAudioCaptureBackend Create(
+        int sampleRate,
+        short channels,
+        short bitsPerSample)
+        => Last = new BlockingStartCapture();
+}
+
+internal sealed class BlockingStartCapture : IAudioCaptureBackend
+{
+    public event Action<byte[]>? DataAvailable;
+
+    public ManualResetEventSlim Started { get; } = new(false);
+
+    public ManualResetEventSlim Release { get; } = new(false);
+
+    public void Start()
+    {
+        Started.Set();
+        Release.Wait(TimeSpan.FromSeconds(30));
+    }
+
+    public void Stop()
+    {
+    }
+
+    public void Dispose()
+    {
+        Release.Set();
+    }
+
+    public void Emit(byte[] pcm) => DataAvailable?.Invoke(pcm);
 }

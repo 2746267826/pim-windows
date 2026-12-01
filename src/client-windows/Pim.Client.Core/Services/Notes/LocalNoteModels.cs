@@ -54,10 +54,19 @@ public sealed record LocalNoteDocument
     public required string Markdown { get; init; }
     public required List<LocalNoteMaterial> Materials { get; init; }
     public LocalNoteInterruptedRecording? InterruptedRecording { get; init; }
+    public List<LocalNoteInterruptedRecording> InterruptedRecordings { get; init; } = [];
     public LocalNoteServerSource? ServerSource { get; init; }
 
     [JsonIgnore]
     public bool IsServerSourceReadOnly => ServerSource is not null;
+
+    [JsonIgnore]
+    public IReadOnlyList<LocalNoteInterruptedRecording> EffectiveInterruptedRecordings
+        => InterruptedRecordings.Count > 0
+            ? InterruptedRecordings
+            : InterruptedRecording is { } legacy
+                ? [legacy]
+                : [];
 }
 
 public sealed record LocalNoteInterruptedRecording(
@@ -65,7 +74,9 @@ public sealed record LocalNoteInterruptedRecording(
     int RecordingNumber,
     int NextRecordingSegment,
     DateTimeOffset InterruptedAt,
-    string Reason);
+    string Reason,
+    int? RecoveredSegmentCount = null,
+    int? PendingSegmentCount = null);
 
 public sealed record LocalNoteVersion
 {
@@ -123,9 +134,11 @@ public sealed record LocalNoteSummary(
     Guid CurrentVersionId)
 {
     public Guid? InterruptedRecordingId { get; init; }
+    public IReadOnlyList<Guid> InterruptedRecordingIds { get; init; } = [];
 
     [JsonIgnore]
-    public bool HasInterruptedRecording => InterruptedRecordingId is not null;
+    public bool HasInterruptedRecording
+        => InterruptedRecordingIds.Count > 0 || InterruptedRecordingId is not null;
 
     [JsonIgnore]
     public string ListDisplayTitle => HasInterruptedRecording
