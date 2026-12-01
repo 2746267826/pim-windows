@@ -78,6 +78,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private bool _stopping;
     private bool _disposed;
     private bool _suspendedForSleep;
+    private bool _preserveInterruptedStateOnEmptyStop;
     private WindowsRecordingPhase _phase = WindowsRecordingPhase.Idle;
     private WindowsRecordingPhase _continuationPhase = WindowsRecordingPhase.Recording;
     private string? _continuationNotice;
@@ -205,6 +206,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     _recordingSegment = 1;
                     _stopping = false;
                     _suspendedForSleep = false;
+                    _preserveInterruptedStateOnEmptyStop = false;
                     _phase = WindowsRecordingPhase.Recording;
                     _notice = null;
                     _lastError = null;
@@ -309,6 +311,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             int recordingSegment;
             TimeSpan elapsed;
             long restoredDataBytes;
+            bool preserveInterruptedStateOnEmptyStop;
             List<PendingRecordingSegment> segments;
             lock (_transitionSync)
             {
@@ -322,6 +325,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     recordingSegment = Math.Max(_recordingSegment, 1);
                     elapsed = BuildCapturedElapsedLocked();
                     restoredDataBytes = _restoredDataBytes;
+                    preserveInterruptedStateOnEmptyStop =
+                        _preserveInterruptedStateOnEmptyStop;
                     segments = [.. _pendingSegments];
                     if (!retryStoppedSession)
                     {
@@ -399,6 +404,25 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     throw failure;
                 }
 
+                completion.TrySetResult(null);
+                return null;
+            }
+
+            if (segments.Count == 0
+                && restoredDataBytes > 0
+                && preserveInterruptedStateOnEmptyStop)
+            {
+                // A restart continuation can be stopped while the capture
+                // device is still blocked inside Start(), before the first
+                // sample arrives. SealWriter has already removed the empty
+                // WAV and manifest; keep the durable interrupted marker and
+                // the previously imported segments exactly as they were.
+                ResetSession(
+                    WindowsRecordingPhase.Interrupted,
+                    segmentNumber,
+                    PcmBytesToDuration(restoredDataBytes),
+                    null);
+                PublishState();
                 completion.TrySetResult(null);
                 return null;
             }
@@ -706,11 +730,76 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     cancellationToken).ConfigureAwait(false));
             }
 
+            await UpdateInterruptedRecordingPresentationAsync(
+                items,
+                cancellationToken).ConfigureAwait(false);
             return new WindowsRecordingRecoveryReport(items);
         }
         finally
         {
             _recoveryGate.Release();
+        }
+    }
+
+    private async Task UpdateInterruptedRecordingPresentationAsync(
+        IReadOnlyList<RecordingRecoveryItem> items,
+        CancellationToken cancellationToken)
+    {
+        var groups = items
+            .Where(item => item.NoteId is not null && item.RecordingId is not null)
+            .GroupBy(item => (
+                NoteId: item.NoteId!.Value,
+                RecordingId: item.RecordingId!.Value));
+        foreach (var group in groups)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var note = await _store.LoadAsync(
+                    group.Key.NoteId,
+                    cancellationToken).ConfigureAwait(false);
+                var marker = note.EffectiveInterruptedRecordings
+                    .FirstOrDefault(recording =>
+                        recording.RecordingId == group.Key.RecordingId);
+                if (marker is null)
+                {
+                    continue;
+                }
+
+                var recoveredCount = group
+                    .Where(item => item.Status == RecordingRecoveryItemStatus.Recovered
+                        && item.RecordingSegment is not null)
+                    .Select(item => item.RecordingSegment!.Value)
+                    .Distinct()
+                    .Count();
+                var pendingCount = group
+                    .Where(item => item.Status is
+                        RecordingRecoveryItemStatus.Corrupted
+                        or RecordingRecoveryItemStatus.MissingNote
+                        or RecordingRecoveryItemStatus.Failed
+                        or RecordingRecoveryItemStatus.Skipped
+                        && item.RecordingSegment is not null)
+                    .Select(item => item.RecordingSegment!.Value)
+                    .Distinct()
+                    .Count();
+                await _store.UpsertInterruptedRecordingAsync(
+                    note.NoteId,
+                    marker with
+                    {
+                        RecoveredSegmentCount = recoveredCount,
+                        PendingSegmentCount = pendingCount,
+                    },
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Counts are presentation detail; the durable markers and
+                // originals were already handled per item.
+            }
         }
     }
 
@@ -912,7 +1001,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         && (material.RecordingSegment ?? 1) == manifest.RecordingSegment
                         && (material.RecordingChunkIndex ?? 1) == 1)
                     .MaterialId;
-                await _store.SetInterruptedRecordingAsync(
+                await _store.UpsertInterruptedRecordingAsync(
                     note.NoteId,
                     new LocalNoteInterruptedRecording(
                         manifest.RecordingId,
@@ -976,7 +1065,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     {
         try
         {
-            await _store.SetInterruptedRecordingAsync(
+            await _store.UpsertInterruptedRecordingAsync(
                 note.NoteId,
                 new LocalNoteInterruptedRecording(
                     manifest.RecordingId,
@@ -1005,9 +1094,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             .DefaultIfEmpty(0)
             .Max()
             + 1;
-        var reserved = note.InterruptedRecording?.RecordingId == recordingId
-            ? note.InterruptedRecording.NextRecordingSegment
-            : 0;
+        var reserved = note.EffectiveInterruptedRecordings
+            .FirstOrDefault(recording => recording.RecordingId == recordingId)
+            ?.NextRecordingSegment ?? 0;
         return Math.Max(
             Math.Max(afterMaterials, currentSegment + 1),
             Math.Max(reserved, 2));
@@ -1017,9 +1106,37 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     /// 重启恢复后由用户手动继续：沿用原 recordingId 与用户可见录音号，
     /// 只追加下一内部段；中断期间不累计时长。
     /// </summary>
-    public async Task<bool> ContinueInterruptedRecordingAsync(
+    public Task<bool> ContinueInterruptedRecordingAsync(
         Guid noteId,
         CancellationToken cancellationToken = default)
+        => ContinueInterruptedRecordingCoreAsync(
+            noteId,
+            recordingId: null,
+            cancellationToken);
+
+    /// <summary>
+    /// 同一篇笔记可能有多条中断录音；按 recordingId 精确选择要续录的一条。
+    /// </summary>
+    public Task<bool> ContinueInterruptedRecordingAsync(
+        Guid noteId,
+        Guid recordingId,
+        CancellationToken cancellationToken = default)
+    {
+        if (recordingId == Guid.Empty)
+        {
+            throw new ArgumentException("录音身份不能为空。", nameof(recordingId));
+        }
+
+        return ContinueInterruptedRecordingCoreAsync(
+            noteId,
+            recordingId,
+            cancellationToken);
+    }
+
+    private async Task<bool> ContinueInterruptedRecordingCoreAsync(
+        Guid noteId,
+        Guid? recordingId,
+        CancellationToken cancellationToken)
     {
         if (noteId == Guid.Empty)
         {
@@ -1052,7 +1169,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 return false;
             }
 
-            interrupted = note.InterruptedRecording;
+            interrupted = recordingId is { } requestedRecordingId
+                ? note.EffectiveInterruptedRecordings.FirstOrDefault(recording =>
+                    recording.RecordingId == requestedRecordingId)
+                : note.EffectiveInterruptedRecordings.FirstOrDefault();
             if (interrupted is null || interrupted.RecordingId == Guid.Empty)
             {
                 return false;
@@ -1063,14 +1183,17 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     && (material.Kind is LocalNoteMaterialKind.Recording
                         or LocalNoteMaterialKind.RecordingSegment))
                 .ToArray();
+            var afterMaterials = materials.Length == 0
+                ? 0
+                : materials
+                    .Select(material => material.RecordingSegment ?? 1)
+                    .Max();
+            var pendingManifestSegment = FindHighestPendingRecordingSegment(
+                noteId,
+                interrupted.RecordingId);
             nextSegment = Math.Max(
-                interrupted.NextRecordingSegment,
-                materials.Length == 0
-                    ? 2
-                    : materials
-                        .Select(material => material.RecordingSegment ?? 1)
-                        .Max()
-                        + 1);
+                Math.Max(interrupted.NextRecordingSegment, afterMaterials + 1),
+                Math.Max(pendingManifestSegment + 1, 2));
             recordingNumber = interrupted.RecordingNumber > 0
                 ? interrupted.RecordingNumber
                 : 1;
@@ -1111,6 +1234,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _recordingSegment = nextSegment;
                 _stopping = false;
                 _suspendedForSleep = false;
+                _preserveInterruptedStateOnEmptyStop = true;
                 _phase = WindowsRecordingPhase.Interrupted;
                 _notice = "正在从重启恢复继续录音…";
                 _lastError = null;
@@ -1185,6 +1309,50 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         }
     }
 
+    private int FindHighestPendingRecordingSegment(Guid noteId, Guid recordingId)
+    {
+        try
+        {
+            if (!Directory.Exists(_recordingsRoot))
+            {
+                return 0;
+            }
+
+            var highest = 0;
+            var manifests = Directory.EnumerateFiles(
+                    _recordingsRoot,
+                    "*" + RecordingRecoveryFiles.ManifestSuffix,
+                    SearchOption.TopDirectoryOnly)
+                .Take(MaxRecoveryManifests + 1);
+            foreach (var manifestPath in manifests)
+            {
+                if (!RecordingRecoveryFiles.TryReadManifest(
+                        manifestPath,
+                        out var manifest,
+                        out _)
+                    || manifest is null
+                    || manifest.NoteId != noteId
+                    || manifest.RecordingId != recordingId)
+                {
+                    continue;
+                }
+
+                highest = Math.Max(highest, manifest.RecordingSegment);
+            }
+
+            return highest;
+        }
+        catch (Exception ex) when (ex is IOException
+            or UnauthorizedAccessException
+            or NotSupportedException)
+        {
+            // A pending manifest is a reservation, not the only durable
+            // signal. If the directory cannot be scanned, the marker and
+            // persisted materials still provide a safe lower bound.
+            return 0;
+        }
+    }
+
     private async Task PreserveFailedContinuationAsync(
         Guid noteId,
         LocalNoteInterruptedRecording? interrupted,
@@ -1244,6 +1412,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _recordingSegment = 0;
             _stopping = false;
             _suspendedForSleep = false;
+            _preserveInterruptedStateOnEmptyStop = false;
             _phase = WindowsRecordingPhase.Interrupted;
             _notice = null;
             _lastError = reason;
@@ -1259,7 +1428,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         {
             try
             {
-                await _store.SetInterruptedRecordingAsync(
+                await _store.UpsertInterruptedRecordingAsync(
                     noteId,
                     interrupted with
                     {
@@ -1647,6 +1816,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _recordingSegment = Math.Max(recordingSegment, 1);
             _stopping = false;
             _suspendedForSleep = false;
+            _preserveInterruptedStateOnEmptyStop = false;
             _phase = WindowsRecordingPhase.StopFailed;
             _notice = message;
             _lastError = message;
@@ -1702,6 +1872,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _pendingSegments.Clear();
             _stopping = false;
             _suspendedForSleep = false;
+            _preserveInterruptedStateOnEmptyStop = false;
             _phase = phase;
             _notice = null;
             _completedElapsed = elapsed;

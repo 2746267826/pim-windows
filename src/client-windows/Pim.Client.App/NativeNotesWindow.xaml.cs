@@ -69,6 +69,14 @@ public partial class NativeNotesWindow : Window
         Guid[] NewMaterialIds,
         bool BoundToAnotherNote);
 
+    internal sealed record InterruptedRecordingOption(
+        LocalNoteInterruptedRecording Marker)
+    {
+        public Guid RecordingId => Marker.RecordingId;
+        public int RecordingNumber => Marker.RecordingNumber;
+        public string DisplayLabel => $"录音 {Marker.RecordingNumber}";
+    }
+
     public NativeNotesWindow()
     {
         InitializeComponent();
@@ -1590,6 +1598,11 @@ public partial class NativeNotesWindow : Window
                 ? $"录音 {commit.RecordingNumber} · {NativeNotePresentation.RecordingClock(commit.Duration)} 已保存；可继续写或补录。"
                 : $"本次录音 {NativeNotePresentation.RecordingClock(commit.Duration)} 已保存；可继续写或补录。";
             SaveStateText.Text = "本次录音已保存到本机笔记草稿；整篇结束才统一固定材料版本";
+            if (_current.EffectiveInterruptedRecordings.Count > 0)
+            {
+                ApplyRecoveredRecordingPresentation();
+            }
+
             try
             {
                 await RefreshNotesAsync(SearchBox.Text);
@@ -1632,20 +1645,47 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        if (_current.InterruptedRecording is not { } interrupted)
+        var interrupted = _current.EffectiveInterruptedRecordings;
+        if (interrupted.Count == 0)
         {
             ContinueRecordingButton.Visibility = Visibility.Collapsed;
+            InterruptedRecordingPicker.Visibility = Visibility.Collapsed;
+            InterruptedRecordingPicker.ItemsSource = null;
             return;
         }
 
+        var previousId = (InterruptedRecordingPicker.SelectedItem as
+            InterruptedRecordingOption)?.RecordingId;
+        var options = interrupted
+            .OrderBy(recording => recording.RecordingNumber)
+            .ThenBy(recording => recording.InterruptedAt)
+            .Select(recording => new InterruptedRecordingOption(recording))
+            .ToArray();
+        InterruptedRecordingPicker.ItemsSource = options;
+        InterruptedRecordingPicker.Visibility = options.Length > 1
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        var selected = options.FirstOrDefault(option =>
+                option.RecordingId == previousId)
+            ?? options[0];
+        InterruptedRecordingPicker.SelectedItem = selected;
         ContinueRecordingButton.Visibility = Visibility.Visible;
         ContinueRecordingButton.IsEnabled = !_finishing;
-        RecordingStatusText.Text = DescribeInterruptedRecording(interrupted);
+        RecordingStatusText.Text = DescribeInterruptedRecording(selected.Marker);
     }
 
     private string DescribeInterruptedRecording(
         LocalNoteInterruptedRecording interrupted)
     {
+        var recoveredSegments = interrupted.RecoveredSegmentCount ?? 0;
+        var pendingSegments = interrupted.PendingSegmentCount ?? 0;
+        if (recoveredSegments > 0 && pendingSegments > 0)
+        {
+            return $"录音 {interrupted.RecordingNumber} 已中断；"
+                + $"已恢复 {recoveredSegments} 段，{pendingSegments} 段待恢复；"
+                + "已入库材料可回放，也可手动继续。";
+        }
+
         var hasRecoveredMaterial = _current?.Materials.Any(material =>
             material.RecordingId == interrupted.RecordingId
             && material.Kind is LocalNoteMaterialKind.Recording
@@ -1698,6 +1738,11 @@ public partial class NativeNotesWindow : Window
                         : Visibility.Collapsed;
             }
 
+            if (InterruptedRecordingPicker is not null)
+            {
+                InterruptedRecordingPicker.Visibility = Visibility.Collapsed;
+            }
+
             if (string.IsNullOrWhiteSpace(state.Notice))
             {
                 RecordingStatusText.Text = otherNote
@@ -1711,7 +1756,9 @@ public partial class NativeNotesWindow : Window
         }
         else
         {
-            var interrupted = _current?.InterruptedRecording;
+            var interrupted = (InterruptedRecordingPicker.SelectedItem as
+                    InterruptedRecordingOption)?.Marker
+                ?? _current?.EffectiveInterruptedRecordings.FirstOrDefault();
             if (RecordButton is not null)
             {
                 RecordButton.Content = "● 开始录音";
@@ -1727,6 +1774,14 @@ public partial class NativeNotesWindow : Window
                 ContinueRecordingButton.Visibility = interrupted is not null
                     ? Visibility.Visible
                     : Visibility.Collapsed;
+            }
+
+            if (InterruptedRecordingPicker is not null)
+            {
+                InterruptedRecordingPicker.Visibility =
+                    _current?.EffectiveInterruptedRecordings.Count > 1
+                        ? Visibility.Visible
+                        : Visibility.Collapsed;
             }
 
             if (string.IsNullOrWhiteSpace(state.Notice))
@@ -1795,9 +1850,16 @@ public partial class NativeNotesWindow : Window
 
         try
         {
+            var selected = InterruptedRecordingPicker.SelectedItem as
+                InterruptedRecordingOption;
             var started = _recording.IsRecording
                 ? _recording.TryContinue()
-                : await _recording.ContinueInterruptedRecordingAsync(_current.NoteId);
+                : selected is not null
+                    ? await _recording.ContinueInterruptedRecordingAsync(
+                        _current.NoteId,
+                        selected.RecordingId)
+                    : await _recording.ContinueInterruptedRecordingAsync(
+                        _current.NoteId);
             if (!started)
             {
                 RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
@@ -2352,6 +2414,8 @@ public partial class NativeNotesWindow : Window
             _materialBinding.Bind([]);
             DeleteHandwritingButton.IsEnabled = false;
             ContinueRecordingButton.Visibility = Visibility.Collapsed;
+            InterruptedRecordingPicker.Visibility = Visibility.Collapsed;
+            InterruptedRecordingPicker.ItemsSource = null;
             SetDocumentFlow(string.Empty);
             ApplyEditorInteractionState();
             return;
@@ -2428,7 +2492,7 @@ public partial class NativeNotesWindow : Window
             && !stopping
             && (recordingPhase is WindowsRecordingPhase.Suspended
                 or WindowsRecordingPhase.Interrupted
-                || _current?.InterruptedRecording is not null
+                || _current?.EffectiveInterruptedRecordings.Count > 0
                     && !_recording.IsRecording);
         FinishButton.IsEnabled = canEdit;
         CloudPanelToggleButton.IsEnabled = canEdit;

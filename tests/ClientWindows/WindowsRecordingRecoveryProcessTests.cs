@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Xunit.Abstractions;
@@ -388,12 +387,7 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
         bool HasInterruptedRecording,
         int MaterialCount,
         IReadOnlyList<RecoveredMaterial> Materials,
-        IReadOnlyList<RecoveredInterruptedRecording>? InterruptedRecordingItems = null)
-    {
-        [JsonPropertyName("interruptedRecordings")]
-        public IReadOnlyList<RecoveredInterruptedRecording> InterruptedRecordings
-            => InterruptedRecordingItems ?? [];
-    }
+        IReadOnlyList<RecoveredInterruptedRecording> InterruptedRecordings);
 
     private sealed record RecoveredInterruptedRecording(
         Guid RecordingId,
