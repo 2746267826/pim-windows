@@ -301,11 +301,18 @@ public partial class App : Application
     }
 
     internal static void ShowNotesWindow()
-    {
-        WindowSummoner.ShowOrActivate(
+        => ShowOrActivateNotesWindow();
+
+    internal static Task CreateNoteAsync()
+        => ShowOrActivateNotesWindow().CreateNewNoteAsync();
+
+    internal static Task OpenNoteAsync(Guid noteId)
+        => ShowOrActivateNotesWindow().OpenNoteAsync(noteId);
+
+    private static NativeNotesWindow ShowOrActivateNotesWindow()
+        => WindowSummoner.ShowOrActivate(
             Current.Windows.OfType<NativeNotesWindow>(),
             () => new NativeNotesWindow());
-    }
 
     internal static void ShowWorkbenchWindow()
     {

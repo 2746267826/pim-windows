@@ -12,7 +12,7 @@ public partial class TrayIcon : IDisposable
 {
     private System.Windows.Forms.NotifyIcon? _notifyIcon;
     private WindowsRecordingService? _recording;
-    private System.Windows.Forms.ToolStripMenuItem? _startRecordingItem;
+    private System.Windows.Forms.ToolStripMenuItem? _returnToRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _pauseRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _continueRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _stopRecordingItem;
@@ -62,16 +62,20 @@ public partial class TrayIcon : IDisposable
         menu.Items.Add("原生今日", null, (_, _) => OpenNativeTodayWindow());
         menu.Items.Add("原生日历与任务", null, (_, _) => OpenNativePlannerWindow());
         menu.Items.Add("打开笔记", null, (_, _) => App.ShowNotesWindow());
+        menu.Items.Add("新建笔记", null, async (_, _) => await App.CreateNoteAsync());
+        _returnToRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
+            "返回正在录音的笔记",
+            null,
+            async (_, _) => await ReturnToRecordingNoteAsync())
+        {
+            Enabled = false,
+        };
+        menu.Items.Add(_returnToRecordingItem);
         _recordingStatusItem = new System.Windows.Forms.ToolStripMenuItem("录音：未开始")
         {
             Enabled = false,
         };
         menu.Items.Add(_recordingStatusItem);
-        _startRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
-            "开始笔记录音",
-            null,
-            async (_, _) => await StartQuickNoteRecordingAsync());
-        menu.Items.Add(_startRecordingItem);
         _pauseRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "暂停笔记录音",
             null,
@@ -113,9 +117,9 @@ public partial class TrayIcon : IDisposable
 
     internal void ApplyRecordingState(WindowsRecordingState state)
     {
-        if (_startRecordingItem is not null)
+        if (_returnToRecordingItem is not null)
         {
-            _startRecordingItem.Enabled = !state.IsRecording;
+            _returnToRecordingItem.Enabled = state.IsRecording && state.NoteId.HasValue;
         }
 
         if (_pauseRecordingItem is not null)
@@ -280,27 +284,12 @@ public partial class TrayIcon : IDisposable
         }
     }
 
-    private static async Task StartQuickNoteRecordingAsync()
+    private static async Task ReturnToRecordingNoteAsync()
     {
-        try
+        var recording = App.Services.GetService<WindowsRecordingService>();
+        if (recording?.CurrentState is { IsRecording: true, NoteId: { } noteId })
         {
-            var recording = App.Services.GetRequiredService<WindowsRecordingService>();
-            if (recording.IsRecording)
-            {
-                System.Windows.Forms.MessageBox.Show("已有录音正在进行。", "PIM 笔记",
-                    System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
-                return;
-            }
-
-            var store = App.Services.GetRequiredService<Pim.Client.Core.Services.Notes.LocalNoteStore>();
-            var note = await store.CreateAsync($"录音笔记 {DateTime.Now:yyyy-MM-dd HH:mm}");
-            await recording.StartAsync(note.NoteId);
-            App.ShowNotesWindow();
-        }
-        catch (Exception ex)
-        {
-            System.Windows.Forms.MessageBox.Show($"无法开始主动录音：\n{ex.Message}", "PIM 笔记",
-                System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+            await App.OpenNoteAsync(noteId);
         }
     }
 

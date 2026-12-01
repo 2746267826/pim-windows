@@ -90,9 +90,9 @@ public class TrayIconTests
         using var tray = new TrayIcon();
         using var menu = new System.Windows.Forms.ContextMenuStrip();
         tray.BuildContextMenu(menu);
-        var start = menu.Items
+        var returnToRecording = menu.Items
             .OfType<System.Windows.Forms.ToolStripMenuItem>()
-            .Single(item => item.Text == "开始笔记录音");
+            .Single(item => item.Text == "返回正在录音的笔记");
         var stop = menu.Items
             .OfType<System.Windows.Forms.ToolStripMenuItem>()
             .Single(item => item.Text == "停止并保存本次录音");
@@ -113,7 +113,7 @@ public class TrayIconTests
             null,
             WindowsRecordingPhase.Recording));
 
-        Assert.False(start.Enabled);
+        Assert.True(returnToRecording.Enabled);
         Assert.True(pause.Enabled);
         Assert.False(resume.Enabled);
         Assert.True(stop.Enabled);
@@ -128,7 +128,7 @@ public class TrayIconTests
             null,
             WindowsRecordingPhase.Suspended));
 
-        Assert.False(start.Enabled);
+        Assert.True(returnToRecording.Enabled);
         Assert.False(pause.Enabled);
         Assert.True(resume.Enabled);
         Assert.True(stop.Enabled);
@@ -143,7 +143,7 @@ public class TrayIconTests
             null,
             WindowsRecordingPhase.Resumed));
 
-        Assert.False(start.Enabled);
+        Assert.True(returnToRecording.Enabled);
         Assert.True(pause.Enabled);
         Assert.False(resume.Enabled);
         Assert.True(stop.Enabled);
@@ -158,7 +158,7 @@ public class TrayIconTests
             null,
             WindowsRecordingPhase.Interrupted));
 
-        Assert.False(start.Enabled);
+        Assert.True(returnToRecording.Enabled);
         Assert.False(pause.Enabled);
         Assert.True(resume.Enabled);
         Assert.True(stop.Enabled);
@@ -173,7 +173,7 @@ public class TrayIconTests
             null,
             WindowsRecordingPhase.Stopping));
 
-        Assert.False(start.Enabled);
+        Assert.True(returnToRecording.Enabled);
         Assert.False(pause.Enabled);
         Assert.False(resume.Enabled);
         Assert.False(stop.Enabled);
@@ -189,7 +189,7 @@ public class TrayIconTests
             "录音已停止，但未能写入本机笔记库；已保留原始 WAV，可重试保存。",
             WindowsRecordingPhase.StopFailed));
 
-        Assert.False(start.Enabled);
+        Assert.True(returnToRecording.Enabled);
         Assert.False(pause.Enabled);
         Assert.False(resume.Enabled);
         Assert.True(stop.Enabled);
@@ -205,7 +205,7 @@ public class TrayIconTests
             null,
             WindowsRecordingPhase.Completed));
 
-        Assert.True(start.Enabled);
+        Assert.False(returnToRecording.Enabled);
         Assert.False(pause.Enabled);
         Assert.False(resume.Enabled);
         Assert.False(stop.Enabled);
@@ -225,7 +225,8 @@ public class TrayIconTests
             .ToArray();
 
         Assert.Contains("录音：未开始", texts);
-        Assert.Contains("开始笔记录音", texts);
+        Assert.Contains("新建笔记", texts);
+        Assert.Contains("返回正在录音的笔记", texts);
         Assert.Contains("暂停笔记录音", texts);
         Assert.Contains("继续笔记录音", texts);
         Assert.Contains("停止并保存本次录音", texts);
