@@ -1,0 +1,593 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Pim.Client.Core.Contract;
+using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.Notes;
+using Xunit;
+
+namespace Pim.Client.Tests;
+
+public sealed class NotePayloadCleanupTests : IDisposable
+{
+    private const string AccountId = "11111111-1111-1111-1111-111111111111";
+    private const string ServerUrl = "http://127.0.0.1:5858";
+    private const int PartSize = 1_048_576;
+    private readonly string _root = Path.Combine(
+        Path.GetTempPath(),
+        "pim-note-payload-cleanup-tests-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task UploadedCompleteCleansPayloadAndKeepsLocalIndex()
+    {
+        var (store, note, material, bundle) = await CreatePhotoNoteAsync();
+        var handler = new MaterialHandler(bundle)
+        {
+            Phase = "Uploaded",
+            Current = true,
+        };
+        var service = CreateService(store, handler);
+
+        var result = await service.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+
+        Assert.Equal("Uploaded", result.Upload.Phase);
+        var cleanupResult = result.Cleanup
+            ?? throw new InvalidOperationException("上传结果未返回清理回执。");
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, cleanupResult.Outcome);
+        Assert.True(cleanupResult.ReleasedBytes > 0);
+        Assert.False(File.Exists(Path.Combine(_root, material.RelativePath)));
+        Assert.True(File.Exists(NotePath(note.NoteId)));
+        Assert.True(File.Exists(VersionPath(note.NoteId, note.CurrentVersionId)));
+        Assert.True(File.Exists(Path.Combine(_root, "cloud-bindings.json")));
+
+        var reopened = new LocalNoteStore(_root);
+        var loaded = await reopened.LoadAsync(note.NoteId);
+        Assert.Equal(note.CurrentVersionId, loaded.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadState.Cleaned, loaded.PayloadState);
+        Assert.Single(loaded.Materials);
+        Assert.Equal(material.MaterialId, loaded.Materials[0].MaterialId);
+        Assert.Equal(material.ContentSha256, loaded.Materials[0].ContentSha256);
+        var reloadedVersion = await reopened.LoadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadState.Cleaned, reloadedVersion.PayloadState);
+        Assert.NotNull(reloadedVersion.LastCleanup);
+        Assert.Equal(bundle.Files.Count, reloadedVersion.LastCleanup!.Files.Count);
+        Assert.Equal(
+            material.ContentSha256,
+            Assert.Single(reloadedVersion.LastCleanup.Materials).ContentSha256);
+        await Assert.ThrowsAsync<LocalNoteStoreException>(() =>
+            reopened.ResolveMaterialFileAsync(note.NoteId, material.MaterialId));
+
+        var authorization = Authorization(bundle, "Uploaded");
+        var retry = await reopened.CleanupUploadedVersionAsync(authorization);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.AlreadyCleaned, retry.Outcome);
+        Assert.Equal(0, retry.ReleasedBytes);
+
+        var log = await reopened.ReadCleanupLogAsync();
+        var entry = Assert.Single(log);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, entry.Outcome);
+        Assert.Matches("^[0-9a-f]{64}$", entry.AccountScopeHash);
+        Assert.DoesNotContain(
+            AccountId,
+            await File.ReadAllTextAsync(Path.Combine(_root, "cleanup-log.jsonl")));
+        Assert.DoesNotContain(
+            AccountId,
+            await File.ReadAllTextAsync(VersionPath(note.NoteId, note.CurrentVersionId)));
+    }
+
+    [Fact]
+    public async Task ConflictCompleteRetainsOriginalUntilExactVersionIsUploaded()
+    {
+        var (store, note, material, bundle) = await CreatePhotoNoteAsync();
+        var authoritativeHead = Guid.NewGuid().ToString("D");
+        var handler = new MaterialHandler(bundle)
+        {
+            Phase = "Conflict",
+            Conflict = true,
+            Current = false,
+            CurrentVersionId = authoritativeHead,
+        };
+        var service = CreateService(store, handler);
+
+        var upload = await service.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+
+        Assert.Equal("Conflict", upload.Upload.Phase);
+        Assert.True(upload.Upload.HasConflict);
+        Assert.Equal(
+            LocalNotePayloadCleanupOutcome.Retained,
+            (upload.Cleanup ?? throw new InvalidOperationException("上传结果未返回清理回执。")).Outcome);
+        var path = Path.Combine(_root, material.RelativePath);
+        Assert.True(File.Exists(path));
+        var original = await File.ReadAllBytesAsync(path);
+        Assert.Equal(material.ContentSha256, Sha(original));
+
+        var reopened = new LocalNoteStore(_root);
+        var loaded = await reopened.LoadAsync(note.NoteId);
+        Assert.Equal(LocalNotePayloadState.Present, loaded.PayloadState);
+        var reopenedFile = await reopened.ResolveMaterialFileAsync(
+            note.NoteId,
+            material.MaterialId);
+        Assert.Equal(original, await File.ReadAllBytesAsync(reopenedFile.AbsolutePath));
+        var binding = await reopened.LoadCloudBindingAsync(note.NoteId, ServerUrl, AccountId);
+        Assert.NotNull(binding);
+        Assert.True(binding!.HasConflict);
+        Assert.Equal(note.CurrentVersionId, binding.LastVersionId);
+
+        handler.Phase = "Uploaded";
+        handler.Conflict = false;
+        handler.Current = true;
+        handler.CurrentVersionId = bundle.VersionId.ToString("D");
+        var cleanup = await service.ReconfirmResolvedVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId);
+
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, cleanup.Outcome);
+        Assert.False(File.Exists(path));
+        loaded = await reopened.LoadAsync(note.NoteId);
+        Assert.Equal(note.CurrentVersionId, loaded.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadState.Cleaned, loaded.PayloadState);
+        Assert.Single(loaded.Materials);
+        Assert.Equal(1, handler.VersionGets);
+    }
+
+    [Fact]
+    public async Task ReconfirmRefusesIncompleteOrMismatchedWholeVersionReceipt()
+    {
+        var (store, note, material, bundle) = await CreatePhotoNoteAsync();
+        var handler = new MaterialHandler(bundle)
+        {
+            Phase = "Uploaded",
+            Current = true,
+        };
+        var service = CreateService(store, handler);
+        var path = Path.Combine(_root, material.RelativePath);
+        var photoFile = bundle.Files.First(file => file.Kind == "Photo");
+
+        handler.ManifestJsonOverride = bundle.ManifestJson.Replace(
+            photoFile.Sha256,
+            new string('a', 64),
+            StringComparison.Ordinal);
+        var mismatch = await service.ReconfirmResolvedVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, mismatch.Outcome);
+        Assert.Contains("未删除", mismatch.Reason, StringComparison.Ordinal);
+        Assert.True(File.Exists(path));
+
+        handler.ManifestJsonOverride = null;
+        handler.Phase = "Uploading";
+        var incomplete = await service.ReconfirmResolvedVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, incomplete.Outcome);
+        Assert.Contains("尚未完成", incomplete.Reason, StringComparison.Ordinal);
+        Assert.True(File.Exists(path));
+
+        handler.Phase = "Conflict";
+        handler.Conflict = true;
+        handler.Current = false;
+        handler.CurrentVersionId = Guid.NewGuid().ToString("D");
+        var conflict = await service.ReconfirmResolvedVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, conflict.Outcome);
+        Assert.Contains("冲突", conflict.Reason, StringComparison.Ordinal);
+        Assert.True(File.Exists(path));
+
+        handler.Phase = "Uploaded";
+        handler.Conflict = false;
+        handler.Current = true;
+        handler.CurrentVersionId = bundle.VersionId.ToString("D");
+        var cleaned = await service.ReconfirmResolvedVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, cleaned.Outcome);
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public async Task CleanupProtectsSharedDraftRecordingAndFingerprintChanges()
+    {
+        var sharedBytes = Photo("shared-photo-bytes");
+        var (store, sharedNote, sharedMaterial, sharedBundle) =
+            await CreatePhotoNoteAsync(sharedBytes, "共享引用");
+        _ = await CreatePhotoNoteAsync(sharedBytes, "另一笔记引用");
+        var shared = await store.CleanupUploadedVersionAsync(
+            Authorization(sharedBundle, "Uploaded"));
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, shared.Outcome);
+        Assert.Equal(
+            LocalNoteCleanupMaterialOutcome.SharedReference,
+            Assert.Single(shared.Materials).Outcome);
+        Assert.True(File.Exists(Path.Combine(_root, sharedMaterial.RelativePath)));
+
+        var (draftStore, draftNote, draftMaterial, draftBundle) =
+            await CreatePhotoNoteAsync(Photo("draft-photo"));
+        _ = await draftStore.SaveAsync(
+            draftNote.NoteId,
+            draftNote.Title,
+            draftNote.Markdown + "\n新的本机稿");
+        var draft = await draftStore.CleanupUploadedVersionAsync(
+            Authorization(draftBundle, "Uploaded"));
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, draft.Outcome);
+        Assert.Equal(
+            LocalNoteCleanupMaterialOutcome.LocalDraftChanged,
+            Assert.Single(draft.Materials).Outcome);
+        Assert.True(File.Exists(Path.Combine(_root, draftMaterial.RelativePath)));
+
+        var (recordingStore, recordingNote, _, recordingBundle) =
+            await CreatePhotoNoteAsync(Photo("recording-photo"));
+        var recording = await recordingStore.CleanupUploadedVersionAsync(
+            Authorization(recordingBundle, "Uploaded"),
+            _ => true);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, recording.Outcome);
+        Assert.Equal(
+            LocalNoteCleanupMaterialOutcome.RecordingActive,
+            Assert.Single(recording.Materials).Outcome);
+        var afterRecording = await recordingStore.CleanupUploadedVersionAsync(
+            Authorization(recordingBundle, "Uploaded"),
+            _ => false);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, afterRecording.Outcome);
+
+        var (fingerprintStore, _, fingerprintMaterial, fingerprintBundle) =
+            await CreatePhotoNoteAsync(Photo("payload-A"));
+        var fingerprintPath = Path.Combine(_root, fingerprintMaterial.RelativePath);
+        await File.WriteAllBytesAsync(fingerprintPath, Photo("payload-B"));
+        var fingerprint = await fingerprintStore.CleanupUploadedVersionAsync(
+            Authorization(fingerprintBundle, "Uploaded"));
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, fingerprint.Outcome);
+        Assert.Equal(
+            LocalNoteCleanupMaterialOutcome.FingerprintMismatch,
+            Assert.Single(fingerprint.Materials).Outcome);
+        Assert.True(File.Exists(fingerprintPath));
+    }
+
+    [Fact]
+    public async Task PartialCleanupRetriesFromThePersistedReceiptAfterReferenceRelease()
+    {
+        var uniqueBytes = Photo("unique-photo");
+        var sharedBytes = Photo("shared-photo");
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("部分清理");
+        note = await store.SaveAsync(note.NoteId, "部分清理", "正文");
+        await using (var unique = new MemoryStream(uniqueBytes))
+        await using (var shared = new MemoryStream(sharedBytes))
+        {
+            note = await store.AddMaterialsAsync(note.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    unique,
+                    "唯一照片.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"),
+                new LocalNoteMaterialInput(
+                    shared,
+                    "共享照片.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"),
+            ]);
+        }
+
+        var uniqueMaterial = note.Materials.Single(material =>
+            material.ContentSha256 == Sha(uniqueBytes));
+        var sharedMaterial = note.Materials.Single(material =>
+            material.ContentSha256 == Sha(sharedBytes));
+
+        var other = await store.CreateAsync("另一笔记");
+        await using (var shared = new MemoryStream(sharedBytes))
+        {
+            other = await store.AddMaterialsAsync(other.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    shared,
+                    "共享照片.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"),
+            ]);
+        }
+
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var partial = await store.CleanupUploadedVersionAsync(
+            Authorization(bundle, "Uploaded"));
+        Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, partial.Outcome);
+        Assert.False(File.Exists(Path.Combine(_root, uniqueMaterial.RelativePath)));
+        Assert.True(File.Exists(Path.Combine(_root, sharedMaterial.RelativePath)));
+
+        var handler = new MaterialHandler(bundle)
+        {
+            Phase = "Uploaded",
+            Current = true,
+            CurrentVersionId = bundle.VersionId.ToString("D"),
+        };
+        var service = CreateService(store, handler);
+        var stillShared = await service.ReconfirmResolvedVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, stillShared.Outcome);
+        Assert.True(File.Exists(Path.Combine(_root, sharedMaterial.RelativePath)));
+
+        Directory.Delete(NoteDirectory(other.NoteId), recursive: true);
+        var released = await service.ReconfirmResolvedVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, released.Outcome);
+        Assert.False(File.Exists(Path.Combine(_root, sharedMaterial.RelativePath)));
+        var reopened = await store.LoadAsync(note.NoteId);
+        Assert.Equal(LocalNotePayloadState.Cleaned, reopened.PayloadState);
+        Assert.Equal(2, reopened.Materials.Count);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    private async Task<(
+        LocalNoteStore Store,
+        LocalNoteDocument Note,
+        LocalNoteMaterial Material,
+        ServerNoteMaterialBundle Bundle)> CreatePhotoNoteAsync(
+        byte[]? bytes = null,
+        string title = "清理测试")
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync(title);
+        note = await store.SaveAsync(note.NoteId, title, "正文");
+        await using (var photo = new MemoryStream(bytes ?? Photo("photo-payload")))
+        {
+            note = await store.AddMaterialsAsync(note.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    photo,
+                    "照片.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"),
+            ]);
+        }
+
+        var material = Assert.Single(note.Materials);
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        return (store, note, material, bundle);
+    }
+
+    private static CloudNoteMaterialService CreateService(
+        LocalNoteStore store,
+        MaterialHandler handler)
+    {
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        return new CloudNoteMaterialService(
+            api,
+            store,
+            () => new CloudNoteAccountScope(ServerUrl, AccountId));
+    }
+
+    private static LocalNotePayloadCleanupAuthorization Authorization(
+        ServerNoteMaterialBundle bundle,
+        string phase)
+        => LocalNotePayloadCleanupAuthorization.FromBundle(
+            bundle.NoteId,
+            bundle.VersionId,
+            ServerUrl,
+            AccountId,
+            phase,
+            isCurrent: string.Equals(phase, "Uploaded", StringComparison.Ordinal),
+            hasConflict: string.Equals(phase, "Conflict", StringComparison.Ordinal),
+            currentVersionId: bundle.VersionId,
+            bundle);
+
+    private string NoteDirectory(Guid noteId)
+        => Path.Combine(_root, "notes", noteId.ToString("N"));
+
+    private string NotePath(Guid noteId)
+        => Path.Combine(NoteDirectory(noteId), "note.json");
+
+    private string VersionPath(Guid noteId, Guid versionId)
+        => Path.Combine(NoteDirectory(noteId), "versions", versionId.ToString("N") + ".json");
+
+    private static string Sha(byte[] bytes)
+        => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static byte[] Photo(string payload)
+        =>
+        [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            .. Encoding.UTF8.GetBytes(payload),
+        ];
+
+    private sealed class MaterialHandler(ServerNoteMaterialBundle bundle) : HttpMessageHandler
+    {
+        public string Phase { get; set; } = "Uploaded";
+        public bool Conflict { get; set; }
+        public bool Current { get; set; } = true;
+        public string? CurrentVersionId { get; set; }
+        public string? ManifestJsonOverride { get; set; }
+        public int VersionGets { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            if (request.Method == HttpMethod.Post
+                && uri.AbsolutePath == "/api/v1/native-notes/versions")
+            {
+                using var document = JsonDocument.Parse(
+                    await request.Content!.ReadAsStringAsync(cancellationToken));
+                Assert.Equal(
+                    bundle.InputJson,
+                    document.RootElement.GetProperty("inputJson").GetString());
+                Assert.Equal(
+                    bundle.ManifestJson,
+                    document.RootElement.GetProperty("manifestJson").GetString());
+                Assert.True(document.RootElement.GetProperty("storageConsent").GetBoolean());
+                return Json(new NoteMaterialUploadDtoApiResponse
+                {
+                    Code = 0,
+                    Data = UploadDto("Uploading"),
+                    Message = "ok",
+                    Timestamp = DateTimeOffset.UtcNow,
+                });
+            }
+
+            if (request.Method == HttpMethod.Put
+                && uri.AbsolutePath.Contains("/parts/", StringComparison.Ordinal))
+            {
+                var digest = QueryValue(uri.Query, "sha256");
+                var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+                Assert.Equal(digest, Sha(body));
+                return Json(new StringApiResponse
+                {
+                    Code = 0,
+                    Data = digest,
+                    Message = "ok",
+                    Timestamp = DateTimeOffset.UtcNow,
+                });
+            }
+
+            if (request.Method == HttpMethod.Post
+                && uri.AbsolutePath.EndsWith("/complete", StringComparison.Ordinal))
+            {
+                return Json(new NoteMaterialUploadDtoApiResponse
+                {
+                    Code = 0,
+                    Data = UploadDto(Phase),
+                    Message = "ok",
+                    Timestamp = DateTimeOffset.UtcNow,
+                });
+            }
+
+            if (request.Method == HttpMethod.Get
+                && uri.AbsolutePath == "/api/v1/native-notes/versions")
+            {
+                return Json(new NoteMaterialUploadDtoIReadOnlyListApiResponse
+                {
+                    Code = 0,
+                    Data = [UploadDto(Phase)],
+                    Message = "ok",
+                    Timestamp = DateTimeOffset.UtcNow,
+                });
+            }
+
+            if (request.Method == HttpMethod.Get
+                && uri.AbsolutePath.StartsWith(
+                    "/api/v1/native-notes/versions/",
+                    StringComparison.Ordinal))
+            {
+                VersionGets++;
+                var versionId = Guid.Parse(uri.AbsolutePath.Split('/')[^1]);
+                Assert.Equal(bundle.VersionId, versionId);
+                return Json(new NoteMaterialVersionDtoApiResponse
+                {
+                    Code = 0,
+                    Data = new NoteMaterialVersionDto
+                    {
+                        InputJson = bundle.InputJson,
+                        ManifestJson = ManifestJsonOverride ?? bundle.ManifestJson,
+                        Upload = UploadDto(Phase),
+                    },
+                    Message = "ok",
+                    Timestamp = DateTimeOffset.UtcNow,
+                });
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+
+        private NoteMaterialUploadDto UploadDto(string phase)
+        {
+            var completed = !string.Equals(phase, "Uploading", StringComparison.Ordinal);
+            return new NoteMaterialUploadDto
+            {
+                BaseVersionId = null,
+                CreatedAt = DateTimeOffset.UtcNow,
+                CurrentVersionId = string.Equals(phase, "Uploaded", StringComparison.Ordinal)
+                    && Current
+                    ? CurrentVersionId ?? bundle.VersionId.ToString("D")
+                    : phase == "Conflict"
+                        ? CurrentVersionId
+                        : null,
+                ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+                Files = bundle.Files.Select((file, index) =>
+                {
+                    var partCount = file.SizeBytes == 0
+                        ? 0
+                        : checked((int)((file.SizeBytes + PartSize - 1) / PartSize));
+                    return new NoteMaterialUploadFileDto
+                    {
+                        Index = index,
+                        Kind = file.Kind,
+                        PartCount = partCount,
+                        Path = file.Path,
+                        Sha256 = file.Sha256,
+                        SizeBytes = file.SizeBytes,
+                        UploadedParts = completed
+                            ? Enumerable.Range(0, partCount).ToList()
+                            : [],
+                    };
+                }).ToList(),
+                HasConflict = string.Equals(phase, "Conflict", StringComparison.Ordinal)
+                    || Conflict,
+                IsCurrent = string.Equals(phase, "Uploaded", StringComparison.Ordinal)
+                    && Current,
+                Limits = new NoteMaterialUploadLimitsDto
+                {
+                    MaxFiles = 100_000,
+                    MaxMetadataCharacters = 8_388_608,
+                    MaxPendingVersions = 20,
+                    MaxUserReservedBytes = 64L * 1024 * 1024 * 1024,
+                    MaxVersionBytes = 64L * 1024 * 1024 * 1024,
+                    MaxVersionsPerUser = 10_000,
+                    PartSizeBytes = PartSize,
+                    UploadExpiryHours = 24,
+                },
+                NoteId = bundle.NoteId.ToString("D"),
+                Phase = phase,
+                VersionId = bundle.VersionId.ToString("D"),
+            };
+        }
+
+        private static string QueryValue(string query, string name)
+        {
+            foreach (var item in query.TrimStart('?').Split(
+                         '&',
+                         StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = item.Split('=', 2);
+                if (parts.Length == 2
+                    && string.Equals(
+                        Uri.UnescapeDataString(parts[0]),
+                        name,
+                        StringComparison.Ordinal))
+                {
+                    return Uri.UnescapeDataString(parts[1]);
+                }
+            }
+
+            throw new InvalidOperationException($"缺少 query {name}");
+        }
+
+        private static HttpResponseMessage Json<T>(T value)
+            => new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(
+                        value,
+                        new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+    }
+}

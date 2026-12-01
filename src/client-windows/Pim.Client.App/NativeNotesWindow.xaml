@@ -346,8 +346,13 @@
                                     <Button x:Name="PromoteCloudVersionButton"
                                             Content="设为云端当前版本"
                                             Style="{StaticResource PimSecondaryButton}"
-                                            Margin="0,8,0,10"
+                                            Margin="0,8,0,6"
                                             Click="OnPromoteCloudVersion" />
+                                    <Button Content="核对并重试清理"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            HorizontalAlignment="Left"
+                                            Margin="0,0,0,10"
+                                            Click="OnReconcileCleanup" />
                                     <Border Background="{StaticResource PimSurfaceBrush}"
                                             BorderBrush="{StaticResource PimBorderBrush}"
                                             BorderThickness="1" CornerRadius="8"

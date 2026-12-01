@@ -54,9 +54,15 @@ public sealed record LocalNoteDocument
     public required string Markdown { get; init; }
     public required List<LocalNoteMaterial> Materials { get; init; }
     public LocalNoteServerSource? ServerSource { get; init; }
+    public LocalNotePayloadState PayloadState { get; init; } = LocalNotePayloadState.Present;
+    public LocalNotePayloadCleanupReceipt? LastCleanup { get; init; }
 
     [JsonIgnore]
     public bool IsServerSourceReadOnly => ServerSource is not null;
+
+    [JsonIgnore]
+    public bool IsLocalPayloadCleaned =>
+        PayloadState is LocalNotePayloadState.Cleaned or LocalNotePayloadState.PartlyCleaned;
 }
 
 public sealed record LocalNoteVersion
@@ -73,6 +79,8 @@ public sealed record LocalNoteVersion
     public required List<Guid> MaterialIds { get; init; }
     public IReadOnlyList<LocalNoteMaterial> Materials { get; init; } = [];
     public LocalNoteServerSource? ServerSource { get; init; }
+    public LocalNotePayloadState PayloadState { get; init; } = LocalNotePayloadState.Present;
+    public LocalNotePayloadCleanupReceipt? LastCleanup { get; init; }
 }
 
 public sealed record LocalNoteServerSource(
