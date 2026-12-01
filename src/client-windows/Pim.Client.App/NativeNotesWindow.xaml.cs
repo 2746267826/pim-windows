@@ -4923,6 +4923,12 @@ public partial class NativeNotesWindow : Window
             _transcriptSegments = [];
             TranscriptBox.Text = string.Empty;
             TranscriptStateText.Text = "转写来自服务器当前处理结果。";
+            if (_appliedSearchTarget is { Field: "transcript" } applied
+                && _current is not null
+                && applied.LocalNoteId == _current.NoteId)
+            {
+                _appliedSearchTargetStale = true;
+            }
         }
 
         ReadServerNotePageFields(
@@ -4998,7 +5004,12 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        StartTranscriptLoad(source, target: null);
+        var target = _appliedSearchTarget is { Field: "transcript" } applied
+                     && _current is not null
+                     && applied.LocalNoteId == _current.NoteId
+            ? applied
+            : null;
+        StartTranscriptLoad(source, target);
     }
 
     private void RevalidateAppliedSearchTargetAfterSourcePages()
@@ -5053,6 +5064,7 @@ public partial class NativeNotesWindow : Window
         }
 
         if (target.Field == "transcript"
+            && _appliedSearchTargetStale
             && !string.IsNullOrWhiteSpace(TranscriptBox.Text))
         {
             ReapplyTranscriptTargetAfterLoad(target);
@@ -5303,6 +5315,11 @@ public partial class NativeNotesWindow : Window
 
                 searchStart = segmentStart + segment.Text.Length;
             }
+
+            // The server named one ASR step. If that step no longer exists or
+            // no longer carries the term, another segment's same word is not
+            // the original hit and must not be highlighted as if it were.
+            return null;
         }
 
         return FirstSearchTerm(TranscriptBox.Text, query);

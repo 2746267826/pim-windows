@@ -330,6 +330,87 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
+    /// A04-04：总结命中进入总结页并选中服务器当前固定版本里的真实总结文本，
+    /// 不能只停在结果摘录或正文页。
+    /// </summary>
+    [Fact]
+    public async Task SearchSummaryHitLandsOnSummaryPageAndHighlightsRealContent()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var serverNoteId = Guid.NewGuid();
+        var imported = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                serverNoteId,
+                Guid.NewGuid(),
+                "总结材料",
+                "正文没有命中词。",
+                AccountA,
+                DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+                summary: "总结：梯度裁剪参数。"));
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                Hit(serverNoteId, "总结材料", "……梯度裁剪参数……", ("summary", "总结", null)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 80);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == imported.NoteId
+                              && window.SearchNoticeForTest is not null,
+                        "打开总结命中");
+                    await PumpAsync(window, 120);
+
+                    var tabs = Assert.IsType<TabControl>(
+                        window.FindName("NoteContentTabs"));
+                    Assert.Equal(1, tabs.SelectedIndex);
+                    var summary = Assert.IsType<TextBox>(
+                        window.FindName("SummaryBox"));
+                    Assert.Contains("梯度裁剪参数", summary.Text, StringComparison.Ordinal);
+                    Assert.Equal("梯度", summary.SelectedText);
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("命中“总结”", notice, StringComparison.Ordinal);
+                    Assert.Contains("已定位", notice, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
     /// A04-04：手写识别文字命中定位到对应材料卡片。视觉证据的序号是 0 基
     /// ordinal，不能落到第一张卡；卡片上还要直接显示服务器返回的识别片段。
     /// </summary>
@@ -605,6 +686,102 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.All(
                         handler.SegmentRequests,
                         request => Assert.Equal(taskId, request.TaskId));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-09：旧版本的转写步骤已不存在时，即使当前转写别处出现同一个词，
+    /// 也不得把它当成原命中高亮；必须明确提示该处已更新。
+    /// </summary>
+    [Fact]
+    public async Task StaleTranscriptStepDoesNotHighlightTheSameWordInAnotherSegment()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var serverNoteId = Guid.NewGuid();
+        var versionId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        var transcriptSegments = Enumerable.Range(0, 8)
+            .Select(index => (
+                Index: index,
+                Transcript: index == 2
+                    ? "旧转写里提到梯度"
+                    : $"新转写片段 {index:D2}"))
+            .ToArray();
+        var imported = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                serverNoteId,
+                versionId,
+                "旧转写命中",
+                "正文没有命中词。",
+                AccountA,
+                DateTimeOffset.Parse("2026-12-01T00:00:00Z")));
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                // 99 no longer exists after the server changed the transcript.
+                Hit(serverNoteId, "旧转写命中", "……旧转写里提到梯度……", ("transcript", "转写", 99)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+        handler.EnqueueProcessingStatus(
+            ProcessingStatus(serverNoteId, versionId, taskId));
+        handler.EnqueueAsrSegments(Segments(transcriptSegments));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var transcript = Assert.IsType<TextBox>(
+                        window.FindName("TranscriptBox"));
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 80);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == imported.NoteId
+                              && transcript.Text.Contains("梯度", StringComparison.Ordinal)
+                              && window.SearchNoticeForTest is not null,
+                        "读取新转写并检查旧步骤");
+                    await PumpAsync(window, 120);
+
+                    var tabs = Assert.IsType<TabControl>(
+                        window.FindName("NoteContentTabs"));
+                    Assert.Equal(3, tabs.SelectedIndex);
+                    Assert.Equal(0, transcript.SelectionLength);
+                    Assert.Equal(string.Empty, transcript.SelectedText);
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("该处已更新", notice, StringComparison.Ordinal);
+                    Assert.Contains("未高亮过期位置", notice, StringComparison.Ordinal);
+                    Assert.DoesNotContain("已定位", notice, StringComparison.Ordinal);
                 }
                 finally
                 {
