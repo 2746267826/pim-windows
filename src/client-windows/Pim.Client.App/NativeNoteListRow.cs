@@ -94,6 +94,13 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     public Visibility UploadCancelVisibility
         => Presentation.CanCancelUpload ? Visibility.Visible : Visibility.Collapsed;
 
+    public Visibility UploadHistoryLinkVisibility
+        => _binding is not null && (Presentation.CanRetryUpload
+            || _binding.HasConflict
+            || string.Equals(_binding.Phase, "Conflict", StringComparison.OrdinalIgnoreCase))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
     public Visibility ReadRetryVisibility
         => Presentation.IsReadFailure ? Visibility.Visible : Visibility.Collapsed;
 

@@ -33,7 +33,7 @@ namespace Pim.Client.App.Tests;
 ///
 /// <para>
 /// 数据只用当轮 <c>seed-manifest.json</c> 与 <c>seed-credentials.json</c> 里的身份，
-/// 不硬编码任何 noteId/版本/账号。断言覆盖：甲只见「正文定位 + 材料定位」、乙只见「私有笔记」；
+/// 不硬编码任何 noteId/版本/账号。同一窗口切换前后，甲只见「正文定位 + 材料定位」、乙只见「私有笔记」；
 /// 打开甲的正文命中后窗口落点块与服务端 <c>field=body,index=n</c> 一致；
 /// 再从本机绑定、<c>/current</c> 与服务端清单三处读回同一 <c>noteId/currentVersionId</c>。
 /// </para>
@@ -87,21 +87,19 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         Assert.NotNull(jiaBody.ReadBack?.CurrentVersionId);
         Assert.NotNull(yiPrivate.ReadBack?.CurrentVersionId);
 
-        // ---- 甲：真实窗口 + 真实 HTTP 搜索 ----
+        var jiaApi = new ApiClient();
         var jiaAuth = new AuthService(
-            new ApiClient(),
-            Path.Combine(_root, "jia-token.json"));
+            jiaApi,
+            Path.Combine(_root, "account-switch-token.json"));
         jiaAuth.ServerUrl = _isolated.ApiBaseUrl;
-        var jiaStore = new LocalNoteStore(Path.Combine(_root, "notes-jia"));
+        var jiaStore = new LocalNoteStore(Path.Combine(_root, "notes-account-switch"));
         await jiaStore.EnsureInitializedAsync();
-        var jiaApi = (ApiClient)jiaAuth.GetType()
-            .GetField("_apiClient", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(jiaAuth)!;
         Assert.True(
             await jiaAuth.LoginAsync(credentials.Jia!.Username, credentials.Jia.Password),
             "甲无法用当轮凭据登录隔离 API。");
+        var jiaAccountId = Assert.IsType<string>(jiaAuth.CurrentUserId);
 
-        await using var jiaServices = Services(jiaStore, jiaApi);
+        await using var jiaServices = Services(jiaStore, jiaApi, auth: jiaAuth);
         var jiaPrevious = SwapServices(jiaServices);
         try
         {
@@ -134,6 +132,9 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     Assert.DoesNotContain(yiPrivate.NoteId!, ids);
                     Assert.Contains("已加载 2 / 2 条", window.SearchStatusForTest, StringComparison.Ordinal);
                     Assert.False(window.SearchRetryVisibleForTest);
+                    var jiaOrder = new[] { jiaBody, jiaMaterial }
+                        .OrderByDescending(note => DateTimeOffset.Parse(note.ReadBack!.LastModifiedAt!))
+                        .Select(note => note.NoteId).ToArray();
 
                     var bodyItem = Assert.Single(
                         items,
@@ -158,6 +159,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     // 选择结果行本身仍由真实 ListBox/SelectionChanged 完成。
                     var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
                     var openButton = Assert.IsType<Button>(window.FindName("ServerSearchOpenButton"));
+                    Assert.Equal(jiaOrder, results.Items.OfType<object>().Select(RowServerNoteId));
                     results.SelectedItem = results.Items
                         .OfType<object>()
                         .First(row => RowServerNoteId(row) == jiaBody.NoteId);
@@ -221,7 +223,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     // 打开服务器搜索结果的恢复路径只导入只读本机副本，不写 cloud-bindings.json；
                     // 这里记录实际状态，不把「有无绑定」当成验收断言。
                     var binding = await jiaStore.LoadCloudBindingAsync(
-                        jiaLocalNoteId, _isolated.ApiBaseUrl, "isolation");
+                        jiaLocalNoteId, _isolated.ApiBaseUrl, jiaAccountId);
 
                     var current = await jiaApi.GetNativeNoteCurrentAsync(
                         Guid.Parse(jiaBody.NoteId!));
@@ -256,51 +258,23 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     await window.ReturnToSearchForTestAsync();
                     Assert.Equal(2, window.SearchItemsForTest.Count);
                     Assert.Equal(query, window.SearchQueryForTest);
-                }
-                finally
-                {
-                    Close(window);
-                }
-            });
-        }
-        finally
-        {
-            SwapServices(jiaPrevious);
-        }
+                    Assert.Equal(jiaBody.NoteId, window.SelectedSearchResultIdForTest);
 
-        // ---- 乙：同一隔离 API，只应见自己的私有笔记 ----
-        var yiAuth = new AuthService(
-            new ApiClient(),
-            Path.Combine(_root, "yi-token.json"));
-        yiAuth.ServerUrl = _isolated.ApiBaseUrl;
-        var yiStore = new LocalNoteStore(Path.Combine(_root, "notes-yi"));
-        await yiStore.EnsureInitializedAsync();
-        var yiApi = (ApiClient)yiAuth.GetType()
-            .GetField("_apiClient", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(yiAuth)!;
-        Assert.True(
-            await yiAuth.LoginAsync(credentials.Yi!.Username, credentials.Yi.Password),
-            "乙无法用当轮凭据登录隔离 API。");
+                    Assert.True(
+                        await jiaAuth.LoginAsync(credentials.Yi!.Username, credentials.Yi.Password),
+                        "乙无法用当轮凭据登录隔离 API。");
+                    var yiAccountId = Assert.IsType<string>(jiaAuth.CurrentUserId);
+                    Assert.NotEqual(jiaAccountId, yiAccountId);
+                    Assert.Empty(window.SearchItemsForTest);
+                    Assert.Empty(results.Items);
+                    Assert.Null(results.SelectedItem);
+                    Assert.Contains("旧搜索结果已清空", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.True(searchButton.IsEnabled);
+                    Assert.False(openButton.IsEnabled);
+                    Assert.False(window.SearchMoreVisibleForTest);
+                    Assert.False(window.SearchRetryVisibleForTest);
 
-        await using var yiServices = Services(yiStore, yiApi);
-        var yiPrevious = SwapServices(yiServices);
-        try
-        {
-            await wpf.RunAsync(async () =>
-            {
-                var window = new NativeNotesWindow();
-                try
-                {
-                    window.Show();
-                    await window.Dispatcher.InvokeAsync(
-                        () => { },
-                        DispatcherPriority.ApplicationIdle);
-
-                    // 真实控件入口：同一关键词，排序切到「最近创建」，点「搜索服务器」。
-                    var box = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
-                    var sortBox = Assert.IsType<ComboBox>(window.FindName("ServerSearchSortBox"));
-                    var searchButton = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
-                    box.Text = query;
+                    Assert.Equal(query, box.Text);
                     sortBox.SelectedIndex = 2;
                     searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSearchStatusAsync(window, "已加载 1 / 1 条");
@@ -308,20 +282,26 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     var item = Assert.Single(window.SearchItemsForTest);
                     Assert.Equal(yiPrivate.NoteId, item.Id);
                     Assert.Equal(yiPrivate.Title, item.Title);
-                    Assert.DoesNotContain(jiaBody.NoteId!, window.SearchItemsForTest.Select(i => i.Id));
-                    Assert.DoesNotContain(jiaMaterial.NoteId!, window.SearchItemsForTest.Select(i => i.Id));
+                    var yiRow = Assert.Single(results.Items.OfType<object>());
+                    Assert.Equal(yiPrivate.NoteId, RowServerNoteId(yiRow));
+                    Assert.False(openButton.IsEnabled);
+                    results.SelectedItem = yiRow;
+                    Assert.True(openButton.IsEnabled);
+                    Assert.False(window.SearchMoreVisibleForTest);
+                    Assert.False(window.SearchRetryVisibleForTest);
 
-                    var current = await yiApi.GetNativeNoteCurrentAsync(
+                    var yiCurrent = await jiaApi.GetNativeNoteCurrentAsync(
                         Guid.Parse(yiPrivate.NoteId!));
-                    Assert.NotNull(current);
-                    Assert.Equal(yiPrivate.NoteId, current!.Data!.Upload.NoteId);
-                    Assert.Equal(yiPrivate.ReadBack!.CurrentVersionId, current.Data.Upload.VersionId);
-                    Assert.True(current.Data.Upload.IsCurrent);
+                    Assert.NotNull(yiCurrent);
+                    Assert.Equal(yiPrivate.NoteId, yiCurrent!.Data!.Upload.NoteId);
+                    Assert.Equal(yiPrivate.ReadBack!.CurrentVersionId, yiCurrent.Data.Upload.VersionId);
+                    Assert.True(yiCurrent.Data.Upload.IsCurrent);
 
                     IsolatedApiEnvironment.Trace(
-                        "[ISOLATED-ACTION] search#2 account=乙 query=" + query
-                        + $" sort=recent_created items=1 titles=[{item.Title}] "
-                        + $"currentVersionId={current.Data.Upload.VersionId} "
+                        $"[ISOLATED-ACCOUNT-SWITCH] sameWindow=true query={query} "
+                        + $"previousIds={string.Join(',', jiaOrder)} clearedSelection=true clearedRows=true "
+                        + $"nextIds={item.Id} selected={window.SelectedSearchResultIdForTest} "
+                        + $"currentVersionId={yiCurrent.Data.Upload.VersionId} "
                         + $"status={window.SearchStatusForTest}");
                 }
                 finally
@@ -332,7 +312,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         }
         finally
         {
-            SwapServices(yiPrevious);
+            SwapServices(jiaPrevious);
         }
     }
 
@@ -1544,16 +1524,16 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
 
     private ServiceProvider Services(
         LocalNoteStore store, ApiClient api, string accountId = "isolation",
-        IAudioCaptureBackendFactory? captureFactory = null)
+        IAudioCaptureBackendFactory? captureFactory = null,
+        AuthService? auth = null)
     {
         var recording = new WindowsRecordingService(
             store,
             captureFactory ?? new NoopCaptureFactory(),
             Path.Combine(_root, "recordings"));
-        var cloud = new CloudNoteMaterialService(
-            api,
-            store,
-            () => new CloudNoteAccountScope(_isolated.ApiBaseUrl, accountId));
+        var cloud = auth is null
+            ? new CloudNoteMaterialService(api, store, () => new CloudNoteAccountScope(_isolated.ApiBaseUrl, accountId))
+            : new CloudNoteMaterialService(api, auth, store);
         return new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)

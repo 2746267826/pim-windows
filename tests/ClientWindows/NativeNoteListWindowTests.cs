@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
+using Pim.Client.App.Services;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
@@ -24,6 +25,133 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
         "pim-native-note-list-window-tests-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task InitialLibraryLoadFailureRetriesInPlaceAndThenShowsTheEmptyLibrary()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "library"));
+        var notesPath = Path.Combine(store.Root, "notes");
+        Directory.CreateDirectory(store.Root);
+        File.WriteAllText(notesPath, "本轮以普通文件占用笔记目录");
+        var diskError = await Assert.ThrowsAnyAsync<IOException>(() => store.ListWithFailuresAsync(
+            null,
+            LocalNoteSort.UpdatedAtDescending));
+        var storeGate = GetStoreGate(store);
+        await storeGate.WaitAsync();
+        var gateHeld = true;
+
+        await using var provider = Services(store);
+        var previous = SwapServices(provider);
+        var previousLogDir = Logger.LogDir;
+        var logDir = Path.Combine(_root, "logs");
+        try
+        {
+            Logger.LogDir = logDir;
+            Logger.Initialize();
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    var progress = Assert.IsType<System.Windows.Controls.ProgressBar>(window.FindName("NotesLoadingBar"));
+                    var title = Assert.IsType<TextBlock>(window.FindName("NotesStateTitleText"));
+                    var detail = Assert.IsType<TextBlock>(window.FindName("NotesStateDetailText"));
+                    var create = Assert.IsType<Button>(window.FindName("NotesStateCreateButton"));
+                    var retry = Assert.IsType<Button>(window.FindName("NotesStateRetryButton"));
+                    var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                    var record = Assert.IsType<Button>(window.FindName("RecordButton"));
+                    var filter = Assert.IsType<TextBox>(window.FindName("SearchBox"));
+                    var clear = Assert.IsType<Button>(window.FindName("NotesStateClearSearchButton"));
+                    var library = Assert.IsType<Border>(window.FindName("NoteLibraryPanel"));
+                    var toggle = Assert.IsType<Button>(window.FindName("LibraryToggleButton"));
+                    window.UpdateLayout();
+                    if (!library.IsVisible)
+                    {
+                        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+
+                    await WaitForLibraryAsync(window, () => progress.IsVisible, "首读的加载占位",
+                        () => $"library={library.Visibility}, progress={progress.Visibility}, title={title.Text}");
+                    Assert.Contains("正在读取", title.Text, StringComparison.Ordinal);
+                    Assert.False(create.IsVisible);
+                    Assert.False(retry.IsVisible);
+                    Assert.Empty(list.Items);
+
+                    storeGate.Release();
+                    gateHeld = false;
+                    await WaitForLibraryAsync(window, () => retry.IsVisible, "首读失败的原位重试入口");
+                    Assert.False(progress.IsVisible);
+                    Assert.False(create.IsVisible);
+                    Assert.True(retry.IsEnabled);
+                    Assert.Contains(CloudNoteErrorMessage.Describe(diskError), detail.Text, StringComparison.Ordinal);
+                    Assert.Empty(list.Items);
+                    var errorDetails = Assert.IsType<Expander>(window.FindName("NotesStateErrorDetails"));
+                    var errorText = Assert.IsType<TextBox>(window.FindName("NotesStateErrorDetailsText"));
+                    Assert.True(errorDetails.IsVisible);
+                    Assert.False(errorDetails.IsExpanded);
+                    Assert.False(errorText.IsVisible);
+                    errorDetails.IsExpanded = true;
+                    await WaitForLibraryAsync(window, () => errorText.IsVisible, "展开本机读取失败详情");
+                    Assert.Contains(diskError.Message, errorText.Text, StringComparison.Ordinal);
+
+                    File.Delete(notesPath);
+                    retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForLibraryAsync(window, () => create.IsVisible && !retry.IsVisible,
+                        "重试后的空库入口");
+                    Assert.Equal("从一页空白开始", title.Text);
+                    Assert.False(progress.IsVisible);
+                    Assert.False(errorDetails.IsVisible);
+                    Assert.Empty(list.Items);
+                    Assert.Empty(await store.ListAsync());
+
+                    create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForLibraryAsync(window, () => list.Items.Count == 1 && record.IsEnabled,
+                        "从空状态新建实际笔记");
+                    var note = Assert.Single(await store.ListAsync());
+                    Assert.False(provider.GetRequiredService<WindowsRecordingService>().IsRecording);
+
+                    if (!list.IsVisible)
+                    {
+                        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    filter.Text = "不会与新建笔记重合";
+                    await WaitForLibraryAsync(window, () => clear.IsVisible, "无匹配搜索状态");
+                    Assert.Equal("没有找到匹配的笔记", title.Text);
+                    Assert.Equal("不会与新建笔记重合", filter.Text);
+                    clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForLibraryAsync(window, () => list.IsVisible && list.Items.Count == 1,
+                        "清除筛选并恢复原选中项");
+                    Assert.Equal(note.NoteId, Assert.IsType<NativeNoteListRow>(list.SelectedItem).Note.NoteId);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+
+            Logger.Shutdown();
+            var log = Assert.Single(Directory.GetFiles(logDir, "pim-daemon-*.jsonl"));
+            var events = File.ReadAllLines(log);
+            Assert.Single(events, line =>
+            {
+                using var entry = JsonDocument.Parse(line);
+                var root = entry.RootElement;
+                return (root.TryGetProperty("@mt", out var message) || root.TryGetProperty("@m", out message))
+                    && message.GetString()!.Contains("读取本机笔记库失败", StringComparison.Ordinal);
+            });
+        }
+        finally
+        {
+            if (gateHeld)
+            {
+                storeGate.Release();
+            }
+            Logger.Shutdown();
+            Logger.LogDir = previousLogDir;
+            SwapServices(previous);
+        }
+    }
 
     [Fact]
     public async Task SortSwitchKeepsBothTimestampsAndReordersTheSameNotes()
@@ -272,6 +400,8 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     var sort = Assert.IsType<ComboBox>(window.FindName("NotesSortBox"));
                     var failure = Assert.IsType<Border>(window.FindName("NotesInlineErrorPanel"));
                     var error = Assert.IsType<TextBlock>(window.FindName("NotesInlineErrorText"));
+                    var refreshProgress = Assert.IsType<System.Windows.Controls.ProgressBar>(
+                        window.FindName("NotesRefreshBar"));
                     var retry = Assert.IsType<Button>(window.FindName("NotesInlineRetryButton"));
                     var libraryToggle = Assert.IsType<Button>(window.FindName("LibraryToggleButton"));
                     var rootLayout = Assert.IsType<Grid>(window.FindName("RootLayoutGrid"));
@@ -323,7 +453,19 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                             await store.ListWithFailuresAsync(query, LocalNoteSort.CreatedAtDescending));
                         var stateText = Assert.IsType<TextBlock>(window.FindName("NotesListStateText"));
                         Assert.Equal(0, sort.SelectedIndex);
-                        sort.SelectedIndex = 1;
+                        var gate = GetStoreGate(store);
+                        await gate.WaitAsync();
+                        try
+                        {
+                            sort.SelectedIndex = 1;
+                            await WaitForLibraryAsync(window, () => refreshProgress.IsVisible, "刷新时保留已有列表");
+                            Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
+                            AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
+                        }
+                        finally
+                        {
+                            gate.Release();
+                        }
                         await WaitForLibraryAsync(
                             window,
                             () => failure.IsVisible && retry.IsVisible
@@ -335,6 +477,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         Assert.Equal(Visibility.Visible, failure.Visibility);
                         Assert.Equal(Visibility.Visible, retry.Visibility);
                         Assert.True(retry.IsEnabled);
+                        Assert.Equal($"更新失败：{CloudNoteErrorMessage.Describe(storageFailure)}", error.Text);
                         Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
                         AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
                     }
@@ -483,6 +626,10 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
 
     private static List<NativeNoteListRow> Rows(ListBox list)
         => list.Items.Cast<NativeNoteListRow>().ToList();
+
+    private static SemaphoreSlim GetStoreGate(LocalNoteStore store)
+        => Assert.IsType<SemaphoreSlim>(typeof(LocalNoteStore)
+            .GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(store));
 
     private static async Task WaitForSortAsync(Window window)
     {
