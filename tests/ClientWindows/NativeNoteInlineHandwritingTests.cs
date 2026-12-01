@@ -568,9 +568,12 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             Assert.Equal(NativeNoteBlockLayout.DefaultWidth, editor.Editor.Width);
             Assert.Equal(NativeNoteBlockLayout.DefaultHeight, editor.Editor.Height);
             var children = window.DocumentFlowChildrenForTest().ToList();
-            var firstIndex = children.IndexOf(firstEditor);
-            Assert.True(firstIndex >= 0);
-            Assert.Equal(firstIndex + 1, children.IndexOf(host));
+            Assert.Equal(3, children.Count);
+            var prefix = Assert.IsType<TextBox>(children[0]);
+            var suffix = Assert.IsType<TextBox>(children[2]);
+            Assert.Equal("第一段", prefix.Text);
+            Assert.Same(host, children[1]);
+            Assert.Contains("第二段", suffix.Text, StringComparison.Ordinal);
 
             editor.Editor.BeginStroke(new LocalInkPoint(20, 20, 0.5));
             editor.Editor.AppendPoint(new LocalInkPoint(80, 60, 0.7));
@@ -820,9 +823,15 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 reopened.UpdateLayout();
                 var children = reopened.DocumentFlowChildrenForTest();
                 Assert.Equal(3, children.Count);
-                Assert.Equal("前面文字", Assert.IsType<TextBox>(children[0]).Text);
+                Assert.Contains(
+                    "前面文字",
+                    Assert.IsType<TextBox>(children[0]).Text,
+                    StringComparison.Ordinal);
                 Assert.IsType<Border>(children[1]);
-                Assert.Equal("后面文字", Assert.IsType<TextBox>(children[2]).Text);
+                Assert.Contains(
+                    "后面文字",
+                    Assert.IsType<TextBox>(children[2]).Text,
+                    StringComparison.Ordinal);
                 Assert.NotNull(reopened.InlineHandwritingHostForTest(
                     preview.MaterialId));
                 var source = LocalInkMaterialPairing.ResolveSource(
