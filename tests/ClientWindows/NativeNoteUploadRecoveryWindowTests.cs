@@ -168,21 +168,24 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
                     var scroll = FindVisualChild<ScrollViewer>(list)
                         ?? throw new Xunit.Sdk.XunitException("笔记列表缺少滚动容器。");
-                    list.ScrollIntoView(RowFor(window, target.NoteId)!);
-                    await PumpAsync(window, 200);
-                    list.UpdateLayout();
+                    var retryButton = FindRowButton(list, RowFor(window, target.NoteId)!, "重试上传");
+                    Assert.NotNull(retryButton);
+
+                    // 目标行滚到视口顶部后再触发上传：行自身就是刷新后要恢复的
+                    // 视图锚点，失败/取消文案让该行变高也不会把它移出视口。
+                    await ScrollTargetToViewportTopAsync(list, scroll, target.NoteId);
                     var visibleBefore = VisibleNoteIds(list, scroll);
                     var anchorTopBefore = RowTop(list, scroll, target.NoteId);
                     Assert.Contains(target.NoteId, visibleBefore);
                     Assert.True(anchorTopBefore.HasValue, "目标行在刷新前应有布局容器。");
+                    Assert.InRange(anchorTopBefore!.Value, -5d, 5d);
                     Assert.True(
                         scroll.VerticalOffset > 0,
                         "需要非零浏览位置才能验证上传状态刷新后原位置保留。");
                     Assert.Equal(14, list.Items.Count);
 
                     // 1) 行内“重试上传”触发 503：可见失败、身份不变、可重试。
-                    var retryButton = FindRowButton(list, RowFor(window, target.NoteId)!, "重试上传");
-                    Assert.NotNull(retryButton);
+                    var rowBeforeFailureRefresh = RowFor(window, target.NoteId)!;
                     retryButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForAsync(
                         window,
@@ -218,12 +221,22 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     Assert.Equal(noteJsonBefore, await File.ReadAllTextAsync(notePath));
                     Assert.Equal(fixedVersionJsonBefore, await File.ReadAllTextAsync(fixedVersionPath));
                     Assert.Equal(currentVersionJsonBefore, await File.ReadAllTextAsync(currentVersionPath));
+                    await WaitForRowsRebuiltAsync(
+                        window,
+                        target.NoteId,
+                        rowBeforeFailureRefresh,
+                        "503 失败后列表按持久化回执重建");
+                    await WaitForRowsRebuiltAsync(
+                        window,
+                        target.NoteId,
+                        rowBeforeCancelRefresh,
+                        "取消后列表按持久化回执重建");
                     await WaitForAnchorAsync(
                         list,
                         scroll,
                         target.NoteId,
                         anchorTopBefore!.Value,
-                        "上传状态刷新后目标行仍停在原浏览位置");
+                        "取消后目标行仍停在原浏览位置");
                     AssertAnchorKept(
                         list,
                         scroll,
@@ -234,6 +247,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     // 2) 再次行内重试进入上传中，随后行内取消：分片保留、同一版本可重试。
                     retryButton = FindRowButton(list, RowFor(window, target.NoteId)!, "重试上传");
                     Assert.NotNull(retryButton);
+                    var rowBeforeCancelRefresh = RowFor(window, target.NoteId)!;
                     retryButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await handler.SlowBeginStarted.Task.WaitAsync(TimeSpan.FromSeconds(20));
                     await WaitForAsync(
@@ -531,6 +545,70 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                 DispatcherPriority.ApplicationIdle);
             await Task.Delay(25);
         }
+    }
+
+    /// <summary>
+    /// 把目标行滚到滚动容器顶部，使目标行本身成为刷新后要恢复的视图锚点。
+    /// 目标行在下半段列表里，所以这同时保证了一个非零的浏览位置。
+    /// </summary>
+    private static async Task ScrollTargetToViewportTopAsync(
+        ListBox list,
+        ScrollViewer scroll,
+        Guid noteId)
+    {
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            await list.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.ApplicationIdle);
+            list.UpdateLayout();
+            if (RowTop(list, scroll, noteId) is not { } top)
+            {
+                list.ScrollIntoView(
+                    list.Items.Cast<NativeNoteListRow>()
+                        .First(row => row.Note.NoteId == noteId));
+                await Task.Delay(50);
+                continue;
+            }
+
+            if (Math.Abs(top) <= 4)
+            {
+                return;
+            }
+
+            scroll.ScrollToVerticalOffset(scroll.VerticalOffset + top);
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException(
+            $"无法把目标行滚到视口顶部；当前顶部位置 {RowTop(list, scroll, noteId)?.ToString() ?? "<none>"}。");
+    }
+
+    /// <summary>
+    /// 列表刷新会重建行对象，所以“行实例换了”是这一轮刷新已落地的可靠信号；
+    /// 之后才能断言视口恢复，否则会在刷新前读到尚未变化的位置。
+    /// </summary>
+    private static async Task WaitForRowsRebuiltAsync(
+        Window window,
+        Guid noteId,
+        NativeNoteListRow previous,
+        string description)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.ApplicationIdle);
+            if (RowFor(window, noteId) is { } current
+                && !ReferenceEquals(current, previous))
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException($"等待超时：{description}。");
     }
 
     /// <summary>
