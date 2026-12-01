@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using Pim.Client.Core.Services.Notes;
@@ -63,7 +62,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private readonly object _sync = new();
     private readonly object _transitionSync = new();
     private readonly SemaphoreSlim _stopGate = new(1, 1);
-    private readonly Stopwatch _elapsed = new();
     private readonly Timer _statusTimer;
     private readonly List<PendingRecordingSegment> _pendingSegments = [];
     private IAudioCaptureBackend? _capture;
@@ -195,7 +193,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     _lastError = null;
                     _completedElapsed = TimeSpan.Zero;
                     _pendingSegments.Clear();
-                    _elapsed.Restart();
                     _statusTimer.Change(1_000, 1_000);
                 }
 
@@ -259,7 +256,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _phase = WindowsRecordingPhase.Stopping;
             _notice = null;
             _lastError = null;
-            _elapsed.Stop();
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
@@ -303,7 +299,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     recordingId = _recordingId.Value;
                     segmentNumber = Math.Max(_segmentNumber, 1);
                     recordingSegment = Math.Max(_recordingSegment, 1);
-                    elapsed = _elapsed.Elapsed;
+                    elapsed = BuildCapturedElapsedLocked();
                     segments = [.. _pendingSegments];
                     if (!retryStoppedSession)
                     {
@@ -530,7 +526,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     : "录音已暂停；继续后仍属于同一条录音。";
                 _lastError = null;
                 Interlocked.Increment(ref _captureGeneration);
-                _elapsed.Stop();
                 _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             }
         }
@@ -708,7 +703,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _phase = WindowsRecordingPhase.Interrupted;
                 _notice = "录音已中断；已采集音频已保留，可手动继续。";
                 _lastError = null;
-                _elapsed.Stop();
                 _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
                 return false;
             }
@@ -736,7 +730,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _suspendedForSleep = false;
                 _notice = _continuationNotice;
                 _lastError = null;
-                _elapsed.Start();
                 _statusTimer.Change(1_000, 1_000);
             }
         }
@@ -789,7 +782,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _notice = null;
             }
 
-            _elapsed.Stop();
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
     }
@@ -940,7 +932,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _phase = WindowsRecordingPhase.StopFailed;
             _notice = message;
             _lastError = message;
-            _elapsed.Stop();
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             Interlocked.Increment(ref _captureGeneration);
         }
@@ -949,13 +940,31 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     }
 
     private static WavePcmResult BuildWaveResult(long dataBytes, double peakLevel)
+        => new(dataBytes, PcmBytesToDuration(dataBytes), peakLevel);
+
+    private static TimeSpan PcmBytesToDuration(long dataBytes)
     {
-        var blockAlign = Channels * (BitsPerSample / 8);
-        var duration = dataBytes <= 0 || blockAlign <= 0
+        var bytesPerSecond = SampleRate * Channels * (BitsPerSample / 8);
+        return dataBytes <= 0 || bytesPerSecond <= 0
             ? TimeSpan.Zero
-            : TimeSpan.FromSeconds((double)dataBytes / blockAlign / SampleRate);
-        return new WavePcmResult(dataBytes, duration, peakLevel);
+            : TimeSpan.FromTicks(dataBytes * TimeSpan.TicksPerSecond / bytesPerSecond);
     }
+
+    private TimeSpan BuildCapturedElapsedLocked()
+    {
+        var dataBytes = _pendingSegments.Sum(segment => segment.Wave.DataBytes);
+        if (_writer is not null)
+        {
+            dataBytes += _writer.DataBytes;
+        }
+
+        return PcmBytesToDuration(dataBytes);
+    }
+
+    private double BuildPeakLevelLocked()
+        => _phase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed
+            ? _writer?.PeakLevel ?? 0
+            : 0;
 
     private void ResetSession(
         WindowsRecordingPhase phase,
@@ -978,7 +987,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _notice = null;
             _completedElapsed = elapsed;
             Interlocked.Increment(ref _captureGeneration);
-            _elapsed.Reset();
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             _lastError = message;
         }
@@ -1028,10 +1036,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _noteId,
             _recordingId,
             _segmentNumber,
-            _recordingId is null ? _completedElapsed : _elapsed.Elapsed,
-            Math.Max(_writer?.PeakLevel ?? 0, _pendingSegments.Count == 0
-                ? 0
-                : _pendingSegments.Max(segment => segment.Wave.PeakLevel)),
+            _recordingId is null ? _completedElapsed : BuildCapturedElapsedLocked(),
+            BuildPeakLevelLocked(),
             _lastError,
             _phase,
             _notice);

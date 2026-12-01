@@ -187,6 +187,10 @@
                                     <Button x:Name="RecordButton" Content="● 开始录音"
                                             Style="{StaticResource PimPrimaryButton}"
                                             Margin="0,0,6,6" Click="OnToggleRecording" />
+                                    <Button x:Name="PauseRecordingButton" Content="暂停录音"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Visibility="Collapsed"
+                                            Click="OnPauseRecording" />
                                     <Button x:Name="ContinueRecordingButton" Content="继续本次录音"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Visibility="Collapsed"

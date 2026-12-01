@@ -217,6 +217,166 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
         }
     }
 
+    [Fact]
+    public async Task WindowButtonsPauseAndContinueTheSameRecordingWithSampleTimedReadBack()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("窗口暂停与继续");
+        var captures = new WindowCaptureFactory();
+        var recording = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        var cloud = new CloudNoteMaterialService(
+            new ApiClient(() => new ThrowingHandler()),
+            store,
+            () => null);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var recordButton = Assert.IsType<Button>(window.FindName("RecordButton"));
+                    var pauseButton = Assert.IsType<Button>(
+                        window.FindName("PauseRecordingButton"));
+                    var continueButton = Assert.IsType<Button>(
+                        window.FindName("ContinueRecordingButton"));
+                    var statusText = Assert.IsType<TextBlock>(
+                        window.FindName("RecordingStatusText"));
+                    Assert.Equal(Visibility.Collapsed, pauseButton.Visibility);
+                    Assert.Equal(Visibility.Collapsed, continueButton.Visibility);
+
+                    recordButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.IsRecording
+                            && recording.CurrentState.Phase == WindowsRecordingPhase.Recording,
+                        "开始按钮应启动录音");
+                    var recordingId = recording.CurrentState.RecordingId;
+                    Assert.NotNull(recordingId);
+                    Assert.Equal(note.NoteId, recording.CurrentNoteId);
+                    Assert.Equal(Visibility.Visible, pauseButton.Visibility);
+                    Assert.Equal(Visibility.Collapsed, continueButton.Visibility);
+
+                    var firstCapture = captures.Last;
+                    firstCapture.Emit(PcmSamples(1_600));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Elapsed == TimeSpan.FromMilliseconds(100),
+                        "首段样本应形成 100 ms 时长");
+
+                    pauseButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Phase == WindowsRecordingPhase.Suspended,
+                        "暂停按钮应进入暂停状态");
+                    var frozenElapsed = recording.CurrentState.Elapsed;
+                    Assert.Equal(TimeSpan.FromMilliseconds(100), frozenElapsed);
+                    Assert.Equal(Visibility.Collapsed, pauseButton.Visibility);
+                    Assert.Equal(Visibility.Visible, continueButton.Visibility);
+                    Assert.Contains("已暂停", statusText.Text, StringComparison.Ordinal);
+
+                    await Task.Delay(250);
+                    firstCapture.Emit(PcmSamples(1_600));
+
+                    Assert.Equal(frozenElapsed, recording.CurrentState.Elapsed);
+                    Assert.Equal(recordingId, recording.CurrentState.RecordingId);
+                    Assert.Equal(note.NoteId, recording.CurrentNoteId);
+
+                    continueButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Phase == WindowsRecordingPhase.Recording,
+                        "继续按钮应恢复同一录音");
+                    Assert.Equal(2, captures.CreatedCount);
+                    Assert.Equal(recordingId, recording.CurrentState.RecordingId);
+                    Assert.Equal(note.NoteId, recording.CurrentNoteId);
+                    Assert.Equal(frozenElapsed, recording.CurrentState.Elapsed);
+                    Assert.Equal(Visibility.Visible, pauseButton.Visibility);
+                    Assert.Equal(Visibility.Collapsed, continueButton.Visibility);
+
+                    await Task.Delay(250);
+
+                    Assert.Equal(frozenElapsed, recording.CurrentState.Elapsed);
+
+                    captures.Last.Emit(PcmSamples(3_200));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Elapsed == TimeSpan.FromMilliseconds(300),
+                        "续录只累计新有效样本");
+
+                    recordButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => !recording.IsRecording
+                            && recording.CurrentState.Phase == WindowsRecordingPhase.Completed
+                            && recordButton.Content?.ToString() == "● 开始录音"
+                            && statusText.Text.Contains("已保存", StringComparison.Ordinal),
+                        "停止按钮应保存并回到空闲状态");
+
+                    Assert.Equal(TimeSpan.FromMilliseconds(300), recording.CurrentState.Elapsed);
+                    Assert.Equal(Visibility.Collapsed, pauseButton.Visibility);
+                    Assert.Equal(Visibility.Collapsed, continueButton.Visibility);
+
+                    var saved = await store.LoadAsync(note.NoteId);
+                    Assert.Equal(2, saved.Materials.Count);
+                    Assert.All(
+                        saved.Materials,
+                        material => Assert.Equal(recordingId, material.RecordingId));
+                    Assert.Equal(
+                        [1, 2],
+                        saved.Materials.Select(material => material.RecordingSegment));
+
+                    var readBackBytes = 0L;
+                    var readBackDuration = TimeSpan.Zero;
+                    foreach (var material in saved.Materials)
+                    {
+                        var file = await store.ResolveMaterialFileAsync(
+                            note.NoteId,
+                            material.MaterialId);
+                        var bytes = await File.ReadAllBytesAsync(file.AbsolutePath);
+                        var dataBytes = BitConverter.ToInt32(bytes, 40);
+                        Assert.Equal(44 + dataBytes, bytes.Length);
+                        readBackBytes += dataBytes;
+                        readBackDuration += TimeSpan.FromTicks(
+                            dataBytes * TimeSpan.TicksPerSecond / (16_000 * 2));
+                    }
+
+                    Assert.Equal(9_600, readBackBytes);
+                    Assert.Equal(TimeSpan.FromMilliseconds(300), readBackDuration);
+                    Assert.Empty(Directory.EnumerateFiles(
+                        Path.Combine(_root, "recordings"),
+                        "*.wav"));
+                }
+                finally
+                {
+                    typeof(NativeNotesWindow)
+                        .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(window, true);
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+        }
+    }
+
     public void Dispose()
     {
         try
@@ -235,11 +395,43 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
     {
         public WindowCapture Last { get; private set; } = null!;
 
+        public int CreatedCount { get; private set; }
+
         public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample)
         {
+            CreatedCount++;
             Last = new WindowCapture();
             return Last;
         }
+    }
+
+    private static async Task WaitForWindowAsync(
+        Window window,
+        Func<bool> condition,
+        string because)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, because);
+            await window.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.Background);
+            await Task.Delay(20);
+        }
+    }
+
+    private static byte[] PcmSamples(int sampleCount)
+    {
+        var pcm = new byte[sampleCount * 2];
+        for (var index = 0; index < sampleCount; index++)
+        {
+            var sample = (short)(index % 200 - 100);
+            pcm[index * 2] = (byte)sample;
+            pcm[index * 2 + 1] = (byte)(sample >> 8);
+        }
+
+        return pcm;
     }
 
     private sealed class WindowCapture : IAudioCaptureBackend

@@ -249,6 +249,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         captures.Last.Emit(PcmSamples(1_600));
 
         Assert.Equal(TimeSpan.FromMilliseconds(100), service.CurrentState.Elapsed);
+        Assert.True(service.CurrentState.PeakLevel > 0);
         Assert.True(service.Pause());
         var frozenElapsed = service.CurrentState.Elapsed;
         var pausedCapture = captures.Last;
@@ -259,6 +260,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         Assert.Equal(frozenElapsed, service.CurrentState.Elapsed);
         Assert.Equal(recordingId, service.CurrentState.RecordingId);
         Assert.Equal(note.NoteId, service.CurrentNoteId);
+        Assert.Equal(0, service.CurrentState.PeakLevel);
 
         Assert.True(service.TryContinue());
 
@@ -267,10 +269,12 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         Assert.Equal(frozenElapsed, service.CurrentState.Elapsed);
         Assert.Equal(recordingId, service.CurrentState.RecordingId);
         Assert.Equal(note.NoteId, service.CurrentNoteId);
+        Assert.Equal(0, service.CurrentState.PeakLevel);
 
         captures.Last.Emit(PcmSamples(3_200));
 
         Assert.Equal(TimeSpan.FromMilliseconds(300), service.CurrentState.Elapsed);
+        Assert.True(service.CurrentState.PeakLevel > 0);
 
         var result = await service.StopAsync();
 

@@ -1649,6 +1649,14 @@ public partial class NativeNotesWindow : Window
                 };
             }
 
+            if (PauseRecordingButton is not null)
+            {
+                PauseRecordingButton.Visibility =
+                    state.Phase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed
+                        ? Visibility.Visible
+                        : Visibility.Collapsed;
+            }
+
             if (ContinueRecordingButton is not null)
             {
                 ContinueRecordingButton.Visibility =
@@ -1673,6 +1681,11 @@ public partial class NativeNotesWindow : Window
             if (RecordButton is not null)
             {
                 RecordButton.Content = "● 开始录音";
+            }
+
+            if (PauseRecordingButton is not null)
+            {
+                PauseRecordingButton.Visibility = Visibility.Collapsed;
             }
 
             if (ContinueRecordingButton is not null)
@@ -1704,6 +1717,31 @@ public partial class NativeNotesWindow : Window
                 ? $"录音 {state.SegmentNumber} 中"
                 : "本次录音中",
         };
+
+    private void OnPauseRecording(object sender, RoutedEventArgs e)
+    {
+        if (_current is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_recording.Pause())
+            {
+                RecordingStatusText.Text = "录音未能暂停；已采集的音频仍会保留。";
+            }
+            else if (_recording.CurrentNoteId != _current.NoteId)
+            {
+                RecordingStatusText.Text =
+                    $"已暂停录音 {_recording.CurrentState.SegmentNumber}；录音仍保存在开始时绑定的笔记。";
+            }
+        }
+        catch
+        {
+            RecordingStatusText.Text = "录音未能暂停；已采集的音频仍会保留。";
+        }
+    }
 
     private void OnContinueRecording(object sender, RoutedEventArgs e)
     {
@@ -2309,6 +2347,12 @@ public partial class NativeNotesWindow : Window
         RecordButton.IsEnabled = !_finishing
             && !stopping
             && (_recording.IsRecording || canEdit && !readOnly);
+        PauseRecordingButton.IsEnabled = !_finishing
+            && !stopping
+            && recordingPhase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed;
+        ContinueRecordingButton.IsEnabled = !_finishing
+            && !stopping
+            && recordingPhase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted;
         FinishButton.IsEnabled = canEdit;
         CloudPanelToggleButton.IsEnabled = canEdit;
         NotesList.IsEnabled = !_finishing;
