@@ -139,6 +139,10 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
             reopenedStore,
             reopenedHandler);
 
+        var noteJsonBefore = await File.ReadAllTextAsync(notePath);
+        var fixedVersionJsonBefore = await File.ReadAllTextAsync(fixedVersionPath);
+        var currentVersionJsonBefore = await File.ReadAllTextAsync(currentVersionPath);
+
         var previous = SwapServices(firstProvider);
         try
         {
@@ -160,10 +164,6 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                         window,
                         () => RowFor(window, target.NoteId) is { UploadRetryVisibility: Visibility.Visible },
                         "窗口加载失败绑定行");
-
-                    var noteJsonBefore = await File.ReadAllTextAsync(notePath);
-                    var fixedVersionJsonBefore = await File.ReadAllTextAsync(fixedVersionPath);
-                    var currentVersionJsonBefore = await File.ReadAllTextAsync(currentVersionPath);
 
                     var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
                     var scroll = FindVisualChild<ScrollViewer>(list)

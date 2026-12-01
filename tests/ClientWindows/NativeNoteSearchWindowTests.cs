@@ -724,7 +724,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             };
     }
 
-    private static async Task WaitForStatusAsync(Window window, string status)
+    private static async Task WaitForStatusAsync(NativeNotesWindow window, string status)
     {
         for (var attempt = 0; attempt < 200; attempt++)
         {
@@ -884,7 +884,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     {
         var source = PresentationSource.FromVisual(window)
             ?? throw new Xunit.Sdk.XunitException("搜索窗口没有输入源，无法触发回车。");
-        box.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Enter)
+        box.RaiseEvent(new System.Windows.Input.KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Enter)
         {
             RoutedEvent = Keyboard.KeyDownEvent,
         });
