@@ -859,6 +859,16 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
             Assert.True(persistedFailure.UploadCorrelationId == failure.CorrelationId, result);
             Assert.Contains("HTTP 400", persistedFailure.UploadError ?? string.Empty, StringComparison.Ordinal);
             Assert.Contains("40001", persistedFailure.UploadError ?? string.Empty, StringComparison.Ordinal);
+
+            await _isolated.RunProcessingClockProbeAsync(note.NoteId, version, query);
+            var processing = Assert.IsType<NoteProcessingStatusDto>(
+                (await api.GetNoteProcessingStatusAsync(note.NoteId, version))?.Data);
+            Assert.Equal(NoteProcessingState.Completed, processing.State);
+            Assert.Equal(NoteProcessingChainState.Succeeded, processing.Derived.State);
+            Assert.Equal(noteIdText, processing.NoteId);
+            Assert.Equal(versionText, processing.VersionId);
+            Assert.Equal(beforeNote, await File.ReadAllBytesAsync(notePath));
+            Assert.Equal(beforeVersion, await File.ReadAllBytesAsync(versionPath));
         }
         finally
         {

@@ -1313,6 +1313,41 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         throw new XunitException($"隔离 API 日志中没有请求完成记录，关联编号 {correlationId}。");
     }
 
+    public async Task RunProcessingClockProbeAsync(Guid noteId, Guid versionId, string query)
+    {
+        var (python, _) = ResolvePython();
+        var script = Path.Combine(AppContext.BaseDirectory, "IsolatedE139Processing.py");
+        var result = await RunToolAsync(
+            python,
+            [
+                script,
+                "--api-dir", Path.Combine(ApiRepoDir, "scripts", "ci"),
+                "--api-base", ApiBaseUrl,
+                "--credentials", Path.Combine(Root, "seed-credentials.json"),
+                "--model-port", ResolveFreeLoopbackPort().ToString(CultureInfo.InvariantCulture),
+                "--note-id", noteId.ToString("D"),
+                "--version-id", versionId.ToString("D"),
+                "--query", query,
+            ],
+            Root,
+            new Dictionary<string, string?>
+            {
+                ["PYTHONIOENCODING"] = "utf-8",
+                ["PYTHONUTF8"] = "1",
+            },
+            CancellationToken.None,
+            TimeSpan.FromMinutes(3));
+        var evidence = result.Output.Split('\n')
+            .Select(line => line.Trim())
+            .SingleOrDefault(line => line.StartsWith("[E139-PROCESSING] ", StringComparison.Ordinal));
+        if (result.Code != 0 || evidence is null)
+        {
+            throw new XunitException($"隔离处理探针退出 {result.Code}：{TailOf(result.Output)}");
+        }
+
+        Trace(evidence);
+    }
+
     private static string ReadSharedText(string path)
     {
         try

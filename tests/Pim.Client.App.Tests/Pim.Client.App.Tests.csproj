@@ -97,6 +97,9 @@
     <None Include="../ClientWindows/IsolatedE139Trio.py"
           Link="IsolatedE139Trio.py"
           CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../ClientWindows/IsolatedE139Processing.py"
+          Link="IsolatedE139Processing.py"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!--
