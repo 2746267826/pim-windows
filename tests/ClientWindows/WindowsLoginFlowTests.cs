@@ -204,7 +204,9 @@ public sealed class WindowsLoginFlowTests : IDisposable
                     "{\"version\":\"26.11.1073\",\"capabilities\":[\"androidEmbedV1\"]}");
             }
 
-            if (request.RequestUri.AbsolutePath == "/api/v1/auth/login")
+            if (request.RequestUri.AbsolutePath.EndsWith(
+                    "/api/v1/auth/login",
+                    StringComparison.Ordinal))
             {
                 return Json(
                     $$"""
