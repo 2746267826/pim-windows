@@ -607,6 +607,7 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
         NativeNotesWindow? window = null;
         CloudNoteMaterialSyncResult? blocked = null;
         LocalNotePayloadCleanupResult? retried = null;
+        byte[]? retainedBytes = null;
         try
         {
             await wpf.RunAsync(async () =>
@@ -625,6 +626,7 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
                 }
 
                 Assert.True(File.Exists(materialPath));
+                retainedBytes = await File.ReadAllBytesAsync(materialPath);
                 retried = await window.ReconcileCleanupFromRetryEntryForTestAsync();
             });
         }
@@ -642,13 +644,15 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             }
         }
 
-        var blockedCleanup = blocked?.Cleanup
+        Assert.NotNull(blocked);
+        Assert.Equal("Uploaded", blocked!.Upload.Phase);
+        var blockedCleanup = blocked.Cleanup
             ?? throw new XunitException("独占文件上传没有返回清理结果。");
         Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, blockedCleanup.Outcome);
         var blockedMaterial = Assert.Single(blockedCleanup.Materials);
         Assert.Equal(LocalNoteCleanupMaterialOutcome.InUseOrPermission, blockedMaterial.Outcome);
-        Assert.True(File.Exists(materialPath));
-        Assert.Equal(material.ContentSha256, Sha256(await File.ReadAllBytesAsync(materialPath)));
+        Assert.NotNull(retainedBytes);
+        Assert.Equal(material.ContentSha256, Sha256(retainedBytes!));
 
         Assert.NotNull(retried);
         Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, retried!.Outcome);
