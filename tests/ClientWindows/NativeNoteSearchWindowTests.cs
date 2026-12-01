@@ -290,11 +290,19 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
 
                     Assert.Equal(2, await window.SearchForTestAsync("梯度"));
-                    Assert.IsType<Expander>(window.FindName("ServerSearchExpander")).IsExpanded = true;
+                    var search = Assert.IsType<Expander>(window.FindName("ServerSearchExpander"));
+                    if (!search.IsVisible)
+                    {
+                        Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    search.IsExpanded = true;
+                    await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
                     var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
                     results.SelectedIndex = 1;
                     var more = Assert.IsType<Button>(window.FindName("ServerSearchMoreButton"));
-                    Assert.True(more.IsVisible && more.IsEnabled);
+                    Assert.True(more.IsVisible && more.IsEnabled,
+                        $"搜索侧栏可见={search.IsVisible}，续页按钮可见={more.IsVisible}，可用={more.IsEnabled}。");
                     more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSettledSearchRequestsAsync(window, 2);
 
