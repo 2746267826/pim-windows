@@ -501,7 +501,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             query: "混排词",
             items: [known, unknown],
             totalCount: 2,
-            totalPages: 1));
+            totalPages: 1,
+            sort: "recent_edited"));
 
         await using var provider = Services(store, handler, () => Scope(AccountA));
         var previous = SwapServices(provider);
@@ -517,9 +518,9 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         () => { },
                         DispatcherPriority.ApplicationIdle);
 
-                    Assert.Equal(
-                        2,
-                        await window.SearchForTestAsync("混排词", "all", "recent_edited"));
+                    Assert.True(
+                        await window.SearchForTestAsync("混排词", "all", "recent_edited") == 2,
+                        window.SearchStatusForTest);
                     var unknownLabel = window.SearchRowLabelForTest(unknownNote.ToString("D"));
                     var knownLabel = window.SearchRowLabelForTest(knownNote.ToString("D"));
                     Assert.NotNull(unknownLabel);
