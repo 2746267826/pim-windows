@@ -200,6 +200,24 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                         CreatedAt.ToUnixTimeMilliseconds(),
                         bundleNote.GetProperty("createdAtMillis").GetInt64());
                     Assert.False(bundleNote.TryGetProperty("updatedAtMillis", out _));
+
+                    // 照片独立成块：块身份、资产路径、媒体类型、摘要与尺寸（窗口导入不解析尺寸）。
+                    var photoBlock = bundleNote.GetProperty("blocks").EnumerateArray().Single(block =>
+                        block.GetProperty("kind").GetString() == "photo");
+                    var photoBlockId = photoBlock.GetProperty("id").GetString();
+                    Assert.Equal(photo.MaterialId.ToString("D"), photoBlock.GetProperty("assetId").GetString());
+                    Assert.Equal("image/png", photoBlock.GetProperty("mimeType").GetString());
+                    Assert.Equal(photo.ContentSha256, photoBlock.GetProperty("sha256").GetString());
+                    Assert.Equal(JsonValueKind.Null, photoBlock.GetProperty("width").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, photoBlock.GetProperty("height").ValueKind);
+                    var manifest = JsonDocument.Parse(bundle.ManifestJson);
+                    var asset = manifest.RootElement.GetProperty("files").EnumerateArray().Single(file =>
+                        file.GetProperty("path").GetString()
+                            == $"assets/{photo.MaterialId:D}.png");
+                    Assert.Equal("Photo", asset.GetProperty("kind").GetString());
+                    Assert.Equal(photo.ContentSha256, asset.GetProperty("sha256").GetString());
+                    Assert.Equal(photo.Length, asset.GetProperty("sizeBytes").GetInt64());
+                    Assert.Equal(photoBlockId, asset.GetProperty("blockId").GetString());
                     Assert.Equal(noteJson, await File.ReadAllTextAsync(notePath));
                 }
                 finally
