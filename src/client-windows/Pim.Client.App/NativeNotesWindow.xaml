@@ -112,7 +112,8 @@
                                 Content="重试" Style="{StaticResource PimSecondaryButton}"
                                 Padding="9,4" Margin="8,0,0,0" Click="OnRetryNotes" />
                         <TextBlock x:Name="NotesInlineErrorText" Text="" FontSize="12"
-                                   TextWrapping="Wrap" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                    Foreground="{StaticResource PimDangerBrush}" />
                     </DockPanel>
                 </Border>
