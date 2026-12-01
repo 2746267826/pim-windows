@@ -86,8 +86,7 @@ public partial class NativeNotesWindow : Window
     private string? _materialSearchSnippetText;
     private TextBlock? _materialSearchSnippetElement;
     private bool _searchReturnPending;
-    private double _searchResultsScrollOffset;
-    private double _notesListScrollOffsetBeforeSearchOpen;
+    private SearchReturnView? _searchReturnView;
     private bool _loadingCloudResult;
     private bool _restoringCloudSelection;
     private bool _refreshingCloudResults;
@@ -515,14 +514,7 @@ public partial class NativeNotesWindow : Window
         _expandedNoteStatusId = null;
         if (_noteSearch.Invalidate())
         {
-            _serverSearchRows.Clear();
-            _localSearchNoteIds.Clear();
-            _pendingSearchTarget = null;
-            ClearAppliedSearchTarget();
-            SearchTargetNotice.Visibility = Visibility.Collapsed;
-            ServerSearchStatusText.Text =
-                "账号、服务器或登录凭据已切换；旧搜索结果已清空，请重新搜索。";
-            UpdateServerSearchActions();
+            ClearSearchView("账号、服务器或登录凭据已切换；旧搜索结果已清空，请重新搜索。");
         }
         _ = RefreshNotesAfterScopeChangeAsync();
     }
@@ -542,9 +534,13 @@ public partial class NativeNotesWindow : Window
     }
 
     private async void OnServerSearchMoreClick(object sender, RoutedEventArgs e)
+        => await LoadMoreServerSearchAsync();
+
+    private async Task LoadMoreServerSearchAsync()
     {
         if (_noteSearch.Criteria is not { } criteria
             || _noteSearch.IsLoading
+            || _noteSearch.RequiresRefresh
             || !_noteSearch.HasMore)
         {
             return;
@@ -570,6 +566,9 @@ public partial class NativeNotesWindow : Window
     }
 
     private async void OnServerSearchRetryClick(object sender, RoutedEventArgs e)
+        => await RetryServerSearchAsync();
+
+    private async Task RetryServerSearchAsync()
     {
         if (_noteSearch.Criteria is not { } criteria || _noteSearch.IsLoading)
         {
@@ -580,8 +579,8 @@ public partial class NativeNotesWindow : Window
         await ExecuteServerSearchAsync(
             request,
             criteria,
-            _noteSearch.IsLocalCache ? 1 : _noteSearch.LastLoadedPage + 1,
-            stage: "retry");
+            _noteSearch.RequiresRefresh || _noteSearch.IsLocalCache ? 1 : _noteSearch.LastLoadedPage + 1,
+            stage: _noteSearch.RequiresRefresh ? "return-retry" : "retry");
     }
 
     private void OnServerSearchResultSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -615,13 +614,12 @@ public partial class NativeNotesWindow : Window
         if (_cloud.CurrentAccountScope is not { } account || !_cloud.IsAvailable)
         {
             _noteSearch.Invalidate();
-            _serverSearchRows.Clear();
-            ServerSearchStatusText.Text = "全文搜索需要先登录服务器；本机笔记仍可离线使用。";
-            UpdateServerSearchActions();
+            ClearSearchView("全文搜索需要先登录服务器；本机笔记仍可离线使用。");
             return;
         }
 
         _searchReturnPending = false;
+        _searchReturnView = null;
         SearchReturnButton.Visibility = Visibility.Collapsed;
         var criteria = new NoteSearchCriteria(
             query,
@@ -638,59 +636,84 @@ public partial class NativeNotesWindow : Window
         int page,
         string stage)
     {
-        var discarded = false;
+        var refreshing = _noteSearch.RequiresRefresh;
+        var lastPage = refreshing ? Math.Max(1, _noteSearch.LoadedPageCount) : page;
+        var results = refreshing ? new NoteSearchState() : _noteSearch;
+        var cacheNoteIds = refreshing
+            ? new Dictionary<string, Guid>(StringComparer.Ordinal)
+            : _localSearchNoteIds;
+        var resultsRequest = refreshing
+            ? results.Begin(criteria, _noteSearch.Account, _noteSearch.AccountGeneration)
+            : request;
+        var returnView = refreshing ? _searchReturnView : null;
         RenderServerSearch();
         try
         {
-            var result = await _cloud.SearchNotesAsync(
-                criteria.Query,
-                criteria.Match,
-                criteria.Sort,
-                page,
-                pageSize: 20);
-            if (!IsSearchScopeCurrent())
+            if (!CanApplySearchRequest(request))
             {
-                discarded = true;
-                DiscardSearchAsScopeChanged();
                 return;
+            }
+            if (refreshing && !await SavePendingAsync())
+            {
+                throw new InvalidOperationException("本机笔记更改尚未保存，搜索结果仍保留。");
             }
 
-            if (!_noteSearch.Apply(request, result))
+            while (CanApplySearchRequest(request))
             {
-                // A late page from an abandoned query must not re-render the
-                // current list or leave a failure record for the old query.
-                discarded = true;
-                return;
-            }
-            if (result.Failure is { } domainFailure)
-            {
-                await RecordSearchFailureAsync(
-                    stage,
-                    "domain",
-                    domainFailure.Message,
-                    domainFailure.Code,
-                    httpStatus: null,
-                    domainFailure.CorrelationId,
-                    domainFailure.Retryable,
+                var result = await _cloud.SearchNotesAsync(
                     criteria.Query,
-                    _noteSearch.Items.Count);
+                    criteria.Match,
+                    criteria.Sort,
+                    page,
+                    pageSize: 20);
+                if (!CanApplySearchRequest(request))
+                {
+                    return;
+                }
+
+                results.Apply(resultsRequest, result);
+                if (result.Failure is { } domainFailure)
+                {
+                    await RecordSearchFailureAsync(
+                        stage,
+                        "domain",
+                        domainFailure.Message,
+                        domainFailure.Code,
+                        httpStatus: null,
+                        domainFailure.CorrelationId,
+                        domainFailure.Retryable,
+                        criteria.Query,
+                        _noteSearch.Items.Count);
+                    break;
+                }
+
+                if (page == 1)
+                {
+                    cacheNoteIds.Clear();
+                    await ApplyPendingSearchOverlayAsync(request, criteria, results, resultsRequest);
+                    if (!CanApplySearchRequest(request))
+                    {
+                        return;
+                    }
+                }
+                if (page >= lastPage || !results.HasMore)
+                {
+                    break;
+                }
+
+                page++;
+                resultsRequest = results.BeginLoadMore();
             }
-            else if (page == 1)
+
+            if (refreshing && CanApplySearchRequest(request))
             {
-                await ApplyPendingSearchOverlayAsync(request, criteria);
+                ApplySearchRefresh(request, results, cacheNoteIds);
             }
         }
-        catch (Exception ex) when (!_closed)
+        catch (Exception ex)
         {
-            if (!_noteSearch.IsCurrent(request))
+            if (!CanApplySearchRequest(request))
             {
-                discarded = true;
-                return;
-            }
-            if (!IsSearchScopeCurrent())
-            {
-                discarded = true;
-                DiscardSearchAsScopeChanged();
                 return;
             }
 
@@ -706,34 +729,63 @@ public partial class NativeNotesWindow : Window
                 criteria.Query,
                 _noteSearch.Items.Count,
                 ex);
-            if (page == 1
+
+            if (CanApplySearchRequest(request)
+                && page == 1
                 && IsOfflineSearchFailure(ex)
                 && await TryApplyLocalCacheFallbackAsync(
-                    request,
-                    criteria,
-                    error.Message))
+                    request, criteria, error.Message, results, resultsRequest, cacheNoteIds, lastPage))
             {
+                if (refreshing && CanApplySearchRequest(request))
+                {
+                    ApplySearchRefresh(request, results, cacheNoteIds);
+                }
                 return;
             }
-            _noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId);
+            if (CanApplySearchRequest(request))
+            {
+                _noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId, error.HttpStatus);
+            }
         }
         finally
         {
-            if (!_closed && !discarded)
+            if (CanApplySearchRequest(request))
             {
-                RenderServerSearch();
+                var refreshed = refreshing && !_noteSearch.RequiresRefresh;
+                RenderServerSearch(refreshed ? returnView : null);
+                if (returnView is not null)
+                {
+                    await RestoreSearchReturnViewAsync(request, returnView, refreshed);
+                }
             }
-            Interlocked.Increment(ref _settledSearchRequests);
-            if (discarded)
+            else
             {
                 Interlocked.Increment(ref _discardedSearchResponses);
+            }
+            Interlocked.Increment(ref _settledSearchRequests);
+        }
+    }
+
+    private void ApplySearchRefresh(
+        long request,
+        NoteSearchState results,
+        Dictionary<string, Guid> cacheNoteIds)
+    {
+        if (_noteSearch.ApplyRefresh(request, results) && results.Failure is null)
+        {
+            _localSearchNoteIds.Clear();
+            foreach (var hit in cacheNoteIds)
+            {
+                _localSearchNoteIds.Add(hit.Key, hit.Value);
             }
         }
     }
 
     private async Task ApplyPendingSearchOverlayAsync(
         long request,
-        NoteSearchCriteria criteria)
+        NoteSearchCriteria criteria,
+        NoteSearchState results,
+        long resultsRequest)
     {
         try
         {
@@ -741,24 +793,19 @@ public partial class NativeNotesWindow : Window
                 criteria.Query,
                 criteria.Match,
                 criteria.Sort);
-            if (!_noteSearch.IsCurrent(request))
+            if (!CanApplySearchRequest(request))
             {
-                return;
-            }
-            if (!IsSearchScopeCurrent())
-            {
-                DiscardSearchAsScopeChanged();
                 return;
             }
 
-            _noteSearch.ApplyPendingOverlay(
-                request,
+            results.ApplyPendingOverlay(
+                resultsRequest,
                 overlay.MatchingPendingHits.Select(hit => hit.Item).ToArray(),
                 overlay.PendingServerNoteIds);
         }
-        catch (Exception ex) when (!_closed)
+        catch (Exception ex) when (ReferenceEquals(results, _noteSearch))
         {
-            if (!_noteSearch.IsCurrent(request) || !IsSearchScopeCurrent())
+            if (!CanApplySearchRequest(request))
             {
                 return;
             }
@@ -785,39 +832,46 @@ public partial class NativeNotesWindow : Window
     private async Task<bool> TryApplyLocalCacheFallbackAsync(
         long request,
         NoteSearchCriteria criteria,
-        string networkFailureMessage)
+        string networkFailureMessage,
+        NoteSearchState results,
+        long resultsRequest,
+        Dictionary<string, Guid> cacheNoteIds,
+        int lastPage)
     {
         try
         {
-            var cachePage = await _cloud.SearchLocalCacheAsync(
-                criteria.Query,
-                criteria.Match,
-                criteria.Sort,
-                page: 1,
-                pageSize: 20);
-            if (!_noteSearch.IsCurrent(request))
+            for (var page = 1; page <= lastPage; page++)
             {
-                return false;
-            }
-            if (!IsSearchScopeCurrent())
-            {
-                DiscardSearchAsScopeChanged();
-                return true;
+                if (!CanApplySearchRequest(request))
+                {
+                    return false;
+                }
+                var cachePage = await _cloud.SearchLocalCacheAsync(
+                    criteria.Query,
+                    criteria.Match,
+                    criteria.Sort,
+                    page,
+                    pageSize: 20);
+                if (!CanApplySearchRequest(request))
+                {
+                    return false;
+                }
+
+                ApplyLocalCachePage(results, resultsRequest, cacheNoteIds, cachePage, networkFailureMessage);
+                if (!results.HasMore || page == lastPage)
+                {
+                    return true;
+                }
+                resultsRequest = results.BeginLocalCacheLoadMore();
             }
 
-            ApplyLocalCachePage(request, cachePage, networkFailureMessage, replace: true);
-            return _noteSearch.IsLocalCache;
+            return false;
         }
-        catch (Exception cacheException) when (!_closed)
+        catch (Exception cacheException)
         {
-            if (!_noteSearch.IsCurrent(request))
+            if (!CanApplySearchRequest(request))
             {
                 return false;
-            }
-            if (!IsSearchScopeCurrent())
-            {
-                DiscardSearchAsScopeChanged();
-                return true;
             }
 
             var cacheError = DescribeSearchFailure(cacheException);
@@ -851,32 +905,23 @@ public partial class NativeNotesWindow : Window
                 criteria.Sort,
                 page,
                 pageSize: 20);
-            if (!_noteSearch.IsCurrent(request))
+            if (!CanApplySearchRequest(request))
             {
-                return;
-            }
-            if (!IsSearchScopeCurrent())
-            {
-                DiscardSearchAsScopeChanged();
                 return;
             }
 
             ApplyLocalCachePage(
+                _noteSearch,
                 request,
+                _localSearchNoteIds,
                 cachePage,
                 _noteSearch.LocalCacheFallbackMessage
-                    ?? "未收到服务器响应，当前仅显示本机缓存。",
-                replace: page == 1);
+                    ?? "未收到服务器响应，当前仅显示本机缓存。");
         }
-        catch (Exception ex) when (!_closed)
+        catch (Exception ex)
         {
-            if (!_noteSearch.IsCurrent(request))
+            if (!CanApplySearchRequest(request))
             {
-                return;
-            }
-            if (!IsSearchScopeCurrent())
-            {
-                DiscardSearchAsScopeChanged();
                 return;
             }
 
@@ -892,28 +937,28 @@ public partial class NativeNotesWindow : Window
                 criteria.Query,
                 _noteSearch.Items.Count,
                 ex);
-            _noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId);
+            if (CanApplySearchRequest(request))
+            {
+                _noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId, error.HttpStatus);
+            }
         }
         finally
         {
-            if (!_closed)
+            if (CanApplySearchRequest(request))
             {
                 RenderServerSearch();
             }
         }
     }
 
-    private void ApplyLocalCachePage(
+    private static void ApplyLocalCachePage(
+        NoteSearchState results,
         long request,
+        Dictionary<string, Guid> cacheNoteIds,
         CloudNoteCacheSearchPage cachePage,
-        string fallbackMessage,
-        bool replace)
+        string fallbackMessage)
     {
-        if (replace)
-        {
-            _localSearchNoteIds.Clear();
-        }
-        if (!_noteSearch.ApplyLocalCache(
+        if (!results.ApplyLocalCache(
                 request,
                 cachePage.Account,
                 cachePage.AccountGeneration,
@@ -926,9 +971,13 @@ public partial class NativeNotesWindow : Window
         {
             return;
         }
+        if (cachePage.Page == 1)
+        {
+            cacheNoteIds.Clear();
+        }
         foreach (var hit in cachePage.Hits)
         {
-            _localSearchNoteIds[hit.Item.Id] = hit.LocalNoteId;
+            cacheNoteIds[hit.Item.Id] = hit.LocalNoteId;
         }
     }
 
@@ -975,65 +1024,100 @@ public partial class NativeNotesWindow : Window
     private bool IsSearchScopeCurrent()
         => _noteSearch.IsAccountCurrent(_cloud.CurrentAccountScope, _cloud.AccountGeneration);
 
-    private void DiscardSearchAsScopeChanged()
+    private bool CanApplySearchRequest(long request)
     {
+        if (_closed || !_noteSearch.IsCurrent(request))
+        {
+            return false;
+        }
+        if (IsSearchScopeCurrent())
+        {
+            return true;
+        }
+
         _noteSearch.Invalidate();
+        ClearSearchView("账号、服务器或登录凭据已切换；旧搜索结果已丢弃。");
+        return false;
+    }
+
+    private void ClearSearchView(string message)
+    {
+        _searchReturnPending = false;
+        _searchReturnView = null;
+        _pendingSearchTarget = null;
+        ClearAppliedSearchTarget();
+        SearchReturnButton.Visibility = Visibility.Collapsed;
+        SearchTargetNotice.Visibility = Visibility.Collapsed;
         _serverSearchRows.Clear();
         _localSearchNoteIds.Clear();
-        ServerSearchStatusText.Text = "账号、服务器或登录凭据已切换；旧搜索结果已丢弃。";
+        ServerSearchStatusText.Text = message;
         ServerSearchResultsList.SelectedItem = null;
-        ServerSearchSourceBox.Items.Clear();
-        ServerSearchSourceBox.IsEnabled = false;
+        UpdateSearchSourceChoices();
+        RenderSearchErrorDetails();
         UpdateServerSearchActions();
     }
 
-    private void RenderServerSearch(bool preserveScrollOffset = false)
+    private void UpdateSearchResultRows(SearchReturnView? returnView)
     {
-        var selectedId = (ServerSearchResultsList.SelectedItem as ServerSearchResultRow)?.Item.Id;
-        var scrollViewer = FindVisualChild<ScrollViewer>(ServerSearchResultsList);
-        if (!preserveScrollOffset && scrollViewer is not null)
+        var rows = _noteSearch.Items
+            .Select(item => new ServerSearchResultRow(item, ServerSearchResultLabel(item)))
+            .ToArray();
+        if (_serverSearchRows.SequenceEqual(rows))
         {
-            _searchResultsScrollOffset = scrollViewer.VerticalOffset;
+            UpdateSearchSourceChoices();
+            return;
         }
 
+        var list = ServerSearchResultsList;
+        var selectedRow = list.SelectedItem as ServerSearchResultRow;
+        var selectedSource = returnView?.Target.Source
+            ?? (ServerSearchSourceBox.SelectedItem as ComboBoxItem)?.Tag as SearchFieldLocation;
+        var selectedId = returnView?.Target.ServerNoteId.ToString("D") ?? selectedRow?.Item.Id;
+        var scroll = FindVisualChild<ScrollViewer>(list);
+        var offset = returnView?.ResultsOffset ?? scroll?.VerticalOffset ?? 0;
+
+        var replacement = rows.FirstOrDefault(row =>
+            string.Equals(row.Item.Id, selectedId, StringComparison.OrdinalIgnoreCase));
+        if (replacement is null && returnView is { } view)
+        {
+            // Follow the nearest surviving row in the order the user was browsing.
+            var previousIndex = Array.FindIndex(view.ResultIds, id =>
+                string.Equals(id, selectedId, StringComparison.OrdinalIgnoreCase));
+            var byId = rows.ToDictionary(row => row.Item.Id, StringComparer.OrdinalIgnoreCase);
+            replacement = view.ResultIds
+                .Select((id, index) => (Id: id, Distance: Math.Abs(index - previousIndex)))
+                .OrderBy(row => row.Distance)
+                .Select(row => byId.GetValueOrDefault(row.Id))
+                .FirstOrDefault(row => row is not null);
+            selectedSource = null;
+        }
         _serverSearchRows.Clear();
-        foreach (var item in _noteSearch.Items)
+        foreach (var row in rows)
         {
-            _serverSearchRows.Add(new ServerSearchResultRow(item, ServerSearchResultLabel(item)));
+            _serverSearchRows.Add(row);
         }
+        list.SelectedItem = replacement;
+        UpdateSearchSourceChoices(selectedSource);
+        scroll?.ScrollToVerticalOffset(offset);
+    }
 
-        if (selectedId is not null)
-        {
-            ServerSearchResultsList.SelectedItem = _serverSearchRows
-                .FirstOrDefault(row => string.Equals(row.Item.Id, selectedId, StringComparison.Ordinal));
-        }
-        if (ServerSearchResultsList.SelectedItem is not ServerSearchResultRow selectedRow
-            || !_serverSearchRows.Contains(selectedRow))
-        {
-            ServerSearchResultsList.SelectedItem = null;
-        }
-        if (scrollViewer is not null && _searchResultsScrollOffset > 0)
-        {
-            scrollViewer.ScrollToVerticalOffset(_searchResultsScrollOffset);
-        }
-        UpdateSearchSourceChoices();
+    private bool SearchFailed => _noteSearch.Failure is not null || _noteSearch.ErrorMessage is not null;
 
-        if (_noteSearch.Failure is { } failure)
+    private bool HasLoadedSearchResults => _noteSearch.LastLoadedPage > 0
+        || (_noteSearch.RequiresRefresh && _noteSearch.LoadedPageCount > 0);
+
+    private void RenderServerSearch(SearchReturnView? returnView = null)
+    {
+        UpdateSearchResultRows(returnView);
+        RenderSearchErrorDetails();
+
+        if ((_noteSearch.Failure?.Message ?? _noteSearch.ErrorMessage) is { } errorMessage)
         {
-            RenderServerSearchFailure(JoinStatus(
-                failure.Message,
-                $"错误码 {failure.Code}",
-                $"关联编号 {failure.CorrelationId}",
-                failure.Retryable ? "可重试" : "当前错误不可直接重试"));
+            RenderServerSearchFailure(errorMessage);
         }
-        else if (_noteSearch.ErrorMessage is { } errorMessage)
+        else if (_noteSearch.IsLoading && _noteSearch.RequiresRefresh)
         {
-            RenderServerSearchFailure(JoinStatus(
-                errorMessage,
-                _noteSearch.ErrorCode,
-                string.IsNullOrWhiteSpace(_noteSearch.CorrelationId)
-                    ? "未收到可解析关联编号"
-                    : $"关联编号 {_noteSearch.CorrelationId}"));
+            ServerSearchStatusText.Text = "正在重新读取搜索结果，已加载结果仍保留…";
         }
         else if (_noteSearch.IsLocalCache)
         {
@@ -1077,14 +1161,44 @@ public partial class NativeNotesWindow : Window
 
     private void RenderServerSearchFailure(string message)
     {
-        if (_noteSearch.LastLoadedPage == 0)
+        var shortReason = ShortenForNotice(NoteProcessingStatusView.SanitizeUserVisibleText(message));
+        if (!HasLoadedSearchResults)
         {
-            ServerSearchStatusText.Text = message;
+            ServerSearchStatusText.Text = shortReason;
             return;
         }
 
         ServerSearchStatusText.Text = $"已加载 {_noteSearch.Items.Count} / {_noteSearch.TotalCount} 条";
-        ServerSearchMoreFailureText.Text = JoinStatus("加载失败", message, "已加载结果仍保留");
+        ServerSearchMoreFailureText.Text = JoinStatus("加载失败", shortReason, "已加载结果仍保留");
+    }
+
+    private void RenderSearchErrorDetails()
+    {
+        var code = _noteSearch.Failure?.Code ?? _noteSearch.ErrorCode;
+        var httpStatus = _noteSearch.ErrorHttpStatus;
+        var correlationId = _noteSearch.Failure?.CorrelationId ?? _noteSearch.CorrelationId;
+        var text = SearchFailed
+            ? JoinStatus(
+                httpStatus,
+                string.IsNullOrWhiteSpace(code) || code == httpStatus ? null : $"错误码 {code}",
+                string.IsNullOrWhiteSpace(correlationId)
+                    ? "未收到可解析关联编号"
+                    : $"关联编号 {correlationId}",
+                _noteSearch.Failure?.Retryable == false ? "当前错误不可直接重试" : null)
+            : string.Empty;
+        var continued = HasLoadedSearchResults;
+        SetSearchErrorDetails(ServerSearchErrorDetails, ServerSearchErrorDetailsText, text, SearchFailed && !continued);
+        SetSearchErrorDetails(ServerSearchMoreErrorDetails, ServerSearchMoreErrorDetailsText, text, SearchFailed && continued);
+    }
+
+    private static void SetSearchErrorDetails(Expander details, TextBox body, string text, bool visible)
+    {
+        details.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        body.Text = visible ? text : string.Empty;
+        if (!visible)
+        {
+            details.IsExpanded = false;
+        }
     }
 
     private static string JoinStatus(params string?[] parts)
@@ -1094,21 +1208,20 @@ public partial class NativeNotesWindow : Window
 
     private void UpdateServerSearchActions()
     {
-        var continued = _noteSearch.LastLoadedPage > 0;
-        var failed = _noteSearch.ErrorMessage is not null || _noteSearch.Failure is not null;
+        var continued = HasLoadedSearchResults;
         var canRetry = !_noteSearch.IsLoading
             && (_noteSearch.ErrorMessage is not null || _noteSearch.Failure?.Retryable == true);
-        var canRetryConnection = !_noteSearch.IsLoading && _noteSearch.IsLocalCache;
+        var canRetryConnection = !_noteSearch.IsLoading && _noteSearch.IsLocalCache && !SearchFailed;
         ServerSearchButton.IsEnabled = !_noteSearch.IsLoading;
         ServerSearchMoreButton.IsEnabled = !_noteSearch.IsLoading;
         ServerSearchMoreButton.Visibility =
-            !_noteSearch.IsLoading && _noteSearch.HasMore && !failed
+            !_noteSearch.IsLoading && _noteSearch.HasMore && !_noteSearch.RequiresRefresh && !SearchFailed
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         ServerSearchRetryButton.Visibility =
             canRetryConnection || (canRetry && !continued) ? Visibility.Visible : Visibility.Collapsed;
         ServerSearchMoreFailureText.Visibility =
-            failed && continued ? Visibility.Visible : Visibility.Collapsed;
+            SearchFailed && continued ? Visibility.Visible : Visibility.Collapsed;
         ServerSearchMoreRetryButton.Visibility =
             canRetry && continued ? Visibility.Visible : Visibility.Collapsed;
         ServerSearchOpenButton.IsEnabled =
@@ -1116,16 +1229,9 @@ public partial class NativeNotesWindow : Window
             && ServerSearchResultsList.SelectedItem is ServerSearchResultRow;
     }
 
-    private void UpdateSearchSourceChoices()
+    private void UpdateSearchSourceChoices(SearchFieldLocation? previous = null)
     {
-        (string Field, int? Index, string Label)? previous = null;
-        if (ServerSearchSourceBox.SelectedItem is ComboBoxItem
-            {
-                Tag: SearchFieldLocation previousLocation,
-            })
-        {
-            previous = (previousLocation.Field, previousLocation.Index, previousLocation.Label);
-        }
+        previous ??= (ServerSearchSourceBox.SelectedItem as ComboBoxItem)?.Tag as SearchFieldLocation;
         ServerSearchSourceBox.Items.Clear();
         if (ServerSearchResultsList.SelectedItem is not ServerSearchResultRow row)
         {
@@ -1162,9 +1268,7 @@ public partial class NativeNotesWindow : Window
                     {
                         Tag: SearchFieldLocation candidate,
                     }
-                    && string.Equals(candidate.Field, wanted.Field, StringComparison.Ordinal)
-                    && candidate.Index == wanted.Index
-                    && string.Equals(candidate.Label, wanted.Label, StringComparison.Ordinal))
+                    && SameSearchSource(candidate, wanted))
                 {
                     selectedIndex = index;
                     break;
@@ -1186,14 +1290,15 @@ public partial class NativeNotesWindow : Window
             return null;
         }
 
-        return item.FieldLocations?.Any(candidate =>
-            ReferenceEquals(candidate, location)
-            || string.Equals(candidate.Field, location.Field, StringComparison.Ordinal)
-            && candidate.Index == location.Index
-            && string.Equals(candidate.Label, location.Label, StringComparison.Ordinal)) == true
+        return item.FieldLocations?.Any(candidate => SameSearchSource(candidate, location)) == true
             ? location
             : null;
     }
+
+    private static bool SameSearchSource(SearchFieldLocation candidate, SearchFieldLocation source)
+        => string.Equals(candidate.Field, source.Field, StringComparison.Ordinal)
+            && candidate.Index == source.Index
+            && string.Equals(candidate.Label, source.Label, StringComparison.Ordinal);
 
     private static string SearchSourceLabel(SearchFieldLocation location)
         => location.Index is { } index && index > 0
@@ -1202,7 +1307,7 @@ public partial class NativeNotesWindow : Window
 
     private async Task OpenSelectedServerSearchResultAsync()
     {
-        if (ServerSearchResultsList.SelectedItem is not ServerSearchResultRow row)
+        if (_noteSearch.IsLoading || ServerSearchResultsList.SelectedItem is not ServerSearchResultRow row)
         {
             return;
         }
@@ -1248,7 +1353,8 @@ public partial class NativeNotesWindow : Window
             selectedSource?.Field ?? PreferredServerSearchField(row.Item),
             selectedSource is null ? PreferredServerSearchIndex(row.Item) : selectedSource.Index,
             Snippet: row.Item.Snippet,
-            OpenConflict: string.Equals(row.Item.SourceState, "conflict", StringComparison.Ordinal));
+            OpenConflict: string.Equals(row.Item.SourceState, "conflict", StringComparison.Ordinal),
+            Source: selectedSource);
         try
         {
             Guid? localNoteId = null;
@@ -1303,10 +1409,11 @@ public partial class NativeNotesWindow : Window
 
     private async Task OpenLocalSearchResultAsync(Guid localNoteId, SearchOpenTarget target)
     {
-        _notesListScrollOffsetBeforeSearchOpen = FindVisualChild<ScrollViewer>(NotesList)
-            ?.VerticalOffset ?? 0;
-        _searchResultsScrollOffset = FindVisualChild<ScrollViewer>(ServerSearchResultsList)
-            ?.VerticalOffset ?? _searchResultsScrollOffset;
+        var view = new SearchReturnView(
+            target,
+            _serverSearchRows.Select(row => row.Item.Id).ToArray(),
+            FindVisualChild<ScrollViewer>(ServerSearchResultsList)?.VerticalOffset ?? 0,
+            FindVisualChild<ScrollViewer>(NotesList)?.VerticalOffset ?? 0);
 
         if (!string.IsNullOrEmpty(SearchBox.Text))
         {
@@ -1319,6 +1426,7 @@ public partial class NativeNotesWindow : Window
         }
 
         _searchReturnPending = true;
+        _searchReturnView = view;
         SearchReturnButton.Visibility = Visibility.Visible;
         _pendingSearchTarget = target with { LocalNoteId = localNoteId };
         _loading = true;
@@ -1392,32 +1500,62 @@ public partial class NativeNotesWindow : Window
 
     internal async Task ReturnToSearchAsync()
     {
-        if (!_searchReturnPending)
+        if (!_searchReturnPending || _searchReturnView is not { } view
+            || _noteSearch.Criteria is not { } criteria)
         {
             return;
         }
 
-        var staleTarget = _appliedSearchTargetStale;
+        _searchReturnView = view with { StaleTarget = _appliedSearchTargetStale };
         _searchReturnPending = false;
         _pendingSearchTarget = null;
         ClearAppliedSearchTarget();
         SearchReturnButton.Visibility = Visibility.Collapsed;
         SearchTargetNotice.Visibility = Visibility.Collapsed;
+        _layout.SetLibraryExpanded(true);
+        ApplyResponsiveLayout();
         ServerSearchExpander.IsExpanded = true;
-        RenderServerSearch(preserveScrollOffset: true);
-        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        var request = _noteSearch.BeginRefresh();
+        await ExecuteServerSearchAsync(request, criteria, page: 1, stage: "return");
+    }
 
-        ServerSearchResultsList.UpdateLayout();
-        var results = FindVisualChild<ScrollViewer>(ServerSearchResultsList);
-        results?.ScrollToVerticalOffset(_searchResultsScrollOffset);
-        NotesList.UpdateLayout();
-        var notes = FindVisualChild<ScrollViewer>(NotesList);
-        notes?.ScrollToVerticalOffset(_notesListScrollOffsetBeforeSearchOpen);
-        if (staleTarget)
+    private async Task RestoreSearchReturnViewAsync(long request, SearchReturnView view, bool refreshed)
+    {
+        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+        if (!CanApplySearchRequest(request))
         {
-            // The original source no longer carries the hit; put keyboard focus
-            // back on the search box so the user can refine or re-run the query.
+            return;
+        }
+
+        var list = ServerSearchResultsList;
+        list.UpdateLayout();
+        FindVisualChild<ScrollViewer>(list)?.ScrollToVerticalOffset(view.ResultsOffset);
+        NotesList.UpdateLayout();
+        FindVisualChild<ScrollViewer>(NotesList)?.ScrollToVerticalOffset(view.NotesOffset);
+        if (refreshed && list.SelectedItem is ServerSearchResultRow selected
+            && !view.ResultIds.SequenceEqual(_serverSearchRows.Select(row => row.Item.Id), StringComparer.OrdinalIgnoreCase))
+        {
+            list.ScrollIntoView(selected);
+        }
+
+        var target = view.Target;
+        var latest = _noteSearch.Items.FirstOrDefault(item => Guid.TryParse(item.Id, out var id) && id == target.ServerNoteId);
+        var hasSource = latest is not null && (latest.FieldLocations is { Count: > 0 } locations
+            ? locations.Any(location => target.Source is { } source
+                ? SameSearchSource(location, source)
+                : location.Field == target.Field && location.Index == target.Index)
+            : latest.MatchedFields?.Contains(target.Field, StringComparer.Ordinal) == true);
+        if (view.StaleTarget || (refreshed && !hasSource))
+        {
             ServerSearchBox.Focus();
+            // Bringing the input into view can move the outer library. Preserve
+            // the two independently scrolled lists after focus has been applied.
+            NotesList.UpdateLayout();
+            FindVisualChild<ScrollViewer>(NotesList)?.ScrollToVerticalOffset(view.NotesOffset);
+        }
+        if (refreshed)
+        {
+            _searchReturnView = null;
         }
     }
 
@@ -2110,7 +2248,11 @@ public partial class NativeNotesWindow : Window
         if (error is NoteApiResponseException response)
         {
             var status = $"HTTP {(int)response.StatusCode!.Value}";
-            return (CloudNoteErrorMessage.Describe(response),
+            var reason = NoteProcessingStatusView.SanitizeUserVisibleText(response.Reason);
+            var message = response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
+                ? CloudNoteErrorMessage.Describe(response)
+                : string.IsNullOrEmpty(reason) ? $"搜索服务请求失败（{status}）。" : reason;
+            return (message,
                 response.Code?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? status,
                 response.CorrelationId, "http", status, true);
         }
@@ -3447,36 +3589,27 @@ public partial class NativeNotesWindow : Window
 
     internal async Task<bool> RetrySearchForTestAsync()
     {
-        if (_noteSearch.Criteria is not { } criteria || _noteSearch.IsLoading)
+        if (_noteSearch.Criteria is null || _noteSearch.IsLoading)
         {
             return false;
         }
 
-        var request = _noteSearch.Retry();
-        await ExecuteServerSearchAsync(
-            request,
-            criteria,
-            _noteSearch.LastLoadedPage + 1,
-            stage: "retry");
+        await RetryServerSearchAsync();
         await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
         return _noteSearch.ErrorMessage is null && _noteSearch.Failure is null;
     }
 
     internal async Task<bool> LoadMoreSearchForTestAsync()
     {
-        if (_noteSearch.Criteria is not { } criteria
+        if (_noteSearch.Criteria is null
             || _noteSearch.IsLoading
+            || _noteSearch.RequiresRefresh
             || !_noteSearch.HasMore)
         {
             return false;
         }
 
-        var request = _noteSearch.BeginLoadMore();
-        await ExecuteServerSearchAsync(
-            request,
-            criteria,
-            _noteSearch.LastLoadedPage + 1,
-            stage: "load-more");
+        await LoadMoreServerSearchAsync();
         await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
         return _noteSearch.ErrorMessage is null && _noteSearch.Failure is null;
     }
@@ -7967,7 +8100,15 @@ public partial class NativeNotesWindow : Window
         string? Snippet = null,
         bool ExistingLocalCopy = false,
         Guid? LocalNoteId = null,
-        bool OpenConflict = false);
+        bool OpenConflict = false,
+        SearchFieldLocation? Source = null);
+
+    private sealed record SearchReturnView(
+        SearchOpenTarget Target,
+        string[] ResultIds,
+        double ResultsOffset,
+        double NotesOffset,
+        bool StaleTarget = false);
 
     private enum InlineHandwritingResizeAction
     {

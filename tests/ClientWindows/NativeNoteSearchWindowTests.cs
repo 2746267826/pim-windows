@@ -1116,6 +1116,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         var firstNote = Guid.NewGuid();
         var secondNote = Guid.NewGuid();
         var thirdNote = Guid.NewGuid();
+        const string correlationId = "search-page-two-503";
         var handler = new SearchHandler();
         handler.EnqueuePage(Page(
             query: "梯度",
@@ -1126,7 +1127,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             ],
             totalCount: 42,
             totalPages: 3));
-        handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable);
+        handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable, correlationId);
         handler.EnqueuePage(Page(
             query: "梯度",
             page: 2,
@@ -1139,6 +1140,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
         await using var provider = Services(store, handler, () => Scope(AccountA));
         var previous = SwapServices(provider);
+        var journal = new NoteSearchFailureLog(Path.Combine(store.Root, "search-failures.jsonl"));
         try
         {
             await wpf.RunAsync(async () =>
@@ -1174,6 +1176,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Equal(2, window.SearchItemsForTest.Count);
                     Assert.Equal(secondNote.ToString("D"), window.SelectedSearchResultIdForTest);
                     Assert.Contains("已加载结果仍保留", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.DoesNotContain(correlationId, window.SearchStatusForTest, StringComparison.Ordinal);
                     var initialRetry = Assert.IsType<Button>(window.FindName("ServerSearchRetryButton"));
                     Assert.False(initialRetry.IsVisible, "续页失败的重试入口应留在已有结果的末尾。");
                     var initialDetails = Assert.IsType<Expander>(window.FindName("ServerSearchErrorDetails"));
@@ -1185,6 +1188,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     var pageDetailsText = Assert.IsType<TextBox>(pageDetails.Content);
                     Assert.True(pageDetailsText.IsVisible);
                     Assert.Contains("HTTP 503", pageDetailsText.Text, StringComparison.Ordinal);
+                    Assert.Contains(correlationId, pageDetailsText.Text, StringComparison.Ordinal);
+                    var failure = Assert.Single(await journal.ReadAsync());
+                    Assert.Equal("load-more", failure.Stage);
+                    Assert.Equal("HTTP 503", failure.HttpStatus);
+                    Assert.Equal(correlationId, failure.CorrelationId);
                     var pageRetry = Assert.IsType<Button>(window.FindName("ServerSearchMoreRetryButton"));
                     Assert.True(pageRetry.IsVisible && pageRetry.IsEnabled);
                     window.UpdateLayout();
@@ -1194,6 +1202,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     await WaitForSettledSearchRequestsAsync(window, 3);
                     Assert.False(pageDetails.IsVisible);
                     Assert.False(pageDetails.IsExpanded);
+                    Assert.Equal(failure, Assert.Single(await journal.ReadAsync()));
                     var items = window.SearchItemsForTest;
                     Assert.Equal(3, items.Count);
                     var expectedIds = new[]
@@ -2470,6 +2479,14 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Equal(Visibility.Visible, returnButton.Visibility);
 
                     handler.EnqueuePage(pageOne);
+                    handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable);
+                    returnButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 4);
+                    Assert.Contains("已加载结果仍保留", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Equal(allIds, window.SearchResultRowIdsForTest);
+                    Assert.Equal(bodyNote.ToString("D"), window.SelectedSearchResultIdForTest);
+
+                    handler.EnqueuePage(pageOne);
                     handler.EnqueuePage(pageTwo);
                     var newestThirdPage = pageThree.Data!.Items.ToArray();
                     newestThirdPage[2] = Hit(
@@ -2477,9 +2494,10 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     handler.EnqueuePage(Page(
                         query: "梯度", items: newestThirdPage, page: 3,
                         totalCount: 45, totalPages: 3, match: "any", sort: "recent_created"));
-                    returnButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await WaitForAsync(window, () => !window.SearchReturnVisibleForTest, "返回搜索结果");
-                    await PumpAsync(window, 150);
+                    var retry = Assert.IsType<Button>(window.FindName("ServerSearchMoreRetryButton"));
+                    Assert.True(retry.IsVisible && retry.IsEnabled);
+                    retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 5);
 
                     Assert.Equal(bodyNote.ToString("D"), window.SelectedSearchResultIdForTest);
                     Assert.Equal("梯度", window.SearchQueryForTest);
@@ -2509,8 +2527,10 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         "已加载 45 / 45 条",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
-                    Assert.Equal(new[] { "1", "2", "3", "1", "2", "3" },
+                    Assert.Equal(new[] { "1", "2", "3", "1", "2", "1", "2", "3" },
                         handler.SearchRequests.Select(request => request.Page));
+                    Assert.All(handler.SearchRequests, request =>
+                        Assert.Equal(("梯度", "any", "recent_created"), (request.Query, request.Match, request.Sort)));
                 }
                 finally
                 {
@@ -2527,7 +2547,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     /// <summary>
     /// A04-09：搜索打开的命中必须落在真实正文段落；阅读期间同篇有效内容
     /// 更新后，保留页签/相邻上下文并撤回旧高亮，分别给出“该处已更新”与
-    /// “该段已删除”。本机已没有服务器旧命中的词时，不得伪造落点。
+    /// “该段已删除”。返回时按原条件重新读取结果。
     /// </summary>
     [Fact]
     public async Task SearchOpenLandsOnCurrentParagraphAndWithdrawsStaleHighlightAfterUpdates()
@@ -2686,12 +2706,71 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         window,
                         () => !window.SearchReturnVisibleForTest,
                         "返回搜索结果");
-                    await PumpAsync(window, 150);
+                    await WaitForSettledSearchRequestsAsync(window, 2);
                     Assert.Equal(stillMatching.NoteId.ToString("D"), Assert.Single(window.SearchResultRowIdsForTest));
                     Assert.Equal(1, window.SearchTotalCountForTest);
                     Assert.Equal("梯度", window.SearchQueryForTest);
                     Assert.True(Assert.IsType<TextBox>(window.FindName("ServerSearchBox")).IsKeyboardFocused);
                     Assert.Equal(new[] { "1", "1" }, handler.SearchRequests.Select(request => request.Page));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    [Fact]
+    public async Task OpeningAnAlreadyStaleBodyHitDoesNotHighlightTheOldSnippet()
+    {
+        const string currentBody = "反向传播用于训练";
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("过期命中");
+        await store.SaveAsync(note.NoteId, note.Title, currentBody);
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items: [Hit(note.NoteId, note.Title, "……梯度……", ("body", "正文", 1))],
+            totalCount: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+                    Assert.IsType<Expander>(window.FindName("ServerSearchExpander")).IsExpanded = true;
+                    var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
+                    var open = Assert.IsType<Button>(window.FindName("ServerSearchOpenButton"));
+
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    results.SelectedIndex = 0;
+                    Assert.True(open.IsEnabled);
+                    open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId && window.SearchNoticeForTest is not null,
+                        "打开已过期的正文命中");
+
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("该处已更新", notice, StringComparison.Ordinal);
+                    Assert.Contains("未高亮过期位置", notice, StringComparison.Ordinal);
+                    var document = Assert.IsType<StackPanel>(window.FindName("DocumentFlowPanel"));
+                    var editor = Assert.Single(document.Children.OfType<TextBox>());
+                    Assert.Equal(currentBody, editor.Text);
+                    Assert.Equal(0, editor.SelectionLength);
                 }
                 finally
                 {
@@ -3125,12 +3204,12 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         private NoteProcessingStatusDto? _processingStatus;
         private NoteAsrSegmentsDto? _asrSegments;
 
-        public List<(string Path, string Scope, string Query, string Sort, string Page)> Requests
+        public List<(string Path, string Scope, string Query, string Match, string Sort, string Page)> Requests
         {
             get;
         } = [];
 
-        public List<(string Path, string Scope, string Query, string Sort, string Page)> SearchRequests
+        public List<(string Path, string Scope, string Query, string Match, string Sort, string Page)> SearchRequests
             => Requests
                 .Where(request => request.Path == "/api/v1/search")
                 .ToList();
@@ -3142,8 +3221,16 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         public void EnqueuePage(GlobalSearchResultApiResponse response)
             => _responses.Enqueue(() => Json(response));
 
-        public void EnqueueFailure(HttpStatusCode status)
-            => _responses.Enqueue(() => new HttpResponseMessage(status));
+        public void EnqueueFailure(HttpStatusCode status, string? correlationId = null)
+            => _responses.Enqueue(() =>
+            {
+                var response = new HttpResponseMessage(status);
+                if (correlationId is not null)
+                {
+                    response.Headers.Add("X-Correlation-Id", correlationId);
+                }
+                return response;
+            });
 
         public void EnqueueNetworkFailure()
             => _responses.Enqueue(() =>
@@ -3263,6 +3350,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 request.RequestUri.AbsolutePath,
                 query.GetValueOrDefault("scope", string.Empty),
                 query.GetValueOrDefault("q", string.Empty),
+                query.GetValueOrDefault("match", string.Empty),
                 query.GetValueOrDefault("sort", string.Empty),
                 query.GetValueOrDefault("page", string.Empty)));
             var factory = _responses.Count > 0

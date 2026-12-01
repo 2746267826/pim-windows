@@ -28,14 +28,17 @@ public sealed class NoteSearchState
     public int TotalPages { get; private set; }
     public int LastLoadedPage { get; private set; }
     public bool IsLoading { get; private set; }
+    public bool RequiresRefresh { get; private set; }
     public CloudNoteSearchFailure? Failure { get; private set; }
     public string? ErrorCode { get; private set; }
+    public string? ErrorHttpStatus { get; private set; }
     public string? CorrelationId { get; private set; }
     public string? ErrorMessage { get; private set; }
     public bool IsLocalCache { get; private set; }
     public int LocalCachePage { get; private set; }
     public int LocalCacheTotalPages { get; private set; }
     public string? LocalCacheFallbackMessage { get; private set; }
+    public int LoadedPageCount => IsLocalCache ? LocalCachePage : LastLoadedPage;
     public bool HasMore => IsLocalCache
         ? LocalCachePage < LocalCacheTotalPages
         : TotalPages > LastLoadedPage;
@@ -62,42 +65,40 @@ public sealed class NoteSearchState
         TotalCount = 0;
         TotalPages = 0;
         LastLoadedPage = 0;
-        IsLoading = true;
-        Failure = null;
-        ErrorCode = null;
-        CorrelationId = null;
-        ErrorMessage = null;
+        RequiresRefresh = false;
         ResetLocalCache();
-        return Interlocked.Increment(ref _requestGeneration);
+        return BeginRequest();
     }
 
     public long BeginLoadMore()
     {
-        if (Criteria is null || IsLoading || !HasMore)
+        if (Criteria is null || IsLoading || RequiresRefresh || !HasMore)
         {
             throw new InvalidOperationException("当前没有可继续加载的搜索结果。");
         }
 
-        IsLoading = true;
-        Failure = null;
-        ErrorCode = null;
-        CorrelationId = null;
-        ErrorMessage = null;
-        return Interlocked.Increment(ref _requestGeneration);
+        return BeginRequest();
     }
 
     public long BeginLocalCacheLoadMore()
     {
-        if (Criteria is null || IsLoading || !IsLocalCache || !HasMore)
+        if (Criteria is null || IsLoading || RequiresRefresh || !IsLocalCache || !HasMore)
         {
             throw new InvalidOperationException("当前没有可继续加载的本机缓存结果。");
         }
 
-        IsLoading = true;
-        ErrorCode = null;
-        CorrelationId = null;
-        ErrorMessage = null;
-        return Interlocked.Increment(ref _requestGeneration);
+        return BeginRequest();
+    }
+
+    public long BeginRefresh()
+    {
+        if (Criteria is null)
+        {
+            throw new InvalidOperationException("当前没有可更新的搜索结果。");
+        }
+
+        RequiresRefresh = true;
+        return BeginRequest();
     }
 
     public long Retry()
@@ -107,12 +108,56 @@ public sealed class NoteSearchState
             throw new InvalidOperationException("当前没有可重试的搜索结果。");
         }
 
+        return BeginRequest();
+    }
+
+    private long BeginRequest()
+    {
         IsLoading = true;
-        Failure = null;
-        ErrorCode = null;
-        CorrelationId = null;
-        ErrorMessage = null;
+        ClearFailure();
         return Interlocked.Increment(ref _requestGeneration);
+    }
+
+    public bool ApplyRefresh(long requestGeneration, NoteSearchState refreshed)
+    {
+        if (!IsCurrent(requestGeneration))
+        {
+            return false;
+        }
+        if (!RequiresRefresh || Criteria != refreshed.Criteria
+            || !refreshed.IsAccountCurrent(Account, AccountGeneration) || refreshed.IsLoading)
+        {
+            throw new InvalidOperationException("重读结果与当前的搜索条件或账号不一致。");
+        }
+
+        IsLoading = false;
+        if (refreshed.Failure is { } failure)
+        {
+            Failure = failure;
+            return true;
+        }
+
+        _items.Clear();
+        _items.AddRange(refreshed._items);
+        _noteIds.Clear();
+        _noteIds.UnionWith(refreshed._noteIds);
+        _pendingServerNoteIds.Clear();
+        _pendingServerNoteIds.UnionWith(refreshed._pendingServerNoteIds);
+        _localMatchingPendingServerNoteIds.Clear();
+        _localMatchingPendingServerNoteIds.UnionWith(refreshed._localMatchingPendingServerNoteIds);
+        _accountedPendingServerNoteIds.Clear();
+        _accountedPendingServerNoteIds.UnionWith(refreshed._accountedPendingServerNoteIds);
+        _pendingTotalAdjustment = refreshed._pendingTotalAdjustment;
+        TotalCount = refreshed.TotalCount;
+        TotalPages = refreshed.TotalPages;
+        LastLoadedPage = refreshed.LastLoadedPage;
+        IsLocalCache = refreshed.IsLocalCache;
+        LocalCachePage = refreshed.LocalCachePage;
+        LocalCacheTotalPages = refreshed.LocalCacheTotalPages;
+        LocalCacheFallbackMessage = refreshed.LocalCacheFallbackMessage;
+        RequiresRefresh = false;
+        ClearFailure();
+        return true;
     }
 
     public bool Apply(long requestGeneration, CloudNoteSearchPage page)
@@ -206,10 +251,7 @@ public sealed class NoteSearchState
             _items.Count,
             page.TotalCount + _pendingTotalAdjustment);
         TotalPages = page.TotalPages;
-        Failure = null;
-        ErrorCode = null;
-        CorrelationId = null;
-        ErrorMessage = null;
+        ClearFailure();
         IsLoading = false;
         return true;
     }
@@ -332,10 +374,7 @@ public sealed class NoteSearchState
             mergedIds.Count,
             TotalCount + localOnlyAdditions - removedWithoutReplacement);
         IsLoading = false;
-        Failure = null;
-        ErrorCode = null;
-        CorrelationId = null;
-        ErrorMessage = null;
+        ClearFailure();
         return true;
     }
 
@@ -409,10 +448,7 @@ public sealed class NoteSearchState
         TotalCount = totalCount;
         TotalPages = totalPages;
         IsLoading = false;
-        Failure = null;
-        ErrorCode = null;
-        CorrelationId = null;
-        ErrorMessage = null;
+        ClearFailure();
         return true;
     }
 
@@ -420,7 +456,8 @@ public sealed class NoteSearchState
         long requestGeneration,
         string message,
         string? code = null,
-        string? correlationId = null)
+        string? correlationId = null,
+        string? httpStatus = null)
     {
         if (!IsCurrent(requestGeneration))
         {
@@ -429,6 +466,7 @@ public sealed class NoteSearchState
 
         ErrorMessage = string.IsNullOrWhiteSpace(message) ? "搜索请求失败。" : message;
         ErrorCode = code;
+        ErrorHttpStatus = httpStatus;
         CorrelationId = correlationId;
         Failure = null;
         IsLoading = false;
@@ -455,10 +493,8 @@ public sealed class NoteSearchState
         TotalPages = 0;
         LastLoadedPage = 0;
         IsLoading = false;
-        Failure = null;
-        ErrorCode = null;
-        CorrelationId = null;
-        ErrorMessage = null;
+        RequiresRefresh = false;
+        ClearFailure();
         ResetLocalCache();
         Interlocked.Increment(ref _requestGeneration);
         return true;
@@ -473,6 +509,15 @@ public sealed class NoteSearchState
         => Account is not null
            && Account == account
            && AccountGeneration == accountGeneration;
+
+    private void ClearFailure()
+    {
+        Failure = null;
+        ErrorCode = null;
+        ErrorHttpStatus = null;
+        CorrelationId = null;
+        ErrorMessage = null;
+    }
 
     private void ResetLocalCache()
     {

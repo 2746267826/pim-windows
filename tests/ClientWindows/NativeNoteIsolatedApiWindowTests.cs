@@ -8,6 +8,8 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
@@ -19,6 +21,7 @@ using Xunit.Abstractions;
 using Xunit.Sdk;
 using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
+using Expander = System.Windows.Controls.Expander;
 using ListBox = System.Windows.Controls.ListBox;
 using TextBlock = System.Windows.Controls.TextBlock;
 using TextBox = System.Windows.Controls.TextBox;
@@ -505,17 +508,31 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                 try
                 {
                     window.Show();
+                    var searchPanel = Assert.IsType<Expander>(window.FindName("ServerSearchExpander"));
+                    searchPanel.IsExpanded = true;
                     var input = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
                     var sort = Assert.IsType<ComboBox>(window.FindName("ServerSearchSortBox"));
                     var search = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
                     var retry = Assert.IsType<Button>(window.FindName("ServerSearchRetryButton"));
+                    var details = Assert.IsType<Expander>(window.FindName("ServerSearchErrorDetails"));
                     input.Text = query;
                     sort.SelectedIndex = 1;
                     search.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await WaitForSearchStatusAsync(window, "400");
+                    await WaitForSearchAsync(window, () => details.IsVisible, "搜索错误详情");
                     Assert.Equal(Visibility.Visible, retry.Visibility);
                     Assert.True(retry.IsEnabled);
                     var failureStatus = window.SearchStatusForTest;
+                    Assert.False(details.IsExpanded);
+                    details.UpdateLayout();
+                    var expand = Assert.IsAssignableFrom<IExpandCollapseProvider>(
+                        new ExpanderAutomationPeer(details).GetPattern(PatternInterface.ExpandCollapse));
+                    expand.Expand();
+                    details.UpdateLayout();
+                    var detailBox = Assert.IsType<TextBox>(details.Content);
+                    Assert.True(detailBox.IsVisible);
+                    var failureDetails = detailBox.Text;
+                    Assert.Contains("HTTP 400", failureDetails, StringComparison.Ordinal);
+                    Assert.Contains("错误码 40001", failureDetails, StringComparison.Ordinal);
                     var failure = Assert.Single(await journal.ReadAsync());
 
                     retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -524,6 +541,8 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     Assert.Equal(1, sort.SelectedIndex);
                     Assert.True(expectedIds.ToHashSet().SetEquals(window.SearchItemsForTest.Select(item => item.Id)));
                     Assert.Equal(Visibility.Collapsed, retry.Visibility);
+                    Assert.Equal(Visibility.Collapsed, details.Visibility);
+                    Assert.False(details.IsExpanded);
                     Assert.Equal(failure, Assert.Single(await journal.ReadAsync()));
 
                     Assert.Equal(HttpStatusCode.BadRequest, wire.Status);
@@ -533,14 +552,15 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     Assert.Equal(400, serverLog.GetProperty("StatusCode").GetInt32());
                     var trace = "[ISOLATED-SEARCH-RETRY] " + JsonSerializer.Serialize(new
                     {
-                        accountId, wire.Status, wire.CorrelationId, failure, failureStatus,
+                        accountId, wire.Status, wire.CorrelationId, failure, failureStatus, failureDetails,
                         idsAfterRetry = window.SearchItemsForTest.Select(item => item.Id),
                     });
                     IsolatedApiEnvironment.Trace(trace);
                     Assert.True(failure.CorrelationId == wire.CorrelationId, trace);
                     Assert.Equal("40001", failure.Code);
                     Assert.Equal("HTTP 400", failure.HttpStatus);
-                    Assert.Contains(wire.CorrelationId!, failureStatus, StringComparison.Ordinal);
+                    Assert.DoesNotContain(wire.CorrelationId!, failureStatus, StringComparison.Ordinal);
+                    Assert.Contains(wire.CorrelationId!, failureDetails, StringComparison.Ordinal);
                 }
                 finally
                 {
@@ -1193,13 +1213,18 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         return item?.GetType().GetProperty("Id")?.GetValue(item) as string;
     }
 
-    private static async Task WaitForSearchStatusAsync(NativeNotesWindow window, string expected)
+    private static Task WaitForSearchStatusAsync(NativeNotesWindow window, string expected)
+        => WaitForSearchAsync(
+            window,
+            () => window.SearchStatusForTest.Contains(expected, StringComparison.Ordinal),
+            expected);
+
+    private static async Task WaitForSearchAsync(NativeNotesWindow window, Func<bool> ready, string expected)
     {
         for (var attempt = 0; attempt < 320; attempt++)
         {
             await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-            var status = window.SearchStatusForTest;
-            if (status.Contains(expected, StringComparison.Ordinal))
+            if (ready())
             {
                 return;
             }
