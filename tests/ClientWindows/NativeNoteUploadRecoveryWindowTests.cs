@@ -172,10 +172,11 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     await PumpAsync(window, 200);
                     list.UpdateLayout();
                     var visibleBefore = VisibleNoteIds(list, scroll);
-                    var offsetBefore = scroll.VerticalOffset;
+                    var anchorTopBefore = RowTop(list, scroll, target.NoteId);
                     Assert.Contains(target.NoteId, visibleBefore);
+                    Assert.True(anchorTopBefore.HasValue, "目标行在刷新前应有布局容器。");
                     Assert.True(
-                        offsetBefore > 0,
+                        scroll.VerticalOffset > 0,
                         "需要非零浏览位置才能验证上传状态刷新后原位置保留。");
                     Assert.Equal(14, list.Items.Count);
 
@@ -217,11 +218,18 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     Assert.Equal(noteJsonBefore, await File.ReadAllTextAsync(notePath));
                     Assert.Equal(fixedVersionJsonBefore, await File.ReadAllTextAsync(fixedVersionPath));
                     Assert.Equal(currentVersionJsonBefore, await File.ReadAllTextAsync(currentVersionPath));
-                    AssertOverlappingViewport(
+                    await WaitForAnchorAsync(
+                        list,
+                        scroll,
+                        target.NoteId,
+                        anchorTopBefore!.Value,
+                        "上传状态刷新后目标行仍停在原浏览位置");
+                    AssertAnchorKept(
                         list,
                         scroll,
                         visibleBefore,
-                        offsetBefore);
+                        target.NoteId,
+                        anchorTopBefore!.Value);
 
                     // 2) 再次行内重试进入上传中，随后行内取消：分片保留、同一版本可重试。
                     retryButton = FindRowButton(list, RowFor(window, target.NoteId)!, "重试上传");
@@ -291,11 +299,18 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     Assert.Equal(noteJsonBefore, await File.ReadAllTextAsync(notePath));
                     Assert.Equal(fixedVersionJsonBefore, await File.ReadAllTextAsync(fixedVersionPath));
                     Assert.Equal(currentVersionJsonBefore, await File.ReadAllTextAsync(currentVersionPath));
-                    AssertOverlappingViewport(
+                    await WaitForAnchorAsync(
+                        list,
+                        scroll,
+                        target.NoteId,
+                        anchorTopBefore!.Value,
+                        "上传状态刷新后目标行仍停在原浏览位置");
+                    AssertAnchorKept(
                         list,
                         scroll,
                         visibleBefore,
-                        offsetBefore);
+                        target.NoteId,
+                        anchorTopBefore!.Value);
                 }
                 finally
                 {
@@ -518,18 +533,72 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         }
     }
 
-    private static void AssertOverlappingViewport(
+    /// <summary>
+    /// 视口恢复在 DispatcherPriority.Loaded 上异步执行，所以先等到锚点行
+    /// 的视口顶部位置回到刷新前的值；恢复逻辑失效时这里会超时而明确报错。
+    /// </summary>
+    private static async Task WaitForAnchorAsync(
+        ListBox list,
+        ScrollViewer scroll,
+        Guid anchorNoteId,
+        double anchorTopBefore,
+        string description)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            await list.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.ApplicationIdle);
+            list.UpdateLayout();
+            if (RowTop(list, scroll, anchorNoteId) is { } top
+                && Math.Abs(top - anchorTopBefore) <= 40)
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException(
+            $"等待超时：{description}；锚点行当前顶部位置 {RowTop(list, scroll, anchorNoteId)?.ToString() ?? "<none>"}，"
+            + $"刷新前 {anchorTopBefore}。");
+    }
+
+    /// <summary>
+    /// 行刷新后，目标行仍在视口内，且相对滚动容器顶部的位置基本不变。
+    /// 失败/取消文案会让该行自身变高，绝对滚动偏移随之变化并不代表丢位置；
+    /// 被保留的是视图锚点，所以按目标行的视口顶部位置比较。
+    /// </summary>
+    private static void AssertAnchorKept(
         ListBox list,
         ScrollViewer scroll,
         HashSet<Guid> visibleBefore,
-        double offsetBefore)
+        Guid anchorNoteId,
+        double anchorTopBefore)
     {
         list.UpdateLayout();
         var visibleAfter = VisibleNoteIds(list, scroll);
         Assert.True(
             visibleAfter.Overlaps(visibleBefore),
             "上传状态刷新后原可见笔记不在浏览位置内。");
-        Assert.InRange(Math.Abs(scroll.VerticalOffset - offsetBefore), 0d, 40d);
+        Assert.Contains(anchorNoteId, visibleAfter);
+        var anchorTopAfter = RowTop(list, scroll, anchorNoteId);
+        Assert.True(anchorTopAfter.HasValue, "原视图锚点行在刷新后不再有布局容器。");
+        Assert.InRange(Math.Abs(anchorTopAfter!.Value - anchorTopBefore), 0d, 40d);
+    }
+
+    private static double? RowTop(ListBox list, ScrollViewer scrollViewer, Guid noteId)
+    {
+        var row = list.Items
+            .Cast<NativeNoteListRow>()
+            .FirstOrDefault(item => item.Note.NoteId == noteId);
+        if (row is null
+            || list.ItemContainerGenerator.ContainerFromItem(row) is not FrameworkElement container)
+        {
+            return null;
+        }
+
+        return container.TranslatePoint(new Point(0, 0), scrollViewer).Y;
     }
 
     private static HashSet<Guid> VisibleNoteIds(ListBox list, ScrollViewer scrollViewer)
