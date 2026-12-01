@@ -13,6 +13,7 @@ using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Button = System.Windows.Controls.Button;
+using Point = System.Windows.Point;
 
 namespace Pim.Client.App.Tests;
 
