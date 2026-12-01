@@ -154,7 +154,9 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
                     if segment["status"] == "Succeeded" and transcript_query in (segment.get("transcript") or "")]
     require(hit_segments, "The expected term did not come from a successful transcription segment")
     status, hit = api.search_row_for(token, transcript_query, note_id)
-    require(status == 200 and hit is not None and "transcript" in hit["matchedFields"]
+    locations = (hit or {}).get("fieldLocations") or []
+    require(status == 200 and hit is not None
+            and any(location["field"] == "transcript" for location in locations)
             and api.same_instant(hit["createdAt"], snapshot["createdAtMillis"])
             and api.same_instant(hit["updatedAt"], snapshot["updatedAtMillis"]),
             "The successful transcription is missing from search or changed the note's clocks")
@@ -166,7 +168,7 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
         transcriptSource={
             "segmentIndex": hit_segments[0]["index"],
             "sha256": hashlib.sha256(hit_segments[0]["transcript"].encode("utf-8")).hexdigest(),
-            "matchedFields": hit["matchedFields"],
+            "fieldLocations": locations,
         },
     )
     return result
