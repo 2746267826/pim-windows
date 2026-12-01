@@ -583,7 +583,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     var returnButton = Assert.IsType<Button>(
                         window.FindName("SearchReturnButton"));
 
-                    Assert.Equal(2, await window.SearchForTestAsync(
+                    Assert.Equal(20, await window.SearchForTestAsync(
                         "梯度",
                         "any",
                         "recent_created"));
@@ -659,7 +659,9 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         "已加载 40 / 40 条",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
-                    Assert.Single(handler.SearchRequests.Where(request => request.Page == "2"));
+                    Assert.Single(
+                        handler.SearchRequests,
+                        request => request.Page == "2");
                 }
                 finally
                 {
@@ -780,7 +782,34 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         editor => editor.Text.Contains("梯度", StringComparison.Ordinal));
                     Assert.Equal("梯度", hitEditor.SelectedText);
 
-                    // 1) 同段内替换命中词：段落仍在，撤回过期高亮。
+                    // 1) 最新内容重新载入但关键词仍在：仍定位到最新段落并高亮。
+                    hitEditor.Text = hitEditor.Text.Replace(
+                        "结尾段落",
+                        "更新后的结尾段落",
+                        StringComparison.Ordinal);
+                    await PumpAsync(window, 80);
+                    Assert.True(
+                        await window.OpenNoteForTestAsync(noteId),
+                        "应能重新载入同一篇笔记的最新本机内容。");
+                    await PumpAsync(window, 150);
+                    notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains(
+                        "已按最新内容重新定位并选中关键词",
+                        notice,
+                        StringComparison.Ordinal);
+                    hitEditor = Assert.Single(
+                        Assert.IsType<StackPanel>(
+                                window.FindName("DocumentFlowPanel"))
+                            .Children
+                            .OfType<TextBox>(),
+                        editor => editor.Text.Contains("梯度", StringComparison.Ordinal));
+                    Assert.Equal("梯度", hitEditor.SelectedText);
+                    Assert.Contains(
+                        "更新后的结尾段落",
+                        hitEditor.Text,
+                        StringComparison.Ordinal);
+
+                    // 2) 同段内替换命中词：段落仍在，撤回过期高亮。
                     hitEditor.Text = hitEditor.Text.Replace(
                         "梯度下降",
                         "反向传播",
@@ -792,7 +821,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Equal(0, hitEditor.SelectionLength);
                     Assert.Contains("结尾段落", hitEditor.Text, StringComparison.Ordinal);
 
-                    // 2) 删除整段：保留相邻段落，并明确告知该段已删除。
+                    // 3) 删除整段：保留相邻段落，并明确告知该段已删除。
                     hitEditor.Text = hitEditor.Text.Replace(
                         "反向传播用于训练\n\n",
                         string.Empty,
@@ -803,7 +832,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Contains("结尾段落", hitEditor.Text, StringComparison.Ordinal);
                     Assert.Equal(0, hitEditor.SelectionLength);
 
-                    // 3) 返回保留条件与已加载结果；打开本机已无该词的旧命中时，
+                    // 4) 返回保留条件与已加载结果；打开本机已无该词的旧命中时，
                     //    只给过期反馈，不再高亮服务器旧片段。
                     returnButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForAsync(
