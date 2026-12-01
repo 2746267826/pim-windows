@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Xunit.Sdk;
@@ -41,6 +42,13 @@ public sealed class NativeNoteLegacyEditTimeTests : IDisposable
         Guid.Parse("dddddddd-4444-4444-8444-dddddddddddd");
     private static readonly Guid Jia2VersionId =
         Guid.Parse("eeeeeeee-5555-4555-8555-eeeeeeeeeeee");
+
+    private static readonly Guid SameInstantKnownNoteId =
+        Guid.Parse("99999999-9999-4999-8999-999999999999");
+    private static readonly Guid SameInstantUnknownLowId =
+        Guid.Parse("22222222-2222-4222-8222-222222222222");
+    private static readonly Guid SameInstantUnknownHighId =
+        Guid.Parse("33333333-3333-4333-8333-333333333333");
 
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
@@ -121,6 +129,148 @@ public sealed class NativeNoteLegacyEditTimeTests : IDisposable
             note => note.NoteId == Jia2NoteId);
         Assert.Equal(Jia2BodyEditedAt, promotedRow.UpdatedAt);
         Assert.StartsWith("最后编辑 ", Presentation(promotedRow).UpdatedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SameCreatedInstantUsesKnownEditThenIdentityForRecentCreated()
+    {
+        var notesRoot = Path.Combine(_root, "notes");
+        var createdAt = new DateTimeOffset(2026, 9, 14, 8, 0, 0, TimeSpan.Zero);
+        // The known row has the largest identity so the recent-created order can
+        // only put it first through the nullable edit-time secondary key; the two
+        // unknown rows then only have identity left as the final tie-break.
+        WriteNote(
+            notesRoot,
+            SameInstantKnownNoteId,
+            Guid.Parse("a1111111-1111-4111-8111-111111111111"),
+            "同刻 · 已知编辑",
+            "同刻 已知编辑 正文",
+            createdAt,
+            createdAt);
+        WriteNote(
+            notesRoot,
+            SameInstantUnknownLowId,
+            Guid.Parse("a2222222-2222-4222-8222-222222222222"),
+            "同刻 · 未知小二",
+            "同刻 未知小二 正文",
+            createdAt,
+            updatedAt: null);
+        WriteNote(
+            notesRoot,
+            SameInstantUnknownHighId,
+            Guid.Parse("a3333333-3333-4333-8333-333333333333"),
+            "同刻 · 未知大三",
+            "同刻 未知大三 正文",
+            createdAt,
+            updatedAt: null);
+
+        var store = new LocalNoteStore(notesRoot);
+        var byCreated = await store.ListWithFailuresAsync(
+            "同刻",
+            LocalNoteSort.CreatedAtDescending);
+
+        Assert.Empty(byCreated.Failures);
+        Assert.Equal(
+            new[]
+            {
+                SameInstantKnownNoteId,
+                SameInstantUnknownLowId,
+                SameInstantUnknownHighId,
+            },
+            byCreated.Notes.Select(note => note.NoteId).ToArray());
+        var known = Assert.Single(
+            byCreated.Notes,
+            note => note.NoteId == SameInstantKnownNoteId);
+        Assert.Equal(createdAt, known.UpdatedAt);
+        Assert.StartsWith("最后编辑 ", Presentation(known).UpdatedText, StringComparison.Ordinal);
+        foreach (var unknownId in new[]
+                 {
+                     SameInstantUnknownLowId,
+                     SameInstantUnknownHighId,
+                 })
+        {
+            var unknown = Assert.Single(byCreated.Notes, note => note.NoteId == unknownId);
+            Assert.Null(unknown.UpdatedAt);
+            Assert.Equal("编辑时间未知", Presentation(unknown).UpdatedText);
+        }
+
+        var byUpdated = await store.ListWithFailuresAsync(
+            "同刻",
+            LocalNoteSort.UpdatedAtDescending);
+        Assert.Empty(byUpdated.Failures);
+        Assert.Equal(
+            new[]
+            {
+                SameInstantUnknownLowId,
+                SameInstantUnknownHighId,
+                SameInstantKnownNoteId,
+            },
+            byUpdated.Notes.Select(note => note.NoteId).ToArray());
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("null")]
+    [InlineData("invalid")]
+    public async Task LegacyNoteWithoutUsableCreatedAtStaysAReadFailure(string createdAtShape)
+    {
+        var notesRoot = Path.Combine(_root, "notes");
+        var noteId = Guid.Parse("77777777-7777-4777-8777-777777777777");
+        var versionId = Guid.Parse("88888888-8888-4888-8888-888888888888");
+        var noteDirectory = Path.Combine(notesRoot, "notes", noteId.ToString("N"));
+        Directory.CreateDirectory(Path.Combine(noteDirectory, "versions"));
+        const string title = "损坏 · 缺创建值";
+        const string markdown = "损坏 缺创建值 正文";
+        var noteObject = new JsonObject
+        {
+            ["schemaVersion"] = 1,
+            ["noteId"] = noteId.ToString("D"),
+            ["currentVersionId"] = versionId.ToString("D"),
+            ["title"] = title,
+            ["markdown"] = markdown,
+            ["materials"] = new JsonArray(),
+        };
+        if (createdAtShape == "null")
+        {
+            noteObject["createdAt"] = null;
+        }
+        else if (createdAtShape == "invalid")
+        {
+            noteObject["createdAt"] = "not-a-timestamp";
+        }
+        var versionJson = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            noteId = noteId.ToString("D"),
+            versionId = versionId.ToString("D"),
+            parentVersionId = (Guid?)null,
+            createdAt = new DateTimeOffset(2026, 9, 14, 8, 0, 0, TimeSpan.Zero),
+            reason = "Initial",
+            title,
+            markdown,
+            documentSha256 = Hash(title, markdown),
+            materialIds = Array.Empty<string>(),
+            materials = Array.Empty<object>(),
+        }, WebOptions);
+        await File.WriteAllTextAsync(
+            Path.Combine(noteDirectory, "note.json"),
+            noteObject.ToJsonString(WebOptions));
+        await File.WriteAllTextAsync(
+            Path.Combine(noteDirectory, "versions", versionId.ToString("N") + ".json"),
+            versionJson);
+
+        var store = new LocalNoteStore(notesRoot);
+        var listed = await store.ListWithFailuresAsync(
+            null,
+            LocalNoteSort.CreatedAtDescending);
+
+        var failure = Assert.Single(listed.Failures);
+        Assert.Equal(noteId, failure.NoteId);
+        Assert.Contains("损坏", failure.Message, StringComparison.Ordinal);
+        var row = Assert.Single(listed.Notes);
+        Assert.Equal(noteId, row.NoteId);
+        Assert.False(string.IsNullOrWhiteSpace(row.ReadError));
+        Assert.True(Presentation(row).IsReadFailure);
     }
 
     private async Task AssertLibraryAsync(
@@ -217,29 +367,47 @@ public sealed class NativeNoteLegacyEditTimeTests : IDisposable
     /// 与已发行 <c>windows-v26.11.1262</c> 写出的 <c>note.json</c>/版本形状一致，
     /// 只缺 <c>updatedAt</c>（构造缺值样本；发行版自身一定会写该字段）。
     /// </summary>
-    private void WriteLegacyNote(string notesRoot)
+    private static void WriteNote(
+        string notesRoot,
+        Guid noteId,
+        Guid versionId,
+        string title,
+        string markdown,
+        DateTimeOffset createdAt,
+        DateTimeOffset? updatedAt = null,
+        bool includeUpdatedAt = true)
     {
-        var noteDirectory = Path.Combine(notesRoot, "notes", Jia2NoteId.ToString("N"));
+        var noteDirectory = Path.Combine(notesRoot, "notes", noteId.ToString("N"));
         Directory.CreateDirectory(Path.Combine(noteDirectory, "versions"));
-        const string title = "甲二 · 梯度";
-        const string markdown = "甲二 梯度 旧格式正文";
-        var noteJson = JsonSerializer.Serialize(new
-        {
-            schemaVersion = 1,
-            noteId = Jia2NoteId.ToString("D"),
-            createdAt = Jia2Created,
-            currentVersionId = Jia2VersionId.ToString("D"),
-            title,
-            markdown,
-            materials = Array.Empty<object>(),
-        }, WebOptions);
+        var noteJson = includeUpdatedAt
+            ? JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                noteId = noteId.ToString("D"),
+                createdAt,
+                updatedAt,
+                currentVersionId = versionId.ToString("D"),
+                title,
+                markdown,
+                materials = Array.Empty<object>(),
+            }, WebOptions)
+            : JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                noteId = noteId.ToString("D"),
+                createdAt,
+                currentVersionId = versionId.ToString("D"),
+                title,
+                markdown,
+                materials = Array.Empty<object>(),
+            }, WebOptions);
         var versionJson = JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
-            noteId = Jia2NoteId.ToString("D"),
-            versionId = Jia2VersionId.ToString("D"),
+            noteId = noteId.ToString("D"),
+            versionId = versionId.ToString("D"),
             parentVersionId = (Guid?)null,
-            createdAt = Jia2Created,
+            createdAt,
             reason = "Initial",
             title,
             markdown,
@@ -249,8 +417,23 @@ public sealed class NativeNoteLegacyEditTimeTests : IDisposable
         }, WebOptions);
         File.WriteAllText(Path.Combine(noteDirectory, "note.json"), noteJson);
         File.WriteAllText(
-            Path.Combine(noteDirectory, "versions", Jia2VersionId.ToString("N") + ".json"),
+            Path.Combine(noteDirectory, "versions", versionId.ToString("N") + ".json"),
             versionJson);
+    }
+
+    private static void WriteLegacyNote(string notesRoot)
+    {
+        const string title = "甲二 · 梯度";
+        const string markdown = "甲二 梯度 旧格式正文";
+        WriteNote(
+            notesRoot,
+            Jia2NoteId,
+            Jia2VersionId,
+            title,
+            markdown,
+            Jia2Created,
+            updatedAt: null,
+            includeUpdatedAt: false);
     }
 
     private static readonly JsonSerializerOptions WebOptions = new(JsonSerializerDefaults.Web);
