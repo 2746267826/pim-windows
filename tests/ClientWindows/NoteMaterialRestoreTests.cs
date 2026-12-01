@@ -47,6 +47,45 @@ public sealed class NoteMaterialRestoreTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_root, "cloud-bindings.json")));
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("inline", true)]
+    [InlineData("materialOnly", false)]
+    public async Task RestoredPhotoRetainsItsPlacementAndOriginalBytes(
+        string? placement,
+        bool appearsInDocument)
+    {
+        var fixture = await CreateFixtureAsync(placement);
+        var store = new LocalNoteStore(_root);
+        var service = CreateService(
+            CreateApi(new RestoreHandler(fixture)),
+            store,
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+
+        var result = await service.RestoreVersionAsync(fixture.VersionId, userConfirmedLocalCopy: true);
+        var reopenedStore = new LocalNoteStore(_root);
+        var note = await reopenedStore.LoadAsync(result.Import.NoteId);
+        Assert.Equal(fixture.Markdown, note.Markdown);
+        var photo = Assert.Single(note.Materials);
+        var source = Assert.IsType<LocalNoteServerSource>(note.ServerSource);
+        var photoBlock = Assert.Single(source.Blocks, block => block.Kind == "photo");
+        Assert.Equal(photo.MaterialId, Assert.Single(photoBlock.MaterialIds));
+        var document = NativeNoteDocumentLayout.ParseServerSource(source, note.Materials);
+        Assert.Equal(appearsInDocument, document.Segments.Any(segment =>
+            segment.Material?.MaterialId == photo.MaterialId));
+
+        var rebuilt = await new ServerNoteMaterialBundleBuilder(reopenedStore)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var rebuiltPhoto = Assert.Single(rebuilt.Files, file => file.Kind == "Photo");
+        await using var photoStream = rebuiltPhoto.OpenRead();
+        using var photoBytes = new MemoryStream();
+        await photoStream.CopyToAsync(photoBytes);
+        Assert.Equal(fixture.PhotoBytes, photoBytes.ToArray());
+        Assert.Equal(Hash(fixture.PhotoBytes), rebuiltPhoto.Sha256);
+        using var markdown = new StreamReader(rebuilt.Files.Single(file => file.Kind == "Markdown").OpenRead());
+        Assert.Equal(fixture.Markdown, await markdown.ReadToEndAsync());
+    }
+
     [Fact]
     public async Task ReadOnlyServerSourceHandwritingCannotBeDeletedLocally()
     {
@@ -1328,21 +1367,22 @@ public sealed class NoteMaterialRestoreTests : IDisposable
             files);
     }
 
-    private static async Task<RestoreFixture> CreateFixtureAsync()
+    private static async Task<RestoreFixture> CreateFixtureAsync(string? photoPlacement = null)
     {
         var noteId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
         var versionId = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
         var photoId = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc");
         var blockId = Guid.Parse("dddddddd-dddd-dddd-dddd-dddddddddddd");
         var photoBytes = new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a };
+        var placementJson = photoPlacement is null ? "" : $",\"placement\":{JsonSerializer.Serialize(photoPlacement)}";
         var noteJson = $$"""
             {"schemaVersion":1,"id":"{{noteId:D}}","revision":1,"createdAtMillis":1,
              "title":"恢复材料","blocks":[
                {"id":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee","kind":"markdown","text":"正文"},
-               {"id":"{{blockId:D}}","kind":"photo","assetId":"{{photoId:D}}","mimeType":"image/png","sha256":"{{Hash(photoBytes)}}","width":1,"height":1}
+               {"id":"{{blockId:D}}","kind":"photo","assetId":"{{photoId:D}}","mimeType":"image/png","sha256":"{{Hash(photoBytes)}}","width":1,"height":1{{placementJson}}}
              ]}
             """;
-        var markdown = $"正文\n\n![照片](assets/{photoId:D}.png)";
+        var markdown = photoPlacement == "materialOnly" ? "正文" : $"正文\n\n![照片](assets/{photoId:D}.png)";
         var input = $$"""
             {"schemaVersion":1,"id":"{{versionId:D}}","createdAtMillis":1,
              "note":{{noteJson}},"recordings":[]}
