@@ -199,7 +199,9 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                     Assert.Equal(
                         CreatedAt.ToUnixTimeMilliseconds(),
                         bundleNote.GetProperty("createdAtMillis").GetInt64());
-                    Assert.False(bundleNote.TryGetProperty("updatedAtMillis", out _));
+                    Assert.Equal(
+                        MaterialSavedAt.ToUnixTimeMilliseconds(),
+                        bundleNote.GetProperty("updatedAtMillis").GetInt64());
 
                     // 照片独立成块：块身份、资产路径、媒体类型、摘要与尺寸（窗口导入不解析尺寸）。
                     var photoBlock = bundleNote.GetProperty("blocks").EnumerateArray().Single(block =>
@@ -418,7 +420,9 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                     Assert.Equal(
                         CreatedAt.ToUnixTimeMilliseconds(),
                         bundleNote.GetProperty("createdAtMillis").GetInt64());
-                    Assert.False(bundleNote.TryGetProperty("updatedAtMillis", out _));
+                    Assert.Equal(
+                        BodyEditedAt.ToUnixTimeMilliseconds(),
+                        bundleNote.GetProperty("updatedAtMillis").GetInt64());
                     Assert.Equal(noteJson, await File.ReadAllTextAsync(notePath));
                 }
                 finally

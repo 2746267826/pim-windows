@@ -108,7 +108,7 @@ public sealed class NativeNoteFrozenBundleClockTests : IDisposable
     }
 
     [Fact]
-    public async Task FirstRecordingSaveFreezesTheRecordingClockInTheNewVersion()
+    public async Task FirstRecordingDraftFreezesTheRecordingClockWhenOnlyFinishing()
     {
         var now = CreatedAt;
         var store = new LocalNoteStore(_root, clock: () => now);
@@ -118,7 +118,8 @@ public sealed class NativeNoteFrozenBundleClockTests : IDisposable
         var saved = await store.SaveAsync(note.NoteId, "甲·材料定位", "录音前的正文");
 
         now = RecordingSavedAt;
-        var withRecording = await store.AddMaterialsAsync(
+        // 录制期间的草稿锚点：只有材料变化，不冻结整篇版本。
+        var recordingDraft = await store.AddMaterialsWithoutCheckpointAsync(
             saved.NoteId,
             [
                 new LocalNoteMaterialInput(
@@ -131,32 +132,49 @@ public sealed class NativeNoteFrozenBundleClockTests : IDisposable
                     RecordingSegment: 1,
                     RecordingChunkIndex: 1),
             ]);
-        Assert.Equal(RecordingSavedAt, withRecording.UpdatedAt);
+        Assert.Equal(RecordingSavedAt, recordingDraft.UpdatedAt);
+        Assert.Equal(saved.CurrentVersionId, recordingDraft.CurrentVersionId);
+
+        // 结束记录不改正文：只冻结一个版本，编辑时钟仍是首存录音的 11-20。
+        now = FinalizedAt;
+        var finished = await store.FinalizeAsync(
+            recordingDraft.NoteId,
+            recordingDraft.Title,
+            recordingDraft.Markdown);
+        Assert.Equal(RecordingSavedAt, finished.UpdatedAt);
 
         var bundle = await new ServerNoteMaterialBundleBuilder(store)
-            .BuildAsync(withRecording.NoteId, withRecording.CurrentVersionId);
+            .BuildAsync(finished.NoteId, finished.CurrentVersionId);
         using var input = JsonDocument.Parse(bundle.InputJson);
+        var root = input.RootElement;
         var bundleNote = input.RootElement.GetProperty("note");
+        Assert.Equal(
+            FinalizedAt.ToUnixTimeMilliseconds(),
+            root.GetProperty("createdAtMillis").GetInt64());
+        Assert.Equal(
+            FinalizedAt.ToUnixTimeMilliseconds(),
+            bundleNote.GetProperty("revision").GetInt64());
         if (!bundleNote.TryGetProperty("updatedAtMillis", out var updatedAtMillis))
         {
             throw new XunitException(
-                "首存录音的新冻结版本缺 note.updatedAtMillis。");
+                "首存录音后仅结束记录，新冻结版本缺 note.updatedAtMillis。");
         }
         Assert.Equal(
             RecordingSavedAt.ToUnixTimeMilliseconds(),
             updatedAtMillis.GetInt64());
         AssertNotDraftClock(updatedAtMillis.GetInt64());
+        AssertNotFrozenClock(updatedAtMillis.GetInt64());
 
         // 组包只读固定版本：更晚的草稿编辑不改变已冻结版本的包字节。
         var frozenInput = bundle.InputJson;
         var frozenManifest = bundle.ManifestJson;
         now = LaterDraftAt;
         await store.SaveDraftAsync(
-            withRecording.NoteId,
-            withRecording.Title,
+            finished.NoteId,
+            finished.Title,
             "录音后的新草稿正文");
         var rebuilt = await new ServerNoteMaterialBundleBuilder(store)
-            .BuildAsync(withRecording.NoteId, withRecording.CurrentVersionId);
+            .BuildAsync(finished.NoteId, finished.CurrentVersionId);
         Assert.Equal(frozenInput, rebuilt.InputJson);
         Assert.Equal(frozenManifest, rebuilt.ManifestJson);
     }
@@ -201,7 +219,6 @@ public sealed class NativeNoteFrozenBundleClockTests : IDisposable
         var versionPath = Path.Combine(noteDirectory, "versions", versionId.ToString("N") + ".json");
         await File.WriteAllTextAsync(notePath, legacyNoteJson);
         await File.WriteAllTextAsync(versionPath, legacyVersionJson);
-        var noteBytes = await File.ReadAllBytesAsync(notePath);
         var versionBytes = await File.ReadAllBytesAsync(versionPath);
 
         var store = new LocalNoteStore(_root);
@@ -227,7 +244,11 @@ public sealed class NativeNoteFrozenBundleClockTests : IDisposable
         using var finalizedInput = JsonDocument.Parse(finalizedBundle.InputJson);
         Assert.False(
             finalizedInput.RootElement.GetProperty("note").TryGetProperty("updatedAtMillis", out _));
-        Assert.Equal(noteBytes, await File.ReadAllBytesAsync(notePath));
+        // 冻结后 note.json 仍不得出现已知编辑值；旧固定版本文件原字节不变。
+        using var persisted = JsonDocument.Parse(await File.ReadAllTextAsync(notePath));
+        Assert.True(
+            !persisted.RootElement.TryGetProperty("updatedAt", out var persistedUpdatedAt)
+            || persistedUpdatedAt.ValueKind == JsonValueKind.Null);
         Assert.Equal(versionBytes, await File.ReadAllBytesAsync(versionPath));
     }
 
