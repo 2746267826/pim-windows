@@ -40,6 +40,10 @@ public partial class NativeNotesWindow : Window
     private bool _allowClose;
     private bool _closed;
     private bool _finishing;
+    private Task? _initialLibraryLoad;
+    private bool _creatingNote;
+    private Guid? _newNoteAwaitingOpen;
+    private long _noteChoiceGeneration;
     private CancellationTokenSource? _notesRefreshCancellation;
     private HashSet<Guid> _recordingBaselineMaterialIds = [];
     private PendingRecordingCommit? _pendingRecordingCommit;
@@ -86,8 +90,11 @@ public partial class NativeNotesWindow : Window
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         ApplyResponsiveLayout();
-        await InitializeLibraryAsync();
+        await EnsureInitialLibraryLoadAsync();
     }
+
+    private Task EnsureInitialLibraryLoadAsync()
+        => _initialLibraryLoad ??= InitializeLibraryAsync();
 
     private async Task InitializeLibraryAsync()
     {
@@ -160,39 +167,45 @@ public partial class NativeNotesWindow : Window
     private async void OnNewNote(object sender, RoutedEventArgs e)
         => await CreateNewNoteAsync();
 
-    private async Task CreateNewNoteAsync()
+    internal async Task CreateNewNoteAsync()
     {
+        if (_closed || _closing || _creatingNote)
+        {
+            return;
+        }
+
+        _creatingNote = true;
         try
         {
-            if (!await TryRunNoteOperationAsync(
-                    async () =>
+            await EnsureInitialLibraryLoadAsync();
+            var choice = ++_noteChoiceGeneration;
+            await TryRunNoteOperationAsync(
+                async () =>
+                {
+                    if (_closed || _closing
+                        || (_cloudUi.IsDraftDirty && !ConfirmDiscardCloudDraft("新建笔记"))
+                        || !await SavePendingCoreAsync(CreateNewNoteAsync))
                     {
-                        if (!await SavePendingCoreAsync())
-                        {
-                            return;
-                        }
+                        return;
+                    }
 
-                        var note = await _store.CreateAsync();
-                        ClearNotice();
-                        if (!string.IsNullOrEmpty(SearchBox.Text))
-                        {
-                            _loading = true;
-                            SearchBox.Text = string.Empty;
-                            _loading = false;
-                        }
-
-                        await RefreshNotesAsync();
-                        NotesList.SelectedItem = _notes.FirstOrDefault(
-                            summary => summary.NoteId == note.NoteId);
-                    },
-                    "正在结束并保存当前笔记，新建未开始。"))
-            {
-                return;
-            }
+                    var noteId = _newNoteAwaitingOpen ?? (await _store.CreateAsync()).NoteId;
+                    _newNoteAwaitingOpen = noteId;
+                    if (await OpenNoteFromEntryCoreAsync(noteId, choice, CreateNewNoteAsync)
+                        || !IsCurrentNoteChoice(choice))
+                    {
+                        _newNoteAwaitingOpen = null;
+                    }
+                },
+                "正在结束并保存当前笔记，新建未开始。");
         }
         catch (Exception ex)
         {
             ShowFailure("新建笔记失败", ex, CreateNewNoteAsync);
+        }
+        finally
+        {
+            _creatingNote = false;
         }
     }
 
@@ -219,6 +232,7 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        ++_noteChoiceGeneration;
         if (_current?.NoteId == summary.NoteId)
         {
             CollapseOverlayLibrary();
@@ -242,6 +256,7 @@ public partial class NativeNotesWindow : Window
                 previousNoteId,
                 savePendingFirst: true))
         {
+            _newNoteAwaitingOpen = null;
             CollapseOverlayLibrary();
         }
     }
@@ -267,6 +282,11 @@ public partial class NativeNotesWindow : Window
         {
             await lease.EnterSerializedAsync();
             entered = true;
+            if (_closed || selectionGeneration != _cloudUi.NoteGeneration)
+            {
+                return false;
+            }
+
             if (_operations.IsFinishing)
             {
                 RestoreSelectedNote(previousNoteId);
@@ -277,11 +297,20 @@ public partial class NativeNotesWindow : Window
 
             if (savePendingFirst && !await SavePendingCoreAsync())
             {
-                RestoreSelectedNote(previousNoteId);
-                RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
+                if (selectionGeneration == _cloudUi.NoteGeneration)
+                {
+                    RestoreSelectedNote(previousNoteId);
+                    RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
+                }
                 return false;
             }
 
+            if (_closed || selectionGeneration != _cloudUi.NoteGeneration)
+            {
+                return false;
+            }
+
+            RestoreSelectedNote(summary.NoteId);
             return await LoadNoteAsync(summary, selectionGeneration, artifactGeneration);
         }
         finally
@@ -314,7 +343,8 @@ public partial class NativeNotesWindow : Window
     private async Task<bool> LoadNoteAsync(
         LocalNoteSummary summary,
         long selectionGeneration,
-        long artifactGeneration)
+        long artifactGeneration,
+        Func<Task>? retry = null)
     {
         var previousNoteId = _current?.NoteId;
         ShowEditorLoading("正在打开笔记…", "正在读取正文、固定版本和本机材料。");
@@ -334,7 +364,7 @@ public partial class NativeNotesWindow : Window
                     ShowEditorError(
                         "无法打开这篇笔记",
                         "原笔记没有被改动。可以重试读取。",
-                        () => RetryOpenNoteAsync(summary.NoteId),
+                        retry ?? (() => RetryOpenNoteAsync(summary.NoteId)),
                         ex.Message);
                 }
                 else
@@ -346,7 +376,7 @@ public partial class NativeNotesWindow : Window
                 ShowFailure(
                     "打开笔记失败；原笔记没有被改动",
                     ex,
-                    () => RetryOpenNoteAsync(summary.NoteId));
+                    retry ?? (() => RetryOpenNoteAsync(summary.NoteId)));
             }
 
             if (selectionGeneration == _cloudUi.NoteGeneration)
@@ -1074,6 +1104,8 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        var noteId = _current.NoteId;
+        var choice = _noteChoiceGeneration;
         if (MessageBox.Show(
                 this,
                 "结束这次记录？\n\n"
@@ -1086,7 +1118,10 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        await FinishCurrentNoteAsync();
+        if (_current?.NoteId == noteId && IsCurrentNoteChoice(choice))
+        {
+            await FinishCurrentNoteAsync();
+        }
     }
 
     private async Task FinishCurrentNoteAsync()
@@ -1296,9 +1331,88 @@ public partial class NativeNotesWindow : Window
         return true;
     }
 
-    internal async Task<bool> OpenNoteForTestAsync(Guid noteId)
+    private async void OnReturnToRecordingNote(object sender, RoutedEventArgs e)
     {
-        if (!await RefreshNotesAsync())
+        if (_recording.CurrentState is { IsRecording: true, NoteId: { } noteId })
+        {
+            await OpenNoteAsync(noteId);
+        }
+    }
+
+    internal Task<bool> OpenNoteForTestAsync(Guid noteId)
+        => OpenNoteAsync(noteId);
+
+    internal async Task<bool> OpenNoteAsync(Guid noteId)
+    {
+        await EnsureInitialLibraryLoadAsync();
+        var choice = ++_noteChoiceGeneration;
+        var opened = false;
+        try
+        {
+            await TryRunNoteOperationAsync(
+                async () =>
+                {
+                    if (!IsCurrentNoteChoice(choice))
+                    {
+                        return;
+                    }
+
+                    if (_current?.NoteId == noteId)
+                    {
+                        CollapseOverlayLibrary();
+                        opened = true;
+                        return;
+                    }
+
+                    if ((_cloudUi.IsDraftDirty && !ConfirmDiscardCloudDraft("切换笔记"))
+                        || !await SavePendingCoreAsync(() => OpenNoteAsync(noteId)))
+                    {
+                        return;
+                    }
+
+                    opened = await OpenNoteFromEntryCoreAsync(
+                        noteId,
+                        choice,
+                        () => OpenNoteAsync(noteId));
+                },
+                "正在结束并保存当前笔记，本次切换未生效。");
+        }
+        catch (Exception ex)
+        {
+            ShowFailure("打开笔记失败", ex, () => OpenNoteAsync(noteId));
+        }
+
+        return opened;
+    }
+
+    private async Task<bool> OpenNoteFromEntryCoreAsync(Guid noteId, long choice, Func<Task> retry)
+    {
+        if (!IsCurrentNoteChoice(choice))
+        {
+            return false;
+        }
+
+        var wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            SearchBox.Clear();
+        }
+        finally
+        {
+            _loading = wasLoading;
+        }
+
+        if (!await RefreshNotesAsync(applyGuard: () => IsCurrentNoteChoice(choice)))
+        {
+            if (IsCurrentNoteChoice(choice) && _library.Error is { } error)
+            {
+                ShowFailure("暂时无法打开目标笔记", new IOException(error), retry);
+            }
+            return false;
+        }
+
+        if (!IsCurrentNoteChoice(choice))
         {
             return false;
         }
@@ -1306,29 +1420,24 @@ public partial class NativeNotesWindow : Window
         var summary = _notes.FirstOrDefault(note => note.NoteId == noteId);
         if (summary is null)
         {
+            ShowFailure("暂时无法打开目标笔记", new IOException("本机列表中没有目标笔记。"), retry);
             return false;
         }
 
         var selectionGeneration = _cloudUi.BeginNoteSelection();
         var artifactGeneration = _cloudUi.BeginArtifactSelection();
-        var previousLoading = _loading;
-        _loading = true;
-        try
+        RestoreSelectedNote(noteId);
+        if (!await LoadNoteAsync(summary, selectionGeneration, artifactGeneration, retry))
         {
-            NotesList.SelectedItem = summary;
-        }
-        finally
-        {
-            _loading = previousLoading;
+            return false;
         }
 
-        return await LoadNoteThroughBarrierAsync(
-            summary,
-            selectionGeneration,
-            artifactGeneration,
-            _current?.NoteId,
-            savePendingFirst: true);
+        CollapseOverlayLibrary();
+        return true;
     }
+
+    private bool IsCurrentNoteChoice(long choice)
+        => !_closed && !_closing && choice == _noteChoiceGeneration;
 
     internal async Task ToggleRecordingAsync()
     {
@@ -1879,7 +1988,7 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    private async Task<bool> SavePendingCoreAsync()
+    private async Task<bool> SavePendingCoreAsync(Func<Task>? retry = null)
     {
         if (_current is null || _loading)
         {
@@ -1918,7 +2027,7 @@ public partial class NativeNotesWindow : Window
         catch (Exception ex)
         {
             SaveStateText.Text = "保存失败，当前正文仍保留在窗口中";
-            ShowFailure("本机自动保存失败；正文仍在窗口中", ex, SavePendingAsync);
+            ShowFailure("本机自动保存失败；正文仍在窗口中", ex, retry ?? SavePendingAsync);
             return false;
         }
     }
@@ -2292,8 +2401,8 @@ public partial class NativeNotesWindow : Window
         var hasCurrent = _current is not null;
         var readOnly = hasCurrent && _current!.IsServerSourceReadOnly;
         var canEdit = hasCurrent && !_finishing;
-        var recordingPhase = _recording.CurrentState.Phase;
-        var stopping = recordingPhase == WindowsRecordingPhase.Stopping;
+        var recordingState = _recording.CurrentState;
+        var stopping = recordingState.Phase == WindowsRecordingPhase.Stopping;
         TitleBox.IsEnabled = canEdit;
         TitleBox.IsReadOnly = readOnly;
         foreach (var editor in _flowEditors.Values)
@@ -2308,7 +2417,18 @@ public partial class NativeNotesWindow : Window
         ExportButton.IsEnabled = canEdit;
         RecordButton.IsEnabled = !_finishing
             && !stopping
-            && (_recording.IsRecording || canEdit && !readOnly);
+            && (recordingState.IsRecording || canEdit && !readOnly);
+        var recordingNoteId = recordingState.IsRecording ? recordingState.NoteId : null;
+        var recordingInAnotherNote = recordingNoteId.HasValue && recordingNoteId != _current?.NoteId;
+        ReturnToRecordingButton.Visibility = recordingInAnotherNote ? Visibility.Visible : Visibility.Collapsed;
+        ReturnToRecordingButton.IsEnabled = !_finishing;
+        if (recordingInAnotherNote)
+        {
+            var recordingTitle = _notes.FirstOrDefault(note => note.NoteId == recordingNoteId)?.Title;
+            ReturnToRecordingButton.Content = recordingTitle is { Length: > 0 }
+                ? $"返回录音：{recordingTitle}"
+                : "返回正在录音的笔记";
+        }
         FinishButton.IsEnabled = canEdit;
         CloudPanelToggleButton.IsEnabled = canEdit;
         NotesList.IsEnabled = !_finishing;

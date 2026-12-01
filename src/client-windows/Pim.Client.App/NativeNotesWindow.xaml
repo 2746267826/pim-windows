@@ -191,6 +191,16 @@
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Visibility="Collapsed"
                                             Click="OnContinueRecording" />
+                                    <Button x:Name="ReturnToRecordingButton" Content="返回正在录音的笔记"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" MaxWidth="260" Visibility="Collapsed"
+                                            Click="OnReturnToRecordingNote">
+                                        <Button.ContentTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                                            </DataTemplate>
+                                        </Button.ContentTemplate>
+                                    </Button>
                                     <Button x:Name="AddPhotoButton" Content="添加照片"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Click="OnAddPhoto" />

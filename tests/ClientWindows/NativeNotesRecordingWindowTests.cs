@@ -11,6 +11,7 @@ using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Button = System.Windows.Controls.Button;
 using Forms = System.Windows.Forms;
+using ListBox = System.Windows.Controls.ListBox;
 using TextBox = System.Windows.Controls.TextBox;
 using WpfApplication = System.Windows.Application;
 
@@ -81,6 +82,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 Assert.True(create.Enabled);
                 Assert.True(returnToRecording.Enabled);
 
+                title.Text = "会议记录已补字";
                 var operations = Assert.IsType<NativeNoteOperationCoordinator>(
                     typeof(NativeNotesWindow)
                         .GetField("_operations", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -111,14 +113,46 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 Assert.Same(window, Assert.Single(WpfApplication.Current.Windows.OfType<NativeNotesWindow>()));
                 Assert.Equal(secondNoteId, state.NoteId);
 
+                var returnButton = Assert.IsType<Button>(window.FindName("ReturnToRecordingButton"));
+                Assert.True(returnButton.IsVisible);
+                Assert.Equal("返回录音：会议记录已补字", returnButton.Content);
+                Click(window, "ReturnToRecordingButton");
+                await WaitForAsync(() => state.NoteId == recordingNoteId
+                    && saveState.Text == "已加载固定版本");
+                Assert.Equal("会议记录已补字", title.Text);
+
+                var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                list.SelectedItem = Assert.Single(
+                    list.Items.OfType<LocalNoteSummary>(), row => row.NoteId == secondNoteId);
+                await WaitForAsync(() => state.NoteId == secondNoteId
+                    && saveState.Text == "已加载固定版本");
                 returnToRecording.PerformClick();
                 await WaitForAsync(() => state.NoteId == recordingNoteId
                     && saveState.Text == "已加载固定版本");
-                Assert.Equal("会议记录", title.Text);
                 Assert.Equal(recordingId, recording.CurrentState.RecordingId);
                 Assert.Equal(WindowsRecordingPhase.Suspended, recording.CurrentState.Phase);
                 Assert.Empty((await store.LoadAsync(secondNoteId!.Value)).Materials);
                 Assert.Equal(3, (await store.ListAsync()).Count);
+
+                using (var blocker = operations.TryBeginOperation()!)
+                {
+                    await blocker.EnterSerializedAsync();
+                    try
+                    {
+                        create.PerformClick();
+                        list.SelectedItem = Assert.Single(
+                            list.Items.OfType<LocalNoteSummary>(), row => row.NoteId == existing.NoteId);
+                    }
+                    finally
+                    {
+                        blocker.ExitSerialized();
+                    }
+                }
+
+                await WaitForAsync(() => state.NoteId == existing.NoteId
+                    && saveState.Text == "已加载固定版本");
+                Assert.Equal(4, (await store.ListAsync()).Count);
+                Assert.Equal(recordingNoteId, recording.CurrentNoteId);
             }
             finally
             {
