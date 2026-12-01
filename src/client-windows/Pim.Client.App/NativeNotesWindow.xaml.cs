@@ -66,6 +66,13 @@ public partial class NativeNotesWindow : Window
     private bool _activeRecordingPaused;
     private Guid? _expandedNoteStatusId;
     private SearchOpenTarget? _pendingSearchTarget;
+    private SearchOpenTarget? _appliedSearchTarget;
+    private string? _appliedSearchBlockId;
+    private int _appliedSearchLineCount;
+    private bool _appliedSearchTargetStale;
+    private string? _appliedSearchLocatedNotice;
+    private int _settledSearchRequests;
+    private int _discardedSearchResponses;
     private bool _searchReturnPending;
     private double _searchResultsScrollOffset;
     private double _notesListScrollOffsetBeforeSearchOpen;
@@ -498,6 +505,7 @@ public partial class NativeNotesWindow : Window
         {
             _serverSearchRows.Clear();
             _pendingSearchTarget = null;
+            ClearAppliedSearchTarget();
             SearchTargetNotice.Visibility = Visibility.Collapsed;
             ServerSearchStatusText.Text =
                 "账号、服务器或登录凭据已切换；旧搜索结果已清空，请重新搜索。";
@@ -602,6 +610,7 @@ public partial class NativeNotesWindow : Window
         int page,
         string stage)
     {
+        var discarded = false;
         RenderServerSearch();
         try
         {
@@ -613,11 +622,18 @@ public partial class NativeNotesWindow : Window
                 pageSize: 20);
             if (!IsSearchScopeCurrent())
             {
+                discarded = true;
                 DiscardSearchAsScopeChanged();
                 return;
             }
 
-            _noteSearch.Apply(request, result);
+            if (!_noteSearch.Apply(request, result))
+            {
+                // A late page from an abandoned query must not re-render the
+                // current list or leave a failure record for the old query.
+                discarded = true;
+                return;
+            }
             if (result.Failure is { } domainFailure)
             {
                 await RecordSearchFailureAsync(
@@ -636,10 +652,12 @@ public partial class NativeNotesWindow : Window
         {
             if (!_noteSearch.IsCurrent(request))
             {
+                discarded = true;
                 return;
             }
             if (!IsSearchScopeCurrent())
             {
+                discarded = true;
                 DiscardSearchAsScopeChanged();
                 return;
             }
@@ -658,10 +676,17 @@ public partial class NativeNotesWindow : Window
                 ex);
             _noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId);
         }
-
-        if (!_closed)
+        finally
         {
-            RenderServerSearch();
+            if (!_closed && !discarded)
+            {
+                RenderServerSearch();
+            }
+            Interlocked.Increment(ref _settledSearchRequests);
+            if (discarded)
+            {
+                Interlocked.Increment(ref _discardedSearchResponses);
+            }
         }
     }
 
@@ -716,11 +741,11 @@ public partial class NativeNotesWindow : Window
         UpdateServerSearchActions();
     }
 
-    private void RenderServerSearch()
+    private void RenderServerSearch(bool preserveScrollOffset = false)
     {
         var selectedId = (ServerSearchResultsList.SelectedItem as ServerSearchResultRow)?.Item.Id;
         var scrollViewer = FindVisualChild<ScrollViewer>(ServerSearchResultsList);
-        if (scrollViewer is not null)
+        if (!preserveScrollOffset && scrollViewer is not null)
         {
             _searchResultsScrollOffset = scrollViewer.VerticalOffset;
         }
@@ -952,18 +977,28 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        var staleTarget = _appliedSearchTargetStale;
         _searchReturnPending = false;
         _pendingSearchTarget = null;
+        ClearAppliedSearchTarget();
         SearchReturnButton.Visibility = Visibility.Collapsed;
         SearchTargetNotice.Visibility = Visibility.Collapsed;
         ServerSearchExpander.IsExpanded = true;
-        RenderServerSearch();
+        RenderServerSearch(preserveScrollOffset: true);
         await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
 
+        ServerSearchResultsList.UpdateLayout();
         var results = FindVisualChild<ScrollViewer>(ServerSearchResultsList);
         results?.ScrollToVerticalOffset(_searchResultsScrollOffset);
+        NotesList.UpdateLayout();
         var notes = FindVisualChild<ScrollViewer>(NotesList);
         notes?.ScrollToVerticalOffset(_notesListScrollOffsetBeforeSearchOpen);
+        if (staleTarget)
+        {
+            // The original source no longer carries the hit; put keyboard focus
+            // back on the search box so the user can refine or re-run the query.
+            ServerSearchBox.Focus();
+        }
     }
 
     private void ApplyPendingSearchTarget(LocalNoteDocument note)
@@ -978,9 +1013,11 @@ public partial class NativeNotesWindow : Window
         }
 
         _pendingSearchTarget = null;
+        ClearAppliedSearchTarget();
         var label = ServerSearchFieldLabel(target.Field);
         if (target.Field == "title")
         {
+            _appliedSearchTarget = target;
             TitleBox.Focus();
             var titleMatch = FirstSearchTerm(TitleBox.Text, target.Query);
             if (titleMatch is { } selection)
@@ -996,22 +1033,43 @@ public partial class NativeNotesWindow : Window
         }
         else if (target.Field is "body" or "note")
         {
-            var located = LocateSearchTermInDocumentFlow(target.Query, out var blockText);
+            _appliedSearchTarget = target;
+            var located = LocateSearchTermInDocumentFlow(
+                target.Query,
+                out var blockText,
+                out var blockId);
             var location = target.Index is { } block
                 ? $"服务端第 {block} 块"
                 : "正文";
-            SearchTargetNoticeText.Text =
-                $"来自服务器全文搜索，命中“{label}”（{location}）。"
-                + (located is not null
-                    ? "已在本机正文的对应段落中定位并选中关键词。"
-                    : "本机正文中未找到精确关键词，请人工核对。")
-                + (blockText is null
-                    ? string.Empty
-                    : $" 命中段落：{ShortenForNotice(blockText)}");
+            if (located is not null
+                && blockId is not null
+                && FindFlowEditor(blockId) is { } editor)
+            {
+                _appliedSearchBlockId = blockId;
+                _appliedSearchLineCount = CountContentLines(editor.Text);
+                _appliedSearchTargetStale = false;
+                SearchTargetNoticeText.Text =
+                    $"来自服务器全文搜索，命中“{label}”（{location}）。"
+                    + "已在本机正文的对应段落中定位并选中关键词。"
+                    + (blockText is null
+                        ? string.Empty
+                        : $" 命中段落：{ShortenForNotice(blockText)}");
+            }
+            else
+            {
+                _appliedSearchBlockId = null;
+                _appliedSearchTargetStale = true;
+                SearchTargetNoticeText.Text =
+                    $"来自服务器全文搜索，命中“{label}”（{location}）。"
+                    + $"该处已更新：本机最新内容中已没有“{ShortenForNotice(target.Query)}”；"
+                    + "未高亮过期位置，可返回搜索或重新检索。";
+            }
         }
         else
         {
+            _appliedSearchTarget = target;
             var card = LocateSearchMaterialCard(target);
+            _appliedSearchTargetStale = card is null;
             SearchTargetNoticeText.Text =
                 $"来自服务器全文搜索，命中“{label}”"
                 + (target.Index is { } block ? $"，服务端第 {block} 块" : string.Empty)
@@ -1026,13 +1084,19 @@ public partial class NativeNotesWindow : Window
         }
 
         SearchTargetNotice.Visibility = Visibility.Visible;
+        if (!_appliedSearchTargetStale)
+        {
+            _appliedSearchLocatedNotice = SearchTargetNoticeText.Text;
+        }
     }
 
     private (int Index, int Length)? LocateSearchTermInDocumentFlow(
         string query,
-        out string? blockText)
+        out string? blockText,
+        out string? blockId)
     {
         blockText = null;
+        blockId = null;
         foreach (var pair in _flowEditors)
         {
             if (FirstSearchTerm(pair.Value.Text, query) is not { } match)
@@ -1041,20 +1105,189 @@ public partial class NativeNotesWindow : Window
             }
 
             blockText = pair.Value.Text;
+            blockId = pair.Key;
             var editor = pair.Value;
             var index = match.Index;
-            editor.Focus();
-            editor.Select(index, match.Length);
-            var line = editor.GetLineIndexFromCharacterIndex(index);
-            if (line >= 0)
-            {
-                editor.ScrollToLine(line);
-            }
-            editor.BringIntoView();
+            SelectFlowMatch(editor, (index, match.Length));
             return match;
         }
 
         return null;
+    }
+
+    private (string BlockId, TextBox Editor, (int Index, int Length) Match)?
+        FindSearchTermInDocumentFlow(string query)
+    {
+        foreach (var pair in _flowEditors)
+        {
+            if (FirstSearchTerm(pair.Value.Text, query) is { } match)
+            {
+                return (pair.Key, pair.Value, match);
+            }
+        }
+
+        return null;
+    }
+
+    private static void SelectFlowMatch(
+        TextBox editor,
+        (int Index, int Length) match)
+    {
+        editor.Focus();
+        editor.Select(match.Index, match.Length);
+        var line = editor.GetLineIndexFromCharacterIndex(match.Index);
+        if (line >= 0)
+        {
+            editor.ScrollToLine(line);
+        }
+        editor.BringIntoView();
+    }
+
+    private void RevalidateAppliedSearchTargetAfterEdit(string blockId)
+    {
+        if (_appliedSearchTarget is not { } target
+            || _current is null
+            || target.LocalNoteId != _current.NoteId
+            || target.Field is not ("body" or "note")
+            || !string.Equals(_appliedSearchBlockId, blockId, StringComparison.Ordinal)
+            || FindFlowEditor(blockId) is not { } editor)
+        {
+            return;
+        }
+
+        if (FirstSearchTerm(editor.Text, target.Query) is not null)
+        {
+            _appliedSearchLineCount = CountContentLines(editor.Text);
+            if (_appliedSearchTargetStale)
+            {
+                _appliedSearchTargetStale = false;
+                RestoreAppliedSearchNotice();
+            }
+            return;
+        }
+
+        if (FindSearchTermInDocumentFlow(target.Query) is { } relocated)
+        {
+            _appliedSearchBlockId = relocated.BlockId;
+            _appliedSearchLineCount = CountContentLines(relocated.Editor.Text);
+            _appliedSearchTargetStale = false;
+            SelectFlowMatch(relocated.Editor, relocated.Match);
+            SetSearchTargetNotice(
+                $"来自服务器全文搜索，命中“{ServerSearchFieldLabel(target.Field)}”。"
+                + "内容已更新：关键词已移到最新段落，已重新定位并选中；"
+                + "返回后搜索条件与已加载结果仍保留。");
+            _appliedSearchLocatedNotice = SearchTargetNoticeText.Text;
+            return;
+        }
+
+        var deleted = string.IsNullOrWhiteSpace(editor.Text)
+            || CountContentLines(editor.Text) < _appliedSearchLineCount;
+        _appliedSearchTargetStale = true;
+        editor.SelectionLength = 0;
+        SetSearchTargetNotice(deleted
+            ? "该段已删除：已保留相邻段落与阅读位置，原命中的过期高亮已撤回；"
+                + "返回后搜索条件与已加载结果仍保留。"
+            : "该处已更新：最新内容中已没有原关键词，已撤回过期高亮；"
+                + "返回后搜索条件与已加载结果仍保留。");
+        BringNearestFlowContextIntoView(blockId);
+    }
+
+    private void RevalidateAppliedSearchTargetAfterFlowRebuild()
+    {
+        if (_appliedSearchTarget is not { } target || _current is null)
+        {
+            return;
+        }
+        if (target.LocalNoteId != _current.NoteId)
+        {
+            ClearAppliedSearchTarget();
+            return;
+        }
+        if (target.Field is not ("body" or "note"))
+        {
+            return;
+        }
+
+        if (FindSearchTermInDocumentFlow(target.Query) is { } relocated)
+        {
+            _appliedSearchBlockId = relocated.BlockId;
+            _appliedSearchLineCount = CountContentLines(relocated.Editor.Text);
+            _appliedSearchTargetStale = false;
+            SelectFlowMatch(relocated.Editor, relocated.Match);
+            SetSearchTargetNotice(
+                $"来自服务器全文搜索，命中“{ServerSearchFieldLabel(target.Field)}”。"
+                + "已按最新内容重新定位并选中关键词；返回后搜索条件与已加载结果仍保留。");
+            _appliedSearchLocatedNotice = SearchTargetNoticeText.Text;
+            return;
+        }
+
+        var tracked = _appliedSearchBlockId is { } blockId
+            ? FindFlowEditor(blockId)
+            : null;
+        var deleted = tracked is null
+            || string.IsNullOrWhiteSpace(tracked.Text)
+            || CountContentLines(tracked.Text) < _appliedSearchLineCount;
+        _appliedSearchTargetStale = true;
+        if (tracked is not null)
+        {
+            tracked.SelectionLength = 0;
+            BringNearestFlowContextIntoView(tracked.Tag as string);
+        }
+        SetSearchTargetNotice(deleted
+            ? "该段已删除：已保留相邻段落与阅读位置，原命中的过期高亮已撤回；"
+                + "返回后搜索条件与已加载结果仍保留。"
+            : "该处已更新：最新内容中已没有原关键词，已撤回过期高亮；"
+                + "返回后搜索条件与已加载结果仍保留。");
+    }
+
+    private void RestoreAppliedSearchNotice()
+    {
+        if (string.IsNullOrWhiteSpace(_appliedSearchLocatedNotice))
+        {
+            return;
+        }
+
+        SetSearchTargetNotice(_appliedSearchLocatedNotice);
+    }
+
+    private void SetSearchTargetNotice(string text)
+    {
+        SearchTargetNoticeText.Text = text;
+        SearchTargetNotice.Visibility = Visibility.Visible;
+    }
+
+    private void BringNearestFlowContextIntoView(string? blockId)
+    {
+        var editableIds = _flow?.Blocks
+            .Where(block => block.IsEditableText && block.BlockId is not null)
+            .Select(block => block.BlockId!)
+            .ToArray() ?? [];
+        if (editableIds.Length == 0)
+        {
+            return;
+        }
+
+        var index = blockId is null ? -1 : Array.IndexOf(editableIds, blockId);
+        if (index < 0)
+        {
+            index = 0;
+        }
+        var neighborId = editableIds[Math.Min(index, editableIds.Length - 1)];
+        FindFlowEditor(neighborId)?.BringIntoView();
+    }
+
+    private static int CountContentLines(string text)
+        => text
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Count(line => !string.IsNullOrWhiteSpace(line));
+
+    private void ClearAppliedSearchTarget()
+    {
+        _appliedSearchTarget = null;
+        _appliedSearchBlockId = null;
+        _appliedSearchLineCount = 0;
+        _appliedSearchTargetStale = false;
+        _appliedSearchLocatedNotice = null;
     }
 
     private string? LocateSearchMaterialCard(SearchOpenTarget target)
@@ -1284,6 +1517,7 @@ public partial class NativeNotesWindow : Window
             || _pendingSearchTarget.LocalNoteId != summary.NoteId)
         {
             SearchTargetNotice.Visibility = Visibility.Collapsed;
+            ClearAppliedSearchTarget();
             if (_searchReturnPending)
             {
                 _searchReturnPending = false;
@@ -1352,6 +1586,20 @@ public partial class NativeNotesWindow : Window
                 RestoreSelectedNote(previousNoteId);
                 RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
                 return false;
+            }
+
+            // Saving can refresh the local list and restore the previous note's
+            // selection. Re-assert the row this operation is opening so the
+            // selection-generation guard below does not reject it.
+            var wasLoading = _loading;
+            _loading = true;
+            try
+            {
+                NotesList.SelectedItem = FindNoteRow(summary.NoteId);
+            }
+            finally
+            {
+                _loading = wasLoading;
             }
 
             return await LoadNoteAsync(summary, selectionGeneration, artifactGeneration);
@@ -2495,6 +2743,20 @@ public partial class NativeNotesWindow : Window
     internal bool SearchRetryVisibleForTest => ServerSearchRetryButton.Visibility == Visibility.Visible;
     internal bool SearchMoreVisibleForTest => ServerSearchMoreButton.Visibility == Visibility.Visible;
     internal string SearchQueryForTest => ServerSearchBox.Text;
+    internal string? SelectedSearchResultIdForTest
+        => (ServerSearchResultsList.SelectedItem as ServerSearchResultRow)?.Item.Id;
+    internal IReadOnlyList<string> SearchResultRowIdsForTest
+        => _serverSearchRows.Select(row => row.Item.Id).ToArray();
+    internal double SearchResultsScrollOffsetForTest
+        => FindVisualChild<ScrollViewer>(ServerSearchResultsList)?.VerticalOffset ?? 0;
+    internal double NotesListScrollOffsetForTest
+        => FindVisualChild<ScrollViewer>(NotesList)?.VerticalOffset ?? 0;
+    internal double DocumentScrollOffsetForTest => DocumentScroll.VerticalOffset;
+    internal Guid? CurrentNoteIdForTest => _current?.NoteId;
+    internal int SettledSearchRequestsForTest
+        => Volatile.Read(ref _settledSearchRequests);
+    internal int DiscardedSearchResponsesForTest
+        => Volatile.Read(ref _discardedSearchResponses);
 
     internal async Task ReturnToSearchForTestAsync()
         => await ReturnToSearchAsync();
@@ -3927,6 +4189,8 @@ public partial class NativeNotesWindow : Window
         {
             _renderingFlow = false;
         }
+
+        RevalidateAppliedSearchTargetAfterFlowRebuild();
     }
 
     private void AddEmptyDocumentHint()
@@ -3978,6 +4242,7 @@ public partial class NativeNotesWindow : Window
         }
 
         _flowTexts[blockId] = editor.Text;
+        RevalidateAppliedSearchTargetAfterEdit(blockId);
         OnEditorChanged(sender, e);
     }
 
@@ -5244,6 +5509,8 @@ public partial class NativeNotesWindow : Window
         _cloudUi.BeginArtifactSelection();
         Interlocked.Increment(ref _taskSourceSelectionGeneration);
         _loadedTaskSourceFence = null;
+        ClearAppliedSearchTarget();
+        SearchTargetNotice.Visibility = Visibility.Collapsed;
         _loading = true;
         _current = null;
         _flow = null;
