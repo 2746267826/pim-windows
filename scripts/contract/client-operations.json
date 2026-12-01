@@ -363,6 +363,16 @@
       "apiClient": "GetNoteProcessingStatusAsync",
       "method": "GET",
       "path": "/api/v1/native-notes/processing"
+    },
+    {
+      "apiClient": "SearchAsync",
+      "method": "GET",
+      "path": "/api/v1/search"
+    },
+    {
+      "apiClient": "GetNativeNoteCurrentAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/{noteId}/current"
     }
   ]
 }

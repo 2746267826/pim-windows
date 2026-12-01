@@ -1,0 +1,914 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using Pim.Client.App;
+using Pim.Client.Core.Contract;
+using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.Notes;
+using Xunit;
+using Button = System.Windows.Controls.Button;
+using ListBox = System.Windows.Controls.ListBox;
+using TextBox = System.Windows.Controls.TextBox;
+
+namespace Pim.Client.App.Tests;
+
+[Collection(WpfApplicationCollection.Name)]
+public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDisposable
+{
+    private const string AccountA =
+        "11111111-1111-4111-8111-111111111111";
+    private const string AccountB =
+        "22222222-2222-4222-8222-222222222222";
+
+    private readonly string _root = Path.Combine(
+        Path.GetTempPath(),
+        "pim-native-note-search-window-tests-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task SearchFromNoteListGroupsByNoteKeepsSourceAndReturnsToSameResults()
+    {
+        var (store, bodyNote, transcriptNote, _) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            sort: "recent_edited",
+            items:
+            [
+                Hit(bodyNote, "甲-正文命中", "……梯度下降用于训练……", ("body", "正文", 1)),
+                Hit(transcriptNote, "甲-材料命中", "……转写里提到梯度……", ("transcript", "转写", 1)),
+                Hit(bodyNote, "甲-正文命中（重复投递）", "……同一篇的第二个命中……", ("title", "标题", null)),
+            ],
+            totalCount: 2,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    var count = await window.SearchForTestAsync("梯度", "all", "recent_edited");
+                    var items = window.SearchItemsForTest;
+                    Assert.Equal(2, count);
+                    Assert.Equal(2, window.SearchTotalCountForTest);
+
+                    var byNote = items
+                        .GroupBy(item => item.Id)
+                        .ToDictionary(group => group.Key, group => group.ToList());
+                    Assert.True(byNote.ContainsKey(bodyNote.ToString("D")));
+                    Assert.Equal(1, byNote[bodyNote.ToString("D")].Count);
+                    Assert.Equal(1, byNote[transcriptNote.ToString("D")].Count);
+                    Assert.Equal("note", Assert.Single(handler.SearchRequests).Scope);
+                    Assert.Equal("/api/v1/search", Assert.Single(handler.SearchRequests).Path);
+                    Assert.Equal("梯度", Assert.Single(handler.SearchRequests).Query);
+                    Assert.Equal("recent_edited", Assert.Single(handler.SearchRequests).Sort);
+
+                    Assert.Contains("已加载 2 / 2 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.False(window.SearchRetryVisibleForTest);
+                    Assert.False(window.SearchMoreVisibleForTest);
+
+                    var opened = await window.OpenSearchResultForTestAsync(transcriptNote);
+                    Assert.True(opened);
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("转写", notice, StringComparison.Ordinal);
+                    // A04-04 判别性断言：未找到分支不含“已定位并滚动到”，
+                    // 所以定位失效时这两条必须失败。
+                    Assert.Contains(
+                        "已定位并滚动到本机材料卡片：录音 · 录音-001.wav",
+                        notice,
+                        StringComparison.Ordinal);
+                    var materialsList = Assert.IsType<ListBox>(window.FindName("MaterialsList"));
+                    var selectedMaterial = Assert.IsType<LocalNoteMaterial>(materialsList.SelectedItem);
+                    Assert.Equal("录音-001.wav", selectedMaterial.DisplayName);
+                    Assert.Equal(LocalNoteMaterialKind.Recording, selectedMaterial.Kind);
+                    Assert.True(window.SearchReturnVisibleForTest);
+                    Assert.Equal("梯度", window.SearchQueryForTest);
+
+                    await window.ReturnToSearchForTestAsync();
+                    Assert.Equal(2, window.SearchItemsForTest.Count);
+                    Assert.Equal("梯度", window.SearchQueryForTest);
+                    Assert.Contains("已加载 2 / 2 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.False(window.SearchReturnVisibleForTest);
+                    Assert.Single(handler.SearchRequests);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    [Fact]
+    public async Task MaterialHitWithoutACardSaysItDidNotLocateOne()
+    {
+        var (store, bodyNote, _, _) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "照片",
+            items:
+            [
+                // 本篇没有任何照片材料，定位必须落到“没有找到对应条目”。
+                Hit(bodyNote, "甲-正文命中", "……照片……", ("photo", "图片", null)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    Assert.Equal(1, await window.SearchForTestAsync("照片"));
+                    Assert.True(await window.OpenSearchResultForTestAsync(bodyNote));
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("本机材料卡片中没有找到对应条目", notice, StringComparison.Ordinal);
+                    Assert.DoesNotContain("已定位并滚动到本机材料卡片", notice, StringComparison.Ordinal);
+                    var materialsList = Assert.IsType<ListBox>(window.FindName("MaterialsList"));
+                    Assert.Null(materialsList.SelectedItem);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-11：HTTP 503 与响应解析失败都必须留下可查的客户端记录，
+    /// 且重试成功后原失败记录仍可读。
+    /// </summary>
+    [Fact]
+    public async Task SearchFailuresAreLoggedWithCauseAndSurviveASuccessfulRetry()
+    {
+        var (store, bodyNote, transcriptNote, _) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable);
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                Hit(bodyNote, "甲-正文命中", "……梯度下降……", ("body", "正文", 1)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+        handler.EnqueueRaw("{not-json");
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        var journal = new NoteSearchFailureLog(
+            Path.Combine(store.Root, "search-failures.jsonl"));
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    // 1) HTTP 503：可见原因、错误码与“未收到可解析关联编号”。
+                    Assert.Equal(0, await window.SearchForTestAsync("梯度"));
+                    Assert.Contains("搜索服务请求失败（503", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("HTTP 503", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("未收到可解析关联编号", window.SearchStatusForTest, StringComparison.Ordinal);
+
+                    var after503 = Assert.Single(await journal.ReadAsync());
+                    Assert.Equal("windows", after503.Surface);
+                    Assert.Equal("search", after503.Stage);
+                    Assert.Equal("http", after503.Kind);
+                    Assert.Equal("HTTP 503", after503.Code);
+                    Assert.Equal("HTTP 503", after503.HttpStatus);
+                    Assert.Null(after503.CorrelationId);
+                    Assert.True(after503.Retryable);
+                    Assert.Equal(2, after503.QueryLength);
+                    Assert.Equal(NoteSearchFailureLog.HashQuery("梯度"), after503.QueryHash);
+                    Assert.Contains("503", after503.Message, StringComparison.Ordinal);
+
+                    // 2) 重试成功：原失败记录仍在，且只追加不重写。
+                    Assert.True(await window.RetrySearchForTestAsync());
+                    Assert.Equal(1, window.SearchItemsForTest.Count);
+                    var afterRetry = Assert.Single(await journal.ReadAsync());
+                    Assert.Equal(after503.OccurredAt, afterRetry.OccurredAt);
+                    Assert.Equal(after503.Message, afterRetry.Message);
+
+                    // 3) 响应解析失败：另一条可选区的记录。
+                    Assert.Equal(0, await window.SearchForTestAsync("解析失败"));
+                    Assert.Contains("服务器响应无法解析", window.SearchStatusForTest, StringComparison.Ordinal);
+                    var records = await journal.ReadAsync();
+                    Assert.Equal(2, records.Count);
+                    Assert.Equal("parse", records[1].Kind);
+                    Assert.Null(records[1].Code);
+                    Assert.Equal(4, records[1].QueryLength);
+                    // 第一条（503）在新增解析失败后仍原样可读。
+                    Assert.Equal(after503.OccurredAt, records[0].OccurredAt);
+                    Assert.Equal("HTTP 503", records[0].Code);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    [Fact]
+    public async Task NextPageFailureKeepsLoadedResultsAndRetriesWithoutDuplicatesOrGaps()
+    {
+        var (store, firstNote, secondNote, thirdNote) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items:
+            [
+                Hit(firstNote, "第一篇", "梯度 A", ("body", "正文", 1)),
+                Hit(secondNote, "第二篇", "梯度 B", ("body", "正文", 2)),
+            ],
+            totalCount: 42,
+            totalPages: 3));
+        handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable);
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            page: 2,
+            items:
+            [
+                Hit(thirdNote, "第三篇", "梯度 C", ("body", "正文", 1)),
+            ],
+            totalCount: 42,
+            totalPages: 3));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    Assert.Equal(2, await window.SearchForTestAsync("梯度"));
+                    Assert.True(window.SearchMoreVisibleForTest);
+
+                    Assert.False(await window.LoadMoreSearchForTestAsync());
+                    Assert.Equal(2, window.SearchItemsForTest.Count);
+                    Assert.Contains("已加载结果仍保留", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.True(window.SearchRetryVisibleForTest);
+
+                    Assert.True(await window.RetrySearchForTestAsync());
+                    var items = window.SearchItemsForTest;
+                    Assert.Equal(3, items.Count);
+                    Assert.Equal(
+                        3,
+                        items.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count());
+                    Assert.Equal(thirdNote.ToString("D"), items[2].Id);
+                    // 42 hits at 20 per page still leave a third page to load.
+                    Assert.True(window.SearchMoreVisibleForTest);
+                    Assert.False(window.SearchRetryVisibleForTest);
+                    Assert.Equal(3, handler.SearchRequests.Count);
+                    Assert.Equal("2", handler.SearchRequests[2].Page);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    [Fact]
+    public async Task AnotherAccountsPrivateNoteNeverAppearsInThisAccountsResults()
+    {
+        var (store, accountBNote, accountAOnlyNote, _) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "梯度",
+            items: [Hit(accountBNote, "乙的私有笔记", "梯度 B", ("body", "正文", 1))],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountB));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+                    Assert.Equal(1, await window.SearchForTestAsync("梯度"));
+                    Assert.Equal("note", Assert.Single(handler.SearchRequests).Scope);
+                    Assert.DoesNotContain(
+                        window.SearchItemsForTest,
+                        item => item.Id == accountAOnlyNote.ToString("D"));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-03：搜索控件切换查询时，先发的一页在新结果之后才返回。
+    /// 迟到响应不得覆盖当前结果、状态或“加载更多”的查询归属。
+    /// </summary>
+    [Fact]
+    public async Task SwitchingQueryWhileAnOlderPageIsInFlightKeepsNewResultsAndPages()
+    {
+        var oldIds = Enumerable.Range(0, 40).Select(_ => Guid.NewGuid()).ToArray();
+        var newIds = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        var handler = new LateSearchHandler(
+            oldPageOne: Page(
+                query: "旧查询",
+                items: oldIds.Take(20)
+                    .Select((id, index) => Hit(id, $"旧-{index:D2}", "旧查询命中", ("body", "正文", 1)))
+                    .ToList(),
+                totalCount: 40,
+                totalPages: 2),
+            oldPageTwo: Page(
+                query: "旧查询",
+                items: oldIds.Skip(20)
+                    .Select((id, index) => Hit(id, $"旧-{index + 20:D2}", "旧查询命中", ("body", "正文", 1)))
+                    .ToList(),
+                page: 2,
+                totalCount: 40,
+                totalPages: 2),
+            newPageOne: Page(
+                query: "新查询",
+                items:
+                [
+                    Hit(newIds[0], "新-01", "新查询命中 A", ("body", "正文", 1)),
+                    Hit(newIds[1], "新-02", "新查询命中 B", ("body", "正文", 1)),
+                ],
+                totalCount: 42,
+                totalPages: 3),
+            newPageTwo: Page(
+                query: "新查询",
+                items: [Hit(newIds[2], "新-03", "新查询命中 C", ("body", "正文", 1))],
+                page: 2,
+                totalCount: 42,
+                totalPages: 3));
+
+        var (store, _, _, _) = await StoreWithLocalCopiesAsync();
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var box = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
+                    var moreButton = Assert.IsType<Button>(window.FindName("ServerSearchMoreButton"));
+
+                    // 1) 真实搜索按钮发起旧查询；第 1 页立即返回。
+                    box.Text = "旧查询";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 20 / 40 条");
+                    Assert.True(window.SearchMoreVisibleForTest);
+
+                    // 2) 旧查询第 2 页先发并挂起。
+                    moreButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForRequestCountAsync(handler, 2);
+                    Assert.Equal(
+                        ("旧查询", "2"),
+                        (handler.Requests[1].Query, handler.Requests[1].Page));
+
+                    // 3) 旧页仍在加载时搜索按钮已禁用，切换只能来自真实文本框回车；
+                    //    新查询先完成。
+                    box.Text = "新查询";
+                    Assert.False(searchButton.IsEnabled);
+                    RaiseEnter(window, box);
+                    await WaitForStatusAsync(window, "已加载 2 / 42 条");
+                    Assert.Equal(
+                        new[] { newIds[0].ToString("D"), newIds[1].ToString("D") },
+                        window.SearchItemsForTest.Select(item => item.Id));
+                    Assert.True(window.SearchMoreVisibleForTest);
+                    Assert.False(window.SearchRetryVisibleForTest);
+
+                    // 4) 迟到的旧查询第 2 页返回：不得覆盖当前结果、状态或分页。
+                    handler.ReleaseOldPageTwo();
+                    await handler.OldResponseDelivered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    await PumpAsync(window, 400);
+                    Assert.Equal(2, window.SearchItemsForTest.Count);
+                    Assert.Contains("已加载 2 / 42 条", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.All(
+                        window.SearchItemsForTest,
+                        item => Assert.Contains(item.Id, new[]
+                        {
+                            newIds[0].ToString("D"),
+                            newIds[1].ToString("D"),
+                        }));
+                    Assert.True(window.SearchMoreVisibleForTest);
+                    Assert.False(window.SearchRetryVisibleForTest);
+
+                    // 5) 下一页必须仍属新查询，并只追加新查询的第 2 页。
+                    moreButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 3 / 42 条");
+                    Assert.Contains("第 2 页", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Equal(3, window.SearchItemsForTest.Count);
+                    Assert.Equal(newIds[2].ToString("D"), window.SearchItemsForTest[2].Id);
+                    var requests = handler.Requests;
+                    Assert.Equal(4, requests.Count);
+                    Assert.Equal(("旧查询", "1"), (requests[0].Query, requests[0].Page));
+                    Assert.Equal(("旧查询", "2"), (requests[1].Query, requests[1].Page));
+                    Assert.Equal(("新查询", "1"), (requests[2].Query, requests[2].Page));
+                    Assert.Equal(("新查询", "2"), (requests[3].Query, requests[3].Page));
+                    Assert.All(requests, request => Assert.Equal("note", request.Scope));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Creates real local notes and returns their local ids; the search hits use
+    /// these ids because an already-uploaded note keeps its server identity locally.
+    /// The transcription note also carries a recording material so a transcript
+    /// hit can land on a real material card.
+    /// </summary>
+    private async Task<(LocalNoteStore Store, Guid BodyNote, Guid TranscriptNote, Guid SpareNote)>
+        StoreWithLocalCopiesAsync()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+
+        var body = await store.CreateAsync("甲-正文命中");
+        body = await store.SaveAsync(body.NoteId, body.Title, "梯度下降用于训练");
+
+        var transcript = await store.CreateAsync("甲-材料命中");
+        transcript = await store.SaveAsync(transcript.NoteId, transcript.Title, "见录音转写");
+        await using (var audio = new MemoryStream(RecordingBytes()))
+        {
+            transcript = await store.AddMaterialsAsync(
+                transcript.NoteId,
+                [
+                    new LocalNoteMaterialInput(
+                        audio,
+                        "录音-001.wav",
+                        LocalNoteMaterialKind.Recording,
+                        "audio/wav",
+                        DurationMilliseconds: 600_000),
+                ]);
+        }
+
+        var spare = await store.CreateAsync("甲-第三篇");
+        spare = await store.SaveAsync(spare.NoteId, spare.Title, "梯度准备");
+
+        return (store, body.NoteId, transcript.NoteId, spare.NoteId);
+    }
+
+    private static byte[] RecordingBytes()
+    {
+        var bytes = new byte[3200];
+        bytes[0] = (byte)'R';
+        bytes[1] = (byte)'I';
+        bytes[2] = (byte)'F';
+        bytes[3] = (byte)'F';
+        return bytes;
+    }
+
+    private ServiceProvider Services(
+        LocalNoteStore store,
+        HttpMessageHandler handler,
+        Func<CloudNoteAccountScope?> account)
+    {
+        var api = new ApiClient(() => handler);
+        var recording = new WindowsRecordingService(
+            store,
+            new NoopCaptureFactory(),
+            Path.Combine(_root, "recordings"));
+        var cloud = new CloudNoteMaterialService(api, store, account);
+        return new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .AddSingleton(api)
+            .BuildServiceProvider();
+    }
+
+    private static CloudNoteAccountScope Scope(string accountId)
+        => new("http://127.0.0.1:5858", accountId);
+
+    private static IServiceProvider? SwapServices(IServiceProvider? provider)
+    {
+        var property = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)property.GetValue(null);
+        property.SetValue(null, provider);
+        return previous;
+    }
+
+    private static void Close(Window window)
+    {
+        typeof(NativeNotesWindow)
+            .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(window, true);
+        window.Close();
+    }
+
+    private static SearchResult Hit(
+        Guid id,
+        string title,
+        string snippet,
+        (string Field, string Label, int? Index) location)
+        => new()
+        {
+            Domain = "note",
+            FieldLocations =
+            [
+                new SearchFieldLocation
+                {
+                    Field = location.Field,
+                    Index = location.Index,
+                    Label = location.Label,
+                },
+            ],
+            Id = id.ToString("D"),
+            MatchedFields = [location.Field],
+            ModuleName = "notes",
+            Snippet = snippet,
+            Title = title,
+            Type = "note",
+            Url = $"/native-notes?note={id:D}",
+        };
+
+    private static GlobalSearchResultApiResponse Page(
+        string query,
+        IReadOnlyList<SearchResult> items,
+        int page = 1,
+        int pageSize = 20,
+        int totalCount = 0,
+        int totalPages = 1,
+        string match = "all",
+        string sort = "relevance")
+    {
+        var group = new SearchGroup
+        {
+            Domain = "note",
+            Items = items.ToList(),
+            Label = "笔记",
+            TotalCount = totalCount,
+        };
+        return new GlobalSearchResultApiResponse
+        {
+            Code = 0,
+            Data = new GlobalSearchResult
+            {
+                GeneratedAt = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+                Groups = [group],
+                Items = items.ToList(),
+                Match = match,
+                Page = page,
+                PageSize = pageSize,
+                Query = query,
+                Scope = "note",
+                Sort = sort,
+                TotalCount = totalCount,
+                TotalPages = totalPages,
+            },
+            Message = "ok",
+            Timestamp = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+        };
+    }
+
+    private sealed class SearchHandler : HttpMessageHandler
+    {
+        private readonly Queue<Func<HttpResponseMessage>> _responses = new();
+
+        public List<(string Path, string Scope, string Query, string Sort, string Page)> Requests
+        {
+            get;
+        } = [];
+
+        public List<(string Path, string Scope, string Query, string Sort, string Page)> SearchRequests
+            => Requests
+                .Where(request => request.Path == "/api/v1/search")
+                .ToList();
+
+        public void EnqueuePage(GlobalSearchResultApiResponse response)
+            => _responses.Enqueue(() => Json(response));
+
+        public void EnqueueFailure(HttpStatusCode status)
+            => _responses.Enqueue(() => new HttpResponseMessage(status));
+
+        /// <summary>
+        /// A malformed JSON body: exercises the client-side parse failure path
+        /// (HTTP 200 but the payload cannot be read).
+        /// </summary>
+        public void EnqueueRaw(string body)
+            => _responses.Enqueue(() => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            });
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.AbsolutePath != "/api/v1/search")
+            {
+                // Only the note search is scripted here; other daemon calls must
+                // fail fast instead of consuming a queued search response.
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented));
+            }
+
+            var query = ParseQuery(request.RequestUri!.Query);
+            Requests.Add((
+                request.RequestUri.AbsolutePath,
+                query.GetValueOrDefault("scope", string.Empty),
+                query.GetValueOrDefault("q", string.Empty),
+                query.GetValueOrDefault("sort", string.Empty),
+                query.GetValueOrDefault("page", string.Empty)));
+            var factory = _responses.Count > 0
+                ? _responses.Dequeue()
+                : () => new HttpResponseMessage(HttpStatusCode.NotImplemented);
+            return Task.FromResult(factory());
+        }
+
+        private static Dictionary<string, string> ParseQuery(string query)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = pair.Split('=', 2);
+                values[parts[0]] = parts.Length == 2
+                    ? Uri.UnescapeDataString(parts[1])
+                    : string.Empty;
+            }
+
+            return values;
+        }
+
+        private static HttpResponseMessage Json<T>(T value)
+            => new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(
+                        value,
+                        new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+    }
+
+    private static async Task WaitForStatusAsync(NativeNotesWindow window, string status)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.ApplicationIdle);
+            if (window.SearchStatusForTest.Contains(status, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException(
+            $"等待搜索状态“{status}”超时；当前：{window.SearchStatusForTest}");
+    }
+
+    private static async Task WaitForRequestCountAsync(
+        LateSearchHandler handler,
+        int count)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            if (handler.Requests.Count >= count)
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException(
+            $"等待搜索请求数 {count} 超时；当前：{handler.Requests.Count}");
+    }
+
+    private static async Task PumpAsync(Window window, int milliseconds)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(milliseconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            await window.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.ApplicationIdle);
+            await Task.Delay(25);
+        }
+    }
+
+    /// <summary>
+    /// 旧查询第 2 页先挂起，新查询两页可立即返回；用于验证迟到响应
+    /// 不会覆盖新查询的结果、状态与下一页归属。
+    /// </summary>
+    private sealed class LateSearchHandler(
+        GlobalSearchResultApiResponse oldPageOne,
+        GlobalSearchResultApiResponse oldPageTwo,
+        GlobalSearchResultApiResponse newPageOne,
+        GlobalSearchResultApiResponse newPageTwo) : HttpMessageHandler
+    {
+        private readonly object _sync = new();
+        private readonly TaskCompletionSource<HttpResponseMessage> _oldPageTwoGate =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<(string Path, string Scope, string Query, string Sort, string Page)>
+            _requests = [];
+
+        public TaskCompletionSource OldResponseDelivered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<(string Path, string Scope, string Query, string Sort, string Page)>
+            Requests
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _requests.ToList();
+                }
+            }
+        }
+
+        public void ReleaseOldPageTwo()
+        {
+            OldResponseDelivered.TrySetResult();
+            _oldPageTwoGate.TrySetResult(Json(oldPageTwo));
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (!string.Equals(
+                    request.RequestUri!.AbsolutePath,
+                    "/api/v1/search",
+                    StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented));
+            }
+
+            var query = ParseQuery(request.RequestUri!.Query);
+            var recorded = (
+                request.RequestUri.AbsolutePath,
+                query.GetValueOrDefault("scope", string.Empty),
+                query.GetValueOrDefault("q", string.Empty),
+                query.GetValueOrDefault("sort", string.Empty),
+                query.GetValueOrDefault("page", string.Empty));
+            lock (_sync)
+            {
+                _requests.Add(recorded);
+            }
+
+            return recorded.Item3 switch
+            {
+                "旧查询" when recorded.Item5 == "1"
+                    => Task.FromResult(Json(oldPageOne)),
+                "旧查询" when recorded.Item5 == "2"
+                    => _oldPageTwoGate.Task,
+                "新查询" when recorded.Item5 == "1"
+                    => Task.FromResult(Json(newPageOne)),
+                "新查询" when recorded.Item5 == "2"
+                    => Task.FromResult(Json(newPageTwo)),
+                _ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented)),
+            };
+        }
+
+        private static Dictionary<string, string> ParseQuery(string query)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = pair.Split('=', 2);
+                values[parts[0]] = parts.Length == 2
+                    ? Uri.UnescapeDataString(parts[1])
+                    : string.Empty;
+            }
+
+            return values;
+        }
+
+        private static HttpResponseMessage Json<T>(T value)
+            => new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(
+                        value,
+                        new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+    }
+
+    private sealed class NoopCaptureFactory : IAudioCaptureBackendFactory
+    {
+        public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample)
+            => new NoopCapture();
+    }
+
+    private static void RaiseEnter(Window window, TextBox box)
+    {
+        var source = PresentationSource.FromVisual(window)
+            ?? throw new Xunit.Sdk.XunitException("搜索窗口没有输入源，无法触发回车。");
+        box.RaiseEvent(new System.Windows.Input.KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Enter)
+        {
+            RoutedEvent = Keyboard.KeyDownEvent,
+        });
+    }
+
+    private sealed class NoopCapture : IAudioCaptureBackend
+    {
+        public event Action<byte[]>? DataAvailable
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start()
+        {
+        }
+
+        public void Stop()
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+}
+

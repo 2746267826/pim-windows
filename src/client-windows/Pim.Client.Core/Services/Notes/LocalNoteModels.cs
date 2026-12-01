@@ -48,7 +48,13 @@ public sealed record LocalNoteDocument
     public int SchemaVersion { get; init; } = 1;
     public required Guid NoteId { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
-    public required DateTimeOffset UpdatedAt { get; init; }
+    /// <summary>
+    /// Last content edit. <c>null</c> keeps a readable legacy note whose
+    /// <c>note.json</c> has a trustworthy <c>createdAt</c> but no edit time;
+    /// it is absent (not zero) so the unknown state survives reopen and is
+    /// never replaced by a file mtime or a task/upload clock.
+    /// </summary>
+    public DateTimeOffset? UpdatedAt { get; init; }
     public required Guid CurrentVersionId { get; init; }
     public required string Title { get; init; }
     public required string Markdown { get; init; }
@@ -65,6 +71,14 @@ public sealed record LocalNoteVersion
     public required Guid NoteId { get; init; }
     public required Guid VersionId { get; init; }
     public Guid? ParentVersionId { get; init; }
+    /// <summary>
+    /// Content edit time captured when this version was frozen. <c>null</c> for
+    /// historical frozen versions and for a legacy note whose edit time is
+    /// unknown; it is omitted from the server bundle rather than replaced by
+    /// the version or creation clock.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ContentUpdatedAt { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
     public required LocalNoteCheckpointReason Reason { get; init; }
     public required string Title { get; init; }
@@ -109,10 +123,27 @@ public sealed record LocalNoteSummary(
     string Title,
     string Preview,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt,
+    DateTimeOffset? UpdatedAt,
     int MaterialCount,
     int RecordingCount,
-    Guid CurrentVersionId);
+    Guid CurrentVersionId,
+    long? RecordingDurationMilliseconds = null,
+    bool IsServerSource = false,
+    Guid? ServerSourceNoteId = null,
+    Guid? ServerSourceVersionId = null,
+    string? ReadError = null);
+
+public enum LocalNoteSort
+{
+    UpdatedAtDescending,
+    CreatedAtDescending,
+}
+
+public sealed record LocalNoteReadFailure(Guid? NoteId, string Message);
+
+public sealed record LocalNoteListResult(
+    IReadOnlyList<LocalNoteSummary> Notes,
+    IReadOnlyList<LocalNoteReadFailure> Failures);
 
 public sealed record LocalNoteMaterialInput(
     Stream Content,
@@ -191,6 +222,8 @@ public sealed record LocalNoteCloudBinding
     public required string Phase { get; init; }
     public bool HasConflict { get; init; }
     public required DateTimeOffset UpdatedAt { get; init; }
+    public Guid? UploadAttemptId { get; init; }
+    public string? UploadError { get; init; }
 }
 
 public sealed record LocalNoteImportLimits
