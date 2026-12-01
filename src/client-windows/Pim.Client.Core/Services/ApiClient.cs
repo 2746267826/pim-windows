@@ -1057,7 +1057,9 @@ public class ApiClient
         string? sort = null,
         int page = 1,
         int pageSize = 20,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? noteFields = null,
+        string? resultSetRevision = null)
     {
         if (page < 1)
             throw new ArgumentOutOfRangeException(nameof(page));
@@ -1077,6 +1079,8 @@ public class ApiClient
                 ("sort", sort),
                 ("page", page.ToString(CultureInfo.InvariantCulture)),
                 ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)),
+                ("noteFields", noteFields),
+                ("resultSetRevision", resultSetRevision),
             ]);
     }
 

@@ -76,6 +76,24 @@
                                     <ComboBoxItem Content="全部包含" Tag="all" />
                                     <ComboBoxItem Content="任一包含" Tag="any" />
                                 </ComboBox>
+                                <Menu Background="Transparent" Height="32" Margin="0,0,6,6"
+                                      VerticalContentAlignment="Center">
+                                    <MenuItem x:Name="ServerSearchFieldOptions" Header="范围"
+                                              AutomationProperties.Name="全文搜索范围">
+                                        <MenuItem Header="标题" Tag="title" IsCheckable="True" IsChecked="True"
+                                                  StaysOpenOnClick="True" Click="OnServerSearchScopeChanged" />
+                                        <MenuItem Header="原始笔记" Tag="body" IsCheckable="True" IsChecked="True"
+                                                  StaysOpenOnClick="True" Click="OnServerSearchScopeChanged" />
+                                        <MenuItem Header="转写" Tag="transcript" IsCheckable="True" IsChecked="True"
+                                                  StaysOpenOnClick="True" Click="OnServerSearchScopeChanged" />
+                                        <MenuItem Header="总结" Tag="summary" IsCheckable="True" IsChecked="True"
+                                                  StaysOpenOnClick="True" Click="OnServerSearchScopeChanged" />
+                                        <MenuItem Header="概览" Tag="overview" IsCheckable="True" IsChecked="True"
+                                                  StaysOpenOnClick="True" Click="OnServerSearchScopeChanged" />
+                                        <MenuItem Header="标签" Tag="tags" IsCheckable="True" IsChecked="True"
+                                                  StaysOpenOnClick="True" Click="OnServerSearchScopeChanged" />
+                                    </MenuItem>
+                                </Menu>
                                 <ComboBox x:Name="ServerSearchSortBox" MinWidth="104" SelectedIndex="0"
                                           AutomationProperties.Name="搜索结果排序">
                                     <ComboBoxItem Content="相关程度" Tag="relevance" />
@@ -87,8 +105,7 @@
                                         Margin="0,0,0,6" Click="OnServerSearchClick" />
                             </WrapPanel>
                             <TextBlock x:Name="ServerSearchStatusText" TextWrapping="Wrap"
-                                       FontSize="11" Foreground="{StaticResource PimMutedTextBrush}"
-                                       Text="检索服务器上的六类有效文字；图片与手写识别文字尚未由服务端索引。" />
+                                       FontSize="11" Foreground="{StaticResource PimMutedTextBrush}" />
                             <Button x:Name="ServerSearchRetryButton" Content="重试搜索"
                                     Style="{StaticResource PimSecondaryButton}"
                                     Margin="0,6,0,0" Visibility="Collapsed"

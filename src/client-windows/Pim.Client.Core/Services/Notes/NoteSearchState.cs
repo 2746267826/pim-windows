@@ -2,7 +2,10 @@ using Pim.Client.Core.Contract;
 
 namespace Pim.Client.Core.Services.Notes;
 
-public sealed record NoteSearchCriteria(string Query, string Match, string Sort);
+public sealed record NoteSearchCriteria(string Query, string Match, string Sort, string? NoteFields = null)
+{
+    public const string DefaultNoteFields = "title,body,transcript,summary,overview,tags";
+}
 
 /// <summary>
 /// Client-side paging state for the server-owned note search. It only merges
@@ -23,12 +26,14 @@ public sealed class NoteSearchState
     public int TotalCount { get; private set; }
     public int TotalPages { get; private set; }
     public int LastLoadedPage { get; private set; }
+    public string? ResultSetRevision { get; private set; }
     public bool IsLoading { get; private set; }
     public CloudNoteSearchFailure? Failure { get; private set; }
     public string? ErrorCode { get; private set; }
     public string? CorrelationId { get; private set; }
     public string? ErrorMessage { get; private set; }
     public bool HasMore => TotalPages > LastLoadedPage;
+    public bool RequiresRestart => LastLoadedPage > 0 && ResultSetRevision is not null && ErrorCode == "40901";
 
     public long Begin(
         NoteSearchCriteria criteria,
@@ -48,6 +53,7 @@ public sealed class NoteSearchState
         TotalCount = 0;
         TotalPages = 0;
         LastLoadedPage = 0;
+        ResultSetRevision = null;
         IsLoading = true;
         Failure = null;
         ErrorCode = null;
@@ -133,6 +139,7 @@ public sealed class NoteSearchState
         LastLoadedPage = page.Page;
         TotalCount = page.TotalCount;
         TotalPages = page.TotalPages;
+        ResultSetRevision = page.ResultSetRevision;
         Failure = null;
         ErrorCode = null;
         CorrelationId = null;
@@ -175,6 +182,7 @@ public sealed class NoteSearchState
         TotalCount = 0;
         TotalPages = 0;
         LastLoadedPage = 0;
+        ResultSetRevision = null;
         IsLoading = false;
         Failure = null;
         ErrorCode = null;

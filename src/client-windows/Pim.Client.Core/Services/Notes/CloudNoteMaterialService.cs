@@ -34,7 +34,8 @@ public sealed record CloudNoteSearchPage(
     IReadOnlyList<SearchResult> Items,
     CloudNoteSearchFailure? Failure,
     CloudNoteAccountScope Account,
-    long AccountGeneration);
+    long AccountGeneration,
+    string? ResultSetRevision = null);
 
 public sealed record CloudNoteCurrentSearchTarget(
     Guid NoteId,
@@ -641,7 +642,9 @@ public sealed class CloudNoteMaterialService
         string sort = "relevance",
         int page = 1,
         int pageSize = 20,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? noteFields = null,
+        string? resultSetRevision = null)
     {
         var normalizedQuery = query?.Trim() ?? string.Empty;
         if (normalizedQuery.Length == 0)
@@ -677,7 +680,9 @@ public sealed class CloudNoteMaterialService
                 sort,
                 page,
                 pageSize,
-                cancellationToken)
+                cancellationToken,
+                noteFields,
+                resultSetRevision)
             .ConfigureAwait(false)
             ?? throw new InvalidDataException("服务器没有返回笔记搜索响应。");
         RequireOperationCurrent(operation);
@@ -685,11 +690,16 @@ public sealed class CloudNoteMaterialService
         var expectedTotalPages = data.TotalCount <= 0
             ? 0
             : (int)Math.Ceiling(data.TotalCount / (double)pageSize);
+        // Older servers omit the field selection. Only their default search can be consumed.
+        var matchesScope = noteFields is null
+            || string.Equals(data.NoteFields, noteFields, StringComparison.Ordinal)
+            || (data.NoteFields is null && noteFields == NoteSearchCriteria.DefaultNoteFields);
         if (data.Page != page
             || data.PageSize != pageSize
             || !string.Equals(data.Query, normalizedQuery, StringComparison.Ordinal)
             || !string.Equals(data.Match, match, StringComparison.Ordinal)
-            || !string.Equals(data.Sort, sort, StringComparison.Ordinal))
+            || !string.Equals(data.Sort, sort, StringComparison.Ordinal)
+            || !matchesScope)
         {
             throw new InvalidDataException("服务器返回的搜索条件与请求不一致。");
         }
@@ -737,6 +747,11 @@ public sealed class CloudNoteMaterialService
                 groupFailure.CorrelationId,
                 groupFailure.Retryable);
         }
+        else if (resultSetRevision is not null
+            && !string.Equals(data.ResultSetRevision, resultSetRevision, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("服务器返回的续页与已加载的搜索结果版本不一致。");
+        }
 
         var items = new List<SearchResult>(data.Items.Count);
         foreach (var item in data.Items)
@@ -763,7 +778,8 @@ public sealed class CloudNoteMaterialService
             items,
             failure,
             operation.Account,
-            operation.Generation);
+            operation.Generation,
+            data.ResultSetRevision);
     }
 
     /// <summary>

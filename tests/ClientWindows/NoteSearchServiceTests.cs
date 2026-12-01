@@ -28,7 +28,9 @@ public sealed class NoteSearchServiceTests : IDisposable
     [Fact]
     public async Task SearchUsesServerOwnedPagingAndKeepsFieldLocations()
     {
-        var handler = new SearchHandler(() => Json(SearchEnvelope(
+        const string fields = "title,body";
+        var revision = new string('a', 64);
+        var response = SearchEnvelope(
             page: 2,
             pageSize: 20,
             totalCount: 21,
@@ -55,7 +57,11 @@ public sealed class NoteSearchServiceTests : IDisposable
             ],
             query: "梯度 学习率",
             match: "any",
-            sort: "recent_edited")));
+            sort: "recent_edited");
+        var data = Assert.IsType<GlobalSearchResult>(response.Data);
+        data.NoteFields = fields;
+        data.ResultSetRevision = revision;
+        var handler = new SearchHandler(() => Json(response));
         var api = new ApiClient(() => handler);
         var service = Service(api, () => new CloudNoteAccountScope(
             "http://127.0.0.1:5858",
@@ -66,18 +72,22 @@ public sealed class NoteSearchServiceTests : IDisposable
             match: "any",
             sort: "recent_edited",
             page: 2,
-            pageSize: 20);
+            pageSize: 20,
+            noteFields: fields,
+            resultSetRevision: revision);
 
         var request = Assert.Single(handler.Requests);
         Assert.Equal("/api/v1/search", request.AbsolutePath);
         Assert.Equal(
-            "?q=%E6%A2%AF%E5%BA%A6%20%E5%AD%A6%E4%B9%A0%E7%8E%87&scope=note&match=any&sort=recent_edited&page=2&pageSize=20",
+            "?q=%E6%A2%AF%E5%BA%A6%20%E5%AD%A6%E4%B9%A0%E7%8E%87&scope=note&match=any&sort=recent_edited&page=2&pageSize=20"
+                + $"&noteFields=title%2Cbody&resultSetRevision={revision}",
             request.Query);
         Assert.Equal(2, page.Page);
         Assert.Equal(21, page.TotalCount);
         Assert.Equal(2, page.TotalPages);
         Assert.Equal(AccountA, page.Account.AccountId);
         Assert.Equal(service.AccountGeneration, page.AccountGeneration);
+        Assert.Equal(revision, page.ResultSetRevision);
         Assert.Null(page.Failure);
         var hit = Assert.Single(page.Items);
         Assert.Equal(NoteA, hit.Id);

@@ -517,6 +517,14 @@ public partial class NativeNotesWindow : Window
     private async void OnServerSearchClick(object sender, RoutedEventArgs e)
         => await StartServerSearchAsync();
 
+    private async void OnServerSearchScopeChanged(object sender, RoutedEventArgs e)
+    {
+        if (_noteSearch.Criteria is not null && !string.IsNullOrWhiteSpace(ServerSearchBox.Text))
+        {
+            await StartServerSearchAsync();
+        }
+    }
+
     private async void OnServerSearchKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Enter)
@@ -546,9 +554,18 @@ public partial class NativeNotesWindow : Window
     }
 
     private async void OnServerSearchRetryClick(object sender, RoutedEventArgs e)
+        => await RetryServerSearchAsync();
+
+    private async Task RetryServerSearchAsync()
     {
         if (_noteSearch.Criteria is not { } criteria || _noteSearch.IsLoading)
         {
+            return;
+        }
+        if (_noteSearch.RequiresRestart && _noteSearch.Account is { } account && IsSearchScopeCurrent())
+        {
+            var restart = _noteSearch.Begin(criteria, account, _cloud.AccountGeneration);
+            await ExecuteServerSearchAsync(restart, criteria, page: 1, stage: "restart");
             return;
         }
 
@@ -596,10 +613,15 @@ public partial class NativeNotesWindow : Window
 
         _searchReturnPending = false;
         SearchReturnButton.Visibility = Visibility.Collapsed;
+        var noteFields = string.Join(',', ServerSearchFieldOptions.Items.OfType<MenuItem>()
+            .Where(item => item.IsChecked)
+            .Select(item => item.Tag)
+            .OfType<string>());
         var criteria = new NoteSearchCriteria(
             query,
             SelectedComboTag(ServerSearchMatchBox, "all"),
-            SelectedComboTag(ServerSearchSortBox, "relevance"));
+            SelectedComboTag(ServerSearchSortBox, "relevance"),
+            noteFields);
         var request = _noteSearch.Begin(criteria, account, _cloud.AccountGeneration);
         await ExecuteServerSearchAsync(request, criteria, page: 1, stage: "search");
     }
@@ -619,7 +641,9 @@ public partial class NativeNotesWindow : Window
                 criteria.Match,
                 criteria.Sort,
                 page,
-                pageSize: 20);
+                pageSize: 20,
+                noteFields: criteria.NoteFields,
+                resultSetRevision: page > 1 ? _noteSearch.ResultSetRevision : null);
             if (!IsSearchScopeCurrent())
             {
                 discarded = true;
@@ -844,6 +868,7 @@ public partial class NativeNotesWindow : Window
             failed && continued ? Visibility.Visible : Visibility.Collapsed;
         ServerSearchMoreRetryButton.Visibility =
             canRetry && continued ? Visibility.Visible : Visibility.Collapsed;
+        ServerSearchMoreRetryButton.Content = _noteSearch.RequiresRestart ? "重新搜索" : "重试加载";
         ServerSearchOpenButton.IsEnabled =
             !_noteSearch.IsLoading
             && ServerSearchResultsList.SelectedItem is ServerSearchResultRow;
@@ -2692,17 +2717,12 @@ public partial class NativeNotesWindow : Window
 
     internal async Task<bool> RetrySearchForTestAsync()
     {
-        if (_noteSearch.Criteria is not { } criteria || _noteSearch.IsLoading)
+        if (_noteSearch.Criteria is null || _noteSearch.IsLoading)
         {
             return false;
         }
 
-        var request = _noteSearch.Retry();
-        await ExecuteServerSearchAsync(
-            request,
-            criteria,
-            _noteSearch.LastLoadedPage + 1,
-            stage: "retry");
+        await RetryServerSearchAsync();
         await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
         return _noteSearch.ErrorMessage is null && _noteSearch.Failure is null;
     }
