@@ -50,6 +50,8 @@
     <Compile Include="../ClientWindows/NativeNoteListWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteSearchWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteUploadRecoveryWindowTests.cs" />
+    <Compile Include="../ClientWindows/IsolatedApiHarness.cs" />
+    <Compile Include="../ClientWindows/NativeNoteIsolatedApiWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNotesWindowCompositionTests.cs" />
     <Compile Include="../ClientWindows/NativeTodayWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeWorkbenchBehaviorTests.cs" />
