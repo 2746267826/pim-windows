@@ -892,6 +892,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         const string query = "录音首存取证词";
         const int sampleRate = 16_000;
         const int seconds = 35;
+        const long expectedSamples = (long)sampleRate * seconds;
         var createdAt = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
         var bodyEditedAt = new DateTimeOffset(2026, 11, 3, 2, 0, 0, TimeSpan.Zero);
         var recordingSavedAt = new DateTimeOffset(2026, 11, 20, 3, 0, 0, TimeSpan.Zero);
@@ -952,7 +953,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     var recorded = Assert.Single(draft.Materials);
                     recordingMaterialId = recorded.MaterialId;
                     Assert.Equal(LocalNoteMaterialKind.Recording, recorded.Kind);
-                    Assert.Equal((long)sampleRate * seconds, recorded.RecordingSamples);
+                    Assert.Equal(seconds * 1000L, recorded.DurationMilliseconds);
                     clock = finishedAt;
                     await window.FinishCurrentNoteAsync();
                 }
@@ -998,6 +999,19 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     var audio = Assert.Single(bundle.Files, file => file.Kind == "AudioChunk");
                     Assert.Equal(material.ContentSha256, audio.Sha256);
                     Assert.Equal(recordingId.ToString("D"), audio.RecordingId);
+                    Assert.Equal(expectedSamples, audio.Samples);
+                    using var manifest = JsonDocument.Parse(bundle.ManifestJson);
+                    var audioEntry = Assert.Single(manifest.RootElement.GetProperty("files").EnumerateArray(),
+                        file => file.GetProperty("path").GetString() == audio.Path);
+                    Assert.Equal(expectedSamples, audioEntry.GetProperty("samples").GetInt64());
+                    await using var wave = audio.OpenRead();
+                    var header = new byte[44];
+                    await wave.ReadExactlyAsync(header);
+                    Assert.True(header.AsSpan(36, 4).SequenceEqual("data"u8));
+                    Assert.Equal(expectedSamples * sizeof(short), (long)BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(40)));
+                    Assert.Equal(header.Length + expectedSamples * sizeof(short), wave.Length);
+                    wave.Position = 0;
+                    Assert.Equal(audio.Sha256, Convert.ToHexString(await SHA256.HashDataAsync(wave)).ToLowerInvariant());
                     var cloud = reopenedProvider.GetRequiredService<CloudNoteMaterialService>();
                     var first = await cloud.UploadVersionAsync(note.NoteId, versionId, userConfirmedStorage: true);
                     Assert.Equal("Uploaded", first.Upload.Phase);
@@ -1012,7 +1026,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     var evidence = "[ISOLATED-RECORDING-UPLOAD] " + JsonSerializer.Serialize(new
                     {
                         note.NoteId, versionId, recordingId, material.MaterialId, audio.Sha256, audio.SizeBytes,
-                        samples = material.RecordingSamples, createdAt, bodyEditedAt, recordingSavedAt,
+                        samples = audio.Samples, createdAt, bodyEditedAt, recordingSavedAt,
                         finishedAt, reopenedAt, uploadAcceptedAt = first.Upload.CreatedAt,
                     });
                     output.WriteLine(evidence);
