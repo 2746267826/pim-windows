@@ -104,9 +104,12 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var environment = new IsolatedApiEnvironment();
+        // 整段装配的总预算：单步都有各自时限，这里再兜一层，避免任何未预料的等待拖住整个测试作业。
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromMinutes(45));
         try
         {
-            await environment.ProvisionAsync(cancellationToken);
+            await environment.ProvisionAsync(budget.Token);
             environment.WriteEvidence();
             return environment;
         }
@@ -448,6 +451,8 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             new Dictionary<string, string?> { ["PGPASSWORD"] = "root" },
             cancellationToken,
             TimeSpan.FromMinutes(3));
+        // 无论 pg_ctl 自身退出码如何，实例都可能已经起来；交给清理按数据目录停。
+        _pgCtlStarted = true;
         if (start.Code != 0)
         {
             Record("postgres-start", "failed", TailOf(start.Output) + " | " + Tail(pgLog, 40));
@@ -455,7 +460,6 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
                 "pg_ctl start 失败：" + TailOf(start.Output) + "；实例日志：" + Tail(pgLog, 40));
         }
 
-        _pgCtlStarted = true;
         Record(
             "postgres-start",
             "ok",
@@ -552,7 +556,8 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         var result = await RunToolAsync(
             dotnet,
             ["build", Path.Combine("src", "Pim.Api", "Pim.Api.csproj"),
-             "-c", "Release", "--nologo", "-v", "m", "-nodeReuse:false"],
+             "-c", "Release", "--nologo", "-v", "m",
+             "-nodeReuse:false", "-p:UseSharedCompilation=false"],
             ApiRepoDir,
             IsolatedBuildEnvironment(),
             cancellationToken,
@@ -1016,17 +1021,62 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
         using var process = Process.Start(info)
             ?? throw new InvalidOperationException($"无法启动 {fileName}");
-        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
-        if (stdin is not null)
-        {
-            await process.StandardInput.WriteAsync(stdin);
-            process.StandardInput.Close();
-        }
-
         var limit = timeout ?? TimeSpan.FromMinutes(5);
-        var wait = process.WaitForExitAsync(cancellationToken);
-        if (await Task.WhenAny(wait, Task.Delay(limit, cancellationToken)) != wait)
+        var operation = $"{Path.GetFileName(fileName)} {string.Join(' ', args)}";
+        Trace($"[ISOLATED-RUN] start {operation} limit={limit.TotalMinutes:0.#}min");
+
+        // 退出、stdout、stderr（以及可选 stdin 写入）共用同一个剩余时限。
+        // 用逐行事件收集输出而不是 ReadToEndAsync：pg_ctl / dotnet 会派生常驻子进程并
+        // 继承管道，父进程退出后管道也不会 EOF，等待 ReadToEndAsync 会无限挂住。
+        var output = new StringBuilder();
+        var outputSync = new object();
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is not null)
+            {
+                lock (outputSync)
+                {
+                    output.AppendLine(e.Data);
+                }
+            }
+        };
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data is not null)
+            {
+                lock (outputSync)
+                {
+                    output.AppendLine(e.Data);
+                }
+            }
+        };
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(limit);
+        try
+        {
+            if (stdin is not null)
+            {
+                await process.StandardInput.WriteAsync(stdin, deadline.Token);
+                process.StandardInput.Close();
+            }
+
+            await process.WaitForExitAsync(deadline.Token);
+
+            // 进程已退出：给异步读取回调一个很短的收尾窗口，然后不再等 EOF（可能永不到来）。
+            await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token);
+            string captured;
+            lock (outputSync)
+            {
+                captured = output.ToString();
+            }
+
+            Trace($"[ISOLATED-RUN] done {operation} exit={process.ExitCode}");
+            return (process.ExitCode, captured);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
             try
             {
@@ -1036,11 +1086,17 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             {
             }
 
-            throw new TimeoutException($"{fileName} 超过 {limit.TotalMinutes} 分钟未结束");
-        }
+            string partial;
+            lock (outputSync)
+            {
+                partial = output.ToString();
+            }
 
-        await wait;
-        return (process.ExitCode, await stdout + await stderr);
+            Trace($"[ISOLATED-RUN] timeout {operation} limit={limit.TotalMinutes:0.#}min");
+            throw new TimeoutException(
+                $"{operation} 超过 {limit.TotalMinutes:0.#} 分钟未结束（含输出读取）；"
+                + $"已收集输出：{TailOf(partial, 2000)}");
+        }
     }
 
     private static string Tail(string path, int lines = 100)
