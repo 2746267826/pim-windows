@@ -514,6 +514,106 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
+    /// A04-06：断网时只能搜索当前服务器/账号实际缓存的本机内容。同一 store
+    /// 中乙的同词笔记不得出现在甲的结果里；命中通过真实结果行和打开按钮直达
+    /// 甲的本机副本。网络失败仍须留下可追溯记录，并提供恢复联网后的重试入口。
+    /// </summary>
+    [Fact]
+    public async Task OfflineSearchShowsOnlyTheCurrentAccountsCachedHitAndOpensItsLocalCopy()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+
+        var accountALocal = await store.CreateAsync("甲-离线缓存");
+        accountALocal = await store.SaveAsync(
+            accountALocal.NoteId,
+            accountALocal.Title,
+            "甲账号缓存的断网梯度内容");
+        await MarkUploadedAsync(store, accountALocal, AccountA);
+
+        var accountBLocal = await store.CreateAsync("乙-离线缓存");
+        accountBLocal = await store.SaveAsync(
+            accountBLocal.NoteId,
+            accountBLocal.Title,
+            "乙账号缓存的断网梯度内容");
+        await MarkUploadedAsync(store, accountBLocal, AccountB);
+
+        var handler = new SearchHandler();
+        handler.EnqueueNetworkFailure();
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        var journal = new NoteSearchFailureLog(
+            Path.Combine(store.Root, "search-failures.jsonl"));
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    var retryButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchRetryButton"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+
+                    searchBox.Text = "断网梯度";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已断网 · 仅搜索本机缓存");
+
+                    Assert.Equal(
+                        [accountALocal.NoteId.ToString("D")],
+                        window.SearchItemsForTest.Select(item => item.Id).ToArray());
+                    Assert.Equal(
+                        [accountALocal.NoteId.ToString("D")],
+                        window.SearchResultRowIdsForTest);
+                    Assert.Equal(1, results.Items.Count);
+                    Assert.DoesNotContain(
+                        accountBLocal.NoteId.ToString("D"),
+                        window.SearchResultRowIdsForTest);
+                    Assert.Contains(
+                        "本机缓存",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                    Assert.Equal(Visibility.Visible, retryButton.Visibility);
+                    var record = Assert.Single(await journal.ReadAsync());
+                    Assert.Equal("network", record.Kind);
+                    Assert.Equal("search", record.Stage);
+                    Assert.True(record.Retryable);
+
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    Assert.True(openButton.IsEnabled);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == accountALocal.NoteId,
+                        "从离线缓存命中打开甲的本机副本");
+                    Assert.NotEqual(accountBLocal.NoteId, window.CurrentNoteIdForTest);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
     /// A04-03：搜索控件切换查询时，先发的一页在新结果之后才返回。
     /// 迟到响应不得覆盖当前结果、状态或“加载更多”的查询归属。
     /// </summary>
@@ -1396,6 +1496,10 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         public void EnqueueFailure(HttpStatusCode status)
             => _responses.Enqueue(() => new HttpResponseMessage(status));
 
+        public void EnqueueNetworkFailure()
+            => _responses.Enqueue(() =>
+                throw new HttpRequestException("断网测试：无法连接服务器。"));
+
         /// <summary>
         /// A malformed JSON body: exercises the client-side parse failure path
         /// (HTTP 200 but the payload cannot be read).
@@ -1454,6 +1558,23 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Encoding.UTF8,
                     "application/json"),
             };
+    }
+
+    private static async Task MarkUploadedAsync(
+        LocalNoteStore store,
+        LocalNoteDocument note,
+        string accountId)
+    {
+        await store.SaveCloudBindingAsync(new LocalNoteCloudBinding
+        {
+            NoteId = note.NoteId,
+            ServerUrl = Scope(accountId).ServerUrl,
+            AccountId = accountId,
+            CurrentVersionId = note.CurrentVersionId,
+            LastVersionId = note.CurrentVersionId,
+            Phase = "Uploaded",
+            UpdatedAt = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+        });
     }
 
     private sealed class AccountSwitchSearchHandler(
