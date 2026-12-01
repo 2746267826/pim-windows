@@ -388,7 +388,7 @@ internal static class Program
 
             steps.Add(SnapshotStep("legacy-start", notesRoot, options, CaptureUi(window), null));
 
-            var newNote = FindByAutomationId(window, "NewNoteButton");
+            var newNote = FindNewNoteButton(window);
             if (newNote is null || !TryInvoke(newNote))
             {
                 scenario["blocked"] = "找不到“＋ 新建笔记”按钮。";
@@ -412,7 +412,7 @@ internal static class Program
             var noteId = Guid.Parse(initial.Note["noteId"]!.ToString());
             scenario["noteId"] = noteId.ToString("D");
 
-            var titleBox = WaitForElement(window, "TitleBox", TimeSpan.FromSeconds(30));
+            var titleBox = WaitForTitleBox(window, TimeSpan.FromSeconds(30));
             if (titleBox is null)
             {
                 scenario["blocked"] = "找不到标题框 TitleBox。";
@@ -784,7 +784,7 @@ internal static class Program
                 string.Join(" | ", uiBefore.RowTexts),
                 uiBefore.RowTexts.Any(text => text.Contains("最后编辑 " + updatedText, StringComparison.Ordinal)));
 
-            var titleBox = WaitForElement(window, "TitleBox", TimeSpan.FromSeconds(20));
+            var titleBox = WaitForTitleBox(window, TimeSpan.FromSeconds(20));
             var bodyEditor = FindBodyEditor(window);
             if (titleBox is null || bodyEditor is null)
             {
@@ -954,7 +954,7 @@ internal static class Program
                 title,
                 ui.RowTexts.FirstOrDefault(row => row.Contains(title, StringComparison.Ordinal)) ?? "<missing>",
                 TrySelectNoteRow(window, title));
-            var titleBox = WaitForElement(window, "TitleBox", TimeSpan.FromSeconds(15));
+            var titleBox = WaitForTitleBox(window, TimeSpan.FromSeconds(15));
             var titleValueDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
             while (DateTime.UtcNow < titleValueDeadline
                    && (titleBox is null || !string.Equals(TryGetValue(titleBox), title, StringComparison.Ordinal)))
@@ -1205,7 +1205,7 @@ internal static class Program
                 listUi.RowTexts.Any(text => text.Contains("无法读取的笔记", StringComparison.Ordinal)));
 
             // 搜索：缺字段样本的标题不可搜到（读取失败），真实旧笔记可搜到。
-            var searchBox = WaitForElement(window, "SearchBox", TimeSpan.FromSeconds(20));
+            var searchBox = WaitForSearchBox(window, TimeSpan.FromSeconds(20));
             if (searchBox is null)
             {
                 scenario["blocked"] = "当前版本缺少 SearchBox。";
@@ -1463,7 +1463,7 @@ internal static class Program
     private static UiSnapshot CaptureUi(AutomationElement window)
     {
         var rowTexts = new List<string>();
-        var list = FindByAutomationId(window, "NotesList");
+        var list = FindNotesList(window);
         if (list is not null)
         {
             var items = SafeFindAll(list, TreeScope.Children, new PropertyCondition(
@@ -1484,7 +1484,8 @@ internal static class Program
             .Where(text => !string.IsNullOrWhiteSpace(text))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        var title = SafeName(FindByAutomationId(window, "TitleBox"));
+        var titleElement = FindTitleBox(window);
+        var title = titleElement is null ? string.Empty : (TryGetValue(titleElement) ?? SafeName(titleElement));
         var saveState = SafeName(FindByAutomationId(window, "SaveStateText"));
         return new UiSnapshot(
             SafeName(window),
@@ -1516,43 +1517,69 @@ internal static class Program
             AutomationElement.AutomationIdProperty,
             automationId));
 
-    private static AutomationElement? FindBodyEditor(AutomationElement window)
+    // WPF 不会自动把 x:Name 暴露成 AutomationId（不同版本/主题下可能为空），
+    // 因此所有关键控件都先按 AutomationId 找，找不到再按名称或几何位置回退。
+    private static AutomationElement? FindNewNoteButton(AutomationElement window)
+        => FindByAutomationId(window, "NewNoteButton")
+           ?? SafeFindFirst(window, TreeScope.Descendants, new AndCondition(
+               new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+               new PropertyCondition(AutomationElement.NameProperty, "＋ 新建笔记")))
+           ?? SafeFindFirst(window, TreeScope.Descendants, new AndCondition(
+               new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+               new PropertyCondition(AutomationElement.NameProperty, "新建笔记")));
+
+    private static bool IsNotesWindow(AutomationElement window)
+    {
+        if (FindNewNoteButton(window) is not null)
+        {
+            return true;
+        }
+
+        if (FindByAutomationId(window, "NotesList") is not null)
+        {
+            return true;
+        }
+
+        var name = SafeName(window);
+        return name.Contains("笔记", StringComparison.Ordinal)
+            && !name.Contains("登录", StringComparison.Ordinal);
+    }
+
+    private static AutomationElement? FindNotesList(AutomationElement window)
+    {
+        var byId = FindByAutomationId(window, "NotesList");
+        if (byId is not null)
+        {
+            return byId;
+        }
+
+        return SafeFindAll(window, TreeScope.Descendants, new PropertyCondition(
+                AutomationElement.ControlTypeProperty,
+                ControlType.List))
+            .FirstOrDefault(list => SafeFindAll(list, TreeScope.Children, new PropertyCondition(
+                AutomationElement.ControlTypeProperty,
+                ControlType.ListItem)).Length > 0);
+    }
+
+    private static AutomationElement[] EditableEdits(AutomationElement window)
     {
         var edits = SafeFindAll(window, TreeScope.Descendants, new PropertyCondition(
             AutomationElement.ControlTypeProperty,
             ControlType.Edit));
-        AutomationElement? best = null;
-        double bestArea = -1;
+        var result = new List<AutomationElement>();
         foreach (var edit in edits)
         {
             try
             {
-                var id = edit.Current.AutomationId;
-                if (string.Equals(id, "SearchBox", StringComparison.Ordinal)
-                    || string.Equals(id, "TitleBox", StringComparison.Ordinal)
-                    || string.Equals(id, "NoticeDetailsText", StringComparison.Ordinal)
-                    || string.Equals(id, "CloudResultBox", StringComparison.Ordinal))
+                if (!edit.Current.IsEnabled)
                 {
                     continue;
                 }
 
-                if (!edit.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern))
+                if (edit.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern)
+                    && !((ValuePattern)pattern).Current.IsReadOnly)
                 {
-                    continue;
-                }
-
-                var value = (ValuePattern)pattern;
-                if (value.Current.IsReadOnly || !edit.Current.IsEnabled)
-                {
-                    continue;
-                }
-
-                var rect = edit.Current.BoundingRectangle;
-                var area = Math.Max(rect.Width, 0) * Math.Max(rect.Height, 0);
-                if (area > bestArea)
-                {
-                    best = edit;
-                    bestArea = area;
+                    result.Add(edit);
                 }
             }
             catch (Exception)
@@ -1561,7 +1588,115 @@ internal static class Program
             }
         }
 
-        return best;
+        return result.ToArray();
+    }
+
+    private static System.Windows.Rect GetRect(AutomationElement element)
+    {
+        try
+        {
+            return element.Current.BoundingRectangle;
+        }
+        catch (Exception)
+        {
+            return System.Windows.Rect.Empty;
+        }
+    }
+
+    private static AutomationElement? FindTitleBox(AutomationElement window)
+    {
+        var byId = FindByAutomationId(window, "TitleBox");
+        if (byId is not null)
+        {
+            return byId;
+        }
+
+        // 回退：主编辑区（左栏之后）最靠上的可编辑 Edit 就是标题框。
+        return EditableEdits(window)
+            .Where(edit => GetRect(edit).Left > 330)
+            .OrderBy(edit => GetRect(edit).Top)
+            .FirstOrDefault();
+    }
+
+    private static AutomationElement? FindSearchBox(AutomationElement window)
+    {
+        var byId = FindByAutomationId(window, "SearchBox");
+        if (byId is not null)
+        {
+            return byId;
+        }
+
+        return EditableEdits(window)
+            .Where(edit => GetRect(edit).Left < 330)
+            .OrderBy(edit => GetRect(edit).Top)
+            .FirstOrDefault();
+    }
+
+    private static AutomationElement? WaitForTitleBox(AutomationElement window, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var titleBox = FindTitleBox(window);
+            if (titleBox is not null)
+            {
+                return titleBox;
+            }
+
+            Thread.Sleep(250);
+        }
+
+        return null;
+    }
+
+    private static AutomationElement? WaitForSearchBox(AutomationElement window, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var searchBox = FindSearchBox(window);
+            if (searchBox is not null)
+            {
+                return searchBox;
+            }
+
+            Thread.Sleep(250);
+        }
+
+        return null;
+    }
+
+    private static AutomationElement? FindBodyEditor(AutomationElement window)
+    {
+        var titleBox = FindTitleBox(window);
+        var titleRect = titleBox is null ? System.Windows.Rect.Empty : GetRect(titleBox);
+        var candidates = EditableEdits(window)
+            .Where(edit => !ReferenceEquals(edit, titleBox))
+            .Where(edit =>
+            {
+                var rect = GetRect(edit);
+                if (rect.IsEmpty)
+                {
+                    return true;
+                }
+
+                if (rect.Left < 330)
+                {
+                    return false;
+                }
+
+                return !(titleRect.Height > 0 && rect.Top < titleRect.Bottom - 2);
+            })
+            .Select(edit => (Element: edit, Area: AreaOf(edit)))
+            .OrderByDescending(pair => pair.Area)
+            .ToArray();
+        return candidates.FirstOrDefault().Element;
+    }
+
+    private static double AreaOf(AutomationElement element)
+    {
+        var rect = GetRect(element);
+        return Math.Max(rect.Width, 0) * Math.Max(rect.Height, 0);
     }
 
     private static AutomationElement? WaitForBodyEditor(AutomationElement window, TimeSpan timeout)
@@ -1583,7 +1718,7 @@ internal static class Program
 
     private static bool TrySelectNoteRow(AutomationElement window, string titleFragment)
     {
-        var list = FindByAutomationId(window, "NotesList");
+        var list = FindNotesList(window);
         if (list is null)
         {
             return false;
@@ -1805,9 +1940,10 @@ internal static class Program
 
                 foreach (var window in WindowsOfProcess())
                 {
-                    if (FindByAutomationId(window, "NewNoteButton") is not null)
+                    if (IsNotesWindow(window))
                     {
                         Write($"{_label}: notes window found name='{SafeName(window)}'");
+                        DumpTree(window, _label + "-notes-window");
                         return window;
                     }
                 }
@@ -1826,7 +1962,7 @@ internal static class Program
             try
             {
                 var window = WindowsOfProcess()
-                    .FirstOrDefault(candidate => FindByAutomationId(candidate, "NewNoteButton") is not null);
+                    .FirstOrDefault(IsNotesWindow);
                 if (window is not null
                     && window.TryGetCurrentPattern(WindowPattern.Pattern, out var pattern))
                 {
@@ -1845,7 +1981,7 @@ internal static class Program
             // （ShutdownMode.OnExplicitShutdown），必须结束进程才能释放单实例互斥。
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
             while (DateTime.UtcNow < deadline
-                   && WindowsOfProcess().Any(candidate => FindByAutomationId(candidate, "NewNoteButton") is not null))
+                   && WindowsOfProcess().Any(IsNotesWindow))
             {
                 Thread.Sleep(200);
             }
@@ -1890,6 +2026,71 @@ internal static class Program
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
                     new PropertyCondition(AutomationElement.NameProperty, name)));
 
+        private void DumpTree(AutomationElement window, string label)
+        {
+            try
+            {
+                var path = Path.Combine(_options.OutDir, "ui-dumps", label + "-tree.txt");
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, DescribeTree(window));
+            }
+            catch (Exception ex)
+            {
+                Write($"{label}: tree dump failed: {ex.Message}");
+            }
+        }
+
+        private static string DescribeTree(AutomationElement window)
+        {
+            var walker = TreeWalker.ControlViewWalker;
+            var builder = new StringBuilder();
+            void Visit(AutomationElement element, int depth)
+            {
+                if (depth > 8)
+                {
+                    return;
+                }
+
+                try
+                {
+                    var controlType = element.Current.ControlType.ProgrammaticName;
+                    var rect = element.Current.BoundingRectangle;
+                    builder.AppendLine(
+                        $"{new string(' ', depth * 2)}{controlType} id='{element.Current.AutomationId}' name='{element.Current.Name}' rect={rect.Left:0},{rect.Top:0},{rect.Width:0},{rect.Height:0}");
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+
+                AutomationElement? child;
+                try
+                {
+                    child = walker.GetFirstChild(element);
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+
+                while (child is not null)
+                {
+                    Visit(child, depth + 1);
+                    try
+                    {
+                        child = walker.GetNextSibling(child);
+                    }
+                    catch (Exception)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            Visit(window, 0);
+            return builder.ToString();
+        }
+
         private void DumpDiagnostics()
         {
             try
@@ -1902,6 +2103,7 @@ internal static class Program
                     ["windows"] = new JsonArray(WindowsOfProcess().Select(window => (JsonNode?)new JsonObject
                     {
                         ["name"] = SafeName(window),
+                        ["tree"] = DescribeTree(window),
                         ["texts"] = new JsonArray(SafeFindAll(window, TreeScope.Subtree, Condition.TrueCondition)
                             .Select(SafeName)
                             .Where(text => !string.IsNullOrWhiteSpace(text))
