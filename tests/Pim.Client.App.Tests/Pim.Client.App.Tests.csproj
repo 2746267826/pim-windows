@@ -56,6 +56,7 @@
     <Compile Include="../ClientWindows/NativeTodayWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeWorkbenchBehaviorTests.cs" />
     <Compile Include="../ClientWindows/NativeNotesRecordingWindowTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteMaterialSaveWindowTests.cs" />
     <Compile Include="../ClientWindows/NoteEntryWindowBehaviorTests.cs" />
     <Compile Include="../ClientWindows/RemoteComputerHistoryWindowTests.cs" />
     <Compile Include="../ClientWindows/NoteTaskSuggestionUiStateTests.cs" />
