@@ -253,7 +253,7 @@ public sealed record NativeNoteListPresentation(
             return new NativeNoteListPresentation(
                 note.Title,
                 $"创建 {FormatTimestamp(note.CreatedAt)}",
-                $"最后编辑 {FormatTimestamp(note.UpdatedAt)}",
+                FormatUpdatedText(note.UpdatedAt),
                 "读取失败",
                 "本机笔记读取失败，可重试。",
                 "读取失败",
@@ -330,7 +330,7 @@ public sealed record NativeNoteListPresentation(
         return new NativeNoteListPresentation(
             note.Title,
             $"创建 {FormatTimestamp(note.CreatedAt)}",
-            $"最后编辑 {FormatTimestamp(note.UpdatedAt)}",
+            FormatUpdatedText(note.UpdatedAt),
             BuildRecordingText(note, isRecording, recordingElapsed),
             syncText,
             statusSummaryText,
@@ -922,4 +922,9 @@ public sealed record NativeNoteListPresentation(
 
     private static string FormatTimestamp(DateTimeOffset value)
         => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+
+    private static string FormatUpdatedText(DateTimeOffset? updatedAt)
+        => updatedAt is { } value
+            ? $"最后编辑 {FormatTimestamp(value)}"
+            : "编辑时间未知";
 }

@@ -48,7 +48,13 @@ public sealed record LocalNoteDocument
     public int SchemaVersion { get; init; } = 1;
     public required Guid NoteId { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
-    public required DateTimeOffset UpdatedAt { get; init; }
+    /// <summary>
+    /// Last content edit. <c>null</c> keeps a readable legacy note whose
+    /// <c>note.json</c> has a trustworthy <c>createdAt</c> but no edit time;
+    /// it is absent (not zero) so the unknown state survives reopen and is
+    /// never replaced by a file mtime or a task/upload clock.
+    /// </summary>
+    public DateTimeOffset? UpdatedAt { get; init; }
     public required Guid CurrentVersionId { get; init; }
     public required string Title { get; init; }
     public required string Markdown { get; init; }
@@ -109,7 +115,7 @@ public sealed record LocalNoteSummary(
     string Title,
     string Preview,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt,
+    DateTimeOffset? UpdatedAt,
     int MaterialCount,
     int RecordingCount,
     Guid CurrentVersionId,

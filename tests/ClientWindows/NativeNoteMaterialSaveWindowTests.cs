@@ -255,7 +255,7 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                     Assert.Equal(BodyText, BodyEditor(window).Text.TrimEnd());
                     Assert.DoesNotContain(
                         ReopenedAt,
-                        new[] { reloaded.CreatedAt, reloaded.UpdatedAt });
+                        new DateTimeOffset?[] { reloaded.CreatedAt, reloaded.UpdatedAt });
 
                     var row = RowFor(window, created.NoteId);
                     Assert.Equal($"创建 {Format(CreatedAt)}", row.CreatedText);
@@ -455,7 +455,7 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                     Assert.Equal(BodyText, BodyEditor(window).Text.TrimEnd());
                     Assert.DoesNotContain(
                         ReopenedAt,
-                        new[] { reloaded.CreatedAt, reloaded.UpdatedAt });
+                        new DateTimeOffset?[] { reloaded.CreatedAt, reloaded.UpdatedAt });
 
                     var row = RowFor(window, created.NoteId);
                     Assert.Equal($"创建 {Format(CreatedAt)}", row.CreatedText);
