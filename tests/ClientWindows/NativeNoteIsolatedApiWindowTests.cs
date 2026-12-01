@@ -708,6 +708,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
             });
             wire.FailPartPath = $"/api/v1/native-notes/versions/{version:D}/files/{missingPhoto.Index}/parts/0";
             wire.Parts.Clear();
+            LocalNoteCloudBinding? failedBinding = null;
 
             await wpf.RunAsync(async () =>
             {
@@ -721,6 +722,37 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                     row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上传失败");
                     Assert.Equal(version, row.RetryUploadVersionId);
                     Assert.Equal(Visibility.Visible, row.UploadRetryVisibility);
+                    failedBinding = Assert.IsType<LocalNoteCloudBinding>(
+                        await store.LoadCloudBindingAsync(note.NoteId, _isolated.ApiBaseUrl, accountId));
+
+                    var heldPart = wire.HoldNextPhotoPartAsync();
+                    ClickUploadButton(window, row, "重试上传");
+                    await heldPart.WaitAsync(TimeSpan.FromSeconds(20));
+                    row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上传中");
+                    Assert.Equal(Visibility.Visible, row.UploadCancelVisibility);
+                    var active = Assert.IsType<LocalNoteCloudBinding>(
+                        await store.LoadCloudBindingAsync(note.NoteId, _isolated.ApiBaseUrl, accountId));
+                    Assert.Equal("Uploading", active.Phase);
+                    Assert.Equal(version, active.LastVersionId);
+                    Assert.NotEqual(failedBinding.UploadAttemptId, active.UploadAttemptId);
+
+                    ClickUploadButton(window, row, "取消上传");
+                    row = await WaitForUploadRowAsync(window, note.NoteId, "上传：已取消");
+                    Assert.Equal(version, row.RetryUploadVersionId);
+                    Assert.Equal(Visibility.Visible, row.UploadRetryVisibility);
+                    var cancelled = Assert.IsType<LocalNoteCloudBinding>(
+                        await store.LoadCloudBindingAsync(note.NoteId, _isolated.ApiBaseUrl, accountId));
+                    Assert.Equal("Cancelled", cancelled.Phase);
+                    Assert.Equal(active.UploadAttemptId, cancelled.UploadAttemptId);
+                    Assert.Equal(version, cancelled.LastVersionId);
+                    Assert.Null(cancelled.CurrentVersionId);
+                    Assert.Single(wire.Parts);
+                    Assert.Empty(wire.Completions);
+                    IsolatedApiEnvironment.Trace("[ISOLATED-UPLOAD-CANCELLED] " + JsonSerializer.Serialize(new
+                    {
+                        accountId, noteId = noteIdText, version,
+                        cancelled.UploadAttemptId, cancelled.Phase, missingPart = wire.FailPartPath,
+                    }));
                 }
                 finally
                 {
@@ -736,8 +768,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
             Assert.Equal(40001, failure.Code);
             Assert.Equal(failure, Assert.Single(wire.Parts));
             Assert.Empty(wire.Completions);
-            var persistedFailure = Assert.IsType<LocalNoteCloudBinding>(
-                await store.LoadCloudBindingAsync(note.NoteId, _isolated.ApiBaseUrl, accountId));
+            var persistedFailure = Assert.IsType<LocalNoteCloudBinding>(failedBinding);
             Assert.Equal("Failed", persistedFailure.Phase);
             Assert.Equal(version, persistedFailure.LastVersionId);
             Assert.Null(persistedFailure.CurrentVersionId);
@@ -754,7 +785,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                 try
                 {
                     window.Show();
-                    var row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上传失败");
+                    var row = await WaitForUploadRowAsync(window, note.NoteId, "上传：已取消");
                     Assert.Equal(version, row.RetryUploadVersionId);
                     ClickUploadButton(window, row, "重试上传");
                     row = await WaitForUploadRowAsync(window, note.NoteId, "上传：有未上传修改", wire);
@@ -882,11 +913,19 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
     private sealed class UploadWire
     {
         private int _faultStillPending = 1;
+        private int _holdNextPhotoPart;
+        private readonly TaskCompletionSource _photoPartHeld = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string? FailPartPath { get; set; }
         public ConcurrentQueue<UploadPart> Parts { get; } = new();
         public ConcurrentQueue<UploadComplete> Completions { get; } = new();
 
         public HttpMessageHandler CreateHandler() => new Observer(this);
+
+        public Task HoldNextPhotoPartAsync()
+        {
+            Interlocked.Exchange(ref _holdNextPhotoPart, 1);
+            return _photoPartHeld.Task;
+        }
 
         private sealed class Observer(UploadWire wire)
             : DelegatingHandler(new HttpClientHandler { UseProxy = false })
@@ -926,6 +965,11 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                 {
                     sentDigest = new string('0', 64);
                     request.RequestUri = new UriBuilder(uri) { Query = "sha256=" + sentDigest }.Uri;
+                }
+                if (uri.AbsolutePath == wire.FailPartPath && Interlocked.Exchange(ref wire._holdNextPhotoPart, 0) == 1)
+                {
+                    wire._photoPartHeld.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 }
                 var result = await base.SendAsync(request, cancellationToken);
                 var correlation = result.Headers.TryGetValues("X-Correlation-Id", out var ids)
