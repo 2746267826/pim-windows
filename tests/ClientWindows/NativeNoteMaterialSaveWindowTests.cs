@@ -84,7 +84,11 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                     Assert.True(await window.OpenNoteForTestAsync(created.NoteId));
 
                     now = BodyEditedAt;
-                    BodyEditor(window).Text = BodyText;
+                    var editor = BodyEditor(window);
+                    editor.Text = BodyText;
+                    // 真实输入后光标停在正文末尾；材料标记按该光标位置插入，
+                    // 因此保存的 Markdown 是「正文 + 空行 + 标记」。
+                    editor.CaretIndex = editor.Text.Length;
                     await WaitForAsync(
                         window,
                         async () => (await store.LoadAsync(created.NoteId)).Markdown == BodyText,
@@ -111,7 +115,8 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
 
                     Assert.Equal(CreatedAt, saved.CreatedAt);
                     Assert.Equal(MaterialSavedAt, saved.UpdatedAt);
-                    // 正文文本原样保留：控件里仍是同一段正文，持久化 Markdown 只多出材料标记。
+                    // 正文文本原样保留：控件里仍是同一段正文（只多出标记周围的空行），
+                    // 持久化 Markdown 只多出材料标记。
                     Assert.Equal(BodyText, BodyEditor(window).Text.TrimEnd());
                     Assert.Contains(BodyText, saved.Markdown, StringComparison.Ordinal);
                     Assert.Contains(
@@ -311,7 +316,10 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                     Assert.True(window.IsLoaded);
                     Assert.True(await window.OpenNoteForTestAsync(created.NoteId));
                     now = BodyEditedAt;
-                    BodyEditor(window).Text = BodyText;
+                    var editor = BodyEditor(window);
+                    editor.Text = BodyText;
+                    // 真实输入后光标停在正文末尾；材料标记按该光标位置插入。
+                    editor.CaretIndex = editor.Text.Length;
                     await WaitForAsync(
                         window,
                         async () => (await store.LoadAsync(created.NoteId)).Markdown == BodyText,
