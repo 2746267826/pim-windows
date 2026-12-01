@@ -1266,14 +1266,18 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
     private static async Task ClickUploadButtonAsync(NativeNotesWindow window, NativeNoteListRow previousRow, string label)
     {
         var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
-        if (!list.IsVisible)
-        {
-            Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
-                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        }
+        var libraryToggle = Assert.IsType<Button>(window.FindName("LibraryToggleButton"));
+        var saveState = Assert.IsType<TextBlock>(window.FindName("SaveStateText"));
         for (var attempt = 0; attempt < 100; attempt++)
         {
             await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+            // Opening the first note finishes asynchronously and may collapse the narrow library.
+            if (!list.IsVisible && saveState.Text == "已加载固定版本")
+            {
+                libraryToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.UpdateLayout();
+            }
+
             // A list refresh can recreate the row while the test reads the persisted upload state.
             var row = list.Items.OfType<NativeNoteListRow>().SingleOrDefault(candidate =>
                 candidate.Note.NoteId == previousRow.Note.NoteId
@@ -1294,7 +1298,8 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
             await Task.Delay(50);
         }
 
-        throw new XunitException($"未在笔记 {previousRow.Note.NoteId} 的「{previousRow.UploadStatusText}」行找到「{label}」按钮。");
+        throw new XunitException($"未在笔记 {previousRow.Note.NoteId} 的「{previousRow.UploadStatusText}」行找到「{label}」按钮。"
+            + $" 列表可见={list.IsVisible}，编辑区={saveState.Text}。");
     }
 
     private sealed record UploadPart(
