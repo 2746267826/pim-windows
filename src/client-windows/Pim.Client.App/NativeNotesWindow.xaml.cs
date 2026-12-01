@@ -1215,7 +1215,9 @@ public partial class NativeNotesWindow : Window
             snippet = snippet[..180] + "…";
         }
         var fieldText = fields.Length == 0 ? "未标注字段" : string.Join("、", fields);
-        return $"{item.Title}\n{snippet}\n命中：{fieldText}";
+        var label = $"{item.Title}\n{snippet}\n命中：{fieldText}";
+        // 服务端对没有内容编辑时钟的旧笔记返回 null；行内明示未知，不能把排序回落值当时间。
+        return item.UpdatedAt is null ? label + "\n编辑时间未知" : label;
     }
 
     private static (int Index, int Length)? FirstSearchTerm(string text, string query)
@@ -2465,6 +2467,10 @@ public partial class NativeNotesWindow : Window
     internal IReadOnlyList<SearchResult> SearchItemsForTest => _noteSearch.Items;
     internal int SearchTotalCountForTest => _noteSearch.TotalCount;
     internal string SearchStatusForTest => ServerSearchStatusText.Text;
+    internal string? SearchRowLabelForTest(string serverNoteId)
+        => _serverSearchRows
+            .FirstOrDefault(row => string.Equals(row.Item.Id, serverNoteId, StringComparison.Ordinal))
+            ?.Label;
     internal string? SearchNoticeForTest => SearchTargetNotice.Visibility == Visibility.Visible
         ? SearchTargetNoticeText.Text
         : null;

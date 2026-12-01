@@ -324,6 +324,160 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
         }
     }
 
+    /// <summary>
+    /// e139 混排三篇：同一查询下，窗口搜索控件按最近编辑应得甲一、甲二、甲三，
+    /// 按最近创建应得甲二、甲三、甲一；甲二没有内容编辑时钟，行内必须显示
+    /// 「编辑时间未知」。打开甲二后 <c>/current</c> 与当轮版本一致，本机导入副本
+    /// 的 note.json 不补写 <c>updatedAtMillis</c>（导入时钟另记，属上游恢复路径）。
+    /// </summary>
+    [Fact]
+    public async Task IsolatedApiE139MixedOrderAndUnknownEditTimeAreVisibleInSearchRows()
+    {
+        var trio = _isolated.E139Trio
+            ?? throw new XunitException("当轮 e139 混排夹具没有产出清单。");
+        var jia1 = trio.Notes["jia1"];
+        var jia2 = trio.Notes["jia2"];
+        var jia3 = trio.Notes["jia3"];
+        var expectedEdited = new[] { jia1.NoteId, jia2.NoteId, jia3.NoteId };
+        var expectedCreated = new[] { jia2.NoteId, jia3.NoteId, jia1.NoteId };
+
+        Assert.True(trio.List["recent_edited"].MatchesExpected,
+            $"服务端列表最近编辑序不符：{string.Join(",", trio.List["recent_edited"].Order)}");
+        Assert.True(trio.List["recent_created"].MatchesExpected,
+            $"服务端列表最近创建序不符：{string.Join(",", trio.List["recent_created"].Order)}");
+        Assert.True(trio.Search["recent_edited"].MatchesExpected,
+            $"服务端搜索最近编辑序不符：{string.Join(",", trio.Search["recent_edited"].Order)}");
+        Assert.True(trio.Search["recent_created"].MatchesExpected,
+            $"服务端搜索最近创建序不符：{string.Join(",", trio.Search["recent_created"].Order)}");
+        Assert.True(trio.Unknown.UpdatedAtIsNull, "服务端甲二的编辑时间应为 null。");
+        Assert.True(trio.Unknown.SortKeyFallsBackToCreated,
+            $"甲二排序键未按创建时间回落：{trio.Unknown.SortKey}");
+        Assert.True(trio.Unknown.ReopenListIsNull && trio.Unknown.ReopenSearchIsNull,
+            "服务端重开读回后甲二仍应为未知。");
+        Assert.True(trio.Paging.ListOrderMatches, "服务端列表分页合并后三篇顺序不符。");
+        Assert.True(trio.Paging.SearchOrderMatches, "服务端搜索分页合并后三篇顺序不符。");
+        Assert.True(trio.Paging.ListMatchesFullOrder, "服务端列表分页与整表顺序不一致。");
+        Assert.Equal(jia3.RepackageVersionId, trio.Current["jia3"].VersionId);
+
+        var credentials = _isolated.Credentials;
+        var jiaApi = new ApiClient();
+        var jiaAuth = new AuthService(jiaApi, Path.Combine(_root, "jia-token-e139.json"));
+        jiaAuth.ServerUrl = _isolated.ApiBaseUrl;
+        var jiaStore = new LocalNoteStore(Path.Combine(_root, "notes-jia-e139"));
+        await jiaStore.EnsureInitializedAsync();
+        Assert.True(
+            await jiaAuth.LoginAsync(credentials.Jia!.Username, credentials.Jia.Password),
+            "甲无法用当轮凭据登录隔离 API。");
+
+        await using var jiaServices = Services(jiaStore, jiaApi);
+        var previous = SwapServices(jiaServices);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var box = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
+                    var sortBox = Assert.IsType<ComboBox>(window.FindName("ServerSearchSortBox"));
+                    var searchButton = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
+                    box.Text = trio.Query;
+                    sortBox.SelectedIndex = 1;
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchOrderAsync(window, expectedEdited);
+
+                    Assert.Equal(3, window.SearchTotalCountForTest);
+                    Assert.Equal(expectedEdited, window.SearchItemsForTest.Select(item => item.Id));
+                    var jia2Item = Assert.Single(
+                        window.SearchItemsForTest,
+                        item => string.Equals(item.Id, jia2.NoteId, StringComparison.Ordinal));
+                    Assert.Null(jia2Item.UpdatedAt);
+                    var jia2Label = window.SearchRowLabelForTest(jia2.NoteId);
+                    Assert.NotNull(jia2Label);
+                    Assert.Contains("编辑时间未知", jia2Label, StringComparison.Ordinal);
+
+                    // 真实排序控件：切到「最近创建」后再次点击搜索。
+                    sortBox.SelectedIndex = 2;
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchOrderAsync(window, expectedCreated);
+                    Assert.Equal(expectedCreated, window.SearchItemsForTest.Select(item => item.Id));
+                    Assert.Contains(
+                        "编辑时间未知",
+                        window.SearchRowLabelForTest(jia2.NoteId) ?? string.Empty,
+                        StringComparison.Ordinal);
+
+                    // 真实结果行选择 + 既有确认替身入口打开甲二。
+                    var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
+                    results.SelectedItem = results.Items
+                        .OfType<object>()
+                        .First(row => RowServerNoteId(row) == jia2.NoteId);
+                    Assert.True(
+                        await window.OpenSearchResultForTestAsync(Guid.Parse(jia2.NoteId)),
+                        "打开甲的甲二命中失败。");
+                    await WaitForSearchNoticeAsync(window);
+
+                    var current = await jiaApi.GetNativeNoteCurrentAsync(Guid.Parse(jia2.NoteId));
+                    Assert.NotNull(current);
+                    Assert.Equal(jia2.NoteId, current!.Data!.Upload.NoteId);
+                    Assert.Equal(jia2.VersionId, current.Data.Upload.VersionId);
+                    Assert.Equal(trio.Current["jia2"].VersionId, current.Data.Upload.VersionId);
+                    Assert.True(current.Data.Upload.IsCurrent);
+
+                    var localId = await jiaStore.FindLocalNoteIdByServerNoteIdAsync(
+                        Guid.Parse(jia2.NoteId));
+                    Assert.True(localId is not null, "打开甲二后本机没有对应服务器笔记的副本。");
+                    var document = await jiaStore.LoadAsync(localId!.Value);
+                    Assert.NotNull(document.ServerSource);
+                    Assert.Equal(
+                        jia2.NoteId,
+                        document.ServerSource!.SourceNoteId.ToString("D"));
+                    Assert.Equal(
+                        jia2.VersionId,
+                        document.ServerSource.SourceVersionId.ToString("D"));
+                    Assert.DoesNotContain(
+                        "updatedAtMillis",
+                        document.ServerSource.NoteJson,
+                        StringComparison.Ordinal);
+
+                    IsolatedApiEnvironment.Trace(
+                        "[E139-WPF] "
+                        + JsonSerializer.Serialize(new
+                        {
+                            account = "甲",
+                            query = trio.Query,
+                            recentEdited = expectedEdited,
+                            recentCreated = expectedCreated,
+                            unknownNoteId = jia2.NoteId,
+                            unknownUpdatedAtIsNull = jia2Item.UpdatedAt is null,
+                            unknownRowLabel = jia2Label,
+                            serverSortKey = trio.Unknown.SortKey,
+                            listPageOfNote = trio.Paging.ListPageOfNote,
+                            serverCurrentVersionId = current.Data.Upload.VersionId,
+                            fixtureCurrentVersionId = trio.Current["jia2"].VersionId,
+                            sourceNoteJsonHasUpdatedAtMillis = document.ServerSource.NoteJson
+                                .Contains("updatedAtMillis", StringComparison.Ordinal),
+                            importedCreatedAt = document.CreatedAt.ToString("O"),
+                            importedUpdatedAt = document.UpdatedAt?.ToString("O"),
+                            cloudReopenShowsUnknown = document.UpdatedAt is null,
+                        }));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
     private static SeedNote RequireNote(SeedManifest manifest, string key)
         => manifest.Notes.TryGetValue(key, out var note) && note.NoteId is not null
             ? note
@@ -368,6 +522,27 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
         }
 
         throw new XunitException("等待打开正文命中后的定位提示超时。");
+    }
+
+    private static async Task WaitForSearchOrderAsync(
+        NativeNotesWindow window,
+        IReadOnlyList<string> expected)
+    {
+        for (var attempt = 0; attempt < 320; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            if (window.SearchItemsForTest.Select(item => item.Id).SequenceEqual(expected))
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new XunitException(
+            $"等待搜索顺序 [{string.Join(",", expected)}] 超时；"
+            + $"当前 [{string.Join(",", window.SearchItemsForTest.Select(item => item.Id))}]；"
+            + $"状态：{window.SearchStatusForTest}");
     }
 
     /// <summary>窗口正文编辑区实际选中的文字：用来核控件落点，而不只看提示文案。</summary>

@@ -484,6 +484,63 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         }
     }
 
+    /// <summary>
+    /// e139：服务端没有内容编辑时钟时，搜索行必须明示「编辑时间未知」；
+    /// 已知编辑时间的行不得误标。
+    /// </summary>
+    [Fact]
+    public async Task SearchRowsShowUnknownEditTimeOnlyWhenServerOmitsUpdatedAt()
+    {
+        var (store, unknownNote, knownNote, _) = await StoreWithLocalCopiesAsync();
+        var handler = new SearchHandler();
+        var unknown = Hit(unknownNote, "混排·甲二", "混排词 甲二", ("body", "正文", 1));
+        unknown.UpdatedAt = null;
+        var known = Hit(knownNote, "混排·甲一", "混排词 甲一", ("body", "正文", 1));
+        known.UpdatedAt = DateTimeOffset.Parse("2026-09-18T00:00:00Z");
+        handler.EnqueuePage(Page(
+            query: "混排词",
+            items: [known, unknown],
+            totalCount: 2,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    Assert.Equal(
+                        2,
+                        await window.SearchForTestAsync("混排词", "all", "recent_edited"));
+                    var unknownLabel = window.SearchRowLabelForTest(unknownNote.ToString("D"));
+                    var knownLabel = window.SearchRowLabelForTest(knownNote.ToString("D"));
+                    Assert.NotNull(unknownLabel);
+                    Assert.Contains("编辑时间未知", unknownLabel, StringComparison.Ordinal);
+                    Assert.DoesNotContain(
+                        "编辑时间未知",
+                        knownLabel ?? string.Empty,
+                        StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
