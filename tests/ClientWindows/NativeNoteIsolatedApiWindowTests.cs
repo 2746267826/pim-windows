@@ -788,10 +788,10 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                 if (request.Method == HttpMethod.Post && uri.AbsolutePath.EndsWith("/complete", StringComparison.Ordinal))
                 {
                     var response = await base.SendAsync(request, cancellationToken);
-                    var receipt = await response.Content.ReadFromJsonAsync<NoteMaterialUploadDtoApiResponse>(
+                    var completionReceipt = await response.Content.ReadFromJsonAsync<NoteMaterialUploadDtoApiResponse>(
                         cancellationToken: cancellationToken);
-                    var complete = new UploadComplete(uri.AbsolutePath, response.StatusCode, receipt?.Code,
-                        receipt?.Data?.NoteId, receipt?.Data?.VersionId, receipt?.Data?.Phase);
+                    var complete = new UploadComplete(uri.AbsolutePath, response.StatusCode, completionReceipt?.Code,
+                        completionReceipt?.Data?.NoteId, completionReceipt?.Data?.VersionId, completionReceipt?.Data?.Phase);
                     wire.Completions.Enqueue(complete);
                     IsolatedApiEnvironment.Trace("[ISOLATED-COMPLETE] " + JsonSerializer.Serialize(complete));
                     return response;
