@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // 本文件由工具生成，请勿手工修改 / GENERATED FILE — DO NOT EDIT BY HAND.
 //
-//   契约快照      : contract/openapi.json (sha256 ac6a77a8c343a29ee5df93f197c1ba5f2c4753c361259043cd4c459a8a4b1d27)
+//   契约快照      : contract/openapi.json (sha256 2296055f5decb2f248cf5d537efc0f8cb9f3c50be60fc89aaacbe765ea6bd9d7)
 //   operation 清单: scripts/contract/client-operations.json
 //   生成器        : scripts/contract/generate-csharp.py
 //   重新生成      : bash scripts/ci/generate-contract-csharp.sh
@@ -901,7 +901,7 @@ public sealed class ContractOperation
     public static readonly ContractOperation Search =
         new("GET", "/api/v1/search", "search",
             new ContractHeader[] {  },
-            new ContractQueryParameter[] { new("q", "plain-string", false), new("type", "plain-string", false), new("limit", "int32", false), new("scope", "plain-string", false), new("match", "plain-string", false), new("sort", "plain-string", false), new("page", "int32", false), new("pageSize", "int32", false) },
+            new ContractQueryParameter[] { new("q", "plain-string", false), new("type", "plain-string", false), new("limit", "int32", false), new("scope", "plain-string", false), new("match", "plain-string", false), new("sort", "plain-string", false), new("page", "int32", false), new("pageSize", "int32", false), new("noteFields", "plain-string", false), new("resultSetRevision", "plain-string", false) },
             new ContractHeader[] {  },
             null,
             new string[] { "application/json" },
