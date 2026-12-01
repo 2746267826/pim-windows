@@ -942,7 +942,8 @@ internal static class Program
         try
         {
             WriteFixture(notesRoot, noteId, versionId, createdAt, updatedAt, title, "梯度下降 已知编辑", includeUpdatedAt: true);
-            steps.Add(SnapshotStep("known-seeded", notesRoot, options, null, ReadNoteState(notesRoot, noteId)));
+            var seeded = ReadNoteState(notesRoot, noteId);
+            steps.Add(SnapshotStep("known-seeded", notesRoot, options, null, seeded));
 
             session = AppSession.Launch(exe, options, "known-fixture");
             var window = session.WaitForNotesWindow();
@@ -1062,6 +1063,15 @@ internal static class Program
                 editedRow ?? "<no fixture row>",
                 editedRow is not null
                 && editedRow.Contains("UpdatedAt = " + expectedEdited, StringComparison.Ordinal));
+            var seededKeys = seeded.Note?["keys"]?.AsArray().Select(key => key?.ToString() ?? string.Empty).ToArray() ?? [];
+            var rewrittenKeys = after.Note?["keys"]?.AsArray().Select(key => key?.ToString() ?? string.Empty).ToArray() ?? [];
+            Assertion(
+                assertions,
+                "known.releaseAddsServerSourceOnRewrite",
+                "改写前缺 serverSource，改写后 note.json 增加 serverSource（null）",
+                $"before=[{string.Join(",", seededKeys)}] after=[{string.Join(",", rewrittenKeys)}]",
+                !seededKeys.Contains("serverSource", StringComparer.Ordinal)
+                && rewrittenKeys.Contains("serverSource", StringComparer.Ordinal));
             // 夹具没有 Initial 检查点（标签源码的 CreateAsync 才会写 Initial）；
             // 这里只要求：唯一的根版本 + 新 ManualSave 接在它后面。
             var parentless = after.Versions.Count(version => version["parentVersionId"] is null);
