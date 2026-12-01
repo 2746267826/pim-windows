@@ -32,7 +32,7 @@ internal sealed class HandwritingResizeHandle : Thumb
     private bool _dragging;
     private bool _usesAbsolutePointer;
     private Window? _pointerWindow;
-    private Point _pointerStart;
+    private System.Windows.Point _pointerStart;
 
     public HandwritingResizeHandle()
     {
