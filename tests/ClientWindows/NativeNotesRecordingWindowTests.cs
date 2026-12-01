@@ -266,6 +266,55 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
     }
 
     [Fact]
+    public async Task ClosingAfterRevertingAnInFlightAutosavePersistsTheRestoredText()
+    {
+        await WithNoteEntryWindowAsync(async (window, store, _, _) =>
+        {
+            var note = await store.CreateAsync("原有标题 A");
+            note = await store.SaveAsync(note.NoteId, note.Title, "原有正文 A");
+            Assert.True(await window.OpenNoteAsync(note.NoteId));
+            var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
+            var editor = BodyEditor(window);
+            var timer = Assert.IsType<DispatcherTimer>(typeof(NativeNotesWindow)
+                .GetField("_saveTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window));
+            var tick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.Closed += (_, _) => closed.SetResult();
+            EventHandler observeTick = (_, _) => tick.TrySetResult();
+            var gate = StoreGate(store);
+            await gate.WaitAsync();
+            bool waitedForSave;
+            try
+            {
+                timer.Tick += observeTick;
+                title.Text = "自动保存标题 B";
+                editor.Text = "自动保存正文 B";
+                // The window's Tick handler has already captured B and reached the store gate.
+                await tick.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.False(timer.IsEnabled);
+
+                title.Text = note.Title;
+                editor.Text = note.Markdown;
+                window.Close();
+                waitedForSave = !closed.Task.IsCompleted && window.IsVisible;
+            }
+            finally
+            {
+                timer.Tick -= observeTick;
+                gate.Release();
+            }
+
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // Read through the original gate to let the queued write finish before reopening.
+            await store.LoadAsync(note.NoteId);
+            var saved = await new LocalNoteStore(store.Root).LoadAsync(note.NoteId);
+            Assert.Equal(note.Title, saved.Title);
+            Assert.Equal(note.Markdown, saved.Markdown);
+            Assert.True(waitedForSave);
+        });
+    }
+
+    [Fact]
     public async Task FailedCloseSaveLeavesTheOriginalDraftEditableAndCanBeRetried()
     {
         await WithNoteEntryWindowAsync(async (window, store, _, _) =>
