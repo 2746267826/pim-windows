@@ -3506,7 +3506,7 @@ public partial class NativeNotesWindow : Window
             presentation.ShowRetryAction ? Visibility.Visible : Visibility.Collapsed;
         NotesStateTitleText.Text = presentation.Title;
         NotesStateDetailText.Text = presentation.Detail;
-        NotesInlineErrorText.Text = _library.Error ?? presentation.Detail;
+        NotesInlineErrorText.Text = _notesReadError ?? _library.Error ?? presentation.Detail;
         NotesStateIconText.Text = presentation.State switch
         {
             NativeNoteLibraryState.Loading => "…",
@@ -3537,6 +3537,14 @@ public partial class NativeNotesWindow : Window
 
     private void UpdateNotesState()
     {
+        if (_notes.Count > 0 && (_notesBusy || _library.Error is not null))
+        {
+            // When rows are already visible, their inline progress/error controls
+            // keep the header from moving the entire list.
+            NotesListStatePanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         var state = NativeNoteListStateView.Build(
             _notesBusy,
             _hasLoadedNotes,
