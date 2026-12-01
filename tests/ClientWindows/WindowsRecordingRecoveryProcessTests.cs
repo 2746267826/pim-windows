@@ -106,16 +106,16 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
                 "--result", Path.Combine(_root, "continue.json"),
             ]);
 
+        var continuedNote = continued.Note
+            ?? throw new InvalidOperationException("手动继续结果缺少笔记。");
         output.WriteLine(
             $"source={Environment.GetEnvironmentVariable("GITHUB_SHA")} "
             + $"run={Environment.GetEnvironmentVariable("GITHUB_RUN_ID")} "
             + $"recordingId={continued.RecordingId:N} "
-            + $"materials={continued.Note.Materials.Count}");
+            + $"materials={continuedNote.Materials.Count}");
         Assert.True(continued.Started);
         Assert.Equal(started.RecordingId, continued.RecordingId);
         Assert.Equal(1, continued.SegmentNumber);
-        Assert.NotNull(continued.Note);
-        var continuedNote = continued.Note!;
         Assert.Equal(note.NoteId, continuedNote.NoteId);
         Assert.False(continuedNote.HasInterruptedRecording);
         Assert.DoesNotContain(

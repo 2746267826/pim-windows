@@ -10,6 +10,7 @@ using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Button = System.Windows.Controls.Button;
+using ListBox = System.Windows.Controls.ListBox;
 using TextBlock = System.Windows.Controls.TextBlock;
 
 namespace Pim.Client.App.Tests;
