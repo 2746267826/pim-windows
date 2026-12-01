@@ -5261,7 +5261,7 @@ public partial class NativeNotesWindow : Window
         ReturnToRecordingButton.IsEnabled = canInteract;
         if (recordingInAnotherNote)
         {
-            var recordingTitle = _notes.FirstOrDefault(note => note.NoteId == recordingNoteId)?.Title;
+            var recordingTitle = FindNoteRow(recordingNoteId)?.Note.Title;
             ReturnToRecordingButton.Content = recordingTitle is { Length: > 0 }
                 ? $"返回录音：{recordingTitle}"
                 : "返回正在录音的笔记";
