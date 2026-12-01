@@ -1951,9 +1951,18 @@ public sealed class LocalNoteStore
     {
         var now = _clock();
         var versionId = Guid.NewGuid();
+        // A checkpoint only advances the content edit clock when the editable
+        // content actually changes. Finalizing a recording without new text or
+        // materials therefore keeps the draft's edit time, while a finish that
+        // saves new content advances it. A legacy unknown note stays unknown.
+        var contentChanged =
+            !string.Equals(note.Title, title, StringComparison.Ordinal)
+            || !string.Equals(note.Markdown, markdown, StringComparison.Ordinal)
+            || !note.Materials.Select(material => material.MaterialId)
+                .SequenceEqual(materials.Select(material => material.MaterialId));
         var updated = note with
         {
-            UpdatedAt = now,
+            UpdatedAt = contentChanged ? now : note.UpdatedAt,
             CurrentVersionId = versionId,
             Title = title,
             Markdown = markdown,
@@ -1983,6 +1992,7 @@ public sealed class LocalNoteStore
             NoteId = note.NoteId,
             VersionId = versionId,
             ParentVersionId = parentVersionId,
+            ContentUpdatedAt = note.UpdatedAt,
             CreatedAt = createdAt,
             Reason = reason,
             Title = note.Title,

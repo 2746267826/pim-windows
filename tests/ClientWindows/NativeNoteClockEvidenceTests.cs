@@ -91,9 +91,20 @@ public sealed class NativeNoteClockEvidenceTests : IDisposable
             note.GetProperty("createdAtMillis").GetInt64());
         // Windows 材料包 note.json 没有独立正文编辑时间字段；上传包不会携带 11-03。
         Assert.Equal(
-            new[] { "schemaVersion", "id", "revision", "createdAtMillis", "title", "blocks" },
+            new[]
+            {
+                "schemaVersion",
+                "id",
+                "revision",
+                "createdAtMillis",
+                "title",
+                "blocks",
+                "updatedAtMillis",
+            },
             note.EnumerateObject().Select(property => property.Name).ToArray());
-        Assert.False(note.TryGetProperty("updatedAtMillis", out _));
+        Assert.Equal(
+            MaterialAddedAt.ToUnixTimeMilliseconds(),
+            note.GetProperty("updatedAtMillis").GetInt64());
 
         // 上传/处理回执只落在 cloud-bindings.json，不改 note.json。
         now = UploadReceiptAt;
@@ -158,12 +169,10 @@ public sealed class NativeNoteClockEvidenceTests : IDisposable
     }
 
     /// <summary>
-    /// 普通本机版本走 <c>BuildAsync</c> 的重建路径，输出固定六字段。
-    /// 注意输入侧从来没有 <c>updatedAtMillis</c>/未知字段：本机
-    /// <see cref="LocalNoteDocument"/> 不含这些属性，<c>note.json</c> 也从不写它们，
-    /// 所以本用例只证明「重建输出形状」，「加载后再删除候选字段」需要
-    /// 服务器来源夹具（<c>ServerSourceRebuildKeepsCandidateTimeAndUnknownNoteFields</c>）
-    /// 才有输入/输出对照。
+    /// 普通本机版本走 <c>BuildAsync</c> 的重建路径：本机 note.json 不写
+    /// <c>updatedAtMillis</c>，新冻结版本按 e139 共用回执把版本内容保存时钟映射到
+    /// <c>note.updatedAtMillis</c>；候选/未知字段仍需服务器来源夹具
+    /// （<c>ServerSourceRebuildKeepsCandidateTimeAndUnknownNoteFields</c>）才有输入/输出对照。
     /// </summary>
     [Fact]
     public async Task RebuildPathEmitsOnlyFixedSixNoteFields()
@@ -184,8 +193,20 @@ public sealed class NativeNoteClockEvidenceTests : IDisposable
         Assert.False(stored.RootElement.TryGetProperty("updatedAtMillis", out _));
         Assert.False(stored.RootElement.TryGetProperty("futureNoteField", out _));
         Assert.Equal(
-            new[] { "schemaVersion", "id", "revision", "createdAtMillis", "title", "blocks" },
+            new[]
+            {
+                "schemaVersion",
+                "id",
+                "revision",
+                "createdAtMillis",
+                "title",
+                "blocks",
+                "updatedAtMillis",
+            },
             noteNode.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(
+            BodyEditedAt.ToUnixTimeMilliseconds(),
+            noteNode.GetProperty("updatedAtMillis").GetInt64());
     }
 
     /// <summary>
@@ -256,7 +277,7 @@ public sealed class NativeNoteClockEvidenceTests : IDisposable
             .BuildAsync(loaded.NoteId, loaded.CurrentVersionId);
         using var input = JsonDocument.Parse(bundle.InputJson);
         var note = input.RootElement.GetProperty("note");
-        // 旧版没有单独的编辑时间字段，材料包只能带创建时间与服务端版本时钟。
+        // 旧版冻结版本没有内容编辑时钟：材料包只带创建时间与服务端版本时钟。
         Assert.Equal(
             loaded.CreatedAt.ToUnixTimeMilliseconds(),
             note.GetProperty("createdAtMillis").GetInt64());

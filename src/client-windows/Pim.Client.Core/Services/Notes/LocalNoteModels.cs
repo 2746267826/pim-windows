@@ -71,6 +71,14 @@ public sealed record LocalNoteVersion
     public required Guid NoteId { get; init; }
     public required Guid VersionId { get; init; }
     public Guid? ParentVersionId { get; init; }
+    /// <summary>
+    /// Content edit time captured when this version was frozen. <c>null</c> for
+    /// historical frozen versions and for a legacy note whose edit time is
+    /// unknown; it is omitted from the server bundle rather than replaced by
+    /// the version or creation clock.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ContentUpdatedAt { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
     public required LocalNoteCheckpointReason Reason { get; init; }
     public required string Title { get; init; }
