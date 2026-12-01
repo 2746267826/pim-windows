@@ -196,9 +196,15 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                         landed.Count > 0,
                         "打开正文命中后，窗口正文编辑区没有选中「梯度」；"
                         + $"实际选中：{string.Join(" | ", FlowEditorSelections(window).Select(s => s.Selected))}");
+                    // 窗口把一个笔记的多个块放进同一个编辑框（块之间有空行），
+                    // 所以落点用「编辑框文本包含当轮块」+「选中词落在块内位置」判定。
                     Assert.Contains(
                         landed,
-                        selection => string.Equals(selection.Text, blockText, StringComparison.Ordinal));
+                        selection => selection.Text.Contains(blockText, StringComparison.Ordinal)
+                                     && selection.SelectedStart >= selection.Text.IndexOf(
+                                         blockText, StringComparison.Ordinal)
+                                     && selection.SelectedStart < selection.Text.IndexOf(
+                                         blockText, StringComparison.Ordinal) + blockText.Length);
 
                     // 打开服务器搜索结果的恢复路径只导入只读本机副本，不写 cloud-bindings.json；
                     // 这里记录实际状态，不把「有无绑定」当成验收断言。
@@ -365,10 +371,10 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
     }
 
     /// <summary>窗口正文编辑区实际选中的文字：用来核控件落点，而不只看提示文案。</summary>
-    private static IReadOnlyList<(string Text, string Selected)> FlowEditorSelections(
+    private static IReadOnlyList<(string Text, string Selected, int SelectedStart)> FlowEditorSelections(
         NativeNotesWindow window)
     {
-        var selections = new List<(string, string)>();
+        var selections = new List<(string, string, int)>();
         var panel = window.FindName("DocumentFlowPanel") as FrameworkElement;
         if (panel is null)
         {
@@ -377,7 +383,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
 
         foreach (var editor in Descendants<TextBox>(panel))
         {
-            selections.Add((editor.Text, editor.SelectedText));
+            selections.Add((editor.Text, editor.SelectedText, editor.SelectionStart));
         }
 
         return selections;
