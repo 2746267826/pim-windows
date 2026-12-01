@@ -59,6 +59,8 @@
     <Compile Include="../ClientWindows/LocalNoteStoreTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteListTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteClockEvidenceTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteFrozenBundleClockTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteLegacyEditTimeTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteFlowDocumentTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteFailureTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteReviewGapTests.cs" />

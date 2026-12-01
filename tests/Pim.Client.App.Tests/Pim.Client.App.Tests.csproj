@@ -50,10 +50,14 @@
     <Compile Include="../ClientWindows/NativeNoteListWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteSearchWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteUploadRecoveryWindowTests.cs" />
+    <Compile Include="../ClientWindows/IsolatedApiHarness.cs" />
+    <Compile Include="../ClientWindows/NativeNoteIsolatedApiWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNotesWindowCompositionTests.cs" />
     <Compile Include="../ClientWindows/NativeTodayWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeWorkbenchBehaviorTests.cs" />
     <Compile Include="../ClientWindows/NativeNotesRecordingWindowTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteMaterialSaveWindowTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteLegacyEditTimeWindowTests.cs" />
     <Compile Include="../ClientWindows/NoteEntryWindowBehaviorTests.cs" />
     <Compile Include="../ClientWindows/RemoteComputerHistoryWindowTests.cs" />
     <Compile Include="../ClientWindows/NoteTaskSuggestionUiStateTests.cs" />

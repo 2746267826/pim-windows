@@ -210,11 +210,11 @@ public sealed class LocalNoteStore
                     .OrderByDescending(note => note.CreatedAt)
                     .ThenByDescending(note => note.UpdatedAt)
                 : result
-                    .OrderByDescending(note => note.UpdatedAt)
+                    .OrderByDescending(CompareEditTime)
                     .ThenByDescending(note => note.CreatedAt);
             return new LocalNoteListResult(
                 ordered
-                    .ThenBy(note => note.Title, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(note => note.NoteId)
                     .ToArray(),
                 failures);
         }
@@ -279,9 +279,10 @@ public sealed class LocalNoteStore
                 {
                     continue;
                 }
-                if (newest is null || note.UpdatedAt > newest)
+                var editTime = note.UpdatedAt ?? note.CreatedAt;
+                if (newest is null || editTime > newest)
                 {
-                    newest = note.UpdatedAt;
+                    newest = editTime;
                     result = note.NoteId;
                 }
             }
@@ -1950,9 +1951,18 @@ public sealed class LocalNoteStore
     {
         var now = _clock();
         var versionId = Guid.NewGuid();
+        // A checkpoint only advances the content edit clock when the editable
+        // content actually changes. Finalizing a recording without new text or
+        // materials therefore keeps the draft's edit time, while a finish that
+        // saves new content advances it. A legacy unknown note stays unknown.
+        var contentChanged =
+            !string.Equals(note.Title, title, StringComparison.Ordinal)
+            || !string.Equals(note.Markdown, markdown, StringComparison.Ordinal)
+            || !note.Materials.Select(material => material.MaterialId)
+                .SequenceEqual(materials.Select(material => material.MaterialId));
         var updated = note with
         {
-            UpdatedAt = now,
+            UpdatedAt = contentChanged ? now : note.UpdatedAt,
             CurrentVersionId = versionId,
             Title = title,
             Markdown = markdown,
@@ -1982,6 +1992,7 @@ public sealed class LocalNoteStore
             NoteId = note.NoteId,
             VersionId = versionId,
             ParentVersionId = parentVersionId,
+            ContentUpdatedAt = note.UpdatedAt,
             CreatedAt = createdAt,
             Reason = reason,
             Title = note.Title,
@@ -2188,6 +2199,15 @@ public sealed class LocalNoteStore
             throw new LocalNoteStoreException("云端笔记绑定数据无效。");
         }
     }
+
+    /// <summary>
+    /// Comparison-only fallback for 最近编辑: a readable legacy note without
+    /// <c>updatedAt</c> is compared by its trustworthy creation time. The value
+    /// is never written back to <c>note.json</c>, the list row's edit state, or
+    /// the upload package.
+    /// </summary>
+    private static DateTimeOffset CompareEditTime(LocalNoteSummary note)
+        => note.UpdatedAt ?? note.CreatedAt;
 
     private static Guid? TryReadNoteIdFromPath(string notePath)
     {
