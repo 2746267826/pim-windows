@@ -1763,7 +1763,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
         private const uint LeftDown = 0x0002;
         private const uint LeftUp = 0x0004;
 
-        public static void MoveTo(Point point)
+        public static void MoveTo(System.Windows.Point point)
         {
             if (!SetCursorPos(
                     (int)Math.Round(point.X),
