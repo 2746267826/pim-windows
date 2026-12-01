@@ -1,6 +1,9 @@
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -281,6 +284,10 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
                     Assert.Equal(bundleInput, rebundled.InputJson);
                     Assert.Equal(bundleManifest, rebundled.ManifestJson);
                     Assert.Equal(noteJson, await File.ReadAllTextAsync(notePath));
+
+                    var materialBundle = await new ServerNoteMaterialBundleBuilder(reopened)
+                        .BuildAsync(created.NoteId, materialVersionId);
+                    await TraceFrozenBundleAsync("photo-material-checkpoint", materialBundle, CreatedAt, MaterialSavedAt);
                 }
                 finally
                 {
@@ -292,6 +299,46 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf)
         {
             SwapServices(previous);
         }
+    }
+
+    internal static async Task TraceFrozenBundleAsync(
+        string fixture, ServerNoteMaterialBundle bundle, DateTimeOffset createdAt, DateTimeOffset editedAt)
+    {
+        using var buffer = new MemoryStream();
+        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            await using (var input = archive.CreateEntry("input.json").Open())
+            {
+                await input.WriteAsync(Encoding.UTF8.GetBytes(bundle.InputJson));
+            }
+            await using (var manifest = archive.CreateEntry("manifest.json").Open())
+            {
+                await manifest.WriteAsync(Encoding.UTF8.GetBytes(bundle.ManifestJson));
+            }
+            foreach (var file in bundle.Files)
+            {
+                await using var source = file.OpenRead();
+                using var copy = new MemoryStream();
+                await source.CopyToAsync(copy);
+                var content = copy.ToArray();
+                Assert.Equal(file.SizeBytes, content.LongLength);
+                Assert.Equal(file.Sha256, Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant());
+                await using var entry = archive.CreateEntry("files/" + file.Path).Open();
+                await entry.WriteAsync(content);
+            }
+        }
+
+        var zip = buffer.ToArray();
+        IsolatedApiEnvironment.Trace("[WPF-FROZEN-BUNDLE] " + JsonSerializer.Serialize(new
+        {
+            fixture,
+            noteId = bundle.NoteId,
+            versionId = bundle.VersionId,
+            createdAt,
+            editedAt,
+            sha256 = Convert.ToHexString(SHA256.HashData(zip)).ToLowerInvariant(),
+            zipBase64 = Convert.ToBase64String(zip),
+        }));
     }
 
     [Fact]

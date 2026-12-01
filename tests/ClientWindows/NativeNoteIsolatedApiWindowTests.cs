@@ -791,6 +791,13 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                     row = await WaitForUploadRowAsync(window, note.NoteId, "上传：有未上传修改", wire);
                     Assert.Equal(newer.CurrentVersionId, row.Note.CurrentVersionId);
                     Assert.Equal(newer.UpdatedAt, row.Note.UpdatedAt);
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var reopenedBundle = await new ServerNoteMaterialBundleBuilder(reopenedStore)
+                        .BuildAsync(note.NoteId, version);
+                    Assert.Equal(bundle.InputJson, reopenedBundle.InputJson);
+                    Assert.Equal(bundle.ManifestJson, reopenedBundle.ManifestJson);
+                    await NativeNoteMaterialSaveWindowTests.TraceFrozenBundleAsync(
+                        "photo-window-reopen", reopenedBundle, createdAt, photoSavedAt);
                 }
                 finally
                 {
