@@ -367,6 +367,153 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
+    /// A04-06/A04-10：同一真实窗口从甲切到乙时，甲的首批仍在网络途中。
+    /// 切换必须立即清空甲的结果、选中项和打开/翻页/重试状态；乙的新查询
+    /// 按完整有序身份显示后，等甲响应完成客户端处置，再核乙结果和控件未回退。
+    /// </summary>
+    [Fact]
+    public async Task AccountSwitchClearsInFlightResultsBeforeDisplayingTheNewAccountsOrderedHits()
+    {
+        var oldIds = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var newIds = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        var handler = new AccountSwitchSearchHandler(
+            oldPage: Page(
+                query: "梯度",
+                items:
+                [
+                    Hit(oldIds[0], "甲-旧结果一", "甲账号的旧命中", ("body", "正文", 1)),
+                    Hit(oldIds[1], "甲-旧结果二", "甲账号的旧命中", ("body", "正文", 1)),
+                ],
+                totalCount: 2,
+                totalPages: 1),
+            newPage: Page(
+                query: "梯度",
+                items:
+                [
+                    Hit(newIds[0], "乙-结果一", "乙账号命中一", ("body", "正文", 1)),
+                    Hit(newIds[1], "乙-结果二", "乙账号命中二", ("body", "正文", 1)),
+                    Hit(newIds[2], "乙-结果三", "乙账号命中三", ("body", "正文", 1)),
+                ],
+                totalCount: 3,
+                totalPages: 1));
+
+        var (store, _, _, _) = await StoreWithLocalCopiesAsync();
+        CloudNoteAccountScope account = Scope(AccountA);
+        await using var provider = Services(store, handler, () => account);
+        var api = provider.GetRequiredService<ApiClient>();
+        api.SetAccessToken("token-account-a");
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    var moreButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchMoreButton"));
+                    var retryButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchRetryButton"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+
+                    searchBox.Text = "梯度";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForRequestCountAsync(handler, 1);
+                    Assert.Equal("正在搜索服务器…", window.SearchStatusForTest);
+
+                    // 真实登录切换会更新账号 provider，并由 ApiClient 发出
+                    // ExternalScopeChanged；窗口必须在同一 UI 轮次立即失效旧结果。
+                    account = Scope(AccountB);
+                    api.SetAccessToken("token-account-b");
+
+                    Assert.Empty(window.SearchItemsForTest);
+                    Assert.Empty(window.SearchResultRowIdsForTest);
+                    Assert.Equal(0, results.Items.Count);
+                    Assert.Null(window.SelectedSearchResultIdForTest);
+                    Assert.Contains(
+                        "旧搜索结果已清空",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                    Assert.True(searchButton.IsEnabled);
+                    Assert.Equal(Visibility.Collapsed, moreButton.Visibility);
+                    Assert.Equal(Visibility.Collapsed, retryButton.Visibility);
+                    Assert.False(openButton.IsEnabled);
+
+                    searchBox.Text = "梯度";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 3 / 3 条");
+                    var expectedNewIds = newIds
+                        .Select(id => id.ToString("D"))
+                        .ToArray();
+                    Assert.Equal(
+                        expectedNewIds,
+                        window.SearchItemsForTest.Select(item => item.Id).ToArray());
+                    Assert.Equal(expectedNewIds, window.SearchResultRowIdsForTest);
+                    Assert.Equal(3, results.Items.Count);
+                    Assert.Equal(Visibility.Collapsed, moreButton.Visibility);
+                    Assert.Equal(Visibility.Collapsed, retryButton.Visibility);
+                    Assert.False(openButton.IsEnabled);
+
+                    results.SelectedIndex = 1;
+                    await PumpAsync(window, 50);
+                    Assert.Equal(newIds[1].ToString("D"), window.SelectedSearchResultIdForTest);
+                    Assert.True(openButton.IsEnabled);
+
+                    // 替身先放行甲响应，测试再等待窗口完成反序列化、范围判断、
+                    // Apply/丢弃和 finally 结算，随后核乙的完整顺序与操作状态。
+                    handler.ReleaseOldResponse();
+                    await handler.OldResponseDelivered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    await WaitForSettledSearchRequestsAsync(window, 2);
+                    Assert.Equal(1, window.DiscardedSearchResponsesForTest);
+                    Assert.Equal(expectedNewIds, window.SearchResultRowIdsForTest);
+                    Assert.Equal(newIds[1].ToString("D"), window.SelectedSearchResultIdForTest);
+                    Assert.Contains(
+                        "已加载 3 / 3 条",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                    Assert.DoesNotContain(
+                        oldIds[0].ToString("D"),
+                        window.SearchResultRowIdsForTest);
+                    Assert.DoesNotContain(
+                        oldIds[1].ToString("D"),
+                        window.SearchResultRowIdsForTest);
+                    Assert.Equal(Visibility.Collapsed, moreButton.Visibility);
+                    Assert.Equal(Visibility.Collapsed, retryButton.Visibility);
+                    Assert.True(openButton.IsEnabled);
+
+                    Assert.Equal(2, handler.Requests.Count);
+                    Assert.Equal(
+                        ("梯度", "token-account-a"),
+                        (handler.Requests[0].Query, handler.Requests[0].Authorization));
+                    Assert.Equal(
+                        ("梯度", "token-account-b"),
+                        (handler.Requests[1].Query, handler.Requests[1].Authorization));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
     /// A04-03：搜索控件切换查询时，先发的一页在新结果之后才返回。
     /// 迟到响应不得覆盖当前结果、状态或“加载更多”的查询归属。
     /// </summary>
@@ -1309,6 +1456,84 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             };
     }
 
+    private sealed class AccountSwitchSearchHandler(
+        GlobalSearchResultApiResponse oldPage,
+        GlobalSearchResultApiResponse newPage) : HttpMessageHandler
+    {
+        private readonly object _sync = new();
+        private readonly TaskCompletionSource<HttpResponseMessage> _oldResponseGate =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<(string Query, string Authorization)> _requests = [];
+
+        public TaskCompletionSource OldResponseDelivered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<(string Query, string Authorization)> Requests
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _requests.ToList();
+                }
+            }
+        }
+
+        public void ReleaseOldResponse()
+        {
+            OldResponseDelivered.TrySetResult();
+            _oldResponseGate.TrySetResult(Json(oldPage));
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (!string.Equals(
+                    request.RequestUri!.AbsolutePath,
+                    "/api/v1/search",
+                    StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented));
+            }
+
+            var query = ParseQuery(request.RequestUri!.Query).GetValueOrDefault("q", string.Empty);
+            var authorization = request.Headers.Authorization?.Parameter ?? string.Empty;
+            lock (_sync)
+            {
+                _requests.Add((query, authorization));
+                return _requests.Count == 1
+                    ? _oldResponseGate.Task
+                    : Task.FromResult(Json(newPage));
+            }
+        }
+
+        private static Dictionary<string, string> ParseQuery(string query)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = pair.Split('=', 2);
+                values[parts[0]] = parts.Length == 2
+                    ? Uri.UnescapeDataString(parts[1])
+                    : string.Empty;
+            }
+
+            return values;
+        }
+
+        private static HttpResponseMessage Json<T>(T value)
+            => new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(
+                        value,
+                        new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+    }
+
     private static async Task WaitForStatusAsync(NativeNotesWindow window, string status)
     {
         for (var attempt = 0; attempt < 200; attempt++)
@@ -1331,10 +1556,18 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     private static async Task WaitForRequestCountAsync(
         LateSearchHandler handler,
         int count)
+        => await WaitForRequestCountAsync(count, () => handler.Requests.Count);
+
+    private static async Task WaitForRequestCountAsync(
+        AccountSwitchSearchHandler handler,
+        int count)
+        => await WaitForRequestCountAsync(count, () => handler.Requests.Count);
+
+    private static async Task WaitForRequestCountAsync(int count, Func<int> requestCount)
     {
         for (var attempt = 0; attempt < 200; attempt++)
         {
-            if (handler.Requests.Count >= count)
+            if (requestCount() >= count)
             {
                 return;
             }
@@ -1343,7 +1576,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         }
 
         throw new Xunit.Sdk.XunitException(
-            $"等待搜索请求数 {count} 超时；当前：{handler.Requests.Count}");
+            $"等待搜索请求数 {count} 超时；当前：{requestCount()}");
     }
 
     private static async Task PumpAsync(Window window, int milliseconds)
