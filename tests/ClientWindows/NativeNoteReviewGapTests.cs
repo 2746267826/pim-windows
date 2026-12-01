@@ -70,8 +70,9 @@ public sealed class NativeNoteReviewGapTests
                 "BeginInsertInlineHandwriting",
                 StringComparison.Ordinal));
         Assert.Contains(
-            "InsertInlineHandwritingHostNearActiveBlock",
+            "PrepareInlineHandwritingDraftPlacement",
             begin);
+        Assert.Contains("InsertInlineHandwritingHost", begin);
         Assert.Contains("insertMarkerAtIndex: insertionOffset", saveNew);
         Assert.Contains("markerWidth: displaySize.Width", saveNew);
         Assert.Contains("markerHeight: displaySize.Height", saveNew);
@@ -131,6 +132,20 @@ public sealed class NativeNoteReviewGapTests
 
         Assert.Contains("HasOpenInlineHandwritingEditor", finish);
         Assert.Contains("请先保存或取消", finish);
+    }
+
+    [Fact]
+    public void OpenInlineHandwritingDraftBlocksNoteSwitchAndWindowClose()
+    {
+        var code = Read(
+            "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var load = MethodBody(code, "LoadNoteThroughBarrierAsync");
+        var close = MethodBody(code, "OnClosing");
+
+        Assert.Contains("HasOpenInlineHandwritingEditor", load);
+        Assert.Contains("请先保存或取消", load);
+        Assert.Contains("HasOpenInlineHandwritingEditor", close);
+        Assert.Contains("请先保存或取消", close);
     }
 
     [Fact]

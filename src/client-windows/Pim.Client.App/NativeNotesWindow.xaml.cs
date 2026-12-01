@@ -818,6 +818,12 @@ public partial class NativeNotesWindow : Window
     internal IReadOnlyList<HandwritingResizeHandle> InlineHandwritingResizeHandlesForTest()
         => FindVisualChildren<HandwritingResizeHandle>(DocumentFlowPanel).ToArray();
 
+    internal double InlineHandwritingAvailableWidthForTest()
+        => InlineHandwritingAvailableWidth();
+
+    internal void StopAutoSaveTimerForTest()
+        => _saveTimer.Stop();
+
     internal NativeNoteInsertionPoint CaptureInlineInsertionPointForTest()
         => CaptureInlineInsertionPoint();
 

@@ -1038,6 +1038,12 @@ public sealed class LocalNoteStoreTests : IDisposable
             Path.Combine(_root, preview.RelativePath));
         var oldSourceBytes = await File.ReadAllBytesAsync(
             Path.Combine(_root, source.RelativePath));
+        var versionDirectory = Path.Combine(
+            _root,
+            "notes",
+            note.NoteId.ToString("N"),
+            "versions");
+        var versionsBefore = (await store.ListVersionsAsync(note.NoteId)).Count;
         var resizedPng = new byte[] { 0x89, 0x50, 0x4E, 0x47, 5, 6, 7 };
         var resizedInk = LocalInkDocumentCodec.Serialize(
             LocalInkDocumentCodec.Parse(ink) with
@@ -1070,6 +1076,13 @@ public sealed class LocalNoteStoreTests : IDisposable
         Assert.Equal(
             oldMaterialIds,
             afterVersionFailure.Materials.Select(material => material.MaterialId));
+        Assert.Equal(
+            versionsBefore,
+            (await store.ListVersionsAsync(note.NoteId)).Count);
+        Assert.Empty(Directory.EnumerateFiles(
+            versionDirectory,
+            "*.json.pending",
+            SearchOption.TopDirectoryOnly));
 
         store.BeforeWriteForTest = stage =>
         {
@@ -1105,6 +1118,18 @@ public sealed class LocalNoteStoreTests : IDisposable
         Assert.Equal(
             oldSourceBytes,
             await File.ReadAllBytesAsync(Path.Combine(_root, source.RelativePath)));
+        Assert.Equal(
+            versionsBefore,
+            (await store.ListVersionsAsync(note.NoteId)).Count);
+        var pending = Assert.Single(Directory.EnumerateFiles(
+            versionDirectory,
+            "*.json.pending",
+            SearchOption.TopDirectoryOnly));
+        var failedVersionId = Guid.Parse(
+            Path.GetFileNameWithoutExtension(
+                Path.GetFileNameWithoutExtension(pending)));
+        await Assert.ThrowsAsync<LocalNoteStoreException>(() =>
+            store.LoadVersionAsync(note.NoteId, failedVersionId));
 
         var retried = await store.ResizeHandwritingAsync(
             note.NoteId,
@@ -1128,6 +1153,169 @@ public sealed class LocalNoteStoreTests : IDisposable
                 270),
             reloaded.Markdown,
             StringComparison.Ordinal);
+        var versionsAfterRetry = await store.ListVersionsAsync(note.NoteId);
+        Assert.Equal(versionsBefore + 1, versionsAfterRetry.Count);
+        Assert.Contains(
+            versionsAfterRetry,
+            version => version.VersionId == retried.CurrentVersionId);
+        Assert.DoesNotContain(
+            versionsAfterRetry,
+            version => version.VersionId == failedVersionId);
+        var retriedVersion = await store.LoadVersionAsync(
+            note.NoteId,
+            retried.CurrentVersionId);
+        Assert.Contains(
+            retriedVersion.MaterialIds,
+            materialId => materialId == retriedPreview.MaterialId);
+        var retriedPreviewFile = await store.ResolveMaterialFileAsync(
+            note.NoteId,
+            retriedPreview.MaterialId);
+        Assert.Equal(
+            resizedPng,
+            await File.ReadAllBytesAsync(retriedPreviewFile.AbsolutePath));
+        var retriedSource = LocalInkMaterialPairing.ResolveSource(
+            retriedPreview.MaterialId,
+            reloaded.Materials);
+        var retriedSourceFile = await store.ResolveMaterialFileAsync(
+            note.NoteId,
+            retriedSource.MaterialId);
+        var retriedInk = LocalInkDocumentCodec.Parse(
+            await File.ReadAllTextAsync(retriedSourceFile.AbsolutePath));
+        Assert.Equal(480, retriedInk.Width);
+        Assert.Equal(270, retriedInk.Height);
+    }
+
+    [Fact]
+    public async Task FailedNotePointerDoesNotPublishVersionAndRetryAddsOneReadableVersion()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("失败发布");
+        var seeded = await store.SaveAsync(
+            note.NoteId,
+            "失败发布",
+            "初始正文");
+        var versionDirectory = Path.Combine(
+            _root,
+            "notes",
+            note.NoteId.ToString("N"),
+            "versions");
+        var versionsBefore = (await store.ListVersionsAsync(note.NoteId)).Count;
+        var filesBefore = Directory
+            .EnumerateFiles(versionDirectory, "*.json", SearchOption.TopDirectoryOnly)
+            .Select(Path.GetFileName)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+        var notePath = Path.Combine(
+            _root,
+            "notes",
+            note.NoteId.ToString("N"),
+            "note.json");
+        var noteBytesBefore = await File.ReadAllBytesAsync(notePath);
+        var currentVersionPath = Path.Combine(
+            versionDirectory,
+            seeded.CurrentVersionId.ToString("N") + ".json");
+        var versionBytesBefore = await File.ReadAllBytesAsync(currentVersionPath);
+
+        store.BeforeWriteForTest = stage =>
+        {
+            if (stage == LocalNoteStoreWriteStage.Note)
+            {
+                throw new IOException("仅模拟当前笔记指针写入失败");
+            }
+        };
+        await Assert.ThrowsAsync<IOException>(() =>
+            store.SaveAsync(note.NoteId, "失败发布", "失败正文"));
+        store.BeforeWriteForTest = null;
+
+        var reloaded = await new LocalNoteStore(_root).LoadAsync(note.NoteId);
+        Assert.Equal(seeded.CurrentVersionId, reloaded.CurrentVersionId);
+        Assert.Equal(seeded.Markdown, reloaded.Markdown);
+        Assert.Equal(
+            Convert.ToHexString(SHA256.HashData(noteBytesBefore)),
+            Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(notePath))));
+        Assert.Equal(
+            Convert.ToHexString(SHA256.HashData(versionBytesBefore)),
+            Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(currentVersionPath))));
+        Assert.Equal(
+            versionsBefore,
+            (await store.ListVersionsAsync(note.NoteId)).Count);
+        Assert.Equal(
+            filesBefore,
+            Directory
+                .EnumerateFiles(versionDirectory, "*.json", SearchOption.TopDirectoryOnly)
+                .Select(Path.GetFileName)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray());
+        var pending = Assert.Single(
+            Directory.EnumerateFiles(
+                versionDirectory,
+                "*.json.pending",
+                SearchOption.TopDirectoryOnly));
+        var failedVersionId = Guid.Parse(
+            Path.GetFileNameWithoutExtension(
+                Path.GetFileNameWithoutExtension(pending)));
+        await Assert.ThrowsAsync<LocalNoteStoreException>(() =>
+            store.LoadVersionAsync(note.NoteId, failedVersionId));
+
+        var retried = await store.SaveAsync(
+            note.NoteId,
+            "失败发布",
+            "成功正文");
+        Assert.NotEqual(seeded.CurrentVersionId, retried.CurrentVersionId);
+        var versionsAfterRetry = await store.ListVersionsAsync(note.NoteId);
+        Assert.Equal(versionsBefore + 1, versionsAfterRetry.Count);
+        Assert.Contains(
+            versionsAfterRetry,
+            version => version.VersionId == retried.CurrentVersionId);
+        Assert.DoesNotContain(
+            versionsAfterRetry,
+            version => version.VersionId == failedVersionId);
+        var retriedVersion = await store.LoadVersionAsync(
+            note.NoteId,
+            retried.CurrentVersionId);
+        Assert.Equal("成功正文", retriedVersion.Markdown);
+        Assert.Equal(
+            filesBefore.Length + 1,
+            Directory
+                .EnumerateFiles(versionDirectory, "*.json", SearchOption.TopDirectoryOnly)
+                .Count());
+        Assert.Equal(
+            "成功正文",
+            (await new LocalNoteStore(_root).LoadAsync(note.NoteId)).Markdown);
+    }
+
+    [Fact]
+    public async Task InterruptedVersionPublishRecoversCurrentPendingOnReopen()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("中断发布");
+        var seeded = await store.SaveAsync(
+            note.NoteId,
+            "中断发布",
+            "已发布正文");
+        var versionDirectory = Path.Combine(
+            _root,
+            "notes",
+            note.NoteId.ToString("N"),
+            "versions");
+        var publishedPath = Path.Combine(
+            versionDirectory,
+            seeded.CurrentVersionId.ToString("N") + ".json");
+        var pendingPath = publishedPath + ".pending";
+        File.Move(publishedPath, pendingPath);
+
+        var reopened = new LocalNoteStore(_root);
+        var loaded = await reopened.LoadAsync(note.NoteId);
+        Assert.Equal(seeded.CurrentVersionId, loaded.CurrentVersionId);
+        Assert.True(File.Exists(publishedPath));
+        Assert.False(File.Exists(pendingPath));
+        var version = await reopened.LoadVersionAsync(
+            note.NoteId,
+            seeded.CurrentVersionId);
+        Assert.Equal("已发布正文", version.Markdown);
+        Assert.Contains(
+            await reopened.ListVersionsAsync(note.NoteId),
+            item => item.VersionId == seeded.CurrentVersionId);
     }
 
     [Fact]

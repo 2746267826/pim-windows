@@ -1,8 +1,10 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Pim.Client.App;
@@ -679,6 +681,709 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
         });
     }
 
+    [Fact]
+    public async Task FailedProductSaveKeepsMidCaretDraftAcrossSwitchAndCloseAndCanRetry()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+            var note = await store.CreateAsync("D01 段中草稿");
+            var seeded = await store.SaveAsync(
+                note.NoteId,
+                "D01 段中草稿",
+                "前面文字后面文字");
+            var other = await store.CreateAsync("另一篇笔记");
+            await store.SaveAsync(other.NoteId, "另一篇笔记", "另一篇正文");
+            await using var recording = new WindowsRecordingService(store);
+            var cloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                store,
+                () => null);
+            var window = new NativeNotesWindow(store, recording, cloud)
+            {
+                Width = 1_200,
+                Height = 800,
+            };
+            window.Show();
+            await window.AwaitInitializationForTestAsync();
+            await window.LoadNoteForTestAsync(note.NoteId);
+            window.UpdateLayout();
+
+            var body = Assert.Single(window.FlowEditorsForTest());
+            body.Focus();
+            body.SelectionStart = "前面文字".Length;
+            body.SelectionLength = 0;
+            var addButton = Assert.IsType<Button>(window.FindName("AddHandwritingButton"));
+            var focusMoved = body.IsKeyboardFocusWithin
+                && addButton.Focus()
+                && !body.IsKeyboardFocusWithin;
+            if (!focusMoved)
+            {
+                body.RaiseEvent(new KeyboardFocusChangedEventArgs(
+                    Keyboard.PrimaryDevice,
+                    Environment.TickCount,
+                    body,
+                    addButton)
+                {
+                    RoutedEvent = Keyboard.LostKeyboardFocusEvent,
+                });
+            }
+
+            var insertion = window.CaptureInlineInsertionPointForTest();
+            var (editor, host, insertionPoint) =
+                window.InsertNewInlineHandwritingForTest();
+            window.UpdateLayout();
+            var draftChildren = window.DocumentFlowChildrenForTest();
+            Assert.Equal(3, draftChildren.Count);
+            var prefix = Assert.IsType<TextBox>(draftChildren[0]);
+            var suffix = Assert.IsType<TextBox>(draftChildren[2]);
+            Assert.Equal("前面文字", prefix.Text);
+            Assert.Same(host, draftChildren[1]);
+            Assert.Equal("后面文字", suffix.Text);
+            Assert.Equal(insertion.BlockId, insertionPoint.BlockId);
+            Assert.Equal(insertion.CaretIndex, insertionPoint.CaretIndex);
+
+            editor.Editor.BeginStroke(new LocalInkPoint(20, 20, 0.5));
+            editor.Editor.AppendPoint(new LocalInkPoint(90, 70, 0.7));
+            editor.Editor.AppendPoint(new LocalInkPoint(150, 110, 0.4));
+            Assert.NotNull(editor.Editor.EndStroke());
+
+            store.BeforeWriteForTest = stage =>
+            {
+                if (stage == LocalNoteStoreWriteStage.Note)
+                {
+                    throw new IOException("模拟正文手写保存的当前笔记指针写入失败");
+                }
+            };
+            var saveButton = FindVisualChildren<Button>(editor)
+                .Single(button => Equals(button.Content, "保存手写"));
+            saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitForNoticeAsync(window, "正文内手写未能保存");
+
+            var unchanged = await store.LoadAsync(note.NoteId);
+            Assert.Equal(seeded.CurrentVersionId, unchanged.CurrentVersionId);
+            Assert.Equal(seeded.Title, unchanged.Title);
+            Assert.Equal(seeded.Markdown, unchanged.Markdown);
+            Assert.Same(editor, host.Content);
+            Assert.Single(editor.Editor.Strokes);
+
+            var switched = await window.OpenNoteForTestAsync(other.NoteId);
+            Assert.False(switched);
+            Assert.Equal(note.NoteId, window.CurrentNoteForTest!.NoteId);
+            Assert.Same(host, Assert.Single(
+                window.DocumentFlowChildrenForTest().OfType<ContentControl>()));
+            Assert.Equal(
+                "前面文字后面文字",
+                string.Concat(window.FlowEditorsForTest().Select(item => item.Text)));
+
+            window.Close();
+            Assert.True(window.IsVisible);
+
+            store.BeforeWriteForTest = null;
+            saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(
+                () => Task.FromResult(host.Content is null),
+                "正文手写保存重试完成");
+            var saved = await store.LoadAsync(note.NoteId);
+            var preview = Assert.Single(
+                saved.Materials,
+                material => material.Kind == LocalNoteMaterialKind.Handwriting);
+            var marker = NativeNoteDocumentLayout.CreateMarker(
+                preview.MaterialId,
+                preview.Width ?? 0,
+                preview.Height ?? 0);
+            Assert.Equal(seeded.Markdown, unchanged.Markdown);
+            Assert.Contains(marker, saved.Markdown, StringComparison.Ordinal);
+            Assert.True(
+                saved.Markdown.IndexOf("前面文字", StringComparison.Ordinal)
+                < saved.Markdown.IndexOf(marker, StringComparison.Ordinal));
+            Assert.True(
+                saved.Markdown.IndexOf(marker, StringComparison.Ordinal)
+                < saved.Markdown.IndexOf("后面文字", StringComparison.Ordinal));
+            Assert.NotEqual(seeded.CurrentVersionId, saved.CurrentVersionId);
+
+            window.Close();
+            var reopenedStore = new LocalNoteStore(Path.Combine(_root, "notes"));
+            await using var reopenedRecording =
+                new WindowsRecordingService(reopenedStore);
+            var reopenedCloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                reopenedStore,
+                () => null);
+            var reopened = new NativeNotesWindow(
+                reopenedStore,
+                reopenedRecording,
+                reopenedCloud);
+            try
+            {
+                await reopened.LoadNoteForTestAsync(note.NoteId);
+                reopened.UpdateLayout();
+                var children = reopened.DocumentFlowChildrenForTest();
+                Assert.Equal(3, children.Count);
+                Assert.Equal("前面文字", Assert.IsType<TextBox>(children[0]).Text);
+                Assert.IsType<Border>(children[1]);
+                Assert.Equal("后面文字", Assert.IsType<TextBox>(children[2]).Text);
+                Assert.NotNull(reopened.InlineHandwritingHostForTest(
+                    preview.MaterialId));
+                var source = LocalInkMaterialPairing.ResolveSource(
+                    preview.MaterialId,
+                    saved.Materials);
+                var sourceFile = await reopenedStore.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    source.MaterialId);
+                var ink = LocalInkDocumentCodec.Parse(
+                    await File.ReadAllTextAsync(sourceFile.AbsolutePath));
+                Assert.Single(ink.Strokes);
+            }
+            finally
+            {
+                reopened.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task CancelMidCaretDraftRestoresOriginalTextAndDoesNotWriteVersion()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+            var note = await store.CreateAsync("D01 段中取消");
+            var seeded = await store.SaveAsync(
+                note.NoteId,
+                "D01 段中取消",
+                "前面文字后面文字");
+            await using var recording = new WindowsRecordingService(store);
+            var cloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                store,
+                () => null);
+            var window = new NativeNotesWindow(store, recording, cloud)
+            {
+                Width = 1_200,
+                Height = 800,
+            };
+            window.Show();
+            await window.AwaitInitializationForTestAsync();
+            await window.LoadNoteForTestAsync(note.NoteId);
+            window.UpdateLayout();
+
+            var body = Assert.Single(window.FlowEditorsForTest());
+            body.Focus();
+            body.SelectionStart = "前面文字".Length;
+            body.SelectionLength = 0;
+            var addButton = Assert.IsType<Button>(window.FindName("AddHandwritingButton"));
+            var focusMoved = body.IsKeyboardFocusWithin
+                && addButton.Focus()
+                && !body.IsKeyboardFocusWithin;
+            if (!focusMoved)
+            {
+                body.RaiseEvent(new KeyboardFocusChangedEventArgs(
+                    Keyboard.PrimaryDevice,
+                    Environment.TickCount,
+                    body,
+                    addButton)
+                {
+                    RoutedEvent = Keyboard.LostKeyboardFocusEvent,
+                });
+            }
+
+            var (editor, host, _) = window.InsertNewInlineHandwritingForTest();
+            window.UpdateLayout();
+            Assert.Equal(3, window.DocumentFlowChildrenForTest().Count);
+
+            editor.Editor.BeginStroke(new LocalInkPoint(20, 20, 0.5));
+            editor.Editor.AppendPoint(new LocalInkPoint(90, 70, 0.7));
+            Assert.NotNull(editor.Editor.EndStroke());
+            var cancelButton = FindVisualChildren<Button>(editor)
+                .Single(button => Equals(button.Content, "取消"));
+            cancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(
+                () => Task.FromResult(!window.DocumentFlowChildrenForTest().Contains(host)),
+                "段中手写草稿取消");
+
+            var restored = Assert.Single(window.DocumentFlowChildrenForTest());
+            Assert.Equal("前面文字后面文字", Assert.IsType<TextBox>(restored).Text);
+            var unchanged = await store.LoadAsync(note.NoteId);
+            Assert.Equal(seeded.CurrentVersionId, unchanged.CurrentVersionId);
+            Assert.Equal(seeded.Markdown, unchanged.Markdown);
+            Assert.Empty(NativeNoteDocumentLayout.ReferencedMaterialIds(unchanged.Markdown));
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public async Task SameTargetResizeRetryAfterBodyCommitFailurePersistsOnce()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var seed = await SeedOneHandwritingCardAsync(
+                "D06 同尺寸重试",
+                320,
+                240,
+                320,
+                240);
+            await using var recording = new WindowsRecordingService(seed.Store);
+            var cloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                seed.Store,
+                () => null);
+            var window = new NativeNotesWindow(seed.Store, recording, cloud)
+            {
+                Width = 1_200,
+                Height = 800,
+            };
+            window.Show();
+            await window.AwaitInitializationForTestAsync();
+            await window.LoadNoteForTestAsync(seed.Note.NoteId);
+            window.UpdateLayout();
+            await WaitForInlineHandwritingHandlesAsync(window, 1);
+
+            var body = window.FlowEditorsForTest()
+                .First(item => item.Text.Contains("开头正文", StringComparison.Ordinal));
+            body.Text = "开头正文补充";
+            window.StopAutoSaveTimerForTest();
+            var card = FindInlineHandwritingCard(window, seed.Preview.MaterialId);
+            ClickInlineHandwritingCard(card);
+            var handle = Assert.Single(FindVisualChildren<HandwritingResizeHandle>(card));
+            var versionsBefore = (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count;
+            var noteWrites = 0;
+            seed.Store.BeforeWriteForTest = stage =>
+            {
+                if (stage == LocalNoteStoreWriteStage.Note
+                    && Interlocked.Increment(ref noteWrites) == 2)
+                {
+                    throw new IOException("模拟尺寸写入的当前笔记指针失败");
+                }
+            };
+
+            StartDrag(handle);
+            Drag(handle, 80, 0);
+            CompleteDrag(handle, 80, 0, canceled: false);
+            await WaitForNoticeAsync(window, "手写尺寸未能保存");
+            var afterFailure = await seed.Store.LoadAsync(seed.Note.NoteId);
+            Assert.Contains("开头正文补充", afterFailure.Markdown, StringComparison.Ordinal);
+            Assert.Equal(
+                versionsBefore + 1,
+                (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count);
+            var afterFailurePreview = afterFailure.Materials.Single(material =>
+                material.MaterialId == seed.Preview.MaterialId);
+            Assert.Equal(320, afterFailurePreview.Width);
+            Assert.Equal(240, afterFailurePreview.Height);
+            Assert.Equal("开头正文补充", body.Text);
+
+            seed.Store.BeforeWriteForTest = null;
+            StartDrag(handle);
+            Drag(handle, 80, 0);
+            CompleteDrag(handle, 80, 0, canceled: false);
+            var retried = await WaitForCurrentVersionChangeAsync(
+                seed.Store,
+                seed.Note.NoteId,
+                afterFailure.CurrentVersionId);
+            Assert.Equal(
+                versionsBefore + 2,
+                (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count);
+            var resized = retried.Materials.Single(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting);
+            Assert.Equal(400, resized.Width);
+            Assert.Equal(240, resized.Height);
+            Assert.Contains("开头正文补充", retried.Markdown, StringComparison.Ordinal);
+            Assert.Contains(
+                NativeNoteDocumentLayout.CreateMarker(
+                    resized.MaterialId,
+                    400,
+                    240),
+                retried.Markdown,
+                StringComparison.Ordinal);
+            await AssertPngSizeAsync(
+                seed.Store,
+                seed.Note.NoteId,
+                resized,
+                400,
+                240);
+
+            var reopenedStore = new LocalNoteStore(Path.Combine(_root, "notes"));
+            var reopened = await reopenedStore.LoadAsync(seed.Note.NoteId);
+            var reopenedPreview = reopened.Materials.Single(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting);
+            Assert.Equal(400, reopenedPreview.Width);
+            Assert.Equal(240, reopenedPreview.Height);
+            Assert.Contains("开头正文补充", reopened.Markdown, StringComparison.Ordinal);
+            window.Close();
+            await using var reopenedRecording =
+                new WindowsRecordingService(reopenedStore);
+            var reopenedCloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                reopenedStore,
+                () => null);
+            var reopenedWindow = new NativeNotesWindow(
+                reopenedStore,
+                reopenedRecording,
+                reopenedCloud);
+            try
+            {
+                await reopenedWindow.LoadNoteForTestAsync(seed.Note.NoteId);
+                reopenedWindow.UpdateLayout();
+                await WaitForInlineHandwritingHandlesAsync(reopenedWindow, 1);
+                var reopenedCard = FindInlineHandwritingCard(
+                    reopenedWindow,
+                    reopenedPreview.MaterialId);
+                var reopenedHandle = Assert.Single(
+                    FindVisualChildren<HandwritingResizeHandle>(reopenedCard));
+                Assert.Equal(400, reopenedHandle.CurrentSize.Width);
+                Assert.Equal(240, reopenedHandle.CurrentSize.Height);
+                Assert.Contains(
+                    reopenedWindow.FlowEditorsForTest(),
+                    editor => editor.Text.Contains(
+                        "开头正文补充",
+                        StringComparison.Ordinal));
+            }
+            finally
+            {
+                reopenedWindow.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task UndoResizeAtStrokeBoundaryRestoresAllSurfacesAndStrokeStyle()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var stroke = new LocalInkStroke(
+                Guid.NewGuid(),
+                [
+                    new LocalInkPoint(314, 120, 0.7),
+                    new LocalInkPoint(300, 130, 0.4),
+                ],
+                "#FF112233",
+                6);
+            var seed = await SeedOneHandwritingCardAsync(
+                "D02 贴边撤销",
+                320,
+                240,
+                320,
+                240,
+                stroke);
+            await using var recording = new WindowsRecordingService(seed.Store);
+            var cloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                seed.Store,
+                () => null);
+            var window = new NativeNotesWindow(seed.Store, recording, cloud)
+            {
+                Width = 1_200,
+                Height = 800,
+            };
+            window.Show();
+            await window.AwaitInitializationForTestAsync();
+            await window.LoadNoteForTestAsync(seed.Note.NoteId);
+            window.UpdateLayout();
+            await WaitForInlineHandwritingHandlesAsync(window, 1);
+            var versionsBefore = (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count;
+
+            var card = FindInlineHandwritingCard(window, seed.Preview.MaterialId);
+            ClickInlineHandwritingCard(card);
+            var handle = Assert.Single(FindVisualChildren<HandwritingResizeHandle>(card));
+            StartDrag(handle);
+            Drag(handle, 80, 0);
+            CompleteDrag(handle, 80, 0, canceled: false);
+            var resized = await WaitForCurrentVersionChangeAsync(
+                seed.Store,
+                seed.Note.NoteId,
+                seed.Note.CurrentVersionId);
+            var resizedPreview = resized.Materials.Single(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting);
+            Assert.Equal(400, resizedPreview.Width);
+            await WaitForInlineHandwritingCardAsync(window, resizedPreview.MaterialId);
+
+            var resizedCard = FindInlineHandwritingCard(
+                window,
+                resizedPreview.MaterialId);
+            ClickInlineHandwritingCard(resizedCard);
+            var undoButton = FindVisualChildren<Button>(resizedCard)
+                .Single(button => Equals(button.Content, "撤销尺寸调整"));
+            undoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var restored = await WaitForCurrentVersionChangeAsync(
+                seed.Store,
+                seed.Note.NoteId,
+                resized.CurrentVersionId);
+            Assert.Equal(
+                versionsBefore + 2,
+                (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count);
+            var restoredPreview = restored.Materials.Single(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting);
+            Assert.Equal(320, restoredPreview.Width);
+            Assert.Equal(240, restoredPreview.Height);
+            Assert.Contains(
+                NativeNoteDocumentLayout.CreateMarker(
+                    restoredPreview.MaterialId,
+                    320,
+                    240),
+                restored.Markdown,
+                StringComparison.Ordinal);
+            await AssertPngSizeAsync(
+                seed.Store,
+                seed.Note.NoteId,
+                restoredPreview,
+                320,
+                240);
+            var source = LocalInkMaterialPairing.ResolveSource(
+                restoredPreview.MaterialId,
+                restored.Materials);
+            var sourceFile = await seed.Store.ResolveMaterialFileAsync(
+                seed.Note.NoteId,
+                source.MaterialId);
+            var ink = LocalInkDocumentCodec.Parse(
+                await File.ReadAllTextAsync(sourceFile.AbsolutePath));
+            var restoredStroke = Assert.Single(ink.Strokes);
+            Assert.Equal(320, ink.Width);
+            Assert.Equal(240, ink.Height);
+            Assert.Equal(stroke.Points.Select(point => (point.X, point.Y, point.Pressure)),
+                restoredStroke.Points.Select(point => (point.X, point.Y, point.Pressure)));
+            Assert.Equal(stroke.Color, restoredStroke.Color);
+            Assert.Equal(stroke.Width, restoredStroke.Width);
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public async Task UndoResizeRestoresOldMarkerDisplayAndAuthoredCanvasSeparately()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var stroke = new LocalInkStroke(
+                Guid.NewGuid(),
+                [
+                    new LocalInkPoint(40, 50, 0.65),
+                    new LocalInkPoint(280, 210, 0.35),
+                ],
+                "#FF445566",
+                7);
+            var seed = await SeedOneHandwritingCardAsync(
+                "D02 旧版 marker 撤销",
+                320,
+                240,
+                480,
+                360,
+                stroke);
+            await using var recording = new WindowsRecordingService(seed.Store);
+            var cloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                seed.Store,
+                () => null);
+            var window = new NativeNotesWindow(seed.Store, recording, cloud)
+            {
+                Width = 1_200,
+                Height = 800,
+            };
+            window.Show();
+            await window.AwaitInitializationForTestAsync();
+            await window.LoadNoteForTestAsync(seed.Note.NoteId);
+            window.UpdateLayout();
+            await WaitForInlineHandwritingHandlesAsync(window, 1);
+            var versionsBefore = (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count;
+
+            var card = FindInlineHandwritingCard(window, seed.Preview.MaterialId);
+            ClickInlineHandwritingCard(card);
+            var handle = Assert.Single(FindVisualChildren<HandwritingResizeHandle>(card));
+            Assert.Equal(480, handle.CurrentSize.Width);
+            Assert.Equal(360, handle.CurrentSize.Height);
+            StartDrag(handle);
+            Drag(handle, 20, 0);
+            CompleteDrag(handle, 20, 0, canceled: false);
+            var resized = await WaitForCurrentVersionChangeAsync(
+                seed.Store,
+                seed.Note.NoteId,
+                seed.Note.CurrentVersionId);
+            var resizedPreview = resized.Materials.Single(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting);
+            Assert.Equal(500, resizedPreview.Width);
+            Assert.Equal(360, resizedPreview.Height);
+            await WaitForInlineHandwritingCardAsync(window, resizedPreview.MaterialId);
+
+            var resizedCard = FindInlineHandwritingCard(
+                window,
+                resizedPreview.MaterialId);
+            ClickInlineHandwritingCard(resizedCard);
+            var undoButton = FindVisualChildren<Button>(resizedCard)
+                .Single(button => Equals(button.Content, "撤销尺寸调整"));
+            undoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var restored = await WaitForCurrentVersionChangeAsync(
+                seed.Store,
+                seed.Note.NoteId,
+                resized.CurrentVersionId);
+            Assert.Equal(
+                versionsBefore + 2,
+                (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count);
+            var restoredPreview = restored.Materials.Single(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting);
+            Assert.Equal(320, restoredPreview.Width);
+            Assert.Equal(240, restoredPreview.Height);
+            var segment = NativeNoteDocumentLayout.Parse(
+                    restored.Markdown,
+                    restored.Materials)
+                .Segments
+                .Single(item => item.MaterialId == restoredPreview.MaterialId);
+            Assert.Equal(480, segment.DisplayWidth.GetValueOrDefault());
+            Assert.Equal(360, segment.DisplayHeight.GetValueOrDefault());
+            await AssertPngSizeAsync(
+                seed.Store,
+                seed.Note.NoteId,
+                restoredPreview,
+                320,
+                240);
+            var source = LocalInkMaterialPairing.ResolveSource(
+                restoredPreview.MaterialId,
+                restored.Materials);
+            var sourceFile = await seed.Store.ResolveMaterialFileAsync(
+                seed.Note.NoteId,
+                source.MaterialId);
+            var ink = LocalInkDocumentCodec.Parse(
+                await File.ReadAllTextAsync(sourceFile.AbsolutePath));
+            Assert.Equal(320, ink.Width);
+            Assert.Equal(240, ink.Height);
+            var restoredStroke = Assert.Single(ink.Strokes);
+            Assert.Equal(
+                stroke.Points.Select(point => (point.X, point.Y, point.Pressure)),
+                restoredStroke.Points.Select(point => (point.X, point.Y, point.Pressure)));
+            Assert.Equal(stroke.Color, restoredStroke.Color);
+            Assert.Equal(stroke.Width, restoredStroke.Width);
+
+            var reopenedStore = new LocalNoteStore(Path.Combine(_root, "notes"));
+            await using var reopenedRecording =
+                new WindowsRecordingService(reopenedStore);
+            var reopenedCloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                reopenedStore,
+                () => null);
+            var reopened = new NativeNotesWindow(
+                reopenedStore,
+                reopenedRecording,
+                reopenedCloud);
+            try
+            {
+                await reopened.LoadNoteForTestAsync(seed.Note.NoteId);
+                reopened.UpdateLayout();
+                await WaitForInlineHandwritingHandlesAsync(reopened, 1);
+                var reopenedCard = FindInlineHandwritingCard(
+                    reopened,
+                    restoredPreview.MaterialId);
+                var reopenedHandle = Assert.Single(
+                    FindVisualChildren<HandwritingResizeHandle>(reopenedCard));
+                Assert.Equal(480, reopenedHandle.CurrentSize.Width);
+                Assert.Equal(360, reopenedHandle.CurrentSize.Height);
+                var reopenedChildren = reopened.DocumentFlowChildrenForTest();
+                Assert.Equal(3, reopenedChildren.Count);
+                Assert.Contains(
+                    "开头正文",
+                    Assert.IsType<TextBox>(reopenedChildren[0]).Text,
+                    StringComparison.Ordinal);
+                Assert.IsType<Border>(reopenedChildren[1]);
+                Assert.Contains(
+                    "结尾正文",
+                    Assert.IsType<TextBox>(reopenedChildren[2]).Text,
+                    StringComparison.Ordinal);
+            }
+            finally
+            {
+                reopened.Close();
+            }
+
+            window.Close();
+        });
+    }
+
+    [Fact]
+    public async Task RealThumbPointerReturnAndCancelKeepAuthoredWidthWithoutPublishing()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var seed = await SeedOneHandwritingCardAsync(
+                "D02 指针边界",
+                380,
+                240,
+                380,
+                240);
+            await using var recording = new WindowsRecordingService(seed.Store);
+            var cloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                seed.Store,
+                () => null);
+            var window = new NativeNotesWindow(seed.Store, recording, cloud)
+            {
+                Width = 850,
+                Height = 700,
+                Left = 20,
+                Top = 20,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+            };
+            window.Show();
+            window.Activate();
+            await window.AwaitInitializationForTestAsync();
+            await window.LoadNoteForTestAsync(seed.Note.NoteId);
+            window.UpdateLayout();
+            for (var attempt = 0;
+                 attempt < 6 && Math.Abs(window.InlineHandwritingAvailableWidthForTest() - 400) > 1;
+                 attempt++)
+            {
+                window.Width += 400 - window.InlineHandwritingAvailableWidthForTest();
+                window.UpdateLayout();
+            }
+
+            Assert.InRange(window.InlineHandwritingAvailableWidthForTest(), 399, 401);
+            await WaitForInlineHandwritingHandlesAsync(window, 1);
+            var card = FindInlineHandwritingCard(window, seed.Preview.MaterialId);
+            ClickInlineHandwritingCard(card);
+            var handle = Assert.Single(FindVisualChildren<HandwritingResizeHandle>(card));
+            Assert.Equal(380, handle.CurrentSize.Width);
+            var versionsBefore = (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count;
+            handle.BringIntoView();
+            window.UpdateLayout();
+            await Task.Delay(80);
+            SetForegroundWindow(new WindowInteropHelper(window).Handle);
+            var start = handle.PointToScreen(new Point(
+                handle.ActualWidth / 2,
+                handle.ActualHeight / 2));
+            RealPointer.MoveTo(start);
+            await Task.Delay(80);
+            RealPointer.Down();
+            await Task.Delay(80);
+            Assert.True(handle.IsMouseCaptured);
+            RealPointer.MoveTo(new Point(start.X + 50, start.Y));
+            await Task.Delay(120);
+            RealPointer.MoveTo(start);
+            await Task.Delay(120);
+            RealPointer.Up();
+            await Task.Delay(500);
+
+            var afterReturn = await seed.Store.LoadAsync(seed.Note.NoteId);
+            Assert.Equal(versionsBefore, (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count);
+            var afterReturnPreview = afterReturn.Materials.Single(material =>
+                material.MaterialId == seed.Preview.MaterialId);
+            Assert.Equal(380, afterReturnPreview.Width);
+            Assert.Equal(380, handle.CurrentSize.Width);
+
+            RealPointer.MoveTo(start);
+            await Task.Delay(80);
+            RealPointer.Down();
+            await Task.Delay(80);
+            RealPointer.MoveTo(new Point(start.X + 50, start.Y));
+            await Task.Delay(120);
+            Assert.True(handle.IsMouseCaptured);
+            handle.CancelDrag();
+            await Task.Delay(120);
+            RealPointer.Up();
+            await Task.Delay(500);
+            Assert.Equal(versionsBefore, (await seed.Store.ListVersionsAsync(seed.Note.NoteId)).Count);
+            Assert.Equal(380, handle.CurrentSize.Width);
+            var afterCancel = await seed.Store.LoadAsync(seed.Note.NoteId);
+            Assert.Equal(380, afterCancel.Materials.Single(material =>
+                material.MaterialId == seed.Preview.MaterialId).Width);
+            window.Close();
+        });
+    }
+
     public void Dispose()
     {
         try
@@ -961,5 +1666,141 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
         LocalNoteDocument Note,
         LocalNoteMaterial FirstPreview,
         LocalNoteMaterial SecondPreview);
+
+    private sealed record SingleCardSeed(
+        LocalNoteStore Store,
+        LocalNoteDocument Note,
+        LocalNoteMaterial Preview);
+
+    private async Task<SingleCardSeed> SeedOneHandwritingCardAsync(
+        string title,
+        int authoredWidth,
+        int authoredHeight,
+        int markerWidth,
+        int markerHeight,
+        LocalInkStroke? stroke = null)
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync(title);
+        var seeded = await store.SaveAsync(
+            note.NoteId,
+            title,
+            "开头正文\n\n结尾正文");
+        var ink = LocalInkDocumentCodec.Serialize(
+            new LocalInkDocument(
+                1,
+                authoredWidth,
+                authoredHeight,
+                [
+                    stroke ?? new LocalInkStroke(
+                        Guid.NewGuid(),
+                        [
+                            new LocalInkPoint(30, 30, 0.6),
+                            new LocalInkPoint(150, 100, 0.5),
+                        ]),
+                ]));
+        var added = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream(CreatePreviewPng()),
+            ink,
+            "尺寸卡",
+            authoredWidth,
+            authoredHeight,
+            expectedCurrentVersionId: seeded.CurrentVersionId,
+            insertMarkerAtIndex: "开头正文".Length,
+            markerWidth: authoredWidth,
+            markerHeight: authoredHeight);
+        if (markerWidth != authoredWidth || markerHeight != authoredHeight)
+        {
+            var addedPreview = added.Materials.Single(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting);
+            added = await store.SaveAsync(
+                note.NoteId,
+                added.Title,
+                NativeNoteDocumentLayout.SetMarkerSize(
+                    added.Markdown,
+                    addedPreview.MaterialId,
+                    markerWidth,
+                    markerHeight));
+        }
+
+        var preview = added.Materials.Single(material =>
+            material.Kind == LocalNoteMaterialKind.Handwriting);
+        return new SingleCardSeed(store, added, preview);
+    }
+
+    private static async Task WaitForNoticeAsync(
+        NativeNotesWindow window,
+        string fragment)
+    {
+        var notice = Assert.IsType<TextBlock>(window.FindName("EditorNoticeText"));
+        await WaitUntilAsync(
+            () => Task.FromResult(
+                notice.Text.Contains(fragment, StringComparison.Ordinal)),
+            $"窗口提示包含“{fragment}”");
+    }
+
+    private static async Task WaitUntilAsync(
+        Func<Task<bool>> condition,
+        string description)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (await condition())
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new InvalidOperationException($"等待{description}超时。");
+    }
+
+    private static class RealPointer
+    {
+        private const uint LeftDown = 0x0002;
+        private const uint LeftUp = 0x0004;
+
+        public static void MoveTo(Point point)
+        {
+            if (!SetCursorPos(
+                    (int)Math.Round(point.X),
+                    (int)Math.Round(point.Y)))
+            {
+                throw new InvalidOperationException(
+                    "SetCursorPos 失败；当前 Windows runner 不能注入真实指针。");
+            }
+        }
+
+        public static void Down() => mouse_event(
+            LeftDown,
+            0,
+            0,
+            0,
+            UIntPtr.Zero);
+
+        public static void Up() => mouse_event(
+            LeftUp,
+            0,
+            0,
+            0,
+            UIntPtr.Zero);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetCursorPos(int x, int y);
+
+        [DllImport("user32.dll")]
+        private static extern void mouse_event(
+            uint flags,
+            uint dx,
+            uint dy,
+            uint data,
+            UIntPtr extraInfo);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr windowHandle);
 
 }
