@@ -14,7 +14,10 @@ public sealed record ServerNoteMaterialRestoreBlock(
     string? InkJson,
     double? Width,
     double? Height,
-    string RawJson);
+    string RawJson)
+{
+    internal bool IsMaterialOnly { get; init; }
+}
 
 public sealed record ServerNoteMaterialRestoreFile(
     string Path,
@@ -201,7 +204,10 @@ public static class ServerNoteMaterialRestoreParser
                     null,
                     OptionalNumber(raw, "width", "Width"),
                     OptionalNumber(raw, "height", "Height"),
-                    raw.GetRawText()));
+                    raw.GetRawText())
+                {
+                    IsMaterialOnly = IsMaterialOnlyPhoto(raw),
+                });
                 continue;
             }
 
@@ -384,9 +390,6 @@ public static class ServerNoteMaterialRestoreParser
 
         if (markdown is not null)
         {
-            var blockFiles = files
-                .Where(file => !string.IsNullOrWhiteSpace(file.BlockId))
-                .ToDictionary(file => file.BlockId!, StringComparer.Ordinal);
             var expected = ProjectMarkdown(blocks, files);
             if (!string.Equals(expected, markdown, StringComparison.Ordinal))
             {
@@ -413,6 +416,11 @@ public static class ServerNoteMaterialRestoreParser
         var sections = new List<string>(blocks.Count);
         foreach (var block in blocks)
         {
+            if (block.IsMaterialOnly)
+            {
+                continue;
+            }
+
             sections.Add(block.Kind switch
             {
                 "markdown" => block.Text!,
@@ -424,6 +432,10 @@ public static class ServerNoteMaterialRestoreParser
 
         return string.Join("\n\n", sections);
     }
+
+    internal static bool IsMaterialOnlyPhoto(JsonElement block) =>
+        PropertyOrNull(block, "placement", "Placement") is { ValueKind: JsonValueKind.String } placement
+        && placement.ValueEquals("materialOnly");
 
     private static bool IsSafeRelativePath(string path)
     {

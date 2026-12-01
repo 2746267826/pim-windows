@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Pim.Client.Core.Services.Notes;
@@ -468,10 +469,9 @@ public sealed record NativeNoteDocumentLayout(
     }
 
     /// <summary>
-    /// Photo and ink blocks own their server-side position. Legacy material
-    /// markers for those block-backed files are ignored in Markdown so the
-    /// continuous view renders each file once. Recordings have no server block
-    /// kind; their local Markdown anchors are the only positional signal.
+    /// Inline photo and ink blocks own their server-side position. Legacy
+    /// Markdown markers for block-backed files are ignored. Recordings use
+    /// their local Markdown anchors for placement.
     /// </summary>
     public static NativeNoteDocumentLayout ParseServerSource(
         LocalNoteServerSource source,
@@ -486,6 +486,15 @@ public sealed record NativeNoteDocumentLayout(
         var builder = new System.Text.StringBuilder();
         foreach (var block in source.Blocks)
         {
+            if (block.Kind == "photo")
+            {
+                using var photo = JsonDocument.Parse(block.RawJson);
+                if (ServerNoteMaterialRestoreParser.IsMaterialOnlyPhoto(photo.RootElement))
+                {
+                    continue;
+                }
+            }
+
             if (builder.Length > 0)
             {
                 builder.Append("\n\n");
@@ -495,16 +504,16 @@ public sealed record NativeNoteDocumentLayout(
             {
                 try
                 {
-                    using var document = System.Text.Json.JsonDocument.Parse(block.RawJson);
+                    using var document = JsonDocument.Parse(block.RawJson);
                     if (document.RootElement.TryGetProperty("text", out var text)
-                        && text.ValueKind == System.Text.Json.JsonValueKind.String)
+                        && text.ValueKind == JsonValueKind.String)
                     {
                         builder.Append(StripBlockBackedMarkers(
                             text.GetString() ?? string.Empty,
                             blockBackedMaterialIds));
                     }
                 }
-                catch (System.Text.Json.JsonException)
+                catch (JsonException)
                 {
                     builder.Append(StripBlockBackedMarkers(
                         block.RawJson,

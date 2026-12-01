@@ -73,10 +73,13 @@ public sealed class NoteMaterialRestoreTests : IDisposable
         var document = NativeNoteDocumentLayout.ParseServerSource(source, note.Materials);
         Assert.Equal(appearsInDocument, document.Segments.Any(segment =>
             segment.Material?.MaterialId == photo.MaterialId));
+        Assert.Equal(!appearsInDocument, document.UnplacedMaterials.Any(material =>
+            material.MaterialId == photo.MaterialId));
 
         var rebuilt = await new ServerNoteMaterialBundleBuilder(reopenedStore)
             .BuildAsync(note.NoteId, note.CurrentVersionId);
         var rebuiltPhoto = Assert.Single(rebuilt.Files, file => file.Kind == "Photo");
+        Assert.Equal(photoBlock.Id, rebuiltPhoto.BlockId);
         await using var photoStream = rebuiltPhoto.OpenRead();
         using var photoBytes = new MemoryStream();
         await photoStream.CopyToAsync(photoBytes);
