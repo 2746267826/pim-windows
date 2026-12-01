@@ -21,6 +21,8 @@ using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
 using ListBox = System.Windows.Controls.ListBox;
 using MenuItem = System.Windows.Controls.MenuItem;
+using Point = System.Windows.Point;
+using ScrollViewer = System.Windows.Controls.ScrollViewer;
 using TextBlock = System.Windows.Controls.TextBlock;
 using TextBox = System.Windows.Controls.TextBox;
 
@@ -367,7 +369,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
 
         try
         {
-            for (var index = 0; index < 21; index++)
+            for (var index = 0; index < 41; index++)
             {
                 published.Add(await PublishAsync($"分页样例 {index:D2}"));
             }
@@ -439,27 +441,43 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
 
                     SelectScopes("body");
                     match.SelectedIndex = 0;
-                    sort.SelectedIndex = 2;
-                    await SearchAsync(pageQuery, "已加载 20 / 21 条");
-                    var staleOrder = published.AsEnumerable().Reverse().Take(20)
+                    sort.SelectedIndex = 1;
+                    await SearchAsync(pageQuery, "已加载 20 / 41 条");
+                    var more = Assert.IsType<Button>(window.FindName("ServerSearchMoreButton"));
+                    Assert.True(more.IsVisible && more.IsEnabled);
+                    more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "已加载 40 / 41 条");
+                    var staleOrder = published.AsEnumerable().Reverse().Take(40)
                         .Select(note => note.NoteId.ToString("D")).ToArray();
                     Assert.Equal(staleOrder, window.SearchResultRowIdsForTest);
                     var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
-                    results.SelectedIndex = 4;
-                    var selectedId = staleOrder[4];
+                    var scroll = Descendants<ScrollViewer>(results).First();
+                    results.SelectedIndex = 24;
+                    results.ScrollIntoView(results.SelectedItem);
+                    await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+                    scroll.ScrollToVerticalOffset(scroll.VerticalOffset + SelectedTop() - scroll.ViewportHeight * 0.45);
+                    await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+                    var selectedId = staleOrder[24];
+                    var previousTop = SelectedTop();
+                    Assert.InRange(previousTop, scroll.ViewportHeight * 0.35, scroll.ViewportHeight * 0.55);
 
                     var departed = published[^1];
                     var changed = await publisherStore.SaveAsync(departed.NoteId, departed.Title, "替换原稿");
                     Assert.Equal("Uploaded", (await publisher.UploadVersionAsync(
                         departed.NoteId, changed.CurrentVersionId, userConfirmedStorage: true)).Upload.Phase);
+                    var reordered = published[0];
+                    clock = clock.AddMinutes(1);
+                    changed = await publisherStore.SaveAsync(reordered.NoteId, reordered.Title, pageQuery + " 仍然匹配");
+                    Assert.Equal("Uploaded", (await publisher.UploadVersionAsync(
+                        reordered.NoteId, changed.CurrentVersionId, userConfirmedStorage: true)).Upload.Phase);
                     var arrived = await PublishAsync("分页新增样例");
 
-                    var more = Assert.IsType<Button>(window.FindName("ServerSearchMoreButton"));
                     Assert.True(more.IsVisible && more.IsEnabled);
                     more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSearchStatusAsync(window, "40901");
                     Assert.Equal(staleOrder, window.SearchResultRowIdsForTest);
                     Assert.Equal(selectedId, window.SelectedSearchResultIdForTest);
+                    Assert.InRange(SelectedTop(), previousTop - 5, previousTop + 5);
                     var failure = Assert.Single(await new NoteSearchFailureLog(
                         Path.Combine(store.Root, "search-failures.jsonl")).ReadAsync());
                     Assert.Equal("40901", failure.Code);
@@ -471,23 +489,34 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     Assert.True(restart.IsVisible && restart.IsEnabled);
                     Assert.Equal("重新搜索", restart.Content);
                     restart.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await WaitForSearchStatusAsync(window, "已加载 20 / 21 条");
+                    Assert.Equal(staleOrder, window.SearchResultRowIdsForTest);
+                    await WaitForSearchStatusAsync(window, "已加载 40 / 41 条");
+                    var expected = new[] { arrived, reordered }.Concat(published.Skip(1).Take(39).Reverse())
+                        .Select(note => note.NoteId.ToString("D")).ToArray();
+                    Assert.Equal(expected.Take(40), window.SearchResultRowIdsForTest);
                     Assert.Equal(selectedId, window.SelectedSearchResultIdForTest);
+                    Assert.InRange(SelectedTop(), previousTop - 5, previousTop + 5);
                     Assert.True(more.IsVisible && more.IsEnabled);
                     more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await WaitForSearchStatusAsync(window, "已加载 21 / 21 条");
-                    var expected = new[] { arrived }.Concat(published.Take(20).Reverse())
-                        .Select(note => note.NoteId.ToString("D")).ToArray();
+                    await WaitForSearchStatusAsync(window, "已加载 41 / 41 条");
                     Assert.Equal(expected, window.SearchResultRowIdsForTest);
                     Assert.Equal(selectedId, window.SelectedSearchResultIdForTest);
                     Assert.Equal(pageQuery, box.Text);
-                    Assert.Equal(2, sort.SelectedIndex);
+                    Assert.Equal(1, sort.SelectedIndex);
                     Assert.Equal(0, match.SelectedIndex);
                     Assert.Equal(new[] { "body" }, scopes.Where(pair => pair.Value.IsChecked).Select(pair => pair.Key));
                     Assert.Equal(failure, Assert.Single(await new NoteSearchFailureLog(
                         Path.Combine(store.Root, "search-failures.jsonl")).ReadAsync()));
                     IsolatedApiEnvironment.Trace($"[ISOLATED-SEARCH-RESTART] correlationId={failure.CorrelationId} selected={selectedId}"
-                        + $" departed={departed.NoteId:D} arrived={arrived.NoteId:D} ids={string.Join(',', expected)}");
+                        + $" departed={departed.NoteId:D} moved={reordered.NoteId:D} arrived={arrived.NoteId:D}"
+                        + $" viewportTop={previousTop:F1}/{SelectedTop():F1} ids={string.Join(',', expected)}");
+
+                    double SelectedTop()
+                    {
+                        var row = Assert.IsAssignableFrom<FrameworkElement>(
+                            results.ItemContainerGenerator.ContainerFromItem(results.SelectedItem));
+                        return row.TranslatePoint(new Point(), scroll).Y;
+                    }
 
                     void SelectScopes(params string[] fields)
                     {

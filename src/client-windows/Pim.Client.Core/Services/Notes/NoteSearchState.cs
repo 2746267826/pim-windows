@@ -33,7 +33,7 @@ public sealed class NoteSearchState
     public string? CorrelationId { get; private set; }
     public string? ErrorMessage { get; private set; }
     public bool HasMore => TotalPages > LastLoadedPage;
-    public bool RequiresRestart => LastLoadedPage > 0 && ResultSetRevision is not null && ErrorCode == "40901";
+    public bool RequiresRestart { get; private set; }
 
     public long Begin(
         NoteSearchCriteria criteria,
@@ -54,6 +54,7 @@ public sealed class NoteSearchState
         TotalPages = 0;
         LastLoadedPage = 0;
         ResultSetRevision = null;
+        RequiresRestart = false;
         IsLoading = true;
         Failure = null;
         ErrorCode = null;
@@ -64,7 +65,7 @@ public sealed class NoteSearchState
 
     public long BeginLoadMore()
     {
-        if (Criteria is null || IsLoading || !HasMore)
+        if (Criteria is null || IsLoading || !HasMore || RequiresRestart)
         {
             throw new InvalidOperationException("当前没有可继续加载的搜索结果。");
         }
@@ -109,9 +110,7 @@ public sealed class NoteSearchState
         }
         if (page.Failure is { } failure)
         {
-            Failure = failure;
-            IsLoading = false;
-            return true;
+            return ApplyDomainFailure(failure);
         }
         if (page.TotalCount < _items.Count
             || page.TotalPages < 0
@@ -148,6 +147,55 @@ public sealed class NoteSearchState
         return true;
     }
 
+    public bool ApplyRestart(
+        long requestGeneration,
+        IReadOnlyList<CloudNoteSearchPage> pages)
+    {
+        if (!IsCurrent(requestGeneration))
+        {
+            return false;
+        }
+        if (!RequiresRestart || Criteria is null || pages.Count == 0)
+        {
+            throw new InvalidOperationException("没有可重新读取的搜索结果。");
+        }
+
+        var replacement = new NoteSearchState();
+        var replacementRequest = replacement.Begin(Criteria, Account, AccountGeneration);
+        foreach (var page in pages)
+        {
+            replacement.Apply(replacementRequest, page);
+            if (replacement.Failure is { } failure)
+            {
+                return ApplyDomainFailure(failure);
+            }
+        }
+
+        _items.Clear();
+        _items.AddRange(replacement.Items);
+        _noteIds.Clear();
+        _noteIds.UnionWith(replacement._noteIds);
+        TotalCount = replacement.TotalCount;
+        TotalPages = replacement.TotalPages;
+        LastLoadedPage = replacement.LastLoadedPage;
+        ResultSetRevision = replacement.ResultSetRevision;
+        Failure = null;
+        ErrorCode = null;
+        CorrelationId = null;
+        ErrorMessage = null;
+        RequiresRestart = false;
+        IsLoading = false;
+        return true;
+    }
+
+    private bool ApplyDomainFailure(CloudNoteSearchFailure failure)
+    {
+        Failure = failure;
+        RequiresRestart |= ResultSetRevision is not null && failure.Code == "40901";
+        IsLoading = false;
+        return true;
+    }
+
     public bool Fail(
         long requestGeneration,
         string message,
@@ -163,6 +211,7 @@ public sealed class NoteSearchState
         ErrorCode = code;
         CorrelationId = correlationId;
         Failure = null;
+        RequiresRestart |= ResultSetRevision is not null && code == "40901";
         IsLoading = false;
         return true;
     }
@@ -183,6 +232,7 @@ public sealed class NoteSearchState
         TotalPages = 0;
         LastLoadedPage = 0;
         ResultSetRevision = null;
+        RequiresRestart = false;
         IsLoading = false;
         Failure = null;
         ErrorCode = null;

@@ -298,6 +298,74 @@ public sealed class NoteSearchServiceTests : IDisposable
     }
 
     [Fact]
+    public void RestartReplacesAllPreviouslyLoadedPagesAfterResultSetConflict()
+    {
+        var state = new NoteSearchState();
+        var account = new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA);
+        var request = state.Begin(
+            new NoteSearchCriteria("梯度", "all", "recent_edited"),
+            account,
+            7);
+        var oldRevision = new string('a', 64);
+        Assert.True(state.Apply(
+            request,
+            SearchPage(
+                page: 1,
+                items: [NoteHit(NoteA, "旧第一篇", "旧摘要 A", [])],
+                resultSetRevision: oldRevision)));
+        var append = state.BeginLoadMore();
+        Assert.True(state.Apply(
+            append,
+            SearchPage(
+                page: 2,
+                items: [NoteHit(NoteB, "旧第二篇", "旧摘要 B", [])],
+                resultSetRevision: oldRevision)));
+
+        var failedAppend = state.BeginLoadMore();
+        Assert.True(state.Fail(failedAppend, "搜索结果已更新", "40901", "corr-revision"));
+        Assert.True(state.RequiresRestart);
+        Assert.Equal(2, state.Items.Count);
+
+        var newRevision = new string('b', 64);
+        var firstReplacementPage = SearchPage(
+            page: 1,
+            items: [NoteHit(NoteB, "新第一篇", "新摘要 B", [])],
+            resultSetRevision: newRevision);
+        var failure = new CloudNoteSearchFailure("50301", "第二页暂时不可用", "corr-restart", true);
+        Assert.True(state.ApplyRestart(
+            state.Retry(),
+            [firstReplacementPage, SearchPage(2, []) with { Failure = failure }]));
+        Assert.Equal(failure, state.Failure);
+        Assert.Equal(new[] { NoteA, NoteB }, state.Items.Select(item => item.Id));
+        Assert.Equal(oldRevision, state.ResultSetRevision);
+        Assert.True(state.RequiresRestart);
+
+        Assert.True(state.ApplyRestart(
+            state.Retry(),
+            [
+                firstReplacementPage,
+                SearchPage(
+                    page: 2,
+                    items:
+                    [
+                        NoteHit(NoteA, "新第二篇", "新摘要 A", []),
+                        NoteHit("66666666-6666-4666-8666-666666666666", "新第三篇", "新摘要 C", []),
+                    ],
+                    resultSetRevision: newRevision),
+            ]));
+
+        Assert.Equal(
+            new[] { NoteB, NoteA, "66666666-6666-4666-8666-666666666666" },
+            state.Items.Select(item => item.Id));
+        Assert.Equal(2, state.LastLoadedPage);
+        Assert.True(state.HasMore);
+        Assert.Equal(newRevision, state.ResultSetRevision);
+        Assert.False(state.RequiresRestart);
+        Assert.Null(state.ErrorMessage);
+        Assert.Null(state.Failure);
+    }
+
+    [Fact]
     public void StaleResponseCannotReplaceANewerSearchOrAnotherAccount()
     {
         var state = new NoteSearchState();
@@ -356,7 +424,8 @@ public sealed class NoteSearchServiceTests : IDisposable
         int page,
         IReadOnlyList<SearchResult> items,
         CloudNoteAccountScope? account = null,
-        long accountGeneration = 7)
+        long accountGeneration = 7,
+        string? resultSetRevision = null)
         => new(
             "梯度",
             "all",
@@ -369,7 +438,8 @@ public sealed class NoteSearchServiceTests : IDisposable
             items,
             null,
             account ?? new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA),
-            accountGeneration);
+            accountGeneration,
+            resultSetRevision);
 
     private static GlobalSearchResultApiResponse SearchEnvelope(
         int page,

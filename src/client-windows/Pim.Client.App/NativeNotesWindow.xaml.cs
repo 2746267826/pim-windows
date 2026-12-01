@@ -540,7 +540,8 @@ public partial class NativeNotesWindow : Window
     {
         if (_noteSearch.Criteria is not { } criteria
             || _noteSearch.IsLoading
-            || !_noteSearch.HasMore)
+            || !_noteSearch.HasMore
+            || _noteSearch.RequiresRestart)
         {
             return;
         }
@@ -562,10 +563,10 @@ public partial class NativeNotesWindow : Window
         {
             return;
         }
-        if (_noteSearch.RequiresRestart && _noteSearch.Account is { } account && IsSearchScopeCurrent())
+        if (_noteSearch.RequiresRestart && IsSearchScopeCurrent())
         {
-            var restart = _noteSearch.Begin(criteria, account, _cloud.AccountGeneration);
-            await ExecuteServerSearchAsync(restart, criteria, page: 1, stage: "restart");
+            var restart = _noteSearch.Retry();
+            await ExecuteServerSearchAsync(restart, criteria, page: 1, stage: "restart", restart: true);
             return;
         }
 
@@ -630,34 +631,69 @@ public partial class NativeNotesWindow : Window
         long request,
         NoteSearchCriteria criteria,
         int page,
-        string stage)
+        string stage,
+        bool restart = false)
     {
         var discarded = false;
+        var replacedResults = false;
         RenderServerSearch();
         try
         {
-            var result = await _cloud.SearchNotesAsync(
-                criteria.Query,
-                criteria.Match,
-                criteria.Sort,
-                page,
-                pageSize: 20,
-                noteFields: criteria.NoteFields,
-                resultSetRevision: page > 1 ? _noteSearch.ResultSetRevision : null);
-            if (!IsSearchScopeCurrent())
+            var lastPageToRead = restart ? _noteSearch.LastLoadedPage : page;
+            var revision = page > 1 ? _noteSearch.ResultSetRevision : null;
+            List<CloudNoteSearchPage> replacement = [];
+            CloudNoteSearchPage result;
+            while (true)
             {
-                discarded = true;
-                DiscardSearchAsScopeChanged();
-                return;
+                result = await _cloud.SearchNotesAsync(
+                    criteria.Query,
+                    criteria.Match,
+                    criteria.Sort,
+                    page,
+                    pageSize: 20,
+                    noteFields: criteria.NoteFields,
+                    resultSetRevision: revision);
+                if (!_noteSearch.IsCurrent(request))
+                {
+                    discarded = true;
+                    return;
+                }
+                if (!IsSearchScopeCurrent())
+                {
+                    discarded = true;
+                    DiscardSearchAsScopeChanged();
+                    return;
+                }
+                if (!restart)
+                {
+                    break;
+                }
+
+                replacement.Add(result);
+                if (result.Failure is not null)
+                {
+                    break;
+                }
+
+                revision = result.ResultSetRevision
+                    ?? throw new InvalidDataException("服务器未返回搜索结果版本，无法重新读取结果。");
+                if (page >= lastPageToRead || page >= result.TotalPages)
+                {
+                    break;
+                }
+
+                page++;
             }
 
-            if (!_noteSearch.Apply(request, result))
+            var applied = restart
+                ? _noteSearch.ApplyRestart(request, replacement)
+                : _noteSearch.Apply(request, result);
+            if (!applied)
             {
-                // A late page from an abandoned query must not re-render the
-                // current list or leave a failure record for the old query.
                 discarded = true;
                 return;
             }
+            replacedResults = restart && result.Failure is null;
             if (result.Failure is { } domainFailure)
             {
                 await RecordSearchFailureAsync(
@@ -698,19 +734,19 @@ public partial class NativeNotesWindow : Window
                 criteria.Query,
                 _noteSearch.Items.Count,
                 ex);
-            _noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId);
+            discarded = !_noteSearch.Fail(request, error.Message, error.Code, error.CorrelationId);
         }
         finally
         {
-            if (!_closed && !discarded)
+            if (!_closed && !discarded && _noteSearch.IsCurrent(request))
             {
-                RenderServerSearch();
+                RenderServerSearch(replacedResults: replacedResults);
             }
-            Interlocked.Increment(ref _settledSearchRequests);
             if (discarded)
             {
                 Interlocked.Increment(ref _discardedSearchResponses);
             }
+            Interlocked.Increment(ref _settledSearchRequests);
         }
     }
 
@@ -765,29 +801,11 @@ public partial class NativeNotesWindow : Window
         UpdateServerSearchActions();
     }
 
-    private void RenderServerSearch(bool preserveScrollOffset = false)
+    private void RenderServerSearch(bool preserveScrollOffset = false, bool replacedResults = false)
     {
-        var selectedId = (ServerSearchResultsList.SelectedItem as ServerSearchResultRow)?.Item.Id;
-        var scrollViewer = FindVisualChild<ScrollViewer>(ServerSearchResultsList);
-        if (!preserveScrollOffset && scrollViewer is not null)
+        if (!_serverSearchRows.Select(row => row.Item).SequenceEqual(_noteSearch.Items))
         {
-            _searchResultsScrollOffset = scrollViewer.VerticalOffset;
-        }
-
-        _serverSearchRows.Clear();
-        foreach (var item in _noteSearch.Items)
-        {
-            _serverSearchRows.Add(new ServerSearchResultRow(item, ServerSearchResultLabel(item)));
-        }
-
-        if (selectedId is not null)
-        {
-            ServerSearchResultsList.SelectedItem = _serverSearchRows
-                .FirstOrDefault(row => string.Equals(row.Item.Id, selectedId, StringComparison.Ordinal));
-        }
-        if (scrollViewer is not null && _searchResultsScrollOffset > 0)
-        {
-            scrollViewer.ScrollToVerticalOffset(_searchResultsScrollOffset);
+            UpdateSearchResultRows(preserveScrollOffset, replacedResults);
         }
 
         if (_noteSearch.Failure is { } failure)
@@ -814,9 +832,11 @@ public partial class NativeNotesWindow : Window
         }
         else if (_noteSearch.IsLoading)
         {
-            ServerSearchStatusText.Text = _noteSearch.LastLoadedPage == 0
-                ? "正在搜索服务器…"
-                : $"正在加载第 {_noteSearch.LastLoadedPage + 1} 页，已加载结果仍可用…";
+            ServerSearchStatusText.Text = _noteSearch.RequiresRestart
+                ? "正在重新读取搜索结果…"
+                : _noteSearch.LastLoadedPage == 0
+                    ? "正在搜索服务器…"
+                    : $"正在加载第 {_noteSearch.LastLoadedPage + 1} 页，已加载结果仍可用…";
         }
         else if (_noteSearch.Items.Count == 0)
         {
@@ -831,6 +851,80 @@ public partial class NativeNotesWindow : Window
         }
 
         UpdateServerSearchActions();
+    }
+
+    private void UpdateSearchResultRows(bool preserveScrollOffset, bool replacedResults)
+    {
+        var list = ServerSearchResultsList;
+        var scrollViewer = FindVisualChild<ScrollViewer>(list);
+        if (!preserveScrollOffset && scrollViewer is not null)
+        {
+            _searchResultsScrollOffset = scrollViewer.VerticalOffset;
+        }
+
+        var previousRows = _serverSearchRows.ToArray();
+        var selectedIndex = list.SelectedIndex;
+        var anchorIndex = -1;
+        var anchorOffset = 0d;
+        if (replacedResults && scrollViewer is not null)
+        {
+            for (var index = 0; index < previousRows.Length; index++)
+            {
+                if ((anchorIndex >= 0 && index != selectedIndex)
+                    || list.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container
+                    || !container.IsVisible
+                    || !IsElementVisibleInViewport(container, scrollViewer))
+                {
+                    continue;
+                }
+
+                anchorIndex = index;
+                anchorOffset = container.TranslatePoint(new Point(), scrollViewer).Y;
+                if (index == selectedIndex || selectedIndex < 0 || index > selectedIndex)
+                {
+                    break;
+                }
+            }
+        }
+
+        _serverSearchRows.Clear();
+        foreach (var item in _noteSearch.Items)
+        {
+            _serverSearchRows.Add(new ServerSearchResultRow(item, ServerSearchResultLabel(item)));
+        }
+
+        var byId = _serverSearchRows.ToDictionary(row => row.Item.Id, StringComparer.Ordinal);
+        list.SelectedItem = FindPreviousRow(selectedIndex, allowNeighbor: replacedResults);
+        scrollViewer?.ScrollToVerticalOffset(_searchResultsScrollOffset);
+
+        if (scrollViewer is not null && FindPreviousRow(anchorIndex, allowNeighbor: true) is { } anchor)
+        {
+            list.ScrollIntoView(anchor);
+            list.UpdateLayout();
+            if (list.ItemContainerGenerator.ContainerFromItem(anchor) is FrameworkElement container)
+            {
+                var top = container.TranslatePoint(new Point(), scrollViewer).Y;
+                scrollViewer.ScrollToVerticalOffset(scrollViewer.VerticalOffset + top - anchorOffset);
+            }
+        }
+
+        ServerSearchResultRow? FindPreviousRow(int index, bool allowNeighbor)
+        {
+            if (index < 0 || _serverSearchRows.Count == 0)
+            {
+                return null;
+            }
+            if (byId.TryGetValue(previousRows[index].Item.Id, out var sameRow) || !allowNeighbor)
+            {
+                return sameRow;
+            }
+
+            return previousRows.Select((row, position) => (row.Item.Id, Distance: Math.Abs(position - index)))
+                .OrderBy(row => row.Distance)
+                .Select(row => byId.GetValueOrDefault(row.Id))
+                .FirstOrDefault(row => row is not null)
+                ?? _serverSearchRows[Math.Min(index, _serverSearchRows.Count - 1)];
+        }
     }
 
     private void RenderServerSearchFailure(string message)
@@ -859,7 +953,7 @@ public partial class NativeNotesWindow : Window
         ServerSearchButton.IsEnabled = !_noteSearch.IsLoading;
         ServerSearchMoreButton.IsEnabled = !_noteSearch.IsLoading;
         ServerSearchMoreButton.Visibility =
-            !_noteSearch.IsLoading && _noteSearch.HasMore && !failed
+            !_noteSearch.IsLoading && _noteSearch.HasMore && !failed && !_noteSearch.RequiresRestart
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         ServerSearchRetryButton.Visibility =

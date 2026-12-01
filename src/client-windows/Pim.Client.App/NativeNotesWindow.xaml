@@ -114,6 +114,7 @@
                                      Margin="0,6,0,0"
                                      BorderBrush="{StaticResource PimBorderBrush}"
                                      DisplayMemberPath="Label"
+                                     ScrollViewer.CanContentScroll="True" VirtualizingPanel.ScrollUnit="Pixel"
                                      SelectionChanged="OnServerSearchResultSelectionChanged"
                                      MouseDoubleClick="OnServerSearchResultDoubleClick" />
                             <Button x:Name="ServerSearchOpenButton" Content="打开所选结果"
