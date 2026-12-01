@@ -2383,6 +2383,17 @@ public partial class NativeNotesWindow : Window
             savePendingFirst: true);
     }
 
+    /// <summary>
+    /// 照片/音频文件的真实入口是 <see cref="OnAddPhoto"/> 与
+    /// <see cref="OnAddRecording"/>：两者在系统文件对话框选定路径后都进入
+    /// <see cref="ImportFilesAsync"/>。系统对话框无法在无交互的测试会话里驱动，
+    /// 这里只跳过对话框本身，材料入库、正文标记写回与两次保存和点击按钮一致。
+    /// </summary>
+    internal Task ImportFilesForTestAsync(
+        IReadOnlyList<string> paths,
+        LocalNoteMaterialKind kind)
+        => ImportFilesAsync(paths, kind);
+
     internal async Task<int> SearchForTestAsync(
         string query,
         string match = "all",
