@@ -3105,11 +3105,16 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 if (path == "/api/v1/native-notes/processing"
                     && _processingStatus is not null)
                 {
-                    var query = ParseQuery(request.RequestUri.Query);
-                    if (Guid.TryParse(query.GetValueOrDefault("noteId"), out var noteId)
-                        && Guid.TryParse(query.GetValueOrDefault("versionId"), out var versionId))
+                    var processingQuery = ParseQuery(request.RequestUri.Query);
+                    if (Guid.TryParse(
+                            processingQuery.GetValueOrDefault("noteId"),
+                            out var processingNoteId)
+                        && Guid.TryParse(
+                            processingQuery.GetValueOrDefault("versionId"),
+                            out var processingVersionId))
                     {
-                        ProcessingRequests.Add((noteId, versionId));
+                        ProcessingRequests.Add(
+                            (processingNoteId, processingVersionId));
                     }
                     return Task.FromResult(Json(
                         new NoteProcessingStatusDtoApiResponse
@@ -3127,21 +3132,22 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     && _asrSegments is not null)
                 {
                     const string prefix = "/api/v1/native-notes/asr-tasks/";
-                    var taskPart = path[prefix.Length..^"/segments".Length];
-                    var query = ParseQuery(request.RequestUri.Query);
-                    var offset = int.TryParse(
-                        query.GetValueOrDefault("offset"),
-                        out var parsedOffset)
-                        ? parsedOffset
+                    var segmentTaskPart = path[prefix.Length..^"/segments".Length];
+                    var segmentQuery = ParseQuery(request.RequestUri.Query);
+                    var segmentOffset = int.TryParse(
+                        segmentQuery.GetValueOrDefault("offset"),
+                        out var requestedOffset)
+                        ? requestedOffset
                         : 0;
-                    var limit = int.TryParse(
-                        query.GetValueOrDefault("limit"),
-                        out var parsedLimit)
-                        ? parsedLimit
+                    var segmentLimit = int.TryParse(
+                        segmentQuery.GetValueOrDefault("limit"),
+                        out var requestedLimit)
+                        ? requestedLimit
                         : 10;
-                    if (Guid.TryParse(taskPart, out var taskId))
+                    if (Guid.TryParse(segmentTaskPart, out var segmentTaskId))
                     {
-                        SegmentRequests.Add((taskId, offset, limit));
+                        SegmentRequests.Add(
+                            (segmentTaskId, segmentOffset, segmentLimit));
                     }
                     return Task.FromResult(Json(
                         new NoteAsrSegmentsDtoApiResponse
@@ -3150,18 +3156,18 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                             Data = new NoteAsrSegmentsDto
                             {
                                 Items = _asrSegments.Items
-                                    .Skip(offset)
-                                    .Take(limit)
+                                    .Skip(segmentOffset)
+                                    .Take(segmentLimit)
                                     .ToList(),
-                                Offset = offset,
+                                Offset = segmentOffset,
                                 Total = _asrSegments.Total,
                             },
                             Message = "ok",
                             Timestamp = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
                         }));
                 }
-                if (TryReadVersionsNoteId(path, out var noteId)
-                    && _versions.TryGetValue(noteId, out var versions))
+                if (TryReadVersionsNoteId(path, out var versionNoteId)
+                    && _versions.TryGetValue(versionNoteId, out var versions))
                 {
                     return Task.FromResult(Json(
                         new NoteMaterialUploadDtoIReadOnlyListApiResponse
