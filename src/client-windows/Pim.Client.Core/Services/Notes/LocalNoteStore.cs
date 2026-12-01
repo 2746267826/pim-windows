@@ -208,13 +208,13 @@ public sealed class LocalNoteStore
             var ordered = sort == LocalNoteSort.CreatedAtDescending
                 ? result
                     .OrderByDescending(note => note.CreatedAt)
-                    .ThenByDescending(CompareEditTime)
+                    .ThenByDescending(note => note.UpdatedAt)
                 : result
                     .OrderByDescending(CompareEditTime)
                     .ThenByDescending(note => note.CreatedAt);
             return new LocalNoteListResult(
                 ordered
-                    .ThenBy(note => note.Title, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(note => note.NoteId)
                     .ToArray(),
                 failures);
         }
