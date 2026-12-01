@@ -478,10 +478,18 @@ public sealed partial class LocalNoteStore
                     continue;
                 }
 
-                var materials = otherVersion.Materials.Count > 0
-                    ? otherVersion.Materials
-                    : otherNote.Materials;
-                if (!AddMaterialPaths(materials, paths))
+                LocalNoteMaterial[] versionMaterials;
+                try
+                {
+                    versionMaterials = ResolveVersionMaterials(otherNote, otherVersion);
+                }
+                catch (LocalNoteStoreException)
+                {
+                    unreadable = true;
+                    continue;
+                }
+
+                if (!AddMaterialPaths(versionMaterials, paths))
                 {
                     unreadable = true;
                 }

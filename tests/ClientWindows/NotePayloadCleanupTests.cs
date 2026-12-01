@@ -470,7 +470,7 @@ public sealed class NotePayloadCleanupTests : IDisposable
             }
 
             if (request.Method == HttpMethod.Get
-                && uri.AbsolutePath == "/api/v1/native-notes/versions")
+                && uri.AbsolutePath.EndsWith("/versions", StringComparison.Ordinal))
             {
                 return Json(new NoteMaterialUploadDtoIReadOnlyListApiResponse
                 {
