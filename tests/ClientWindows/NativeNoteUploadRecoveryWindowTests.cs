@@ -532,7 +532,8 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
             await Task.Delay(50);
         }
 
-        throw new Xunit.Sdk.XunitException($"等待超时：{description}。");
+        var cloud = window is NativeNotesWindow ? CloudStatus(window) : "<未知>";
+        throw new Xunit.Sdk.XunitException($"等待超时：{description}；当前云状态：{cloud}。");
     }
 
     private static async Task PumpAsync(Window window, int milliseconds)
