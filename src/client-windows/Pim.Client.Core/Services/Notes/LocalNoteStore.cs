@@ -83,8 +83,11 @@ public sealed class LocalNoteStore
                 now,
                 LocalNoteCheckpointReason.Initial,
                 note.Materials);
-            await WriteVersionLockedAsync(noteId, version, cancellationToken);
-            await WriteNoteLockedAsync(note, cancellationToken);
+            await CommitVersionAndNoteLockedAsync(
+                noteId,
+                version,
+                note,
+                cancellationToken);
             return note;
         }
         finally
@@ -698,7 +701,10 @@ public sealed class LocalNoteStore
         int width,
         int height,
         CancellationToken cancellationToken = default,
-        Guid? expectedCurrentVersionId = null)
+        Guid? expectedCurrentVersionId = null,
+        int? markerWidth = null,
+        int? markerHeight = null,
+        bool allowShrinkWithoutPadding = false)
     {
         if (string.IsNullOrWhiteSpace(vectorJson))
         {
@@ -713,6 +719,18 @@ public sealed class LocalNoteStore
             throw new ArgumentOutOfRangeException(
                 nameof(width),
                 "手写块尺寸超出允许范围。");
+        }
+
+        var displayWidth = markerWidth ?? width;
+        var displayHeight = markerHeight ?? height;
+        if (!NativeNoteBlockLayout.TryNormalizeMarkerSize(
+                displayWidth,
+                displayHeight,
+                out _))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(markerWidth),
+                "手写块显示尺寸超出允许范围。");
         }
 
         var ink = LocalInkDocumentCodec.Parse(vectorJson);
@@ -778,7 +796,9 @@ public sealed class LocalNoteStore
                     ex);
             }
 
-            var minimum = NativeNoteBlockLayout.MinimumContentSize(ink.Strokes);
+            var minimum = allowShrinkWithoutPadding
+                ? NativeNoteBlockLayout.MinimumPaintableSize(ink.Strokes)
+                : NativeNoteBlockLayout.MinimumContentSize(ink.Strokes);
             if ((width < source.Width && width < minimum.Width)
                 || (height < source.Height && height < minimum.Height))
             {
@@ -818,8 +838,8 @@ public sealed class LocalNoteStore
                     previewMaterialId,
                     newPreview.MaterialId),
                 newPreview.MaterialId,
-                width,
-                height);
+                displayWidth,
+                displayHeight);
             var orderedMaterials = OrderMaterialsForNote(
                 note,
                 markdown,
@@ -965,6 +985,7 @@ public sealed class LocalNoteStore
         try
         {
             EnsureSafeIdentifier(noteId);
+            await RecoverCurrentVersionLockedAsync(noteId, cancellationToken);
             var versionDirectory = VersionDirectoryLocked(noteId);
             if (!Directory.Exists(versionDirectory))
             {
@@ -1485,8 +1506,11 @@ public sealed class LocalNoteStore
                 now,
                 LocalNoteCheckpointReason.ImportedPackage,
                 orderedMaterials);
-            await WriteVersionLockedAsync(noteId, importedVersion, cancellationToken);
-            await WriteNoteLockedAsync(note, cancellationToken);
+            await CommitVersionAndNoteLockedAsync(
+                noteId,
+                importedVersion,
+                note,
+                cancellationToken);
             importCommitted = true;
             return new LocalNotePackageImport(
                 noteId,
@@ -1754,8 +1778,11 @@ public sealed class LocalNoteStore
                 now,
                 LocalNoteCheckpointReason.ImportedPackage,
                 orderedMaterials);
-            await WriteVersionLockedAsync(noteId, version, cancellationToken);
-            await WriteNoteLockedAsync(note, cancellationToken);
+            await CommitVersionAndNoteLockedAsync(
+                noteId,
+                version,
+                note,
+                cancellationToken);
             importCommitted = true;
             return new LocalNoteServerImport(
                 noteId,
@@ -1840,8 +1867,11 @@ public sealed class LocalNoteStore
             now,
             reason,
             materials);
-        await WriteVersionLockedAsync(note.NoteId, version, cancellationToken);
-        await WriteNoteLockedAsync(updated, cancellationToken);
+        await CommitVersionAndNoteLockedAsync(
+            note.NoteId,
+            version,
+            updated,
+            cancellationToken);
         return updated;
     }
 
@@ -1996,6 +2026,7 @@ public sealed class LocalNoteStore
         }
 
         var versionPath = VersionPathLocked(noteId, note.CurrentVersionId);
+        await RecoverCurrentVersionLockedAsync(noteId, cancellationToken);
         if (!File.Exists(versionPath))
         {
             throw new LocalNoteStoreException("笔记当前固定版本缺失，已拒绝静默加载。");
@@ -2071,7 +2102,27 @@ public sealed class LocalNoteStore
         var path = VersionPathLocked(noteId, versionId);
         if (!File.Exists(path))
         {
-            throw new LocalNoteStoreException("固定版本不存在。");
+            var pendingPath = PendingVersionPathLocked(noteId, versionId);
+            if (File.Exists(pendingPath))
+            {
+                var notePath = NotePathLocked(noteId);
+                if (File.Exists(notePath))
+                {
+                    var note = await ReadJsonAsync<LocalNoteDocument>(
+                        notePath,
+                        cancellationToken);
+                    if (note.NoteId == noteId
+                        && note.CurrentVersionId == versionId)
+                    {
+                        File.Move(pendingPath, path);
+                    }
+                }
+            }
+        }
+
+        if (!File.Exists(path))
+        {
+            throw new LocalNoteStoreException("固定版本不存在或尚未发布。");
         }
 
         var version = await ReadJsonAsync<LocalNoteVersion>(path, cancellationToken);
@@ -2119,7 +2170,77 @@ public sealed class LocalNoteStore
         BeforeWriteForTest?.Invoke(LocalNoteStoreWriteStage.Version);
         var directory = VersionDirectoryLocked(noteId);
         Directory.CreateDirectory(directory);
-        await AtomicWriteJsonAsync(VersionPathLocked(noteId, version.VersionId), version, cancellationToken);
+        await AtomicWriteJsonAsync(
+            PendingVersionPathLocked(noteId, version.VersionId),
+            version,
+            cancellationToken);
+    }
+
+    private async Task CommitVersionAndNoteLockedAsync(
+        Guid noteId,
+        LocalNoteVersion version,
+        LocalNoteDocument note,
+        CancellationToken cancellationToken)
+    {
+        await WriteVersionLockedAsync(noteId, version, cancellationToken);
+        await WriteNoteLockedAsync(note, cancellationToken);
+        await PublishVersionLockedAsync(noteId, version.VersionId, cancellationToken);
+    }
+
+    private Task PublishVersionLockedAsync(
+        Guid noteId,
+        Guid versionId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var pendingPath = PendingVersionPathLocked(noteId, versionId);
+        var versionPath = VersionPathLocked(noteId, versionId);
+        if (File.Exists(pendingPath))
+        {
+            File.Move(pendingPath, versionPath);
+        }
+        else if (!File.Exists(versionPath))
+        {
+            throw new LocalNoteStoreException(
+                "固定版本发布文件缺失，已拒绝静默继续。");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task RecoverCurrentVersionLockedAsync(
+        Guid noteId,
+        CancellationToken cancellationToken)
+    {
+        var notePath = NotePathLocked(noteId);
+        if (!File.Exists(notePath))
+        {
+            return;
+        }
+
+        LocalNoteDocument note;
+        try
+        {
+            note = await ReadJsonAsync<LocalNoteDocument>(
+                notePath,
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or LocalNoteStoreException)
+        {
+            return;
+        }
+
+        if (note.NoteId != noteId)
+        {
+            return;
+        }
+
+        var versionPath = VersionPathLocked(noteId, note.CurrentVersionId);
+        var pendingPath = PendingVersionPathLocked(noteId, note.CurrentVersionId);
+        if (!File.Exists(versionPath) && File.Exists(pendingPath))
+        {
+            File.Move(pendingPath, versionPath);
+        }
     }
 
     private async Task AtomicWriteJsonAsync<T>(
@@ -2551,6 +2672,9 @@ public sealed class LocalNoteStore
     private string VersionDirectoryLocked(Guid noteId) => Path.Combine(NoteDirectoryLocked(noteId), "versions");
     private string VersionPathLocked(Guid noteId, Guid versionId) =>
         Path.Combine(VersionDirectoryLocked(noteId), versionId.ToString("N") + ".json");
+
+    private string PendingVersionPathLocked(Guid noteId, Guid versionId) =>
+        Path.Combine(VersionDirectoryLocked(noteId), versionId.ToString("N") + ".json.pending");
 
     private static string MaterialRelativePath(string sha, string extension) =>
         Path.Combine("materials", sha[..2], sha + extension);

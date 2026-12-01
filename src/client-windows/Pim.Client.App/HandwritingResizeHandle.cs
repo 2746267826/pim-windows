@@ -30,6 +30,9 @@ internal sealed class HandwritingResizeHandle : Thumb
     private double _vertical;
     private double _displayScale = 1;
     private bool _dragging;
+    private bool _usesAbsolutePointer;
+    private Window? _pointerWindow;
+    private Point _pointerStart;
 
     public HandwritingResizeHandle()
     {
@@ -102,6 +105,11 @@ internal sealed class HandwritingResizeHandle : Thumb
         _horizontal = 0;
         _vertical = 0;
         _displayScale = NormalizeScale(DisplayScaleProvider?.Invoke() ?? 1);
+        _pointerWindow = Window.GetWindow(this);
+        _usesAbsolutePointer = IsMouseCaptured && _pointerWindow is not null;
+        _pointerStart = _usesAbsolutePointer
+            ? Mouse.GetPosition(_pointerWindow)
+            : default;
         _dragging = true;
     }
 
@@ -112,8 +120,22 @@ internal sealed class HandwritingResizeHandle : Thumb
             return;
         }
 
-        _horizontal += e.HorizontalChange / _displayScale;
-        _vertical += e.VerticalChange / _displayScale;
+        if (_usesAbsolutePointer && _pointerWindow is not null)
+        {
+            // WPF Thumb reports DragDelta in the Thumb's current local
+            // coordinates. Once the preview resizes, that origin is stale and
+            // a pointer return to the press point looks like a net movement.
+            // Track the real pointer in the stable window coordinate space.
+            var pointer = Mouse.GetPosition(_pointerWindow);
+            _horizontal = (pointer.X - _pointerStart.X) / _displayScale;
+            _vertical = (pointer.Y - _pointerStart.Y) / _displayScale;
+        }
+        else
+        {
+            _horizontal += e.HorizontalChange / _displayScale;
+            _vertical += e.VerticalChange / _displayScale;
+        }
+
         CurrentSize = NativeNoteBlockLayout.ResizeFromDrag(
             _start,
             MinimumSize,
@@ -133,6 +155,15 @@ internal sealed class HandwritingResizeHandle : Thumb
         }
 
         _dragging = false;
+        if (_usesAbsolutePointer && _pointerWindow is not null)
+        {
+            var pointer = Mouse.GetPosition(_pointerWindow);
+            _horizontal = (pointer.X - _pointerStart.X) / _displayScale;
+            _vertical = (pointer.Y - _pointerStart.Y) / _displayScale;
+        }
+
+        _usesAbsolutePointer = false;
+        _pointerWindow = null;
         if (e.Canceled)
         {
             Reset(_start);

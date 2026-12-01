@@ -68,6 +68,26 @@ public static class NativeNoteBlockLayout
         IEnumerable<LocalInkStroke> strokes)
     {
         ArgumentNullException.ThrowIfNull(strokes);
+        return MinimumInkSize(strokes, ResizePadding);
+    }
+
+    /// <summary>
+    /// Smallest canvas that still contains every point and its complete stroke
+    /// width, without the drag-only white margin. Restoring a previously
+    /// authored size must pass this stricter data-loss check while a normal
+    /// shrink gesture keeps <see cref="ResizePadding"/>.
+    /// </summary>
+    public static NativeNoteBlockSize MinimumPaintableSize(
+        IEnumerable<LocalInkStroke> strokes)
+    {
+        ArgumentNullException.ThrowIfNull(strokes);
+        return MinimumInkSize(strokes, 0);
+    }
+
+    private static NativeNoteBlockSize MinimumInkSize(
+        IEnumerable<LocalInkStroke> strokes,
+        double padding)
+    {
         var width = (double)MinWidth;
         var height = (double)MinHeight;
         foreach (var stroke in strokes)
@@ -77,10 +97,10 @@ public static class NativeNoteBlockLayout
             {
                 width = Math.Max(
                     width,
-                    point.X + radius + ResizePadding);
+                    point.X + radius + padding);
                 height = Math.Max(
                     height,
-                    point.Y + radius + ResizePadding);
+                    point.Y + radius + padding);
             }
         }
 
