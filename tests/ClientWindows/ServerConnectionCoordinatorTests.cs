@@ -132,7 +132,8 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
 
         Assert.True(result.Success);
         Assert.True(auth.IsAuthenticated);
-        Assert.Equal("alice@example.test", auth.CurrentUsername);
+        // 客户端必须采用服务端确认的账号，而不是把输入原样当成本地身份。
+        Assert.Equal("login-user", auth.CurrentUsername);
         Assert.Equal("alice@example.test", preferences.LastUsername);
         var login = Assert.Single(handler.Requests);
         Assert.Equal(HttpMethod.Post, login.Method);
@@ -244,7 +245,9 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
         Assert.Equal("offline-user", auth.CurrentUsername);
 
         // “重开”等价于新进程用同一份 token 再恢复：仍然保留凭据，不把一次超时当登出。
-        var reopened = new AuthService(new ApiClient(() => handler), _tokenPath);
+        var reopenedApi = new ApiClient(() => handler);
+        reopenedApi.SetBaseUrl("https://pim.example.test");
+        var reopened = new AuthService(reopenedApi, _tokenPath);
         var second = await reopened.TryRestoreTokenDetailedAsync();
         Assert.Equal(Pim.Client.Core.Models.TokenRestoreResult.PendingNetwork, second);
         Assert.True(File.Exists(_tokenPath));

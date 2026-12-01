@@ -192,7 +192,7 @@ public partial class App : Application
             {
                 try
                 {
-                    var scope = Startup.CurrentLocalAsrScope(authService);
+                    var scope = Pim.Client.App.Startup.CurrentLocalAsrScope(authService);
                     _ = ObserveLocalRuntimeScopeSwitchAsync(
                         localRuntimeGuard.SwitchScopeAsync(scope));
                 }
