@@ -110,6 +110,14 @@
                                      DisplayMemberPath="Label"
                                      SelectionChanged="OnServerSearchResultSelectionChanged"
                                      MouseDoubleClick="OnServerSearchResultDoubleClick" />
+                            <DockPanel Margin="0,6,0,0">
+                                <TextBlock DockPanel.Dock="Left" Text="命中来源"
+                                           VerticalAlignment="Center" FontSize="11"
+                                           Foreground="{StaticResource PimMutedTextBrush}" />
+                                <ComboBox x:Name="ServerSearchSourceBox" MinWidth="140"
+                                          Margin="8,0,0,0" IsEnabled="False"
+                                          AutomationProperties.Name="搜索结果命中来源" />
+                            </DockPanel>
                             <Button x:Name="ServerSearchOpenButton" Content="打开所选结果"
                                     Style="{StaticResource PimSecondaryButton}"
                                     Margin="0,6,0,0" IsEnabled="False"
@@ -482,15 +490,6 @@
 
                                 <Border BorderBrush="{StaticResource PimBorderBrush}"
                                         BorderThickness="0,1,0,0" Padding="0,16,0,0" />
-                                <TextBlock Text="正文"
-                                           FontSize="12"
-                                           Foreground="{StaticResource PimMutedTextBrush}"
-                                           Margin="0,0,0,8" />
-                                <TextBlock Text="文字可直接编辑；照片、手写和录音按顺序夹在正文中。插入材料会使用当前文字段落的光标位置。"
-                                           FontSize="12"
-                                           Foreground="{StaticResource PimMutedTextBrush}"
-                                           TextWrapping="Wrap"
-                                           Margin="0,0,0,10" />
                                 <Border x:Name="SearchTargetNotice" Margin="0,0,0,10" Padding="10,7"
                                         CornerRadius="8"
                                         Background="{StaticResource PimMutedSurfaceBrush}"
@@ -500,7 +499,95 @@
                                                FontSize="12"
                                                Foreground="{StaticResource PimActivityBrush}" />
                                 </Border>
-                                <StackPanel x:Name="DocumentFlowPanel" />
+                                <TabControl x:Name="NoteContentTabs" Margin="0,0,0,12"
+                                            SelectedIndex="0" BorderThickness="0"
+                                            Background="Transparent"
+                                            SelectionChanged="OnNoteContentTabChanged">
+                                    <TabItem Header="正文">
+                                        <StackPanel Margin="0,8,0,0">
+                                            <TextBlock Text="文字可直接编辑；照片、手写和录音按顺序夹在正文中。插入材料会使用当前文字段落的光标位置。"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,10" />
+                                            <StackPanel x:Name="DocumentFlowPanel" />
+                                        </StackPanel>
+                                    </TabItem>
+                                    <TabItem Header="总结">
+                                        <StackPanel Margin="0,8,0,0">
+                                            <TextBlock x:Name="SummaryHitText"
+                                                       TextWrapping="Wrap"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource PimActivityBrush}"
+                                                       Margin="0,0,0,8"
+                                                       Visibility="Collapsed" />
+                                            <TextBlock Text="总结与标签来自服务器当前固定版本；标题仍在上方可直接编辑。"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,8" />
+                                            <TextBlock Text="总结"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       Margin="0,0,0,4" />
+                                            <TextBox x:Name="SummaryBox" IsReadOnly="True"
+                                                     AcceptsReturn="True" TextWrapping="Wrap"
+                                                     VerticalScrollBarVisibility="Auto"
+                                                     MinHeight="100"
+                                                     Padding="8"
+                                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                                     Background="{StaticResource PimSurfaceBrush}"
+                                                     Foreground="{StaticResource PimTextBrush}" />
+                                            <TextBlock Text="标签"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       Margin="0,10,0,4" />
+                                            <TextBox x:Name="TagsBox" IsReadOnly="True"
+                                                     TextWrapping="Wrap"
+                                                     MinHeight="32"
+                                                     Padding="8"
+                                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                                     Background="{StaticResource PimSurfaceBrush}"
+                                                     Foreground="{StaticResource PimTextBrush}" />
+                                        </StackPanel>
+                                    </TabItem>
+                                    <TabItem Header="概览">
+                                        <StackPanel Margin="0,8,0,0">
+                                            <TextBlock Text="概览来自服务器当前固定版本；本机没有该内容时会明确显示。"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,8" />
+                                            <TextBox x:Name="OverviewBox" IsReadOnly="True"
+                                                     AcceptsReturn="True" TextWrapping="Wrap"
+                                                     VerticalScrollBarVisibility="Auto"
+                                                     MinHeight="120"
+                                                     Padding="8"
+                                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                                     Background="{StaticResource PimSurfaceBrush}"
+                                                     Foreground="{StaticResource PimTextBrush}" />
+                                        </StackPanel>
+                                    </TabItem>
+                                    <TabItem Header="转写">
+                                        <StackPanel Margin="0,8,0,0">
+                                            <TextBlock x:Name="TranscriptStateText"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,8"
+                                                       Text="转写来自服务器当前处理结果。" />
+                                            <TextBox x:Name="TranscriptBox" IsReadOnly="True"
+                                                     AcceptsReturn="True" TextWrapping="Wrap"
+                                                     VerticalScrollBarVisibility="Auto"
+                                                     MinHeight="140"
+                                                     Padding="8"
+                                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                                     Background="{StaticResource PimSurfaceBrush}"
+                                                     Foreground="{StaticResource PimTextBrush}" />
+                                        </StackPanel>
+                                    </TabItem>
+                                </TabControl>
 
                                 <Expander Header="材料索引（独立文件与操作）"
                                           IsExpanded="False"

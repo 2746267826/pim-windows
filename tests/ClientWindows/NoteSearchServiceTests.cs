@@ -288,6 +288,74 @@ public sealed class NoteSearchServiceTests : IDisposable
     }
 
     [Fact]
+    public void DuplicateNoteAcrossPagesMergesSourcesAndKeepsTheServerRowOrder()
+    {
+        var state = new NoteSearchState();
+        var account = new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA);
+        var firstRequest = state.Begin(
+            new NoteSearchCriteria("梯度", "all", "relevance"),
+            account,
+            11);
+
+        Assert.True(state.Apply(
+            firstRequest,
+            SearchPage(
+                page: 1,
+                accountGeneration: 11,
+                items:
+                [
+                    DuplicateSourceHit(NoteA, "body", "正文", 1),
+                    NoteHit(NoteB, "第二篇", "摘要 B", []),
+                ])));
+
+        var appendRequest = state.BeginLoadMore();
+        Assert.True(state.Apply(
+            appendRequest,
+            SearchPage(
+                page: 2,
+                accountGeneration: 11,
+                items:
+                [
+                    DuplicateSourceHit(NoteA, "title", "标题", null),
+                ])));
+
+        Assert.Equal(new[] { NoteA, NoteB }, state.Items.Select(item => item.Id));
+        var merged = Assert.Single(state.Items, item => item.Id == NoteA);
+        Assert.Equal(
+            new[] { "body", "title" },
+            merged.FieldLocations!.Select(location => location.Field));
+        Assert.Equal(
+            new[] { "body", "title" },
+            merged.MatchedFields!);
+    }
+
+    private static SearchResult DuplicateSourceHit(
+        string id,
+        string field,
+        string label,
+        int? index)
+        => new()
+        {
+            Domain = "note",
+            FieldLocations =
+            [
+                new SearchFieldLocation
+                {
+                    Field = field,
+                    Index = index,
+                    Label = label,
+                },
+            ],
+            Id = id,
+            MatchedFields = [field],
+            ModuleName = "notes",
+            Snippet = "……梯度……",
+            Title = "同一篇",
+            Type = "note",
+            Url = $"/native-notes?note={id}",
+        };
+
+    [Fact]
     public void StaleResponseCannotReplaceANewerSearchOrAnotherAccount()
     {
         var state = new NoteSearchState();
