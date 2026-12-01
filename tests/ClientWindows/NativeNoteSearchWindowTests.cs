@@ -255,7 +255,10 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     [Fact]
     public async Task NextPageFailureKeepsLoadedResultsAndRetriesWithoutDuplicatesOrGaps()
     {
-        var (store, firstNote, secondNote, thirdNote) = await StoreWithLocalCopiesAsync();
+        var store = new LocalNoteStore(_root);
+        var firstNote = Guid.NewGuid();
+        var secondNote = Guid.NewGuid();
+        var thirdNote = Guid.NewGuid();
         var handler = new SearchHandler();
         handler.EnqueuePage(Page(
             query: "梯度",
@@ -289,7 +292,6 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     window.Show();
                     await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
 
-                    Assert.Equal(2, await window.SearchForTestAsync("梯度"));
                     var search = Assert.IsType<Expander>(window.FindName("ServerSearchExpander"));
                     if (!search.IsVisible)
                     {
@@ -297,8 +299,14 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }
                     search.IsExpanded = true;
-                    await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+                    var searchButton = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
+                    await WaitForAsync(window, () => searchButton.IsVisible && searchButton.IsEnabled,
+                        "展开笔记列表中的全文搜索");
+                    Assert.IsType<TextBox>(window.FindName("ServerSearchBox")).Text = "梯度";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 1);
                     var results = Assert.IsType<ListBox>(window.FindName("ServerSearchResultsList"));
+                    Assert.Equal(2, results.Items.Count);
                     results.SelectedIndex = 1;
                     var more = Assert.IsType<Button>(window.FindName("ServerSearchMoreButton"));
                     Assert.True(more.IsVisible && more.IsEnabled,
@@ -310,7 +318,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Equal(secondNote.ToString("D"), window.SelectedSearchResultIdForTest);
                     Assert.Contains("已加载结果仍保留", window.SearchStatusForTest, StringComparison.Ordinal);
                     var initialRetry = Assert.IsType<Button>(window.FindName("ServerSearchRetryButton"));
-                    Assert.False(initialRetry.IsVisible);
+                    Assert.False(initialRetry.IsVisible, "续页失败的重试入口应留在已有结果的末尾。");
                     var pageRetry = Assert.IsType<Button>(window.FindName("ServerSearchMoreRetryButton"));
                     Assert.True(pageRetry.IsVisible && pageRetry.IsEnabled);
                     window.UpdateLayout();
