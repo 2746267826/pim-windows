@@ -1569,6 +1569,20 @@ public partial class NativeNotesWindow : Window
                 return false;
             }
 
+            // Saving can refresh the local list and restore the previous note's
+            // selection. Re-assert the row this operation is opening so the
+            // selection-generation guard below does not reject it.
+            var wasLoading = _loading;
+            _loading = true;
+            try
+            {
+                NotesList.SelectedItem = FindNoteRow(summary.NoteId);
+            }
+            finally
+            {
+                _loading = wasLoading;
+            }
+
             return await LoadNoteAsync(summary, selectionGeneration, artifactGeneration);
         }
         finally
