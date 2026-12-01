@@ -1863,8 +1863,8 @@ public sealed class LocalNoteStore
             var note = new LocalNoteDocument
             {
                 NoteId = noteId,
-                CreatedAt = now,
-                UpdatedAt = now,
+                CreatedAt = package.CreatedAt ?? now,
+                UpdatedAt = package.ContentUpdatedAt,
                 CurrentVersionId = versionId,
                 Title = title,
                 Markdown = markdown,

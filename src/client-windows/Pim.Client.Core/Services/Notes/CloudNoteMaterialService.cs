@@ -583,6 +583,7 @@ public sealed class CloudNoteMaterialService
                 markdown);
             var restorePackage = await BuildRestorePackageAsync(
                     parsed,
+                    serverVersion.Upload.CreatedAt,
                     noteJson,
                     serverVersion.InputJson,
                     serverVersion.ManifestJson,
@@ -1232,6 +1233,7 @@ public sealed class CloudNoteMaterialService
 
     private static async Task<LocalNoteServerRestorePackage> BuildRestorePackageAsync(
         ServerNoteMaterialRestorePackage parsed,
+        DateTimeOffset acceptedAt,
         string noteJson,
         string inputJson,
         string manifestJson,
@@ -1551,7 +1553,15 @@ public sealed class CloudNoteMaterialService
             parsed.Title,
             parsed.Markdown,
             materials,
-            serverSource);
+            serverSource)
+        {
+            CreatedAt = parsed.CreatedAt,
+            // The server accepts a client save time up to one day after upload acceptance.
+            ContentUpdatedAt = parsed.ContentUpdatedAt is { } savedAt
+                && savedAt.ToUnixTimeMilliseconds() <= acceptedAt.ToUnixTimeMilliseconds() + 86_400_000
+                ? savedAt
+                : null,
+        };
     }
 
     internal static string ConvertServerInkToLocalSource(

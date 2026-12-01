@@ -196,7 +196,11 @@ public sealed record LocalNoteServerRestorePackage(
     string Title,
     string Markdown,
     IReadOnlyList<LocalNoteServerMaterialInput> Materials,
-    LocalNoteServerSource ServerSource);
+    LocalNoteServerSource ServerSource)
+{
+    public DateTimeOffset? CreatedAt { get; init; }
+    public DateTimeOffset? ContentUpdatedAt { get; init; }
+}
 
 public sealed record LocalNoteServerImport(
     Guid NoteId,
