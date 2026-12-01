@@ -63,6 +63,7 @@ public partial class NativeNotesWindow : Window
     private int _notesStatusFailureCount;
     private Guid? _activeRecordingNoteId;
     private TimeSpan _activeRecordingElapsed;
+    private bool _activeRecordingPaused;
     private Guid? _expandedNoteStatusId;
     private SearchOpenTarget? _pendingSearchTarget;
     private bool _searchReturnPending;
@@ -396,6 +397,15 @@ public partial class NativeNotesWindow : Window
         catch (Exception ex)
         {
             var message = CloudNoteErrorMessage.Describe(ex);
+            if (ex is NoteApiResponseException response)
+            {
+                Services.Logger.Warn($"Native note upload failed: note={noteId:D} version={versionId:D} "
+                    + $"http={(int)response.StatusCode!.Value} code={response.Code} correlationId={response.CorrelationId}");
+                if (response.CorrelationId is { } id)
+                {
+                    message += $" · 关联编号 {id}";
+                }
+            }
             CloudStatusText.Text = $"云端上传未完成；本机固定版本未修改。{message}";
         }
         finally
@@ -1113,6 +1123,13 @@ public partial class NativeNotesWindow : Window
         string? HttpStatus,
         bool Retryable) DescribeSearchFailure(Exception error)
     {
+        if (error is NoteApiResponseException response)
+        {
+            var status = $"HTTP {(int)response.StatusCode!.Value}";
+            return (CloudNoteErrorMessage.Describe(response),
+                response.Code?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? status,
+                response.CorrelationId, "http", status, true);
+        }
         if (error is System.Net.Http.HttpRequestException http)
         {
             var status = http.StatusCode is { } code ? $"HTTP {(int)code}" : null;
@@ -2785,6 +2802,10 @@ public partial class NativeNotesWindow : Window
             && state.NoteId is { } recordingNoteId
             && recordingNoteId != _current.NoteId;
         var clock = NativeNotePresentation.RecordingClock(state.Elapsed);
+        PauseRecordingButton.Visibility = state.IsRecording
+            && state.Phase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         if (state.IsRecording)
         {
             if (RecordButton is not null)
@@ -2849,10 +2870,11 @@ public partial class NativeNotesWindow : Window
     {
         _activeRecordingNoteId = state.IsRecording ? state.NoteId : null;
         _activeRecordingElapsed = state.IsRecording ? state.Elapsed : default;
+        _activeRecordingPaused = state.Phase == WindowsRecordingPhase.Suspended;
         foreach (var row in _notes)
         {
             var isRecording = state.IsRecording && state.NoteId == row.Note.NoteId;
-            row.SetRecording(isRecording, isRecording ? state.Elapsed : default);
+            row.SetRecording(isRecording, isRecording ? state.Elapsed : default, isRecording && _activeRecordingPaused);
         }
     }
 
@@ -2868,6 +2890,11 @@ public partial class NativeNotesWindow : Window
                 ? $"录音 {state.SegmentNumber} 中"
                 : "本次录音中",
         };
+
+    private void OnPauseRecording(object sender, RoutedEventArgs e)
+    {
+        _recording.Pause();
+    }
 
     private void OnContinueRecording(object sender, RoutedEventArgs e)
     {
@@ -3233,7 +3260,8 @@ public partial class NativeNotesWindow : Window
                     bindingDataAvailable,
                     isRecording,
                     isRecording ? _activeRecordingElapsed : default,
-                    isUploadActive);
+                    isUploadActive,
+                    isRecording && _activeRecordingPaused);
                 row.SetStatusExpanded(summary.NoteId == _expandedNoteStatusId);
                 if (StatusCacheKeyFor(row, account, accountGeneration) is { } cacheKey
                     && _noteStatusCache.TryGetValue(cacheKey, out var cachedStatus))

@@ -10,6 +10,7 @@ using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Button = System.Windows.Controls.Button;
+using ListBox = System.Windows.Controls.ListBox;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
@@ -68,7 +69,9 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                     capture.Last.Emit([0, 0, 0, 32]);
                     Assert.Contains("录音中", row.RecordingText, StringComparison.Ordinal);
 
-                    Assert.True(recording.Pause());
+                    var pause = Assert.IsType<Button>(window.FindName("PauseRecordingButton"));
+                    Assert.Equal(Visibility.Visible, pause.Visibility);
+                    pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     var paused = recording.CurrentState;
                     var pausedText = row.RecordingText;
                     Assert.Equal(WindowsRecordingPhase.Suspended, paused.Phase);

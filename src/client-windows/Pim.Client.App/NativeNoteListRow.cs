@@ -30,6 +30,7 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     private NativeNoteStatusLoadState _statusLoadState;
     private string? _statusError;
     private bool _isRecording;
+    private bool _isRecordingPaused;
     private TimeSpan _recordingElapsed;
     private bool _isUploadActive;
     private bool _isStatusExpanded;
@@ -41,13 +42,15 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         bool bindingDataAvailable,
         bool isRecording,
         TimeSpan recordingElapsed,
-        bool isUploadActive = false)
+        bool isUploadActive = false,
+        bool isRecordingPaused = false)
     {
         Note = note;
         _binding = binding;
         _isAuthenticated = isAuthenticated;
         _bindingDataAvailable = bindingDataAvailable;
         _isRecording = isRecording;
+        _isRecordingPaused = isRecordingPaused;
         _recordingElapsed = recordingElapsed;
         _isUploadActive = isUploadActive;
         Presentation = BuildPresentation();
@@ -177,14 +180,15 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         RebuildPresentation();
     }
 
-    public void SetRecording(bool isRecording, TimeSpan elapsed)
+    public void SetRecording(bool isRecording, TimeSpan elapsed, bool isPaused = false)
     {
-        if (_isRecording == isRecording && _recordingElapsed == elapsed)
+        if (_isRecording == isRecording && _recordingElapsed == elapsed && _isRecordingPaused == isPaused)
         {
             return;
         }
 
         _isRecording = isRecording;
+        _isRecordingPaused = isPaused;
         _recordingElapsed = elapsed;
         RebuildPresentation();
     }
@@ -233,7 +237,8 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
             _isRecording,
             _recordingElapsed,
             _bindingDataAvailable,
-            _isUploadActive);
+            _isUploadActive,
+            _isRecordingPaused);
 
     private void RebuildPresentation()
     {

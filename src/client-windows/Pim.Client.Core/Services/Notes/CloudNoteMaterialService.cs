@@ -148,6 +148,7 @@ public sealed class CloudNoteMaterialService
                     UpdatedAt = DateTimeOffset.UtcNow,
                     UploadAttemptId = null,
                     UploadError = null,
+                    UploadCorrelationId = null,
                 };
                 if (binding.UploadAttemptId is { } uploadAttemptId
                     && uploadAttemptId != Guid.Empty)
@@ -393,7 +394,8 @@ public sealed class CloudNoteMaterialService
                 attemptId,
                 "Failed",
                 CloudNoteErrorMessage.Describe(ex),
-                CancellationToken.None);
+                CancellationToken.None,
+                (ex as NoteApiResponseException)?.CorrelationId);
             throw;
         }
     }
@@ -1060,13 +1062,15 @@ public sealed class CloudNoteMaterialService
         Guid attemptId,
         string phase,
         string error,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? correlationId = null)
     {
         var failed = uploading with
         {
             Phase = phase,
             UploadAttemptId = attemptId,
             UploadError = NoteProcessingStatusView.SanitizeUserVisibleText(error),
+            UploadCorrelationId = correlationId,
             UpdatedAt = DateTimeOffset.UtcNow,
         };
         try

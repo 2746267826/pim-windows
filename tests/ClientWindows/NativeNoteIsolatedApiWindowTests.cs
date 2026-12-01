@@ -498,12 +498,13 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
         var server = _isolated.Manifest;
         var query = server.Queries["shared"];
         var expectedIds = new[] { server.Notes["jia_body"].NoteId, server.Notes["jia_material"].NoteId };
-        var wire = new SearchFaultHandler();
-        var api = new ApiClient(() => wire);
+        SearchFaultHandler? handler = null;
+        var api = new ApiClient(() => handler = new SearchFaultHandler());
         var auth = new AuthService(api, Path.Combine(_root, "jia-token-search-retry.json"))
         {
             ServerUrl = _isolated.ApiBaseUrl,
         };
+        var wire = Assert.IsType<SearchFaultHandler>(handler);
         var credentials = _isolated.Credentials.Jia!;
         Assert.True(await auth.LoginAsync(credentials.Username, credentials.Password));
         var accountId = Assert.IsType<string>(auth.CurrentUserId);
@@ -824,8 +825,9 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                 clientFailure = persistedFailure.UploadError,
             });
             IsolatedApiEnvironment.Trace(result);
-            Assert.True(persistedFailure.UploadError?.Contains(failure.CorrelationId, StringComparison.Ordinal) == true,
-                result);
+            Assert.True(persistedFailure.UploadCorrelationId == failure.CorrelationId, result);
+            Assert.Contains("HTTP 400", persistedFailure.UploadError ?? string.Empty, StringComparison.Ordinal);
+            Assert.Contains("40001", persistedFailure.UploadError ?? string.Empty, StringComparison.Ordinal);
         }
         finally
         {

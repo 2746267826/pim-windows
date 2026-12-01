@@ -228,6 +228,7 @@ public sealed record LocalNoteCloudBinding
     public required DateTimeOffset UpdatedAt { get; init; }
     public Guid? UploadAttemptId { get; init; }
     public string? UploadError { get; init; }
+    public string? UploadCorrelationId { get; init; }
 }
 
 public sealed record LocalNoteImportLimits
