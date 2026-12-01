@@ -226,17 +226,12 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                         target.NoteId,
                         rowBeforeFailureRefresh,
                         "503 失败后列表按持久化回执重建");
-                    await WaitForRowsRebuiltAsync(
-                        window,
-                        target.NoteId,
-                        rowBeforeCancelRefresh,
-                        "取消后列表按持久化回执重建");
                     await WaitForAnchorAsync(
                         list,
                         scroll,
                         target.NoteId,
                         anchorTopBefore!.Value,
-                        "取消后目标行仍停在原浏览位置");
+                        "503 失败后目标行仍停在原浏览位置");
                     AssertAnchorKept(
                         list,
                         scroll,
@@ -313,12 +308,17 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     Assert.Equal(noteJsonBefore, await File.ReadAllTextAsync(notePath));
                     Assert.Equal(fixedVersionJsonBefore, await File.ReadAllTextAsync(fixedVersionPath));
                     Assert.Equal(currentVersionJsonBefore, await File.ReadAllTextAsync(currentVersionPath));
+                    await WaitForRowsRebuiltAsync(
+                        window,
+                        target.NoteId,
+                        rowBeforeCancelRefresh,
+                        "取消后列表按持久化回执重建");
                     await WaitForAnchorAsync(
                         list,
                         scroll,
                         target.NoteId,
                         anchorTopBefore!.Value,
-                        "上传状态刷新后目标行仍停在原浏览位置");
+                        "取消后目标行仍停在原浏览位置");
                     AssertAnchorKept(
                         list,
                         scroll,
