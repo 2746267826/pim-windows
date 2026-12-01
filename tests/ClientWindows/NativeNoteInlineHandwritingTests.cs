@@ -389,14 +389,15 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.Contains(
                     resizedVersion.MaterialIds,
                     materialId => materialId == resizedPreview.MaterialId);
-                Assert.Equal(
-                    firstOriginal.MaterialId,
-                    Assert.Single(
-                        (await seed.Store.LoadVersionAsync(
-                            seed.Note.NoteId,
-                            beforeResizeVersionId)).MaterialIds,
-                        materialId => materialId == firstOriginal.MaterialId
-                            || materialId == originalSource.MaterialId));
+                var beforeResizeVersion = await seed.Store.LoadVersionAsync(
+                    seed.Note.NoteId,
+                    beforeResizeVersionId);
+                Assert.Contains(
+                    beforeResizeVersion.MaterialIds,
+                    materialId => materialId == firstOriginal.MaterialId);
+                Assert.Contains(
+                    beforeResizeVersion.MaterialIds,
+                    materialId => materialId == originalSource.MaterialId);
                 Assert.Equal(
                     originalPreviewBytes,
                     await File.ReadAllBytesAsync(
@@ -932,7 +933,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             Environment.TickCount,
             MouseButton.Left)
         {
-            RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent,
+            RoutedEvent = Mouse.PreviewMouseDownEvent,
             Source = card,
         });
     }
