@@ -49,7 +49,7 @@ public partial class NativeNotesWindow : Window
     private bool _creatingNote;
     private long _noteChoiceGeneration;
     private CancellationTokenSource? _notesRefreshCancellation;
-    private Task? _pendingAutoSave;
+    private bool _savingEditorContents;
     private HashSet<Guid> _recordingBaselineMaterialIds = [];
     private PendingRecordingCommit? _pendingRecordingCommit;
     private Func<Task>? _noticeRetry;
@@ -605,19 +605,7 @@ public partial class NativeNotesWindow : Window
     private async void OnSaveTimer(object? sender, EventArgs e)
     {
         _saveTimer.Stop();
-        var save = SavePendingAsync();
-        _pendingAutoSave = save;
-        try
-        {
-            await save;
-        }
-        finally
-        {
-            if (ReferenceEquals(_pendingAutoSave, save))
-            {
-                _pendingAutoSave = null;
-            }
-        }
+        await SavePendingAsync();
     }
 
     private async void OnAddPhoto(object sender, RoutedEventArgs e)
@@ -2131,6 +2119,7 @@ public partial class NativeNotesWindow : Window
             return true;
         }
 
+        _savingEditorContents = true;
         try
         {
             _current = await _store.SaveAsync(_current.NoteId, title, markdown);
@@ -2147,6 +2136,10 @@ public partial class NativeNotesWindow : Window
             SaveStateText.Text = "保存失败，当前正文仍保留在窗口中";
             ShowFailure("本机自动保存失败；正文仍在窗口中", ex, retry ?? SavePendingAsync);
             return false;
+        }
+        finally
+        {
+            _savingEditorContents = false;
         }
     }
 
@@ -4073,19 +4066,17 @@ public partial class NativeNotesWindow : Window
 
         _cloudUi.ClearDraft();
 
-        var pendingAutoSave = _pendingAutoSave;
-        var hasPendingAutoSave = pendingAutoSave is { IsCompleted: false };
-        var hasPendingEdits = _current is not null
-            && (!string.Equals(_current.Title, TitleBox.Text, StringComparison.Ordinal)
-                || !string.Equals(_current.Markdown, GetDocumentMarkdown(), StringComparison.Ordinal));
-        if (_current is not null && (hasPendingEdits || hasPendingAutoSave))
+        // An in-flight save can still change the saved copy even if the editor matches it now.
+        if (_current is not null
+            && (_savingEditorContents
+                || !string.Equals(_current.Title, TitleBox.Text, StringComparison.Ordinal)
+                || !string.Equals(_current.Markdown, GetDocumentMarkdown(), StringComparison.Ordinal)))
         {
             e.Cancel = true;
             _closing = true;
             ApplyEditorInteractionState();
             SaveStateText.Text = "正在保存后关闭…";
-            var saved = pendingAutoSave is null || await pendingAutoSave;
-            if (saved && await SavePendingAsync())
+            if (await SavePendingAsync())
             {
                 await Dispatcher.InvokeAsync(() =>
                 {
