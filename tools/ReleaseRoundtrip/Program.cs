@@ -48,8 +48,18 @@ internal static class Program
         try
         {
             VerifyRelease(options, evidence);
+            VerifyCurrentSource(options, evidence);
             RunRoundtrips(options, evidence);
-            exitCode = 0;
+            if (evidence["scenarios"]!.AsObject().Any(pair =>
+                    pair.Value is JsonObject scenario
+                    && (scenario["blocked"] is not null
+                        || scenario["error"] is not null
+                        || scenario["assertions"] is not JsonArray assertions
+                        || assertions.Count == 0
+                        || assertions.Any(item => item?["result"]?.ToString() != "PASS"))))
+            {
+                exitCode = 1;
+            }
         }
         catch (Exception ex)
         {
@@ -210,6 +220,49 @@ internal static class Program
                 : null,
         };
         Write($"release zip sha256={zipSha} exe={exeVersion.FileVersion} current={currentVersion.FileVersion}");
+    }
+
+    private static void VerifyCurrentSource(Options options, JsonObject evidence)
+    {
+        var workspace = Environment.GetEnvironmentVariable("GITHUB_WORKSPACE");
+        if (string.IsNullOrEmpty(workspace))
+        {
+            throw new InvalidOperationException("缺少 Windows 作业检出目录 GITHUB_WORKSPACE。");
+        }
+
+        var sourceHead = File.ReadAllText(Path.Combine(workspace, "tools", "ReleaseRoundtrip", "source-head.txt")).Trim();
+        if (sourceHead.Length != 40 || !sourceHead.All(Uri.IsHexDigit))
+        {
+            throw new InvalidOperationException("source-head.txt 必须是 #70 的完整提交 SHA。");
+        }
+
+        var startInfo = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = workspace,
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        foreach (var argument in new[]
+        {
+            "diff", "--name-only", sourceHead, options.CurrentCommit, "--", ".",
+            ":(exclude).github/workflows/release-legacy-roundtrip.yml",
+            ":(exclude)docs/release-legacy-roundtrip-evidence.md",
+            ":(exclude)tools/ReleaseRoundtrip/",
+        })
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        using var git = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动 git 核验编译源码。");
+        var difference = git.StandardOutput.ReadToEnd().Trim();
+        git.WaitForExit();
+        if (git.ExitCode != 0 || difference.Length != 0)
+        {
+            throw new InvalidOperationException($"发行取证作业源码与 #70 {sourceHead} 不一致：{difference}");
+        }
+
+        ((JsonObject)evidence["current"]!)["pr70SourceHead"] = sourceHead;
+        Write($"verified Windows source head {sourceHead} against checkout {options.CurrentCommit}");
     }
 
     // ------------------------------------------------------------------ 隔离数据目录
@@ -1131,7 +1184,7 @@ internal static class Program
         var scenario = new JsonObject
         {
             ["description"] = "构造缺少 updatedAt 的旧记录，观察旧发行与当前版本分别如何呈现“编辑时间未知”。",
-            ["provenance"] = "构造缺值夹具：note.json 删除 updatedAt，保留可信 createdAt 与一个固定版本。没有任何 Windows 发行版写出过这种形状——旧发行 EXE 自己写出的文件一定带 updatedAt（见 legacy-create-edit-reopen）。因此本夹具只用于验证 e139 的未知编辑时间分支，不能冒充真实旧数据。",
+            ["provenance"] = "合成缺值夹具保留可信 createdAt 与一个固定版本。本轮旧发行 EXE 生成的实际笔记带有 updatedAt，见 legacy-create-edit-reopen。",
             ["releaseExe"] = Path.Combine(options.ReleaseDir, "Pim.Client.App.exe"),
             ["currentExe"] = Path.Combine(options.CurrentAppDir, "Pim.Client.App.exe"),
         };
@@ -1188,7 +1241,6 @@ internal static class Program
             session.CloseNotesWindowAndStop();
             session = null;
 
-            // 再跑当前版本：应作为读取失败行保留，并按 note.json mtime 给出创建/编辑时间。
             session = AppSession.Launch(Path.Combine(options.CurrentAppDir, "Pim.Client.App.exe"), options, "unknown-current");
             var currentWindow = session.WaitForNotesWindow();
             if (currentWindow is null)
@@ -1200,51 +1252,43 @@ internal static class Program
             TryShowLibrary(currentWindow);
             var currentUi = CaptureUi(currentWindow);
             steps.Add(SnapshotStep("unknown-current-list", notesRoot, options, currentUi, ReadNoteState(notesRoot, noteId)));
-            var expectedCreated = FormatListTimestamp(mtime.ToString("O"));
+            var expectedCreated = FormatListTimestamp(createdAt);
+            var actualRow = currentUi.RowTexts.SingleOrDefault(text => text.Contains(title, StringComparison.Ordinal));
             Assertion(
                 assertions,
-                "unknown.currentShowsReadFailureRow",
-                "无法读取的笔记 " + noteId.ToString("N")[..8],
+                "unknown.currentShowsReadableNote",
+                title,
                 string.Join(" | ", currentUi.RowTexts),
-                currentUi.RowTexts.Any(text => text.Contains("无法读取的笔记 " + noteId.ToString("N")[..8], StringComparison.Ordinal)));
+                actualRow is not null);
             Assertion(
                 assertions,
-                "unknown.currentShowsMtimeAsBothTimes",
-                $"创建/最后编辑 {expectedCreated}（note.json mtime，非笔记内字段）",
-                string.Join(" | ", currentUi.RowTexts),
-                currentUi.RowTexts.Any(text => text.Contains("创建 " + expectedCreated, StringComparison.Ordinal)
-                    && text.Contains("最后编辑 " + expectedCreated, StringComparison.Ordinal)));
+                "unknown.currentShowsTrustedCreationTime",
+                $"创建 {expectedCreated}",
+                actualRow,
+                actualRow?.Contains("创建 " + expectedCreated, StringComparison.Ordinal) == true);
             Assertion(
                 assertions,
                 "e139.currentShouldShowUnknownEditLabel",
-                "编辑时间未知（验收 v2 §10 / e139 要求：创建可信、编辑时间不可查的旧笔记）",
-                string.Join(" | ", currentUi.AllTexts),
-                currentUi.AllTexts.Any(text => text.Contains("编辑时间未知", StringComparison.Ordinal)));
+                "编辑时间未知",
+                actualRow,
+                actualRow?.Contains("编辑时间未知", StringComparison.Ordinal) == true
+                && !actualRow.Contains("最后编辑 ", StringComparison.Ordinal));
             Assertion(
                 assertions,
-                "unknown.currentKeepsVisibleReadFailure",
-                "1 篇本机笔记读取失败（标识 33333333）；已跳过坏文件但保留可见提示，可重试。",
-                string.Join(" | ", currentUi.AllTexts),
-                currentUi.AllTexts.Any(text => text.Contains("篇本机笔记读取失败", StringComparison.Ordinal)
-                    && text.Contains(noteId.ToString("N")[..8], StringComparison.Ordinal)));
-            scenario["unknownEditLabelGap"] = new JsonObject
-            {
-                ["status"] = "PRODUCT GAP, not harness defect",
-                ["requirement"] = "e139 / 验收 v2 §10：有可信创建时间且查不到最后编辑时间的旧笔记，界面显示「编辑时间未知」",
-                ["observed"] = "当前 #70 head 无「编辑时间未知」文案；读取失败行以 note.json mtime 同时填充创建/最后编辑时间",
-                ["where"] = "src/client-windows/Pim.Client.App/NativeNoteListPresentation.cs（创建/最后编辑固定输出 yyyy-MM-dd HH:mm，无未知回退）",
-                ["sourceSearch"] = "git grep \"编辑时间未知\" 在 src/、tests/、tools/ 中仅命中本取证工具自身的断言；产品源码与测试均无该文案",
-                ["crossCheck"] = "与 windows-pr70-86094a9b/review-disposition-e139.md「旧笔记未知态未实现、无用例」一致",
-            };
-            scenario["readFailureTimes"] = new JsonObject
-            {
-                ["noteJsonMtimeUtc"] = mtime.ToString("O"),
-                ["noteJsonCreatedAtField"] = createdAt,
-                ["displayedRowTexts"] = new JsonArray(currentUi.RowTexts.Select(text => (JsonNode?)JsonValue.Create(text)).ToArray()),
-                ["e139Expected"] = "创建可信 + 编辑时间不可查",
-            };
+                "unknown.currentOpensReadableNote",
+                title,
+                actualRow,
+                TrySelectNoteRow(currentWindow, title));
             session.CloseNotesWindowAndStop();
             session = null;
+            steps.Add(SnapshotStep("unknown-current-closed", notesRoot, options, null, ReadNoteState(notesRoot, noteId)));
+            CompareFiles(assertions, "unknown.openAndCloseKeepsFiles", steps[0] as JsonObject, steps[^1] as JsonObject);
+            Assertion(
+                assertions,
+                "unknown.openAndCloseKeepsFileTime",
+                mtime.UtcDateTime.ToString("O"),
+                File.GetLastWriteTimeUtc(notePath).ToString("O"),
+                File.GetLastWriteTimeUtc(notePath) == mtime.UtcDateTime);
         }
         catch (Exception ex)
         {
@@ -1273,6 +1317,11 @@ internal static class Program
         AppSession? session = null;
         try
         {
+            var damagedNoteId = Guid.Parse("55555555-5555-4555-8555-555555555555");
+            var damagedDirectory = Path.Combine(notesRoot, "notes", damagedNoteId.ToString("N"));
+            Directory.CreateDirectory(damagedDirectory);
+            File.WriteAllText(Path.Combine(damagedDirectory, "note.json"), "{");
+
             session = AppSession.Launch(Path.Combine(options.CurrentAppDir, "Pim.Client.App.exe"), options, "mixed-list");
             var window = session.WaitForNotesWindow();
             if (window is null)
@@ -1305,11 +1354,17 @@ internal static class Program
             Assertion(
                 assertions,
                 "mixed.listKeepsReadFailureRow",
-                "无法读取的笔记行仍可见",
+                "确实损坏的笔记显示读取失败",
                 string.Join(" | ", listUi.RowTexts),
-                listUi.RowTexts.Any(text => text.Contains("无法读取的笔记", StringComparison.Ordinal)));
+                listUi.RowTexts.Any(text => text.Contains("无法读取的笔记 " + damagedNoteId.ToString("N")[..8], StringComparison.Ordinal)));
+            Assertion(
+                assertions,
+                "mixed.reopenKeepsUnknownEditTime",
+                "甲二·编辑时间不可查 / 编辑时间未知",
+                string.Join(" | ", listUi.RowTexts),
+                listUi.RowTexts.Any(text => text.Contains("甲二·编辑时间不可查", StringComparison.Ordinal)
+                    && text.Contains("编辑时间未知", StringComparison.Ordinal)));
 
-            // 搜索：缺字段样本的标题不可搜到（读取失败），真实旧笔记可搜到。
             var searchBox = WaitForSearchBox(window, TimeSpan.FromSeconds(20));
             if (searchBox is null)
             {
@@ -1340,11 +1395,11 @@ internal static class Program
             steps.Add(SnapshotStep("mixed-search-编辑时间不可查", notesRoot, options, unknownSearchUi, null));
             Assertion(
                 assertions,
-                "mixed.searchCannotFindUnreadableNote",
-                "占位标题不参与搜索匹配",
+                "mixed.searchFindsReadableUnknownNote",
+                "甲二·编辑时间不可查 / 编辑时间未知",
                 string.Join(" | ", unknownSearchUi.RowTexts),
-                !unknownSearchUi.RowTexts.Any(text => text.Contains("甲二·编辑时间不可查", StringComparison.Ordinal)));
-            scenario["note"] = "搜索框只匹配成功读出的 title/markdown；缺字段记录以“无法读取的笔记”占位标题出现。";
+                unknownSearchUi.RowTexts.Any(text => text.Contains("甲二·编辑时间不可查", StringComparison.Ordinal)
+                    && text.Contains("编辑时间未知", StringComparison.Ordinal)));
             session.CloseNotesWindowAndStop();
             session = null;
         }
@@ -2458,7 +2513,8 @@ internal static class Program
             builder.AppendLine();
             builder.AppendLine("| 项 | 值 |");
             builder.AppendLine("| --- | --- |");
-            builder.AppendLine($"| head | `{current["head"]}` |");
+            builder.AppendLine($"| 作业检出 SHA | `{current["head"]}` |");
+            builder.AppendLine($"| #70 源码 SHA | `{current["pr70SourceHead"]}` |");
             builder.AppendLine($"| EXE SHA-256 | `{current["sha256"]}` |");
             builder.AppendLine($"| FileVersion | `{current["fileVersion"]}` |");
         }
@@ -2557,18 +2613,6 @@ internal static class Program
                 if (scenario["blocked"] is { } blocked)
                 {
                     builder.AppendLine($"> BLOCKED：{blocked}");
-                    builder.AppendLine();
-                }
-
-                if (scenario["unknownEditLabelGap"] is JsonObject gap)
-                {
-                    builder.AppendLine("### 结论：e139「编辑时间未知」缺口");
-                    builder.AppendLine();
-                    foreach (var gapEntry in gap)
-                    {
-                        builder.AppendLine($"- {gapEntry.Key}：{Escape(gapEntry.Value?.ToString())}");
-                    }
-
                     builder.AppendLine();
                 }
 
