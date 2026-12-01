@@ -41,26 +41,51 @@
                             Margin="0,10,0,10" Height="38" Click="OnNewNote" />
                     <Expander x:Name="ServerSearchExpander" Header="服务器全文搜索" Margin="0,0,0,10">
                         <StackPanel x:Name="ServerSearchPanel" Margin="0,8,0,0">
-                            <TextBox x:Name="ServerSearchBox" Height="34" Padding="9,5"
-                                     VerticalContentAlignment="Center"
-                                     KeyDown="OnServerSearchKeyDown"
-                                     ToolTip="搜索服务器上的标题、正文、转写、总结、概览和标签" />
-                            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                                <ComboBox x:Name="ServerSearchMatchBox" Width="108"
-                                          SelectedIndex="0" Margin="0,0,6,0">
+                            <Grid>
+                                <TextBox x:Name="ServerSearchBox" Height="34" Padding="9,5"
+                                         VerticalContentAlignment="Center"
+                                         KeyDown="OnServerSearchKeyDown"
+                                         AutomationProperties.Name="全文搜索关键词"
+                                         AutomationProperties.HelpText="用空格分隔多个关键词" />
+                                <TextBlock x:Name="ServerSearchPrompt" Text="用空格分隔多个关键词"
+                                           Margin="11,0,0,0" VerticalAlignment="Center"
+                                           IsHitTestVisible="False"
+                                           Foreground="{StaticResource PimMutedTextBrush}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=ServerSearchBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                            <WrapPanel x:Name="ServerSearchControls" Margin="0,6,0,0">
+                                <WrapPanel.Resources>
+                                    <Style TargetType="ComboBox">
+                                        <Setter Property="MinHeight" Value="32" />
+                                        <Setter Property="Margin" Value="0,0,6,6" />
+                                        <Setter Property="VerticalContentAlignment" Value="Center" />
+                                    </Style>
+                                </WrapPanel.Resources>
+                                <ComboBox x:Name="ServerSearchMatchBox" MinWidth="88" SelectedIndex="0"
+                                          AutomationProperties.Name="关键词匹配">
                                     <ComboBoxItem Content="全部包含" Tag="all" />
                                     <ComboBoxItem Content="任一包含" Tag="any" />
                                 </ComboBox>
-                                <ComboBox x:Name="ServerSearchSortBox" Width="132"
-                                          SelectedIndex="0">
+                                <ComboBox x:Name="ServerSearchSortBox" MinWidth="104" SelectedIndex="0"
+                                          AutomationProperties.Name="搜索结果排序">
                                     <ComboBoxItem Content="相关程度" Tag="relevance" />
                                     <ComboBoxItem Content="最近编辑" Tag="recent_edited" />
                                     <ComboBoxItem Content="最近创建" Tag="recent_created" />
                                 </ComboBox>
-                            </StackPanel>
-                            <Button x:Name="ServerSearchButton" Content="搜索服务器"
-                                    Style="{StaticResource PimPrimaryButton}"
-                                    Margin="0,6,0,6" Click="OnServerSearchClick" />
+                                <Button x:Name="ServerSearchButton" Content="搜索" MinHeight="32" MinWidth="56"
+                                        Style="{StaticResource PimPrimaryButton}"
+                                        Margin="0,0,0,6" Click="OnServerSearchClick" />
+                            </WrapPanel>
                             <TextBlock x:Name="ServerSearchStatusText" TextWrapping="Wrap"
                                        FontSize="11" Foreground="{StaticResource PimMutedTextBrush}"
                                        Text="检索服务器上的六类有效文字；图片与手写识别文字尚未由服务端索引。" />
