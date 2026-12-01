@@ -710,7 +710,7 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
         0x42, 0x60, 0x82,
     ];
 
-    private sealed class WindowCaptureFactory : IAudioCaptureBackendFactory
+    internal sealed class WindowCaptureFactory : IAudioCaptureBackendFactory
     {
         public WindowCapture Last { get; private set; } = null!;
 
@@ -721,7 +721,7 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
         }
     }
 
-    private sealed class WindowCapture : IAudioCaptureBackend
+    internal sealed class WindowCapture : IAudioCaptureBackend
     {
         public event Action<byte[]>? DataAvailable;
 

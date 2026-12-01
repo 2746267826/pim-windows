@@ -1313,22 +1313,29 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         throw new XunitException($"隔离 API 日志中没有请求完成记录，关联编号 {correlationId}。");
     }
 
-    public async Task RunProcessingClockProbeAsync(Guid noteId, Guid versionId, string query)
+    public async Task RunProcessingClockProbeAsync(Guid noteId, Guid versionId, string query, Guid? recordingId = null)
     {
         var (python, _) = ResolvePython();
         var script = Path.Combine(AppContext.BaseDirectory, "IsolatedE139Processing.py");
+        List<string> arguments =
+        [
+            script,
+            "--api-dir", Path.Combine(ApiRepoDir, "scripts", "ci"),
+            "--api-base", ApiBaseUrl,
+            "--credentials", Path.Combine(Root, "seed-credentials.json"),
+            "--model-port", ResolveFreeLoopbackPort().ToString(CultureInfo.InvariantCulture),
+            "--note-id", noteId.ToString("D"),
+            "--version-id", versionId.ToString("D"),
+            "--query", query,
+        ];
+        if (recordingId is { } recording)
+        {
+            arguments.AddRange(["--recording-id", recording.ToString("D")]);
+        }
+
         var result = await RunToolAsync(
             python,
-            [
-                script,
-                "--api-dir", Path.Combine(ApiRepoDir, "scripts", "ci"),
-                "--api-base", ApiBaseUrl,
-                "--credentials", Path.Combine(Root, "seed-credentials.json"),
-                "--model-port", ResolveFreeLoopbackPort().ToString(CultureInfo.InvariantCulture),
-                "--note-id", noteId.ToString("D"),
-                "--version-id", versionId.ToString("D"),
-                "--query", query,
-            ],
+            arguments,
             Root,
             new Dictionary<string, string?>
             {

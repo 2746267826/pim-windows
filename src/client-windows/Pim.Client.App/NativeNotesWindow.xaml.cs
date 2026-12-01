@@ -2409,7 +2409,7 @@ public partial class NativeNotesWindow : Window
         await FinishCurrentNoteAsync();
     }
 
-    private async Task FinishCurrentNoteAsync()
+    internal async Task FinishCurrentNoteAsync()
     {
         if (_current is null || _finishing)
         {

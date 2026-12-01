@@ -2,6 +2,7 @@
 """Process a Windows-authored frozen version on the job-local e139 API."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,8 @@ from IsolatedE139Trio import load_acceptance
 
 PROCESSING = "/api/v1/native-notes/processing"
 SETTINGS = "/api/v1/ai/model-settings"
+ROUTING = "/api/v1/native-notes/asr-routing/config"
+ASR_TASKS = "/api/v1/native-notes/asr-tasks"
 
 
 def require(condition, message):
@@ -24,7 +27,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def exercise(api, model_url, credentials, note_id, version_id, query):
+def exercise(api, model_url, credentials, note_id, version_id, query, recording_id=None):
     def request(method, path, token=None, body=None):
         status, payload, headers = api.call_full(method, path, body=body, token=token)
         code = payload.get("code") if isinstance(payload, dict) else None
@@ -40,22 +43,45 @@ def exercise(api, model_url, credentials, note_id, version_id, query):
         "baseUrl": model_url + "/v1/", "enabled": True, "capabilities": ["Text", "Vision"],
         "timeoutSeconds": 30, "maxOutputTokens": 1024, "apiKey": uuid.uuid4().hex,
     })
-    settings = request("GET", SETTINGS, token)
-    request("PUT", SETTINGS, token, {
-        "expectedRevision": settings["revision"], "enabled": True,
+    settings = {
+        "expectedRevision": request("GET", SETTINGS, token)["revision"], "enabled": True,
         "textModelId": model["id"], "visionModelId": model["id"],
         "noteOrganizationModelId": model["id"],
-    })
+    }
+    if recording_id is not None:
+        asr = request("POST", "/api/v1/ai/models", token, {
+            "name": "e139 Windows transcription", "model": "mimo-v2.5-asr",
+            "baseUrl": model_url + "/v1/", "enabled": True, "capabilities": ["Transcription"],
+            "asrPresetId": "mimo-asr", "timeoutSeconds": 30, "maxOutputTokens": 1024,
+            "apiKey": uuid.uuid4().hex,
+        })
+        settings["transcriptionModelId"] = asr["id"]
+    request("PUT", SETTINGS, token, settings)
     configured = request("GET", SETTINGS, token)
     require(configured["enabled"] and configured["visionModelId"] == model["id"]
             and configured["noteOrganizationModelId"] == model["id"],
-            "The isolated photo organization model is not enabled")
+            "The isolated organization model is not enabled")
+    if recording_id is not None:
+        require(configured["transcriptionModelId"] == asr["id"],
+                "The isolated transcription model is not enabled")
+        request("PUT", ROUTING, token, {
+            "expectedRevision": request("GET", ROUTING, token)["revision"],
+            "defaultRoute": "cloud-asr", "cloudModelId": asr["id"],
+            "consentVersion": "e139-windows-loopback",
+        })
     state_path = f"{PROCESSING}?noteId={note_id}&versionId={version_id}"
     current_path = f"/api/v1/native-notes/{note_id}/current"
     current = request("GET", current_path, token)
-    snapshot = json.loads(current["inputJson"])["note"]
+    payload = json.loads(current["inputJson"])
+    snapshot = payload["note"]
     require(current["upload"]["versionId"] == version_id,
             "Processing target is not the uploaded Windows version")
+    if recording_id is not None:
+        require([item["id"] for item in payload["recordings"]] == [recording_id],
+                "The uploaded source does not contain the recorded WPF material")
+        transcript_query = "真实浏览器核对"
+        status, transcript_hit = api.search_row_for(token, transcript_query, note_id)
+        require(status == 200 and transcript_hit is None, "The unprocessed note already matches the transcript")
     before = api.clock_snapshot(token, note_id, query)
     require(api.check_clock("Windows source before processing", before,
                             snapshot["updatedAtMillis"], snapshot["createdAtMillis"]),
@@ -80,14 +106,13 @@ def exercise(api, model_url, credentials, note_id, version_id, query):
             break
         time.sleep(2)
     require(completed["state"] == "Completed",
-            f"Processing ended at {completed['state']}")
+            f"Processing ended at {completed['state']}: {completed.get('issues')}")
     by_id = request("GET", f"{PROCESSING}/{processing_id}", token)
     require(by_id["processingId"] == completed["processingId"] == processing_id
             and by_id["noteId"] == note_id and by_id["versionId"] == version_id
             and by_id["state"] == "Completed"
             and by_id["derived"]["taskId"] == derived_id
-            and by_id["derived"]["state"] == "Succeeded"
-            and by_id["asr"]["state"] == "NotApplicable",
+            and by_id["derived"]["state"] == "Succeeded",
             "Completed organization receipt differs from the accepted task")
     require(not api.same_instant(by_id["updatedAt"], snapshot["updatedAtMillis"]),
             "Organization must record its own task clock")
@@ -98,7 +123,7 @@ def exercise(api, model_url, credentials, note_id, version_id, query):
             and persisted["inputJson"] == current["inputJson"]
             and persisted["manifestJson"] == current["manifestJson"],
             "Organization changed the frozen source")
-    return {
+    result = {
         "noteId": note_id,
         "versionId": version_id,
         "processingId": processing_id,
@@ -110,6 +135,41 @@ def exercise(api, model_url, credentials, note_id, version_id, query):
         "lastEditedAt": after["search"]["updatedAt"],
         "readback": after["list"],
     }
+    if recording_id is None:
+        require(by_id["asr"]["state"] == "NotApplicable", "The photo must not trigger transcription")
+        return result
+
+    task_id = by_id["asr"]["taskId"]
+    require(bool(task_id) and task_id == accepted["asr"]["taskId"]
+            and by_id["asr"]["state"] == "Succeeded" and by_id["asr"]["hasResult"],
+            "Completed transcription did not use the task accepted for the Windows recording")
+    task_path = f"{ASR_TASKS}/{task_id}"
+    task = request("GET", task_path, token)
+    require(task["taskId"] == task_id and task["noteId"] == note_id and task["versionId"] == version_id
+            and task["phase"] == "Succeeded" and task["totalSamples"] == task["completedSamples"] > 0
+            and not api.same_instant(task["updatedAt"], snapshot["updatedAtMillis"]),
+            "The transcription task lacks its own completion time or source identity")
+    segments = request("GET", f"{task_path}/segments?offset=0&limit=20", token)
+    hit_segments = [segment for segment in segments["items"]
+                    if segment["status"] == "Succeeded" and transcript_query in (segment.get("transcript") or "")]
+    require(hit_segments, "The expected term did not come from a successful transcription segment")
+    status, hit = api.search_row_for(token, transcript_query, note_id)
+    require(status == 200 and hit is not None and "transcript" in hit["matchedFields"]
+            and api.same_instant(hit["createdAt"], snapshot["createdAtMillis"])
+            and api.same_instant(hit["updatedAt"], snapshot["updatedAtMillis"]),
+            "The successful transcription is missing from search or changed the note's clocks")
+    result.update(
+        recordingId=recording_id,
+        transcriptionTaskId=task_id,
+        transcriptionState=by_id["asr"]["state"],
+        transcriptionCompletedAt=task["updatedAt"],
+        transcriptSource={
+            "segmentIndex": hit_segments[0]["index"],
+            "sha256": hashlib.sha256(hit_segments[0]["transcript"].encode("utf-8")).hexdigest(),
+            "matchedFields": hit["matchedFields"],
+        },
+    )
+    return result
 
 
 def main():
@@ -121,6 +181,7 @@ def main():
     parser.add_argument("--note-id", type=uuid.UUID, required=True)
     parser.add_argument("--version-id", type=uuid.UUID, required=True)
     parser.add_argument("--query", required=True)
+    parser.add_argument("--recording-id", type=uuid.UUID)
     args = parser.parse_args()
 
     require(urlsplit(args.api_base).hostname == "127.0.0.1", "The API must be job-local")
@@ -146,7 +207,8 @@ def main():
             else:
                 raise ValueError("Loopback model did not become ready")
             evidence = exercise(api, model_url, credentials, str(args.note_id),
-                                str(args.version_id), args.query)
+                                str(args.version_id), args.query,
+                                str(args.recording_id) if args.recording_id is not None else None)
             print("[E139-PROCESSING] " + json.dumps(evidence, ensure_ascii=False), flush=True)
         finally:
             if model.poll() is None:

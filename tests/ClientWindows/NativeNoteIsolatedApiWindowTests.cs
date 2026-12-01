@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
@@ -885,6 +886,165 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         }
     }
 
+    [Fact]
+    public async Task IsolatedApiUploadsReopenedWindowRecordingWithoutChangingEitherContentClock()
+    {
+        const string query = "录音首存取证词";
+        const int sampleRate = 16_000;
+        const int seconds = 35;
+        var createdAt = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+        var bodyEditedAt = new DateTimeOffset(2026, 11, 3, 2, 0, 0, TimeSpan.Zero);
+        var recordingSavedAt = new DateTimeOffset(2026, 11, 20, 3, 0, 0, TimeSpan.Zero);
+        var finishedAt = recordingSavedAt.AddDays(1);
+        var reopenedAt = finishedAt.AddDays(3);
+        var clock = createdAt;
+        var storeRoot = Path.Combine(_root, "audio-notes");
+        var store = new LocalNoteStore(storeRoot, clock: () => clock);
+        var note = await store.CreateAsync("甲·WPF 录音首存");
+        clock = bodyEditedAt;
+        var body = await store.SaveAsync(note.NoteId, note.Title, query);
+        var api = new ApiClient();
+        var auth = new AuthService(api, Path.Combine(_root, "jia-token-recording.json"))
+        {
+            ServerUrl = _isolated.ApiBaseUrl,
+        };
+        var credentials = _isolated.Credentials.Jia!;
+        Assert.True(await auth.LoginAsync(credentials.Username, credentials.Password));
+        var accountId = Assert.IsType<string>(auth.CurrentUserId);
+        Assert.Equal(_isolated.Manifest.Accounts["jia"].Id, accountId);
+
+        var capture = new NativeNoteMaterialSaveWindowTests.WindowCaptureFactory();
+        await using var provider = Services(store, api, accountId, capture);
+        var previous = SwapServices(provider);
+        var recordingMaterialId = Guid.Empty;
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var editor = Assert.Single(Descendants<TextBox>(
+                        (FrameworkElement)window.FindName("DocumentFlowPanel")));
+                    editor.CaretIndex = editor.Text.Length;
+                    clock = recordingSavedAt;
+                    await window.ToggleRecordingAsync();
+                    Assert.True(provider.GetRequiredService<WindowsRecordingService>().IsRecording);
+                    var pcm = new byte[sampleRate * sizeof(short)];
+                    for (var sample = 0; sample < sampleRate; sample++)
+                    {
+                        var amplitude = (short)(Math.Sin(sample * 2 * Math.PI * 440 / sampleRate) * 8000);
+                        BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(sample * sizeof(short)), amplitude);
+                    }
+                    for (var second = 0; second < seconds; second++)
+                    {
+                        capture.Last.Emit(pcm);
+                    }
+                    await window.ToggleRecordingAsync();
+
+                    var draft = await store.LoadAsync(note.NoteId);
+                    Assert.Equal(createdAt, draft.CreatedAt);
+                    Assert.Equal(recordingSavedAt, draft.UpdatedAt);
+                    Assert.Equal(body.CurrentVersionId, draft.CurrentVersionId);
+                    Assert.StartsWith(query, draft.Markdown, StringComparison.Ordinal);
+                    var recorded = Assert.Single(draft.Materials);
+                    recordingMaterialId = recorded.MaterialId;
+                    Assert.Equal(LocalNoteMaterialKind.Recording, recorded.Kind);
+                    Assert.Equal((long)sampleRate * seconds, recorded.RecordingSamples);
+                    clock = finishedAt;
+                    await window.FinishCurrentNoteAsync();
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+
+            var frozenNote = await store.LoadAsync(note.NoteId);
+            Assert.NotEqual(body.CurrentVersionId, frozenNote.CurrentVersionId);
+            Assert.Equal(createdAt, frozenNote.CreatedAt);
+            Assert.Equal(recordingSavedAt, frozenNote.UpdatedAt);
+            var material = Assert.Single(frozenNote.Materials);
+            Assert.Equal(recordingMaterialId, material.MaterialId);
+            var versionId = frozenNote.CurrentVersionId;
+            var version = await store.LoadVersionAsync(note.NoteId, versionId);
+            Assert.Equal(LocalNoteCheckpointReason.Finished, version.Reason);
+            Assert.Equal(finishedAt, version.CreatedAt);
+            Assert.Equal(recordingSavedAt, version.ContentUpdatedAt);
+            Assert.Contains(material.MaterialId, version.MaterialIds);
+            var recordingId = Assert.IsType<Guid>(material.RecordingId);
+            var original = await new ServerNoteMaterialBundleBuilder(store).BuildAsync(note.NoteId, versionId);
+
+            var reopened = new LocalNoteStore(storeRoot, clock: () => reopenedAt);
+            await using var reopenedProvider = Services(reopened, api, accountId);
+            SwapServices(reopenedProvider);
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var reread = await reopened.LoadAsync(note.NoteId);
+                    Assert.Equal(recordingId, Assert.Single(reread.Materials).RecordingId);
+                    Assert.Equal(recordingSavedAt, reread.UpdatedAt);
+                    Assert.Equal(versionId, reread.CurrentVersionId);
+                    var bundle = await new ServerNoteMaterialBundleBuilder(reopened)
+                        .BuildAsync(note.NoteId, versionId);
+                    Assert.Equal(original.InputJson, bundle.InputJson);
+                    Assert.Equal(original.ManifestJson, bundle.ManifestJson);
+                    var audio = Assert.Single(bundle.Files, file => file.Kind == "AudioChunk");
+                    Assert.Equal(material.ContentSha256, audio.Sha256);
+                    Assert.Equal(recordingId.ToString("D"), audio.RecordingId);
+                    var cloud = reopenedProvider.GetRequiredService<CloudNoteMaterialService>();
+                    var first = await cloud.UploadVersionAsync(note.NoteId, versionId, userConfirmedStorage: true);
+                    Assert.Equal("Uploaded", first.Upload.Phase);
+                    Assert.Equal(versionId, first.Binding.CurrentVersionId);
+                    Assert.True(first.Upload.CreatedAt > reopenedAt);
+                    var repeated = await cloud.UploadVersionAsync(note.NoteId, versionId, userConfirmedStorage: true);
+                    Assert.Equal(first.Upload.CreatedAt, repeated.Upload.CreatedAt);
+                    Assert.Equal(first.Upload.VersionId, repeated.Upload.VersionId);
+                    var row = await WaitForUploadRowAsync(window, note.NoteId, "上传：已上传");
+                    Assert.Equal(recordingSavedAt, row.Note.UpdatedAt);
+
+                    var evidence = "[ISOLATED-RECORDING-UPLOAD] " + JsonSerializer.Serialize(new
+                    {
+                        note.NoteId, versionId, recordingId, material.MaterialId, audio.Sha256, audio.SizeBytes,
+                        samples = material.RecordingSamples, createdAt, bodyEditedAt, recordingSavedAt,
+                        finishedAt, reopenedAt, uploadAcceptedAt = first.Upload.CreatedAt,
+                    });
+                    output.WriteLine(evidence);
+                    IsolatedApiEnvironment.Trace(evidence);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+
+            await _isolated.RunProcessingClockProbeAsync(note.NoteId, versionId, query, recordingId);
+            var status = Assert.IsType<NoteProcessingStatusDto>(
+                (await api.GetNoteProcessingStatusAsync(note.NoteId, versionId))?.Data);
+            Assert.Equal(NoteProcessingState.Completed, status.State);
+            Assert.Equal(NoteProcessingChainState.Succeeded, status.Asr.State);
+            Assert.Equal(NoteProcessingChainState.Succeeded, status.Derived.State);
+            Assert.Equal(versionId.ToString("D"), status.VersionId);
+            var after = await reopened.LoadAsync(note.NoteId);
+            Assert.Equal(createdAt, after.CreatedAt);
+            Assert.Equal(recordingSavedAt, after.UpdatedAt);
+            Assert.Equal(versionId, after.CurrentVersionId);
+            var current = Assert.IsType<NoteMaterialVersionDto>((await api.GetNativeNoteCurrentAsync(note.NoteId))?.Data);
+            Assert.Equal(original.InputJson, current.InputJson);
+            Assert.Equal(original.ManifestJson, current.ManifestJson);
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
     private static async Task<NativeNoteListRow> WaitForUploadRowAsync(
         NativeNotesWindow window, Guid noteId, string status, UploadWire? wire = null)
     {
@@ -1150,11 +1310,13 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         return blocks[index - 1].GetProperty("text").GetString() ?? string.Empty;
     }
 
-    private ServiceProvider Services(LocalNoteStore store, ApiClient api, string accountId = "isolation")
+    private ServiceProvider Services(
+        LocalNoteStore store, ApiClient api, string accountId = "isolation",
+        IAudioCaptureBackendFactory? captureFactory = null)
     {
         var recording = new WindowsRecordingService(
             store,
-            new NoopCaptureFactory(),
+            captureFactory ?? new NoopCaptureFactory(),
             Path.Combine(_root, "recordings"));
         var cloud = new CloudNoteMaterialService(
             api,
