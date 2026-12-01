@@ -6,6 +6,12 @@ using System.Text.Json.Serialization;
 
 namespace Pim.Client.Core.Services.Notes;
 
+internal enum LocalNoteStoreWriteStage
+{
+    Version,
+    Note,
+}
+
 public sealed class LocalNoteStore
 {
     private const int SchemaVersion = 1;
@@ -17,6 +23,8 @@ public sealed class LocalNoteStore
         WriteIndented = true,
         Converters = { new JsonStringEnumConverter() },
     };
+
+    internal Action<LocalNoteStoreWriteStage>? BeforeWriteForTest { get; set; }
 
     public LocalNoteStore(string root, LocalNoteImportLimits? importLimits = null)
     {
@@ -444,13 +452,10 @@ public sealed class LocalNoteStore
                 nameof(replaceHandwritingMaterialId));
         }
 
-        if ((markerWidth is null) != (markerHeight is null)
-            || (markerWidth is not null
-                && (replaceHandwritingMaterialId is not null
-                    || insertMarkerAtIndex is null)))
+        if ((markerWidth is null) != (markerHeight is null))
         {
             throw new ArgumentException(
-                "手写显示尺寸必须成对提供，且只用于新插入正文。",
+                "手写卡片尺寸必须成对提供。",
                 nameof(markerWidth));
         }
 
@@ -466,6 +471,13 @@ public sealed class LocalNoteStore
                 throw new ArgumentOutOfRangeException(
                     nameof(markerWidth),
                     "手写显示尺寸超出允许范围。");
+            }
+
+            if (displayWidth != width || displayHeight != height)
+            {
+                throw new ArgumentException(
+                    "手写卡片尺寸必须与手写原稿画布尺寸一致。",
+                    nameof(markerWidth));
             }
 
             markerSize = normalized;
@@ -627,6 +639,14 @@ public sealed class LocalNoteStore
                     note.Markdown,
                     replacedPreview.MaterialId,
                     newPreview.MaterialId);
+                if (markerSize is { } size)
+                {
+                    markdown = NativeNoteDocumentLayout.SetMarkerSize(
+                        markdown,
+                        newPreview.MaterialId,
+                        size.Width,
+                        size.Height);
+                }
             }
             else
             {
@@ -665,14 +685,26 @@ public sealed class LocalNoteStore
         }
     }
 
-    public async Task<LocalNoteDocument> SetHandwritingDisplaySizeAsync(
+    /// <summary>
+    /// Replaces the current handwriting pair with a new authored canvas size.
+    /// The preview PNG, ink source JSON, material dimensions and body marker
+    /// are written into one new fixed version; older versions stay immutable.
+    /// </summary>
+    public async Task<LocalNoteDocument> ResizeHandwritingAsync(
         Guid noteId,
         Guid previewMaterialId,
+        Stream png,
+        string vectorJson,
         int width,
         int height,
         CancellationToken cancellationToken = default,
         Guid? expectedCurrentVersionId = null)
     {
+        if (string.IsNullOrWhiteSpace(vectorJson))
+        {
+            throw new ArgumentException("手写源数据不能为空。", nameof(vectorJson));
+        }
+
         if (!NativeNoteBlockLayout.TryNormalizeMarkerSize(
                 width,
                 height,
@@ -682,6 +714,15 @@ public sealed class LocalNoteStore
                 nameof(width),
                 "手写块尺寸超出允许范围。");
         }
+
+        var ink = LocalInkDocumentCodec.Parse(vectorJson);
+        if (ink.Width != width || ink.Height != height)
+        {
+            throw new InvalidDataException("手写源画布尺寸与目标尺寸不一致。");
+        }
+
+        var vectorBytes = Encoding.UTF8.GetBytes(vectorJson);
+        using var vectorStream = new MemoryStream(vectorBytes, writable: false);
 
         await _gate.WaitAsync(cancellationToken);
         try
@@ -723,23 +764,66 @@ public sealed class LocalNoteStore
                     "所选手写未定位到当前正文；已拒绝修改尺寸。");
             }
 
-            var markdown = NativeNoteDocumentLayout.SetMarkerSize(
-                note.Markdown,
-                previewMaterialId,
-                width,
-                height);
-            if (string.Equals(
-                    note.Markdown,
-                    markdown,
-                    StringComparison.Ordinal))
+            LocalNoteMaterial source;
+            try
             {
-                return note;
+                source = LocalInkMaterialPairing.ResolveSource(
+                    previewMaterialId,
+                    materials);
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new LocalNoteStoreException(
+                    "所选手写预览缺少唯一配对的笔迹源，已拒绝调整尺寸。",
+                    ex);
             }
 
+            var minimum = NativeNoteBlockLayout.MinimumContentSize(ink.Strokes);
+            if ((width < source.Width && width < minimum.Width)
+                || (height < source.Height && height < minimum.Height))
+            {
+                throw new LocalNoteStoreException(
+                    "缩小后的手写卡片会裁切既有笔迹、完整线宽或留白。");
+            }
+
+            var newPreview = await AddMaterialLockedAsync(
+                new LocalNoteMaterialInput(
+                    png,
+                    preview.DisplayName,
+                    LocalNoteMaterialKind.Handwriting,
+                    "image/png",
+                    width,
+                    height),
+                cancellationToken);
+            var newSource = await AddMaterialLockedAsync(
+                new LocalNoteMaterialInput(
+                    vectorStream,
+                    source.DisplayName,
+                    LocalNoteMaterialKind.HandwritingSource,
+                    "application/vnd.pim.ink+json",
+                    width,
+                    height),
+                cancellationToken);
+
+            var replacedMaterials = materials
+                .Select(material => material.MaterialId == previewMaterialId
+                    ? newPreview
+                    : material.MaterialId == source.MaterialId
+                        ? newSource
+                        : material)
+                .ToArray();
+            var markdown = NativeNoteDocumentLayout.SetMarkerSize(
+                NativeNoteDocumentLayout.ReplaceMarker(
+                    note.Markdown,
+                    previewMaterialId,
+                    newPreview.MaterialId),
+                newPreview.MaterialId,
+                width,
+                height);
             var orderedMaterials = OrderMaterialsForNote(
                 note,
                 markdown,
-                materials);
+                replacedMaterials);
             return await CreateCheckpointLockedAsync(
                 note,
                 note.Title,
@@ -1971,6 +2055,7 @@ public sealed class LocalNoteStore
         LocalNoteDocument note,
         CancellationToken cancellationToken)
     {
+        BeforeWriteForTest?.Invoke(LocalNoteStoreWriteStage.Note);
         var directory = NoteDirectoryLocked(note.NoteId);
         Directory.CreateDirectory(directory);
         await AtomicWriteJsonAsync(NotePathLocked(note.NoteId), note, cancellationToken);
@@ -2031,6 +2116,7 @@ public sealed class LocalNoteStore
         LocalNoteVersion version,
         CancellationToken cancellationToken)
     {
+        BeforeWriteForTest?.Invoke(LocalNoteStoreWriteStage.Version);
         var directory = VersionDirectoryLocked(noteId);
         Directory.CreateDirectory(directory);
         await AtomicWriteJsonAsync(VersionPathLocked(noteId, version.VersionId), version, cancellationToken);
