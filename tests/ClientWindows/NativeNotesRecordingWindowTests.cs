@@ -10,7 +10,9 @@ using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Button = System.Windows.Controls.Button;
+using Forms = System.Windows.Forms;
 using TextBox = System.Windows.Controls.TextBox;
+using WpfApplication = System.Windows.Application;
 
 namespace Pim.Client.App.Tests;
 
@@ -20,6 +22,118 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
         "pim-native-notes-recording-tests-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task TrayCreationOpensAnEditableNoteAndCanReturnToThePausedRecording()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var existing = await store.CreateAsync("已有笔记");
+        var captureFactory = new WindowCaptureFactory();
+        var recording = new WindowsRecordingService(
+            store,
+            captureFactory,
+            Path.Combine(_root, "recordings"));
+        var cloud = new CloudNoteMaterialService(
+            new ApiClient(() => new ThrowingHandler()),
+            store,
+            () => null);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .BuildServiceProvider();
+
+        await wpf.RunAsync(async () =>
+        {
+            var appServices = typeof(App).GetProperty(nameof(App.Services))!;
+            var previous = appServices.GetValue(null);
+            appServices.SetValue(null, provider);
+            try
+            {
+                using var tray = new TrayIcon();
+                using var menu = new Forms.ContextMenuStrip();
+                tray.BuildContextMenu(menu);
+                var create = MenuItem(menu, "新建笔记");
+                var returnToRecording = MenuItem(menu, "返回正在录音的笔记");
+                Assert.False(returnToRecording.Enabled);
+
+                create.PerformClick();
+                var window = Assert.Single(WpfApplication.Current.Windows.OfType<NativeNotesWindow>());
+                var state = Assert.IsType<NativeNoteWindowState>(window.DataContext);
+                var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
+                var saveState = Assert.IsType<TextBlock>(window.FindName("SaveStateText"));
+                await WaitForAsync(() => state.NoteId is { } id
+                    && id != existing.NoteId && saveState.Text == "已加载固定版本");
+                var recordingNoteId = state.NoteId!.Value;
+                Assert.Equal("未命名笔记", title.Text);
+                Assert.True(title.IsEnabled);
+                Assert.False(recording.IsRecording);
+                Assert.Equal(2, (await store.ListAsync()).Count);
+
+                title.Text = "会议记录";
+                Click(window, "RecordButton");
+                await WaitForAsync(() => recording.IsRecording);
+                captureFactory.Last.Emit([0, 0, 0, 32]);
+                Assert.True(recording.Pause());
+                var recordingId = recording.CurrentState.RecordingId;
+                Assert.NotNull(recordingId);
+                tray.ApplyRecordingState(recording.CurrentState);
+                Assert.True(create.Enabled);
+                Assert.True(returnToRecording.Enabled);
+
+                var operations = Assert.IsType<NativeNoteOperationCoordinator>(
+                    typeof(NativeNotesWindow)
+                        .GetField("_operations", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .GetValue(window));
+                using (var blocker = operations.TryBeginOperation()!)
+                {
+                    await blocker.EnterSerializedAsync();
+                    try
+                    {
+                        Click(window, "NewNoteButton");
+                        create.PerformClick();
+                    }
+                    finally
+                    {
+                        blocker.ExitSerialized();
+                    }
+                }
+
+                await WaitForAsync(() => state.NoteId is { } id && id != recordingNoteId
+                    && id != existing.NoteId && saveState.Text == "已加载固定版本");
+                var secondNoteId = state.NoteId;
+                Assert.Equal(3, (await store.ListAsync()).Count);
+                Assert.Equal(recordingId, recording.CurrentState.RecordingId);
+                Assert.Equal(recordingNoteId, recording.CurrentState.NoteId);
+                Assert.Equal(WindowsRecordingPhase.Suspended, recording.CurrentState.Phase);
+
+                MenuItem(menu, "打开笔记").PerformClick();
+                Assert.Same(window, Assert.Single(WpfApplication.Current.Windows.OfType<NativeNotesWindow>()));
+                Assert.Equal(secondNoteId, state.NoteId);
+
+                returnToRecording.PerformClick();
+                await WaitForAsync(() => state.NoteId == recordingNoteId
+                    && saveState.Text == "已加载固定版本");
+                Assert.Equal("会议记录", title.Text);
+                Assert.Equal(recordingId, recording.CurrentState.RecordingId);
+                Assert.Equal(WindowsRecordingPhase.Suspended, recording.CurrentState.Phase);
+                Assert.Empty((await store.LoadAsync(secondNoteId!.Value)).Materials);
+                Assert.Equal(3, (await store.ListAsync()).Count);
+            }
+            finally
+            {
+                foreach (var window in WpfApplication.Current.Windows.OfType<NativeNotesWindow>().ToArray())
+                {
+                    typeof(NativeNotesWindow)
+                        .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(window, true);
+                    window.Close();
+                }
+
+                appServices.SetValue(null, previous);
+            }
+        });
+    }
 
     [Fact]
     public async Task StoppingWhileAnotherNoteHasAnUnsavedDraftSavesThatDraftAndKeepsTheRecordingOnItsBoundNote()
@@ -228,6 +342,22 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
         }
         catch
         {
+        }
+    }
+
+    private static Forms.ToolStripMenuItem MenuItem(Forms.ContextMenuStrip menu, string text)
+        => Assert.Single(menu.Items.OfType<Forms.ToolStripMenuItem>(), item => item.Text == text);
+
+    private static void Click(NativeNotesWindow window, string name)
+        => Assert.IsType<Button>(window.FindName(name))
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    private static async Task WaitForAsync(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!condition())
+        {
+            await Task.Delay(20, timeout.Token);
         }
     }
 
