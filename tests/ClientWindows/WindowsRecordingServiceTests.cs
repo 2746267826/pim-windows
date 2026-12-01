@@ -262,7 +262,6 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         Assert.Equal(recordingId, service.CurrentState.RecordingId);
         Assert.Equal(note.NoteId, service.CurrentNoteId);
         Assert.Equal(0, service.CurrentState.PeakLevel);
-        Assert.Equal(0, captures.Last.StopCount);
 
         Assert.True(service.TryContinue());
 
@@ -272,6 +271,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         Assert.Equal(recordingId, service.CurrentState.RecordingId);
         Assert.Equal(note.NoteId, service.CurrentNoteId);
         Assert.Equal(0, service.CurrentState.PeakLevel);
+        Assert.Equal(0, captures.Last.StopCount);
 
         captures.Last.Emit(PcmSamples(3_200));
 
