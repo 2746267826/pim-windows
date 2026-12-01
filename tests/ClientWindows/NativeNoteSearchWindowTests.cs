@@ -845,12 +845,31 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
                     results.SelectedIndex = 1;
                     await PumpAsync(window, 50);
+                    Assert.Equal(
+                        staleNote.ToString("D"),
+                        window.SelectedSearchResultIdForTest);
                     openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await WaitForAsync(
-                        window,
-                        () => window.CurrentNoteIdForTest == staleNote.NoteId
-                              && window.SearchNoticeForTest is not null,
-                        "打开已过期的命中");
+                    for (var attempt = 0;
+                         attempt < 200
+                         && (window.CurrentNoteIdForTest != staleNote.NoteId
+                             || window.SearchNoticeForTest is null);
+                         attempt++)
+                    {
+                        await window.Dispatcher.InvokeAsync(
+                            () => { },
+                            DispatcherPriority.ApplicationIdle);
+                        await Task.Delay(50);
+                    }
+
+                    Assert.True(
+                        window.CurrentNoteIdForTest == staleNote.NoteId,
+                        $"应切换到过期命中；当前 {window.CurrentNoteIdForTest}，"
+                        + $"所选结果 {window.SelectedSearchResultIdForTest}，"
+                        + $"搜索状态 {window.SearchStatusForTest}");
+                    Assert.True(
+                        window.SearchNoticeForTest is not null,
+                        $"应显示过期命中反馈；当前笔记 {window.CurrentNoteIdForTest}，"
+                        + $"搜索状态 {window.SearchStatusForTest}");
 
                     notice = Assert.IsType<string>(window.SearchNoticeForTest);
                     Assert.Contains("该处已更新", notice, StringComparison.Ordinal);
