@@ -250,6 +250,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
             noteIds.Add(note.NoteId);
         }
 
+        clock = firstCreatedAt.AddMinutes(rowCount);
         await store.CreateAsync("搜索范围外的笔记");
         var expectedOrder = noteIds.AsEnumerable().Reverse().ToArray();
         var targetId = expectedOrder[rowCount / 2];
@@ -272,14 +273,24 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     var failure = Assert.IsType<Border>(window.FindName("NotesInlineErrorPanel"));
                     var error = Assert.IsType<TextBlock>(window.FindName("NotesInlineErrorText"));
                     var retry = Assert.IsType<Button>(window.FindName("NotesInlineRetryButton"));
-                    await WaitForLibraryAsync(window, () => list.Items.Count == rowCount + 1, "打开本机笔记库");
+                    var libraryToggle = Assert.IsType<Button>(window.FindName("LibraryToggleButton"));
+                    var rootLayout = Assert.IsType<Grid>(window.FindName("RootLayoutGrid"));
+                    var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
+                    var narrow = NativeNoteLayoutState.GetMode(rootLayout.ActualWidth)
+                        == NativeNoteLayoutMode.Narrow;
+                    await WaitForLibraryAsync(window,
+                        () => list.Items.Count == rowCount + 1 && title.Text == "搜索范围外的笔记"
+                            && (!narrow || !list.IsVisible),
+                        "打开本机笔记库");
+                    await ShowLibraryAsync();
                     filter.Text = query;
                     await WaitForLibraryAsync(window, () => list.Items.Count == rowCount, "按输入筛选本机笔记");
                     var target = Assert.Single(Rows(list), row => row.Note.NoteId == targetId);
                     list.SelectedItem = target;
                     await WaitForLibraryAsync(window,
-                        () => Assert.IsType<TextBox>(window.FindName("TitleBox")).Text == target.Note.Title,
+                        () => title.Text == target.Note.Title && (!narrow || !list.IsVisible),
                         "打开中段笔记");
+                    await ShowLibraryAsync();
 
                     var scroll = FindVisualChild<ScrollViewer>(list)
                         ?? throw new Xunit.Sdk.XunitException("笔记列表缺少滚动容器。");
@@ -315,8 +326,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         sort.SelectedIndex = 1;
                         await WaitForLibraryAsync(
                             window,
-                            () => failure.Visibility == Visibility.Visible
-                                && retry.Visibility == Visibility.Visible
+                            () => failure.IsVisible && retry.IsVisible
                                 && !string.IsNullOrWhiteSpace(error.Text),
                             "读取失败后就地提示",
                             () => $"sort={sort.SelectedIndex}, loaded={window.IsLoaded}, listVisible={list.IsVisible}, "
@@ -344,6 +354,16 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     Assert.Equal(1, sort.SelectedIndex);
                     Assert.Equal(expectedOrder.Append(recovered.NoteId), Rows(list).Select(row => row.Note.NoteId));
                     AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
+
+                    async Task ShowLibraryAsync()
+                    {
+                        if (!list.IsVisible)
+                        {
+                            libraryToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        }
+
+                        await WaitForLibraryAsync(window, () => list.IsVisible, "显示笔记列表");
+                    }
                 }
                 finally
                 {
@@ -410,18 +430,21 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
         Assert.Equal(selectedId, Assert.IsType<NativeNoteListRow>(list.SelectedItem).Note.NoteId);
         var visible = ViewportRows(list, scroll);
         Assert.NotEmpty(visible);
-        Assert.Equal(expectedRows[0].NoteId, visible[0].NoteId);
+        Assert.True(expectedRows[0].NoteId == visible[0].NoteId,
+            $"首个可见行从 {expectedRows[0]} 变为 {visible[0]}（滚动偏移 {scroll.VerticalOffset:F1}）。");
         Assert.Equal(expectedRows.Select(row => row.NoteId), visible
             .Where(row => expectedRows.Any(expected => expected.NoteId == row.NoteId))
             .Select(row => row.NoteId));
         foreach (var expected in expectedRows)
         {
             var actualTop = visible.Single(row => row.NoteId == expected.NoteId).Top;
-            Assert.InRange(actualTop - expected.Top, -layoutTolerance, layoutTolerance);
+            Assert.True(Math.Abs(actualTop - expected.Top) <= layoutTolerance,
+                $"行 {expected.NoteId} 从 {expected.Top:F1}px 移到 {actualTop:F1}px。");
         }
 
         var actualViewportTop = scroll.TranslatePoint(new Point(), window).Y;
-        Assert.InRange(actualViewportTop - viewportTop, -layoutTolerance, layoutTolerance);
+        Assert.True(Math.Abs(actualViewportTop - viewportTop) <= layoutTolerance,
+            $"列表视口顶部从 {viewportTop:F1}px 移到 {actualViewportTop:F1}px。");
     }
 
     public void Dispose()
