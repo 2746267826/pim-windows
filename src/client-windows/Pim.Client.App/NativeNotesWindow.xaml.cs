@@ -49,6 +49,7 @@ public partial class NativeNotesWindow : Window
     private bool _creatingNote;
     private long _noteChoiceGeneration;
     private CancellationTokenSource? _notesRefreshCancellation;
+    private Task? _pendingAutoSave;
     private HashSet<Guid> _recordingBaselineMaterialIds = [];
     private PendingRecordingCommit? _pendingRecordingCommit;
     private Func<Task>? _noticeRetry;
@@ -604,7 +605,19 @@ public partial class NativeNotesWindow : Window
     private async void OnSaveTimer(object? sender, EventArgs e)
     {
         _saveTimer.Stop();
-        await SavePendingAsync();
+        var save = SavePendingAsync();
+        _pendingAutoSave = save;
+        try
+        {
+            await save;
+        }
+        finally
+        {
+            if (ReferenceEquals(_pendingAutoSave, save))
+            {
+                _pendingAutoSave = null;
+            }
+        }
     }
 
     private async void OnAddPhoto(object sender, RoutedEventArgs e)
@@ -4060,15 +4073,19 @@ public partial class NativeNotesWindow : Window
 
         _cloudUi.ClearDraft();
 
-        if (_current is not null
+        var pendingAutoSave = _pendingAutoSave;
+        var hasPendingAutoSave = pendingAutoSave is { IsCompleted: false };
+        var hasPendingEdits = _current is not null
             && (!string.Equals(_current.Title, TitleBox.Text, StringComparison.Ordinal)
-                || !string.Equals(_current.Markdown, GetDocumentMarkdown(), StringComparison.Ordinal)))
+                || !string.Equals(_current.Markdown, GetDocumentMarkdown(), StringComparison.Ordinal));
+        if (_current is not null && (hasPendingEdits || hasPendingAutoSave))
         {
             e.Cancel = true;
             _closing = true;
             ApplyEditorInteractionState();
             SaveStateText.Text = "正在保存后关闭…";
-            if (await SavePendingAsync())
+            var saved = pendingAutoSave is null || await pendingAutoSave;
+            if (saved && await SavePendingAsync())
             {
                 await Dispatcher.InvokeAsync(() =>
                 {

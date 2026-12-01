@@ -275,23 +275,19 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             Assert.True(await window.OpenNoteAsync(note.NoteId));
             var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
             var editor = BodyEditor(window);
-            var timer = Assert.IsType<DispatcherTimer>(typeof(NativeNotesWindow)
-                .GetField("_saveTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window));
-            var tick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             window.Closed += (_, _) => closed.SetResult();
-            EventHandler observeTick = (_, _) => tick.TrySetResult();
+            var pendingSaveField = typeof(NativeNotesWindow)
+                .GetField("_pendingAutoSave", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var gate = StoreGate(store);
             await gate.WaitAsync();
             bool waitedForSave;
             try
             {
-                timer.Tick += observeTick;
                 title.Text = "自动保存标题 B";
                 editor.Text = "自动保存正文 B";
-                // The window's Tick handler has already captured B and reached the store gate.
-                await tick.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                Assert.False(timer.IsEnabled);
+                await WaitForAsync(() => pendingSaveField.GetValue(window) is Task
+                    { IsCompleted: false });
 
                 title.Text = note.Title;
                 editor.Text = note.Markdown;
@@ -300,7 +296,6 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             }
             finally
             {
-                timer.Tick -= observeTick;
                 gate.Release();
             }
 
