@@ -1056,7 +1056,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     new LocalInkPoint(314, 120, 0.7),
                     new LocalInkPoint(300, 130, 0.4),
                 ],
-                "#FF112233",
+                "#112233",
                 6);
             var seed = await SeedOneHandwritingCardAsync(
                 "D02 贴边撤销",
