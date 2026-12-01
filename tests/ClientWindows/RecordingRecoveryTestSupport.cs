@@ -151,3 +151,36 @@ internal sealed class RecoveryTestCapture : IAudioCaptureBackend
 
     public void Emit(byte[] pcm) => DataAvailable?.Invoke(pcm);
 }
+
+internal sealed class StartFailureRecoveryCaptureFactory : IAudioCaptureBackendFactory
+{
+    public StartFailureRecoveryCapture? Last { get; private set; }
+
+    public IAudioCaptureBackend Create(
+        int sampleRate,
+        short channels,
+        short bitsPerSample)
+        => Last = new StartFailureRecoveryCapture();
+}
+
+internal sealed class StartFailureRecoveryCapture : IAudioCaptureBackend
+{
+    public event Action<byte[]>? DataAvailable;
+
+    public int StartSamples { get; private set; }
+
+    public void Start()
+    {
+        StartSamples = 160;
+        DataAvailable?.Invoke(RecordingRecoveryTestArtifacts.PcmSamples(StartSamples));
+        throw new IOException("synthetic capture startup failure");
+    }
+
+    public void Stop()
+    {
+    }
+
+    public void Dispose()
+    {
+    }
+}
