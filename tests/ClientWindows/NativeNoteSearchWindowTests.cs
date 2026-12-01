@@ -2,8 +2,10 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -566,8 +568,17 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             accountBLocal.Title,
             "乙账号缓存的断网梯度内容");
         await MarkUploadedAsync(store, accountBLocal, AccountB);
+        var legacyImport = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                accountALocal.NoteId,
+                Guid.NewGuid(),
+                "无归属旧恢复副本",
+                "断网梯度 旧恢复副本",
+                accountId: null,
+                DateTimeOffset.UtcNow.AddHours(2)));
 
         var handler = new SearchHandler();
+        handler.EnqueueNetworkFailure();
         handler.EnqueueNetworkFailure();
         await using var provider = Services(store, handler, () => Scope(AccountA));
         var previous = SwapServices(provider);
@@ -610,6 +621,9 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.DoesNotContain(
                         accountBLocal.NoteId.ToString("D"),
                         window.SearchResultRowIdsForTest);
+                    Assert.DoesNotContain(
+                        legacyImport.NoteId.ToString("D"),
+                        window.SearchResultRowIdsForTest);
                     Assert.Contains(
                         "本机缓存",
                         window.SearchStatusForTest,
@@ -620,6 +634,17 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Equal("search", record.Stage);
                     Assert.True(record.Retryable);
 
+                    retryButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 2);
+                    Assert.Contains(
+                        "已断网 · 仅搜索本机缓存",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                    Assert.Equal(
+                        [accountALocal.NoteId.ToString("D")],
+                        window.SearchResultRowIdsForTest);
+                    Assert.Equal(2, (await journal.ReadAsync()).Count);
+
                     results.SelectedIndex = 0;
                     await PumpAsync(window, 50);
                     Assert.True(openButton.IsEnabled);
@@ -629,6 +654,655 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         () => window.CurrentNoteIdForTest == accountALocal.NoteId,
                         "从离线缓存命中打开甲的本机副本");
                     Assert.NotEqual(accountBLocal.NoteId, window.CurrentNoteIdForTest);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-06/A04-11：断网缓存命中较多时重试恢复联网，服务器第一页全组
+    /// 总数可以小于缓存行数；此时必须按服务器首页替换缓存并正常渲染，
+    /// 不能把有效的较小结果集误判成坏响应。
+    /// </summary>
+    [Fact]
+    public async Task RetryFromOfflineCacheAcceptsASmallerOnlineFirstPage()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var first = await store.CreateAsync("甲-重试缓存一");
+        first = await store.SaveAsync(first.NoteId, first.Title, "重试缓存词 第一篇");
+        await MarkUploadedAsync(store, first, AccountA);
+        var second = await store.CreateAsync("甲-重试缓存二");
+        second = await store.SaveAsync(second.NoteId, second.Title, "重试缓存词 第二篇");
+        await MarkUploadedAsync(store, second, AccountA);
+
+        var handler = new SearchHandler();
+        handler.EnqueueNetworkFailure();
+        handler.EnqueuePage(Page(
+            query: "重试缓存词",
+            items: [Hit(first.NoteId, first.Title, "服务器只保留第一篇", ("body", "正文", 1))],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    var retryButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchRetryButton"));
+
+                    searchBox.Text = "重试缓存词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已断网 · 仅搜索本机缓存");
+                    Assert.Equal(2, window.SearchResultRowIdsForTest.Count);
+                    Assert.Equal(2, window.SearchTotalCountForTest);
+                    Assert.Equal(Visibility.Visible, retryButton.Visibility);
+
+                    retryButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 1 / 1 条");
+                    Assert.Equal(
+                        [first.NoteId.ToString("D")],
+                        window.SearchResultRowIdsForTest);
+                    Assert.Equal(1, window.SearchTotalCountForTest);
+                    Assert.Equal(Visibility.Collapsed, retryButton.Visibility);
+                    Assert.DoesNotContain(
+                        "无效",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-06：联网搜索按当前设备最新草稿判断。服务器仍返回被替换的旧词时，
+    /// 同账号待同步原稿必须接管该篇结果；新词和保存后的再次修改可在真实窗口
+    /// 打开并标“正在同步”。同步回执追上当前版本后，服务器命中保留同一身份，
+    /// 待同步标记消失。
+    /// </summary>
+    [Fact]
+    public async Task PendingDraftReplacesServerTextAndKeepsIdentityAfterSynchronization()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("甲-待同步原稿");
+        note = await store.SaveAsync(note.NoteId, note.Title, "旧原稿里的旧词");
+        var uploadedVersionId = note.CurrentVersionId;
+        note = await store.SaveAsync(note.NoteId, note.Title, "新原稿里的新词");
+        await MarkBindingAsync(
+            store,
+            note.NoteId,
+            AccountA,
+            uploadedVersionId,
+            "Uploaded",
+            hasConflict: false,
+            currentVersionId: note.CurrentVersionId);
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "旧词",
+            items: [Hit(note.NoteId, note.Title, "服务器旧原稿里的旧词", ("body", "正文", 1))],
+            totalCount: 1,
+            totalPages: 1));
+        handler.EnqueuePage(Page(
+            query: "新词",
+            items: [],
+            totalCount: 0,
+            totalPages: 0));
+        handler.EnqueuePage(Page(
+            query: "再次更新词",
+            items: [],
+            totalCount: 0,
+            totalPages: 0));
+        handler.EnqueuePage(Page(
+            query: "再次更新词",
+            items:
+            [
+                Hit(note.NoteId, note.Title, "同步后服务器读到再次更新词", ("body", "正文", 1)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+
+                    // 1) 服务器仍返回旧稿，但本机待同步内容已删除“旧词”：
+                    //    当前设备所见最新文字不得被旧服务器内容冒充命中。
+                    searchBox.Text = "旧词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 1);
+                    Assert.Empty(window.SearchResultRowIdsForTest);
+                    Assert.Equal(0, results.Items.Count);
+                    Assert.Equal(0, window.SearchTotalCountForTest);
+                    Assert.DoesNotContain(
+                        "0 / 1",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+
+                    // 2) 新词只存在本机待同步原稿，仍需出现在联网结果并标状态。
+                    searchBox.Text = "新词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 2);
+                    await WaitForAsync(
+                        window,
+                        () => window.SearchResultRowIdsForTest.Count == 1,
+                        "待同步新词进入联网搜索结果");
+                    Assert.Equal(
+                        [note.NoteId.ToString("D")],
+                        window.SearchResultRowIdsForTest);
+                    var pendingLabel = window.SearchRowLabelForTest(
+                        note.NoteId.ToString("D"));
+                    Assert.Contains("正在同步", pendingLabel ?? string.Empty, StringComparison.Ordinal);
+
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    Assert.True(openButton.IsEnabled);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId,
+                        "从联网待同步命中打开所属本机草稿");
+
+                    // 3) 保存后同一本机版本继续提供最新文字。
+                    note = await store.SaveAsync(
+                        note.NoteId,
+                        note.Title,
+                        "保存后的再次更新词");
+                    searchBox.Text = "再次更新词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 3);
+                    await WaitForAsync(
+                        window,
+                        () => window.SearchResultRowIdsForTest.Count == 1,
+                        "保存后的待同步文字进入联网搜索结果");
+                    Assert.Equal(
+                        [note.NoteId.ToString("D")],
+                        window.SearchResultRowIdsForTest);
+                    Assert.Contains(
+                        "正在同步",
+                        window.SearchRowLabelForTest(note.NoteId.ToString("D"))
+                            ?? string.Empty,
+                        StringComparison.Ordinal);
+
+                    // 4) 同步回执追上当前本机版本：服务器返回相同稳定身份，
+                    //    仍只有一行且退出待同步呈现。
+                    await MarkUploadedAsync(store, note, AccountA);
+                    searchBox.Text = "再次更新词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 4);
+                    Assert.Equal(
+                        [note.NoteId.ToString("D")],
+                        window.SearchResultRowIdsForTest);
+                    Assert.DoesNotContain(
+                        "正在同步",
+                        window.SearchRowLabelForTest(note.NoteId.ToString("D"))
+                            ?? string.Empty,
+                        StringComparison.Ordinal);
+                    Assert.Contains(
+                        "已加载 1 / 1 条",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-06/A04-10：首屏待同步命中替换成同篇本机结果时不得少算服务端
+    /// 全组总数；继续加载后仍为原总数、无重复身份，且末尾按钮状态正确。
+    /// </summary>
+    [Fact]
+    public async Task PendingDraftReplacementKeepsServerTotalAcrossLoadedPages()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("甲-待同步分页");
+        note = await store.SaveAsync(note.NoteId, note.Title, "旧稿 分页词");
+        var uploadedVersionId = note.CurrentVersionId;
+        note = await store.SaveAsync(note.NoteId, note.Title, "新稿 分页词");
+        await MarkBindingAsync(
+            store,
+            note.NoteId,
+            AccountA,
+            uploadedVersionId,
+            "Uploaded",
+            hasConflict: false,
+            currentVersionId: note.CurrentVersionId);
+
+        var firstPageIds = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToArray();
+        var secondPageIds = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToArray();
+        secondPageIds[12] = note.NoteId;
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "分页词",
+            items: firstPageIds
+                .Select((id, index) => Hit(
+                    id,
+                    $"甲-结果一-{index:D2}",
+                    "分页词",
+                    ("body", "正文", 1)))
+                .ToList(),
+            totalCount: 40,
+            totalPages: 2));
+        handler.EnqueuePage(Page(
+            query: "分页词",
+            page: 2,
+            items: secondPageIds
+                .Select((id, index) => Hit(
+                    id,
+                    index == 12 ? note.Title : $"甲-结果二-{index:D2}",
+                    index == 12 ? "服务器旧稿 分页词" : "分页词",
+                    ("body", "正文", 1)))
+                .ToList(),
+            totalCount: 40,
+            totalPages: 2));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    var moreButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchMoreButton"));
+
+                    searchBox.Text = "分页词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 21 / 40 条");
+                    Assert.Equal(40, window.SearchTotalCountForTest);
+                    Assert.Equal(21, window.SearchResultRowIdsForTest.Count);
+                    Assert.Single(
+                        window.SearchResultRowIdsForTest,
+                        id => id == note.NoteId.ToString("D"));
+                    Assert.Contains(
+                        "正在同步",
+                        window.SearchRowLabelForTest(note.NoteId.ToString("D"))
+                            ?? string.Empty,
+                        StringComparison.Ordinal);
+                    Assert.True(moreButton.IsEnabled);
+                    Assert.Equal(Visibility.Visible, moreButton.Visibility);
+
+                    moreButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 40 / 40 条");
+                    Assert.Equal(40, window.SearchTotalCountForTest);
+                    Assert.Equal(40, window.SearchResultRowIdsForTest.Count);
+                    Assert.Equal(
+                        window.SearchResultRowIdsForTest.Count,
+                        window.SearchResultRowIdsForTest.Distinct(StringComparer.Ordinal).Count());
+                    Assert.Single(
+                        window.SearchResultRowIdsForTest,
+                        id => id == note.NoteId.ToString("D"));
+                    Assert.Equal(Visibility.Collapsed, moreButton.Visibility);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-06/A04-10：待同步稿已删除旧词、服务器旧命中只落在未加载后页时，
+    /// 首屏先保留未知总数；实际到达后页时撤下旧行并且只减一次，不能把同一
+    /// 身份在后续页重复扣减。
+    /// </summary>
+    [Fact]
+    public async Task PendingDraftOnLaterPageIsWithdrawnOnceFromEffectiveTotal()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("甲-后页旧稿");
+        note = await store.SaveAsync(note.NoteId, note.Title, "旧稿里的旧词");
+        var uploadedVersionId = note.CurrentVersionId;
+        note = await store.SaveAsync(note.NoteId, note.Title, "新稿已经删掉该命中");
+        await MarkBindingAsync(
+            store,
+            note.NoteId,
+            AccountA,
+            uploadedVersionId,
+            "Uploaded",
+            hasConflict: false,
+            currentVersionId: note.CurrentVersionId);
+
+        var firstPageIds = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToArray();
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "旧词",
+            items: firstPageIds
+                .Select((id, index) => Hit(
+                    id,
+                    $"甲-后页结果-{index:D2}",
+                    "旧词",
+                    ("body", "正文", 1)))
+                .ToList(),
+            totalCount: 21,
+            totalPages: 2));
+        handler.EnqueuePage(Page(
+            query: "旧词",
+            page: 2,
+            items: [Hit(note.NoteId, note.Title, "服务器旧稿里的旧词", ("body", "正文", 1))],
+            totalCount: 21,
+            totalPages: 2));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    var moreButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchMoreButton"));
+
+                    searchBox.Text = "旧词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 20 / 21 条");
+                    Assert.Equal(21, window.SearchTotalCountForTest);
+                    Assert.DoesNotContain(
+                        note.NoteId.ToString("D"),
+                        window.SearchResultRowIdsForTest);
+                    Assert.Equal(Visibility.Visible, moreButton.Visibility);
+
+                    moreButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 20 / 20 条");
+                    Assert.Equal(20, window.SearchTotalCountForTest);
+                    Assert.Equal(20, window.SearchResultRowIdsForTest.Count);
+                    Assert.DoesNotContain(
+                        note.NoteId.ToString("D"),
+                        window.SearchResultRowIdsForTest);
+                    Assert.Equal(Visibility.Collapsed, moreButton.Visibility);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-07：本机保留的冲突待确认改动可被断网缓存搜索命中，行内明确标
+    /// “冲突待确认 · 待确认改动”；用真实结果行和打开按钮进入该篇后，版本与
+    /// 云端控件必须直接选中冲突版本并启用既有提升流程，而不是只停在正文。
+    /// </summary>
+    [Fact]
+    public async Task OfflineConflictHitOpensTheExistingConflictResolutionControls()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("甲-冲突待确认");
+        note = await store.SaveAsync(note.NoteId, note.Title, "周五 冲突待确认词");
+        var currentVersionId = Guid.NewGuid();
+        var conflictVersionId = Guid.NewGuid();
+        await MarkBindingAsync(
+            store,
+            note.NoteId,
+            AccountA,
+            conflictVersionId,
+            "Conflict",
+            hasConflict: true,
+            currentVersionId: currentVersionId);
+
+        var handler = new SearchHandler();
+        handler.EnqueueNetworkFailure();
+        handler.EnqueueVersions(
+            note.NoteId,
+            ServerVersion(
+                note.NoteId,
+                currentVersionId,
+                isCurrent: true,
+                hasConflict: false,
+                phase: "Uploaded"),
+            ServerVersion(
+                note.NoteId,
+                conflictVersionId,
+                isCurrent: false,
+                hasConflict: true,
+                phase: "Conflict"));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+
+                    searchBox.Text = "冲突待确认词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已断网 · 仅搜索本机缓存");
+                    Assert.Equal(
+                        [note.NoteId.ToString("D")],
+                        window.SearchResultRowIdsForTest);
+                    Assert.Contains(
+                        "冲突待确认",
+                        window.SearchRowLabelForTest(note.NoteId.ToString("D"))
+                            ?? string.Empty,
+                        StringComparison.Ordinal);
+                    Assert.Contains(
+                        "待确认改动",
+                        window.SearchRowLabelForTest(note.NoteId.ToString("D"))
+                            ?? string.Empty,
+                        StringComparison.Ordinal);
+
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId
+                              && window.CloudPanelVisibleForTest
+                              && window.SelectedCloudVersionIdForTest
+                                  == conflictVersionId.ToString("D"),
+                        "冲突命中直达既有冲突版本控件");
+                    Assert.True(window.PromoteCloudVersionEnabledForTest);
+                    Assert.Contains(
+                        "已定位待确认改动",
+                        window.CloudStatusForTest,
+                        StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-06：同一 store 中乙有同 serverNoteId 的较新恢复副本时，甲从服务器
+    /// 命中打开仍必须落到甲已绑定笔记，不能被全局“最新副本”查找带到乙。
+    /// </summary>
+    [Fact]
+    public async Task SearchOpenNeverUsesAnotherAccountsNewerCopyOfTheSameServerNote()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var accountALocal = await store.CreateAsync("甲-同身份副本");
+        accountALocal = await store.SaveAsync(
+            accountALocal.NoteId,
+            accountALocal.Title,
+            "甲账号绑定的同名服务器笔记");
+        await MarkUploadedAsync(store, accountALocal, AccountA);
+
+        var accountBImport = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                accountALocal.NoteId,
+                Guid.NewGuid(),
+                "乙-同 serverNoteId 恢复副本",
+                "乙账号更晚编辑的同身份副本",
+                AccountB,
+                DateTimeOffset.UtcNow.AddHours(1)));
+        Assert.NotEqual(accountALocal.NoteId, accountBImport.NoteId);
+        var legacyImport = await store.ImportServerRestoreAsync(
+            CreateServerRestorePackage(
+                accountALocal.NoteId,
+                Guid.NewGuid(),
+                "无归属旧恢复副本",
+                "旧版本没有服务器或账号 provenance",
+                accountId: null,
+                DateTimeOffset.UtcNow.AddHours(2)));
+        Assert.NotEqual(accountALocal.NoteId, legacyImport.NoteId);
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "同名",
+            items:
+            [
+                Hit(accountALocal.NoteId, "甲-同身份副本", "服务器命中", ("body", "正文", 1)),
+            ],
+            totalCount: 1,
+            totalPages: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+
+                    searchBox.Text = "同名";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForStatusAsync(window, "已加载 1 / 1 条");
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == accountALocal.NoteId,
+                        "打开甲账号同 serverNoteId 的绑定副本");
+                    Assert.NotEqual(accountBImport.NoteId, window.CurrentNoteIdForTest);
+                    Assert.NotEqual(legacyImport.NoteId, window.CurrentNoteIdForTest);
+                    Assert.Equal(
+                        accountALocal.NoteId,
+                        await store.FindLocalNoteIdForCloudScopeAsync(
+                            accountALocal.NoteId,
+                            Scope(AccountA).ServerUrl,
+                            AccountA));
                 }
                 finally
                 {
@@ -1508,6 +2182,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     private sealed class SearchHandler : HttpMessageHandler
     {
         private readonly Queue<Func<HttpResponseMessage>> _responses = new();
+        private readonly Dictionary<Guid, List<NoteMaterialUploadDto>> _versions = [];
 
         public List<(string Path, string Scope, string Query, string Sort, string Page)> Requests
         {
@@ -1529,6 +2204,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             => _responses.Enqueue(() =>
                 throw new HttpRequestException("断网测试：无法连接服务器。"));
 
+        public void EnqueueVersions(
+            Guid noteId,
+            params NoteMaterialUploadDto[] versions)
+            => _versions[noteId] = versions.ToList();
+
         /// <summary>
         /// A malformed JSON body: exercises the client-side parse failure path
         /// (HTTP 200 but the payload cannot be read).
@@ -1543,8 +2223,21 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            if (request.RequestUri!.AbsolutePath != "/api/v1/search")
+            var path = request.RequestUri!.AbsolutePath;
+            if (path != "/api/v1/search")
             {
+                if (TryReadVersionsNoteId(path, out var noteId)
+                    && _versions.TryGetValue(noteId, out var versions))
+                {
+                    return Task.FromResult(Json(
+                        new NoteMaterialUploadDtoIReadOnlyListApiResponse
+                        {
+                            Code = 0,
+                            Data = versions.ToList(),
+                            Message = "ok",
+                            Timestamp = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+                        }));
+                }
                 // Only the note search is scripted here; other daemon calls must
                 // fail fast instead of consuming a queued search response.
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented));
@@ -1561,6 +2254,21 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 ? _responses.Dequeue()
                 : () => new HttpResponseMessage(HttpStatusCode.NotImplemented);
             return Task.FromResult(factory());
+        }
+
+        private static bool TryReadVersionsNoteId(string path, out Guid noteId)
+        {
+            noteId = default;
+            const string prefix = "/api/v1/native-notes/";
+            const string suffix = "/versions";
+            if (!path.StartsWith(prefix, StringComparison.Ordinal)
+                || !path.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var value = path[prefix.Length..^suffix.Length];
+            return Guid.TryParse(value, out noteId) && noteId != Guid.Empty;
         }
 
         private static Dictionary<string, string> ParseQuery(string query)
@@ -1593,18 +2301,196 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         LocalNoteStore store,
         LocalNoteDocument note,
         string accountId)
+        => await MarkBindingAsync(
+            store,
+            note.NoteId,
+            accountId,
+            note.CurrentVersionId,
+            "Uploaded",
+            hasConflict: false,
+            currentVersionId: note.CurrentVersionId);
+
+    private static async Task MarkBindingAsync(
+        LocalNoteStore store,
+        Guid noteId,
+        string accountId,
+        Guid lastVersionId,
+        string phase,
+        bool hasConflict,
+        Guid? currentVersionId = null)
     {
         await store.SaveCloudBindingAsync(new LocalNoteCloudBinding
         {
-            NoteId = note.NoteId,
+            NoteId = noteId,
             ServerUrl = Scope(accountId).ServerUrl,
             AccountId = accountId,
-            CurrentVersionId = note.CurrentVersionId,
-            LastVersionId = note.CurrentVersionId,
-            Phase = "Uploaded",
+            CurrentVersionId = currentVersionId ?? lastVersionId,
+            LastVersionId = lastVersionId,
+            Phase = phase,
+            HasConflict = hasConflict,
             UpdatedAt = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
         });
     }
+
+    private static NoteMaterialUploadDto ServerVersion(
+        Guid noteId,
+        Guid versionId,
+        bool isCurrent,
+        bool hasConflict,
+        string phase)
+        => new()
+        {
+            CreatedAt = DateTimeOffset.Parse("2026-12-01T00:00:00Z"),
+            CurrentVersionId = isCurrent ? versionId.ToString("D") : null,
+            ExpiresAt = DateTimeOffset.Parse("2099-12-01T00:00:00Z"),
+            Files = [],
+            HasConflict = hasConflict,
+            IsCurrent = isCurrent,
+            Limits = new NoteMaterialUploadLimitsDto
+            {
+                MaxFiles = 100,
+                MaxMetadataCharacters = 1_000_000,
+                MaxPendingVersions = 100,
+                MaxUserReservedBytes = 1_000_000_000,
+                MaxVersionBytes = 1_000_000_000,
+                MaxVersionsPerUser = 100,
+                PartSizeBytes = 1_048_576,
+                UploadExpiryHours = 24,
+            },
+            NoteId = noteId.ToString("D"),
+            Phase = phase,
+            VersionId = versionId.ToString("D"),
+        };
+
+    private static LocalNoteServerRestorePackage CreateServerRestorePackage(
+        Guid noteId,
+        Guid versionId,
+        string title,
+        string markdown,
+        string? accountId,
+        DateTimeOffset contentUpdatedAt)
+    {
+        var blockId = Guid.NewGuid().ToString("D");
+        var createdAt = DateTimeOffset.Parse("2026-11-01T00:00:00Z");
+        var noteJson = new JsonObject
+        {
+            ["schemaVersion"] = 1,
+            ["id"] = noteId.ToString("D"),
+            ["revision"] = contentUpdatedAt.ToUnixTimeMilliseconds(),
+            ["createdAtMillis"] = createdAt.ToUnixTimeMilliseconds(),
+            ["updatedAtMillis"] = contentUpdatedAt.ToUnixTimeMilliseconds(),
+            ["title"] = title,
+            ["blocks"] = new JsonArray(new JsonObject
+            {
+                ["id"] = blockId,
+                ["kind"] = "markdown",
+                ["text"] = markdown,
+            }),
+        }.ToJsonString(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var inputJson = new JsonObject
+        {
+            ["schemaVersion"] = 1,
+            ["id"] = versionId.ToString("D"),
+            ["createdAtMillis"] = createdAt.ToUnixTimeMilliseconds(),
+            ["note"] = JsonNode.Parse(noteJson),
+            ["recordings"] = new JsonArray(),
+        }.ToJsonString(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var noteBytes = Encoding.UTF8.GetBytes(noteJson);
+        var markdownBytes = Encoding.UTF8.GetBytes(markdown);
+        var manifestJson = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            versionId = versionId.ToString("D"),
+            noteId = noteId.ToString("D"),
+            revision = contentUpdatedAt.ToUnixTimeMilliseconds(),
+            inputSha256 = Hash(Encoding.UTF8.GetBytes(inputJson)),
+            files = new[]
+            {
+                new
+                {
+                    path = "note.json",
+                    kind = "Document",
+                    sha256 = Hash(noteBytes),
+                    sizeBytes = noteBytes.Length,
+                    blockId = (string?)null,
+                    recordingId = (string?)null,
+                    segment = (int?)null,
+                    chunkIndex = (int?)null,
+                    samples = (long?)null,
+                },
+                new
+                {
+                    path = "document.md",
+                    kind = "Markdown",
+                    sha256 = Hash(markdownBytes),
+                    sizeBytes = markdownBytes.Length,
+                    blockId = (string?)null,
+                    recordingId = (string?)null,
+                    segment = (int?)null,
+                    chunkIndex = (int?)null,
+                    samples = (long?)null,
+                },
+            },
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var source = new LocalNoteServerSource(
+            noteId,
+            versionId,
+            inputJson,
+            manifestJson,
+            noteJson,
+            markdown,
+            [
+                new LocalNoteServerSourceBlock(
+                    blockId,
+                    "markdown",
+                    JsonNode.Parse(noteJson)!["blocks"]![0]!.ToJsonString(),
+                    []),
+            ],
+            [
+                new LocalNoteServerSourceFile(
+                    "note.json",
+                    "Document",
+                    Hash(noteBytes),
+                    noteBytes.Length,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    noteJson),
+                new LocalNoteServerSourceFile(
+                    "document.md",
+                    "Markdown",
+                    Hash(markdownBytes),
+                    markdownBytes.Length,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    markdown),
+            ])
+        {
+            ServerUrl = accountId is null ? null : Scope(accountId).ServerUrl,
+            AccountId = accountId,
+        };
+        return new LocalNoteServerRestorePackage(
+            noteId,
+            versionId,
+            title,
+            markdown,
+            [],
+            source)
+        {
+            CreatedAt = createdAt,
+            ContentUpdatedAt = contentUpdatedAt,
+        };
+    }
+
+    private static string Hash(byte[] value)
+        => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
 
     private sealed class AccountSwitchSearchHandler(
         GlobalSearchResultApiResponse oldPage,

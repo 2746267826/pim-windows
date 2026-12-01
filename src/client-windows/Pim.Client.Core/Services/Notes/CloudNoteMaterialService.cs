@@ -43,7 +43,7 @@ public sealed record CloudNoteCurrentSearchTarget(
     long AccountGeneration);
 
 /// <summary>Uploads immutable local versions and reads owner-bound server versions and results.</summary>
-public sealed class CloudNoteMaterialService
+public sealed partial class CloudNoteMaterialService
 {
     private readonly ApiClient _api;
     private readonly LocalNoteStore _store;
@@ -595,6 +595,14 @@ public sealed class CloudNoteMaterialService
                     linkedCancellation.Token)
                 .ConfigureAwait(false);
             RequireOperationCurrent(operation);
+            restorePackage = restorePackage with
+            {
+                ServerSource = restorePackage.ServerSource with
+                {
+                    ServerUrl = operation.Account.ServerUrl,
+                    AccountId = operation.Account.AccountId,
+                },
+            };
             var import = await _store.ImportServerRestoreAsync(
                     restorePackage,
                     beforeCommit: () =>
