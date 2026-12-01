@@ -22,6 +22,90 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
         "pim-native-notes-recording-tests-" + Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task RecordingRowShowsTheCumulativeTimeAndFreezesItWhilePaused()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("两次已完成录音");
+        var other = await store.CreateAsync("未录音");
+        using var first = new MemoryStream([0, 0]);
+        using var second = new MemoryStream([0, 1]);
+        note = await store.AddMaterialsAsync(note.NoteId,
+        [
+            new(first, "45 分钟.wav", LocalNoteMaterialKind.Recording, "audio/wav",
+                DurationMilliseconds: 45 * 60 * 1000, RecordingId: Guid.NewGuid()),
+            new(second, "20 分钟.wav", LocalNoteMaterialKind.Recording, "audio/wav",
+                DurationMilliseconds: 20 * 60 * 1000, RecordingId: Guid.NewGuid()),
+        ]);
+        var capture = new WindowCaptureFactory();
+        await using var recording = new WindowsRecordingService(store, capture, Path.Combine(_root, "recordings"));
+        var api = new ApiClient(() => new ThrowingHandler());
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(new CloudNoteMaterialService(api, store, () => null))
+            .AddSingleton(api)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(nameof(App.Services), BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow { Width = 1280 };
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                    var row = Assert.Single(list.Items.OfType<NativeNoteListRow>(), item => item.Note.NoteId == note.NoteId);
+                    var otherRow = Assert.Single(list.Items.OfType<NativeNoteListRow>(), item => item.Note.NoteId == other.NoteId);
+                    Assert.Equal("累计录音 1:05:00 · 2 段", row.RecordingText);
+                    Assert.Equal("无录音", otherRow.RecordingText);
+                    var created = row.CreatedText;
+                    var edited = row.UpdatedText;
+                    await window.ToggleRecordingAsync();
+                    capture.Last.Emit([0, 0, 0, 32]);
+                    Assert.Contains("录音中", row.RecordingText, StringComparison.Ordinal);
+
+                    Assert.True(recording.Pause());
+                    var paused = recording.CurrentState;
+                    var pausedText = row.RecordingText;
+                    Assert.Equal(WindowsRecordingPhase.Suspended, paused.Phase);
+                    await Task.Delay(1100);
+                    Assert.Equal(paused.Elapsed, recording.CurrentState.Elapsed);
+                    Assert.Equal(pausedText, row.RecordingText);
+                    var resume = Assert.IsType<Button>(window.FindName("ContinueRecordingButton"));
+                    Assert.Equal(Visibility.Visible, resume.Visibility);
+                    resume.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Task.Delay(1100);
+                    Assert.Equal(paused.RecordingId, recording.CurrentState.RecordingId);
+                    Assert.True(recording.CurrentState.Elapsed > paused.Elapsed);
+                    Assert.Contains("录音中", row.RecordingText, StringComparison.Ordinal);
+                    Assert.Equal(created, row.CreatedText);
+                    Assert.Equal(edited, row.UpdatedText);
+                    Assert.Equal(note.UpdatedAt, (await store.LoadAsync(note.NoteId)).UpdatedAt);
+                    Assert.Equal("无录音", otherRow.RecordingText);
+                    Assert.Contains("已暂停", pausedText, StringComparison.Ordinal);
+                    IsolatedApiEnvironment.Trace($"[RECORDING-ROW] note={note.NoteId:D} "
+                        + $"saved=45m+20m paused={pausedText} resumed={row.RecordingText} "
+                        + $"creation={created} edit={edited} other={otherRow.RecordingText}");
+                }
+                finally
+                {
+                    typeof(NativeNotesWindow).GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(window, true);
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+        }
+    }
+
+    [Fact]
     public async Task StoppingWhileAnotherNoteHasAnUnsavedDraftSavesThatDraftAndKeepsTheRecordingOnItsBoundNote()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));

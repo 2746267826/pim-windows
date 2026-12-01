@@ -3,7 +3,6 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -494,6 +493,114 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
     }
 
     [Fact]
+    public async Task RealSearchFailureKeepsItsCorrelationIdAfterWindowRetry()
+    {
+        var server = _isolated.Manifest;
+        var query = server.Queries["shared"];
+        var expectedIds = new[] { server.Notes["jia_body"].NoteId, server.Notes["jia_material"].NoteId };
+        var wire = new SearchFaultHandler();
+        var api = new ApiClient(() => wire);
+        var auth = new AuthService(api, Path.Combine(_root, "jia-token-search-retry.json"))
+        {
+            ServerUrl = _isolated.ApiBaseUrl,
+        };
+        var credentials = _isolated.Credentials.Jia!;
+        Assert.True(await auth.LoginAsync(credentials.Username, credentials.Password));
+        var accountId = Assert.IsType<string>(auth.CurrentUserId);
+        Assert.Equal(server.Accounts["jia"].Id, accountId);
+
+        var store = new LocalNoteStore(Path.Combine(_root, "search-retry"));
+        var journal = new NoteSearchFailureLog(Path.Combine(store.Root, "search-failures.jsonl"));
+        await using var provider = Services(store, api, accountId);
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    var input = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
+                    var sort = Assert.IsType<ComboBox>(window.FindName("ServerSearchSortBox"));
+                    var search = Assert.IsType<Button>(window.FindName("ServerSearchButton"));
+                    var retry = Assert.IsType<Button>(window.FindName("ServerSearchRetryButton"));
+                    input.Text = query;
+                    sort.SelectedIndex = 1;
+                    search.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "400");
+                    Assert.Equal(Visibility.Visible, retry.Visibility);
+                    Assert.True(retry.IsEnabled);
+                    var failureStatus = window.SearchStatusForTest;
+                    var failure = Assert.Single(await journal.ReadAsync());
+
+                    retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSearchStatusAsync(window, "已加载 2 / 2 条");
+                    Assert.Equal(query, input.Text);
+                    Assert.Equal(1, sort.SelectedIndex);
+                    Assert.True(expectedIds.ToHashSet().SetEquals(window.SearchItemsForTest.Select(item => item.Id)));
+                    Assert.Equal(Visibility.Collapsed, retry.Visibility);
+                    Assert.Equal(failure, Assert.Single(await journal.ReadAsync()));
+
+                    Assert.Equal(HttpStatusCode.BadRequest, wire.Status);
+                    Assert.False(string.IsNullOrWhiteSpace(wire.CorrelationId));
+                    var serverLog = await _isolated.WaitForRequestLogAsync(wire.CorrelationId!);
+                    Assert.Equal("/api/v1/search", serverLog.GetProperty("RequestPath").GetString());
+                    Assert.Equal(400, serverLog.GetProperty("StatusCode").GetInt32());
+                    var trace = "[ISOLATED-SEARCH-RETRY] " + JsonSerializer.Serialize(new
+                    {
+                        accountId, wire.Status, wire.CorrelationId, failure, failureStatus,
+                        idsAfterRetry = window.SearchItemsForTest.Select(item => item.Id),
+                    });
+                    IsolatedApiEnvironment.Trace(trace);
+                    Assert.True(failure.CorrelationId == wire.CorrelationId, trace);
+                    Assert.Equal("40001", failure.Code);
+                    Assert.Equal("HTTP 400", failure.HttpStatus);
+                    Assert.Contains(wire.CorrelationId!, failureStatus, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    private sealed class SearchFaultHandler() : DelegatingHandler(new HttpClientHandler { UseProxy = false })
+    {
+        private bool _rejectFirstSearch = true;
+        public HttpStatusCode? Status { get; private set; }
+        public string? CorrelationId { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri;
+            if (!_rejectFirstSearch || uri?.AbsolutePath.TrimEnd('/') != "/api/v1/search")
+            {
+                return await base.SendAsync(request, cancellationToken);
+            }
+
+            _rejectFirstSearch = false;
+            request.RequestUri = new UriBuilder(uri)
+            {
+                Query = uri!.Query.Replace("sort=recent_edited", "sort=invalid-for-fixture", StringComparison.Ordinal),
+            }.Uri;
+            var response = await base.SendAsync(request, cancellationToken);
+            Status = response.StatusCode;
+            if (response.Headers.TryGetValues("X-Correlation-Id", out var values))
+            {
+                CorrelationId = values.Single();
+            }
+            return response;
+        }
+    }
+
+    [Fact]
     public async Task IsolatedApiRetriesMissingPhotoUploadPartsFromTheOriginalRowAfterReopen()
     {
         const string query = "固定版补传词";
@@ -576,12 +683,14 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
             var session = Assert.IsType<NoteMaterialUploadDto>(begin!.Data);
             Assert.Equal(versionText, session.VersionId);
             Assert.Equal("Uploading", session.Phase);
-            var stagedFile = session.Files.Single(file => file.Path == "note.json");
             var missingPhoto = session.Files.Single(file => file.Path == photoFile.Path);
-            Assert.Equal(1, stagedFile.PartCount);
             Assert.Equal(1, missingPhoto.PartCount);
-            await using (var document = bundle.Files[stagedFile.Index].OpenRead())
+            var stagedFiles = session.Files.Where(file => file.Index != missingPhoto.Index).ToArray();
+            Assert.Equal(new[] { "document.md", "note.json" }, stagedFiles.Select(file => file.Path).Order());
+            foreach (var stagedFile in stagedFiles)
             {
+                Assert.Equal(1, stagedFile.PartCount);
+                await using var document = bundle.Files[stagedFile.Index].OpenRead();
                 var part = await api.UploadNoteMaterialPartAsync(
                     version, stagedFile.Index, 0, stagedFile.Sha256, document);
                 Assert.Equal(0, part?.Code);
@@ -624,6 +733,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
             Assert.Equal(photoFile.Sha256, failure.BodyDigest);
             Assert.False(string.IsNullOrWhiteSpace(failure.CorrelationId));
             Assert.Equal(40001, failure.Code);
+            Assert.Equal(failure, Assert.Single(wire.Parts));
             Assert.Empty(wire.Completions);
             var persistedFailure = Assert.IsType<LocalNoteCloudBinding>(
                 await store.LoadCloudBindingAsync(note.NoteId, _isolated.ApiBaseUrl, accountId));
@@ -646,7 +756,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                     var row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上传失败");
                     Assert.Equal(version, row.RetryUploadVersionId);
                     ClickUploadButton(window, row, "重试上传");
-                    row = await WaitForUploadRowAsync(window, note.NoteId, "上传：有未上传修改");
+                    row = await WaitForUploadRowAsync(window, note.NoteId, "上传：有未上传修改", wire);
                     Assert.Equal(newer.CurrentVersionId, row.Note.CurrentVersionId);
                     Assert.Equal(newer.UpdatedAt, row.Note.UpdatedAt);
                 }
@@ -706,7 +816,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
             {
                 accountId, noteId = noteIdText, version, newerLocalVersion = newer.CurrentVersionId,
                 photo.MaterialId, photoFile.Path, photoFile.BlockId, photoFile.Sha256, photoFile.SizeBytes,
-                failed = failure, retry = retried, alreadyUploaded = stagedFile.Path,
+                failed = failure, retry = retried, alreadyUploaded = stagedFiles.Select(file => file.Path),
                 complete, completedVersion = current.Upload.VersionId, current.Upload.Phase,
                 createdAt, photoSavedAt, uploadAcceptedAt = session.CreatedAt, binding.UpdatedAt,
                 listVersion = listed.GetProperty("currentVersionId").GetString(),
@@ -724,7 +834,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
     }
 
     private static async Task<NativeNoteListRow> WaitForUploadRowAsync(
-        NativeNotesWindow window, Guid noteId, string status)
+        NativeNotesWindow window, Guid noteId, string status, UploadWire? wire = null)
     {
         var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
         for (var attempt = 0; attempt < 320; attempt++)
@@ -739,7 +849,9 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
         }
 
         throw new XunitException($"笔记 {noteId} 未到达「{status}」。当前："
-            + string.Join(", ", list.Items.OfType<NativeNoteListRow>().Select(row => row.UploadStatusText)));
+            + string.Join(", ", list.Items.OfType<NativeNoteListRow>()
+                .Select(row => $"{row.UploadStatusText} ({row.UploadErrorText})"))
+            + $"；分片和完成回执：{JsonSerializer.Serialize(new { parts = wire?.Parts, completions = wire?.Completions })}");
     }
 
     private static void ClickUploadButton(NativeNotesWindow window, NativeNoteListRow row, string label)
@@ -788,10 +900,13 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                 if (request.Method == HttpMethod.Post && uri.AbsolutePath.EndsWith("/complete", StringComparison.Ordinal))
                 {
                     var response = await base.SendAsync(request, cancellationToken);
-                    var completionReceipt = await response.Content.ReadFromJsonAsync<NoteMaterialUploadDtoApiResponse>(
-                        cancellationToken: cancellationToken);
-                    var complete = new UploadComplete(uri.AbsolutePath, response.StatusCode, completionReceipt?.Code,
-                        completionReceipt?.Data?.NoteId, completionReceipt?.Data?.VersionId, completionReceipt?.Data?.Phase);
+                    using var receiptJson = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken));
+                    var envelope = receiptJson.RootElement;
+                    int? completionCode = envelope.TryGetProperty("code", out var resultCode) ? resultCode.GetInt32() : null;
+                    var data = envelope.TryGetProperty("data", out var resultData) && resultData.ValueKind == JsonValueKind.Object
+                        ? resultData.Deserialize<NoteMaterialUploadDto>() : null;
+                    var complete = new UploadComplete(uri.AbsolutePath, response.StatusCode, completionCode,
+                        data?.NoteId, data?.VersionId, data?.Phase);
                     wire.Completions.Enqueue(complete);
                     IsolatedApiEnvironment.Trace("[ISOLATED-COMPLETE] " + JsonSerializer.Serialize(complete));
                     return response;
