@@ -1,10 +1,17 @@
+using System.Collections.Concurrent;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
@@ -327,8 +334,8 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
     /// <summary>
     /// e139 混排三篇：同一查询下，窗口搜索控件按最近编辑应得甲一、甲二、甲三，
     /// 按最近创建应得甲二、甲三、甲一；甲二没有内容编辑时钟，行内必须显示
-    /// 「编辑时间未知」。打开甲二后 <c>/current</c> 与当轮版本一致，本机导入副本
-    /// 的 note.json 不补写 <c>updatedAtMillis</c>（导入时钟另记，属上游恢复路径）。
+    /// 「编辑时间未知」。打开甲二后 <c>/current</c> 与当轮版本一致，新建本机存储
+    /// 读回的副本保留服务端创建时间和未知编辑状态。
     /// </summary>
     [Fact]
     public async Task IsolatedApiE139MixedOrderAndUnknownEditTimeAreVisibleInSearchRows()
@@ -443,6 +450,8 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                         "updatedAtMillis",
                         document.ServerSource.NoteJson,
                         StringComparison.Ordinal);
+                    var reopenedStore = new LocalNoteStore(Path.Combine(_root, "notes-jia-e139"));
+                    var reopened = await reopenedStore.LoadAsync(localId.Value);
 
                     IsolatedApiEnvironment.Trace(
                         "[E139-WPF] "
@@ -461,10 +470,16 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
                             fixtureCurrentVersionId = trio.Current["jia2"].VersionId,
                             sourceNoteJsonHasUpdatedAtMillis = document.ServerSource.NoteJson
                                 .Contains("updatedAtMillis", StringComparison.Ordinal),
-                            importedCreatedAt = document.CreatedAt.ToString("O"),
-                            importedUpdatedAt = document.UpdatedAt?.ToString("O"),
-                            cloudReopenShowsUnknown = document.UpdatedAt is null,
+                            serverCreatedAt = jia2Item.CreatedAt,
+                            importedCreatedAt = reopened.CreatedAt,
+                            importedUpdatedAt = reopened.UpdatedAt,
                         }));
+                    Assert.Equal(jia2Item.CreatedAt, reopened.CreatedAt);
+                    Assert.Null(reopened.UpdatedAt);
+                    var localRows = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                    var localRow = Assert.Single(localRows.Items.OfType<NativeNoteListRow>(),
+                        row => row.Note.NoteId == localId.Value);
+                    Assert.Equal("编辑时间未知", localRow.UpdatedText);
                 }
                 finally
                 {
@@ -475,6 +490,337 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
         finally
         {
             SwapServices(previous);
+        }
+    }
+
+    [Fact]
+    public async Task IsolatedApiRetriesMissingPhotoUploadPartsFromTheOriginalRowAfterReopen()
+    {
+        const string query = "固定版补传词";
+        const string originalBody = query + " 原正文";
+        var clock = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+        var createdAt = clock;
+        var storeRoot = Path.Combine(_root, "upload-notes");
+        var store = new LocalNoteStore(storeRoot, clock: () => clock);
+        var note = await store.CreateAsync("甲·窗口照片补传");
+        clock = new DateTimeOffset(2026, 11, 3, 2, 0, 0, TimeSpan.Zero);
+        await store.SaveAsync(note.NoteId, note.Title, originalBody);
+        var photoPath = Path.Combine(_root, "板书.png");
+        await File.WriteAllBytesAsync(photoPath, NativeNoteMaterialSaveWindowTests.OnePixelPng);
+        var photoSavedAt = new DateTimeOffset(2026, 11, 20, 3, 0, 0, TimeSpan.Zero);
+        var wire = new UploadWire();
+        var api = new ApiClient(wire.CreateHandler);
+        var auth = new AuthService(api, Path.Combine(_root, "jia-token-upload.json"))
+        {
+            ServerUrl = _isolated.ApiBaseUrl,
+        };
+        var credentials = _isolated.Credentials.Jia!;
+        Assert.True(await auth.LoginAsync(credentials.Username, credentials.Password));
+        var accountId = Assert.IsType<string>(auth.CurrentUserId);
+        Assert.Equal(_isolated.Manifest.Accounts["jia"].Id, accountId);
+
+        await using var provider = Services(store, api, accountId);
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var body = Assert.Single(Descendants<TextBox>(
+                        (FrameworkElement)window.FindName("DocumentFlowPanel")));
+                    body.CaretIndex = body.Text.Length;
+                    clock = photoSavedAt;
+                    await window.ImportFilesForTestAsync([photoPath], LocalNoteMaterialKind.Photo);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+
+            var photoNote = await store.LoadAsync(note.NoteId);
+            Assert.Equal(createdAt, photoNote.CreatedAt);
+            Assert.Equal(photoSavedAt, photoNote.UpdatedAt);
+            var photo = Assert.Single(photoNote.Materials);
+            var version = photoNote.CurrentVersionId;
+            var noteIdText = note.NoteId.ToString("D");
+            var versionText = version.ToString("D");
+            var bundle = await new ServerNoteMaterialBundleBuilder(store).BuildAsync(note.NoteId, version);
+            var photoFile = Assert.Single(bundle.Files, file => file.Kind == "Photo");
+            Assert.Equal(photo.ContentSha256, photoFile.Sha256);
+            Assert.Equal($"assets/{photo.MaterialId:D}.png", photoFile.Path);
+            Assert.NotNull(photoFile.BlockId);
+            var versionPath = Path.Combine(storeRoot, "notes", note.NoteId.ToString("N"), "versions",
+                version.ToString("N") + ".json");
+            var beforeVersion = await File.ReadAllBytesAsync(versionPath);
+
+            // A newer local body is deliberately left pending while the earlier photo snapshot is retried.
+            clock = photoSavedAt.AddDays(4);
+            var newer = await store.SaveAsync(note.NoteId, note.Title, photoNote.Markdown + "\n本机新编辑");
+            Assert.NotEqual(version, newer.CurrentVersionId);
+            var notePath = Path.Combine(storeRoot, "notes", note.NoteId.ToString("N"), "note.json");
+            var beforeNote = await File.ReadAllBytesAsync(notePath);
+            var begin = await api.BeginNoteMaterialUploadAsync(new BeginNoteMaterialUploadRequest
+            {
+                NoteId = noteIdText,
+                VersionId = versionText,
+                InputJson = bundle.InputJson,
+                ManifestJson = bundle.ManifestJson,
+                StorageConsent = true,
+            });
+            Assert.Equal(0, begin?.Code);
+            var session = Assert.IsType<NoteMaterialUploadDto>(begin!.Data);
+            Assert.Equal(versionText, session.VersionId);
+            Assert.Equal("Uploading", session.Phase);
+            var stagedFile = session.Files.Single(file => file.Path == "note.json");
+            var missingPhoto = session.Files.Single(file => file.Path == photoFile.Path);
+            Assert.Equal(1, stagedFile.PartCount);
+            Assert.Equal(1, missingPhoto.PartCount);
+            await using (var document = bundle.Files[stagedFile.Index].OpenRead())
+            {
+                var part = await api.UploadNoteMaterialPartAsync(
+                    version, stagedFile.Index, 0, stagedFile.Sha256, document);
+                Assert.Equal(0, part?.Code);
+            }
+
+            await store.SaveCloudBindingAsync(new LocalNoteCloudBinding
+            {
+                NoteId = note.NoteId,
+                ServerUrl = _isolated.ApiBaseUrl,
+                AccountId = accountId,
+                LastVersionId = version,
+                Phase = session.Phase,
+                UpdatedAt = session.CreatedAt,
+            });
+            wire.FailPartPath = $"/api/v1/native-notes/versions/{version:D}/files/{missingPhoto.Index}/parts/0";
+            wire.Parts.Clear();
+
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    var row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上次上传中断");
+                    Assert.Equal(version, row.RetryUploadVersionId);
+                    ClickUploadButton(window, row, "重试上传");
+                    row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上传失败");
+                    Assert.Equal(version, row.RetryUploadVersionId);
+                    Assert.Equal(Visibility.Visible, row.UploadRetryVisibility);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+
+            var failure = Assert.Single(wire.Parts, part => part.Status == HttpStatusCode.BadRequest);
+            Assert.Equal(wire.FailPartPath, failure.Path);
+            Assert.NotEqual(failure.SentDigest, failure.BodyDigest);
+            Assert.Equal(photoFile.Sha256, failure.BodyDigest);
+            Assert.False(string.IsNullOrWhiteSpace(failure.CorrelationId));
+            Assert.Equal(40001, failure.Code);
+            Assert.Empty(wire.Completions);
+            var persistedFailure = Assert.IsType<LocalNoteCloudBinding>(
+                await store.LoadCloudBindingAsync(note.NoteId, _isolated.ApiBaseUrl, accountId));
+            Assert.Equal("Failed", persistedFailure.Phase);
+            Assert.Equal(version, persistedFailure.LastVersionId);
+            Assert.Null(persistedFailure.CurrentVersionId);
+            Assert.Equal(beforeNote, await File.ReadAllBytesAsync(notePath));
+            Assert.Equal(beforeVersion, await File.ReadAllBytesAsync(versionPath));
+
+            wire.Parts.Clear();
+            var reopenedStore = new LocalNoteStore(storeRoot);
+            await using var reopenedProvider = Services(reopenedStore, api, accountId);
+            SwapServices(reopenedProvider);
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    var row = await WaitForUploadRowAsync(window, note.NoteId, "上传：上传失败");
+                    Assert.Equal(version, row.RetryUploadVersionId);
+                    ClickUploadButton(window, row, "重试上传");
+                    row = await WaitForUploadRowAsync(window, note.NoteId, "上传：有未上传修改");
+                    Assert.Equal(newer.CurrentVersionId, row.Note.CurrentVersionId);
+                    Assert.Equal(newer.UpdatedAt, row.Note.UpdatedAt);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+
+            var retried = Assert.Single(wire.Parts);
+            Assert.Equal(wire.FailPartPath, retried.Path);
+            Assert.Equal(HttpStatusCode.OK, retried.Status);
+            Assert.Equal(photoFile.Sha256, retried.SentDigest);
+            Assert.Equal(photoFile.Sha256, retried.BodyDigest);
+            var complete = Assert.Single(wire.Completions);
+            Assert.Equal($"/api/v1/native-notes/versions/{version:D}/complete", complete.Path);
+            Assert.Equal(HttpStatusCode.OK, complete.Status);
+            Assert.Equal(0, complete.Code);
+            Assert.Equal(noteIdText, complete.NoteId);
+            Assert.Equal(versionText, complete.VersionId);
+            Assert.Equal("Uploaded", complete.Phase);
+            var current = Assert.IsType<NoteMaterialVersionDto>((await api.GetNativeNoteCurrentAsync(note.NoteId))?.Data);
+            Assert.Equal(noteIdText, current.Upload.NoteId);
+            Assert.Equal(versionText, current.Upload.VersionId);
+            Assert.Equal("Uploaded", current.Upload.Phase);
+            Assert.True(current.Upload.IsCurrent);
+            Assert.Equal(bundle.InputJson, current.InputJson);
+            Assert.Equal(bundle.ManifestJson, current.ManifestJson);
+            var binding = Assert.IsType<LocalNoteCloudBinding>(
+                await reopenedStore.LoadCloudBindingAsync(note.NoteId, _isolated.ApiBaseUrl, accountId));
+            Assert.Equal(version, binding.CurrentVersionId);
+            Assert.Equal("Uploaded", binding.Phase);
+            Assert.Equal(beforeNote, await File.ReadAllBytesAsync(notePath));
+            Assert.Equal(beforeVersion, await File.ReadAllBytesAsync(versionPath));
+
+            var search = Assert.IsType<GlobalSearchResult>(
+                (await api.SearchAsync(query, sort: "recent_edited"))?.Data);
+            var hit = Assert.Single(search.Items);
+            Assert.Equal(noteIdText, hit.Id);
+            Assert.Equal(createdAt, hit.CreatedAt);
+            Assert.Equal(photoSavedAt, hit.UpdatedAt);
+            using var listClient = new HttpClient(new HttpClientHandler { UseProxy = false });
+            listClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+                "Bearer", auth.CurrentAccessToken);
+            using var list = JsonDocument.Parse(await listClient.GetStringAsync(
+                $"{_isolated.ApiBaseUrl}/api/v1/native-notes?offset=0&limit=50&sort=recent_edited"));
+            var listed = Assert.Single(list.RootElement.GetProperty("data").GetProperty("items").EnumerateArray(),
+                row => row.GetProperty("noteId").GetString() == noteIdText);
+            Assert.Equal(versionText, listed.GetProperty("currentVersionId").GetString());
+            Assert.Equal(createdAt, listed.GetProperty("createdAt").GetDateTimeOffset());
+            Assert.Equal(photoSavedAt, listed.GetProperty("lastModifiedAt").GetDateTimeOffset());
+            var serverLog = await _isolated.WaitForRequestLogAsync(failure.CorrelationId);
+            Assert.Equal(failure.Path, serverLog.GetProperty("RequestPath").GetString());
+            Assert.Equal(400, serverLog.GetProperty("StatusCode").GetInt32());
+
+            var result = "[ISOLATED-UPLOAD] " + JsonSerializer.Serialize(new
+            {
+                accountId, noteId = noteIdText, version, newerLocalVersion = newer.CurrentVersionId,
+                photo.MaterialId, photoFile.Path, photoFile.BlockId, photoFile.Sha256, photoFile.SizeBytes,
+                failed = failure, retry = retried, alreadyUploaded = stagedFile.Path,
+                complete, completedVersion = current.Upload.VersionId, current.Upload.Phase,
+                createdAt, photoSavedAt, uploadAcceptedAt = session.CreatedAt, binding.UpdatedAt,
+                listVersion = listed.GetProperty("currentVersionId").GetString(),
+                searchUpdatedAt = hit.UpdatedAt, apiFailureStatus = serverLog.GetProperty("StatusCode").GetInt32(),
+                clientFailure = persistedFailure.UploadError,
+            });
+            IsolatedApiEnvironment.Trace(result);
+            Assert.True(persistedFailure.UploadError?.Contains(failure.CorrelationId, StringComparison.Ordinal) == true,
+                result);
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    private static async Task<NativeNoteListRow> WaitForUploadRowAsync(
+        NativeNotesWindow window, Guid noteId, string status)
+    {
+        var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+        for (var attempt = 0; attempt < 320; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+            var row = list.Items.OfType<NativeNoteListRow>().SingleOrDefault(item => item.Note.NoteId == noteId);
+            if (row?.UploadStatusText == status)
+            {
+                return row;
+            }
+            await Task.Delay(50);
+        }
+
+        throw new XunitException($"笔记 {noteId} 未到达「{status}」。当前："
+            + string.Join(", ", list.Items.OfType<NativeNoteListRow>().Select(row => row.UploadStatusText)));
+    }
+
+    private static void ClickUploadButton(NativeNotesWindow window, NativeNoteListRow row, string label)
+    {
+        var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+        if (!list.IsVisible)
+        {
+            Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        list.ScrollIntoView(row);
+        window.UpdateLayout();
+        var container = Assert.IsAssignableFrom<FrameworkElement>(
+            list.ItemContainerGenerator.ContainerFromItem(row));
+        var button = Assert.Single(Descendants<Button>(container),
+            candidate => candidate.IsVisible && Equals(candidate.Content, label));
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    private sealed record UploadPart(
+        string Path, string SentDigest, string BodyDigest, HttpStatusCode Status, string CorrelationId, int? Code);
+
+    private sealed record UploadComplete(
+        string Path, HttpStatusCode Status, int? Code, string? NoteId, string? VersionId, string? Phase);
+
+    private sealed class UploadWire
+    {
+        private int _faultStillPending = 1;
+        public string? FailPartPath { get; set; }
+        public ConcurrentQueue<UploadPart> Parts { get; } = new();
+        public ConcurrentQueue<UploadComplete> Completions { get; } = new();
+
+        public HttpMessageHandler CreateHandler() => new Observer(this);
+
+        private sealed class Observer(UploadWire wire)
+            : DelegatingHandler(new HttpClientHandler { UseProxy = false })
+        {
+            protected override async Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                if (request.RequestUri is not { } uri)
+                {
+                    return await base.SendAsync(request, cancellationToken);
+                }
+
+                if (request.Method == HttpMethod.Post && uri.AbsolutePath.EndsWith("/complete", StringComparison.Ordinal))
+                {
+                    var response = await base.SendAsync(request, cancellationToken);
+                    var receipt = await response.Content.ReadFromJsonAsync<NoteMaterialUploadDtoApiResponse>(
+                        cancellationToken: cancellationToken);
+                    var complete = new UploadComplete(uri.AbsolutePath, response.StatusCode, receipt?.Code,
+                        receipt?.Data?.NoteId, receipt?.Data?.VersionId, receipt?.Data?.Phase);
+                    wire.Completions.Enqueue(complete);
+                    IsolatedApiEnvironment.Trace("[ISOLATED-COMPLETE] " + JsonSerializer.Serialize(complete));
+                    return response;
+                }
+
+                if (request.Method != HttpMethod.Put || !uri.AbsolutePath.Contains("/parts/", StringComparison.Ordinal))
+                {
+                    return await base.SendAsync(request, cancellationToken);
+                }
+
+                var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+                var bodyDigest = Convert.ToHexString(SHA256.HashData(body)).ToLowerInvariant();
+                var sentDigest = uri.Query["?sha256=".Length..];
+                if (uri.AbsolutePath == wire.FailPartPath && Interlocked.Exchange(ref wire._faultStillPending, 0) == 1)
+                {
+                    sentDigest = new string('0', 64);
+                    request.RequestUri = new UriBuilder(uri) { Query = "sha256=" + sentDigest }.Uri;
+                }
+                var result = await base.SendAsync(request, cancellationToken);
+                var correlation = result.Headers.TryGetValues("X-Correlation-Id", out var ids)
+                    ? ids.Single()
+                    : string.Empty;
+                using var receipt = JsonDocument.Parse(await result.Content.ReadAsByteArrayAsync(cancellationToken));
+                int? code = receipt.RootElement.TryGetProperty("code", out var value) ? value.GetInt32() : null;
+                var part = new UploadPart(uri.AbsolutePath, sentDigest, bodyDigest, result.StatusCode, correlation, code);
+                wire.Parts.Enqueue(part);
+                IsolatedApiEnvironment.Trace("[ISOLATED-PART] " + JsonSerializer.Serialize(part));
+                return result;
+            }
         }
     }
 
@@ -607,7 +953,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
         return blocks[index - 1].GetProperty("text").GetString() ?? string.Empty;
     }
 
-    private ServiceProvider Services(LocalNoteStore store, ApiClient api)
+    private ServiceProvider Services(LocalNoteStore store, ApiClient api, string accountId = "isolation")
     {
         var recording = new WindowsRecordingService(
             store,
@@ -616,7 +962,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf) 
         var cloud = new CloudNoteMaterialService(
             api,
             store,
-            () => new CloudNoteAccountScope(_isolated.ApiBaseUrl, "isolation"));
+            () => new CloudNoteAccountScope(_isolated.ApiBaseUrl, accountId));
         return new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)

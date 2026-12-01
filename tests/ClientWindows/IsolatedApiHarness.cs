@@ -1135,6 +1135,12 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
         if (environment is not null)
         {
+            if (environment.TryGetValue("PYTHONIOENCODING", out var encoding) && encoding == "utf-8")
+            {
+                info.StandardOutputEncoding = Encoding.UTF8;
+                info.StandardErrorEncoding = Encoding.UTF8;
+            }
+
             foreach (var (key, value) in environment)
             {
                 if (value is null)
@@ -1273,6 +1279,38 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         }
 
         return [.. lines];
+    }
+
+    public async Task<JsonElement> WaitForRequestLogAsync(string correlationId)
+    {
+        var logs = new[] { ApiStdoutLog, Path.ChangeExtension(ApiStdoutLog, ".err.log") };
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            foreach (var path in logs.Where(File.Exists))
+            {
+                foreach (var line in ReadSharedLines(path))
+                {
+                    if (!line.StartsWith('{') || !line.Contains(correlationId, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    using var record = JsonDocument.Parse(line);
+                    var entry = record.RootElement;
+                    if (entry.TryGetProperty("CorrelationId", out var id)
+                        && id.GetString() == correlationId
+                        && entry.TryGetProperty("RequestPath", out _)
+                        && entry.TryGetProperty("StatusCode", out _))
+                    {
+                        return entry.Clone();
+                    }
+                }
+            }
+
+            await Task.Delay(100);
+        }
+
+        throw new XunitException($"隔离 API 日志中没有请求完成记录，关联编号 {correlationId}。");
     }
 
     private static string ReadSharedText(string path)
@@ -1569,6 +1607,16 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             {
                 if (Directory.Exists(Root))
                 {
+                    // Windows Git leaves fetched objects read-only.
+                    var objects = Path.Combine(ApiRepoDir, ".git", "objects");
+                    if (Directory.Exists(objects))
+                    {
+                        foreach (var file in Directory.EnumerateFiles(objects, "*", SearchOption.AllDirectories))
+                        {
+                            File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
+                        }
+                    }
+
                     Directory.Delete(Root, recursive: true);
                 }
 
