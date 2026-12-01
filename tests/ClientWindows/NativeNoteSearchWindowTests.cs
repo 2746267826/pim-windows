@@ -846,7 +846,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     results.SelectedIndex = 1;
                     await PumpAsync(window, 50);
                     Assert.Equal(
-                        staleNote.ToString("D"),
+                        staleNote.NoteId.ToString("D"),
                         window.SelectedSearchResultIdForTest);
                     openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     for (var attempt = 0;
