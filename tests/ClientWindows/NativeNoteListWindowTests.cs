@@ -14,6 +14,7 @@ using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
 using ListBox = System.Windows.Controls.ListBox;
 using Point = System.Windows.Point;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
 
@@ -231,6 +232,179 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
         {
             SwapServices(previous);
         }
+    }
+
+    [Fact]
+    public async Task LibraryRefreshFailureAndRetryKeepTheMiddleOfTheFilteredList()
+    {
+        const string query = "中段笔记";
+        const int rowCount = 30;
+        var firstCreatedAt = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = firstCreatedAt;
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"), clock: () => clock);
+        var noteIds = new List<Guid>();
+        for (var index = 0; index < rowCount; index++)
+        {
+            clock = firstCreatedAt.AddMinutes(index);
+            var note = await store.CreateAsync($"{query} {index:D2}");
+            noteIds.Add(note.NoteId);
+        }
+
+        await store.CreateAsync("搜索范围外的笔记");
+        var expectedOrder = noteIds.AsEnumerable().Reverse().ToArray();
+        var targetId = expectedOrder[rowCount / 2];
+        var notesPath = Path.Combine(store.Root, "notes");
+        var savedNotesPath = Path.Combine(store.Root, "notes-held-for-refresh-failure");
+
+        await using var provider = Services(store);
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow { Width = 1200, Height = 760 };
+                try
+                {
+                    window.Show();
+                    var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                    var filter = Assert.IsType<TextBox>(window.FindName("SearchBox"));
+                    var sort = Assert.IsType<ComboBox>(window.FindName("NotesSortBox"));
+                    var failure = Assert.IsType<Border>(window.FindName("NotesInlineErrorPanel"));
+                    var error = Assert.IsType<TextBlock>(window.FindName("NotesInlineErrorText"));
+                    var retry = Assert.IsType<Button>(window.FindName("NotesInlineRetryButton"));
+                    await WaitForLibraryAsync(window, () => list.Items.Count == rowCount + 1, "打开本机笔记库");
+                    filter.Text = query;
+                    await WaitForLibraryAsync(window, () => list.Items.Count == rowCount, "按输入筛选本机笔记");
+                    var target = Assert.Single(Rows(list), row => row.Note.NoteId == targetId);
+                    list.SelectedItem = target;
+                    await WaitForLibraryAsync(window,
+                        () => Assert.IsType<TextBox>(window.FindName("TitleBox")).Text == target.Note.Title,
+                        "打开中段笔记");
+
+                    var scroll = FindVisualChild<ScrollViewer>(list)
+                        ?? throw new Xunit.Sdk.XunitException("笔记列表缺少滚动容器。");
+                    list.ScrollIntoView(target);
+                    await WaitForLibraryAsync(window,
+                        () => ViewportRows(list, scroll).Any(row => row.NoteId == targetId),
+                        "目标进入列表视口");
+                    var targetTop = ViewportRows(list, scroll).Single(row => row.NoteId == targetId).Top;
+                    scroll.ScrollToVerticalOffset(scroll.VerticalOffset + targetTop - scroll.ViewportHeight * 0.45);
+                    await WaitForLibraryAsync(window,
+                        () => ViewportRows(list, scroll).Any(row => row.NoteId == targetId
+                            && row.Top >= scroll.ViewportHeight * 0.35
+                            && row.Top <= scroll.ViewportHeight * 0.55),
+                        "目标位于视口中段");
+                    Assert.True(scroll.VerticalOffset > 0);
+                    Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
+                    var before = ViewportRows(list, scroll);
+                    var targetIndex = Array.FindIndex(before, row => row.NoteId == targetId);
+                    Assert.InRange(targetIndex, 1, before.Length - 2);
+                    var reference = new[] { before[0], before[targetIndex - 1], before[targetIndex], before[targetIndex + 1] }
+                        .DistinctBy(row => row.NoteId)
+                        .ToArray();
+                    var viewportTop = scroll.TranslatePoint(new Point(), window).Y;
+
+                    Directory.Move(notesPath, savedNotesPath);
+                    try
+                    {
+                        File.WriteAllText(notesPath, "阻止本轮读取目录");
+                        sort.SelectedIndex = 1;
+                        await WaitForLibraryAsync(window, () => failure.IsVisible && retry.IsEnabled, "读取失败后就地提示");
+                        Assert.True(retry.IsVisible);
+                        Assert.NotEmpty(error.Text);
+                        Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
+                        AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
+                    }
+                    finally
+                    {
+                        File.Delete(notesPath);
+                        Directory.Move(savedNotesPath, notesPath);
+                    }
+
+                    clock = firstCreatedAt.AddMinutes(-1);
+                    var recovered = await store.CreateAsync($"{query} 恢复后读到");
+                    retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForLibraryAsync(window,
+                        () => !failure.IsVisible && list.Items.Count == rowCount + 1,
+                        "原地重试成功并读入新增笔记");
+                    Assert.Equal(query, filter.Text);
+                    Assert.Equal(1, sort.SelectedIndex);
+                    Assert.Equal(expectedOrder.Append(recovered.NoteId), Rows(list).Select(row => row.Note.NoteId));
+                    AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    private static async Task WaitForLibraryAsync(Window window, Func<bool> ready, string action)
+    {
+        for (var attempt = 0; attempt < 120; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
+            if (ready())
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException($"等待笔记列表超时：{action}。");
+    }
+
+    private static (Guid NoteId, double Top)[] ViewportRows(ListBox list, ScrollViewer scroll)
+    {
+        var visible = new List<(Guid NoteId, double Top)>();
+        foreach (var row in list.Items.Cast<NativeNoteListRow>())
+        {
+            if (list.ItemContainerGenerator.ContainerFromItem(row) is not FrameworkElement container)
+            {
+                continue;
+            }
+
+            var top = container.TranslatePoint(new Point(), scroll).Y;
+            if (top + container.ActualHeight > 0 && top < scroll.ViewportHeight)
+            {
+                visible.Add((row.Note.NoteId, top));
+            }
+        }
+
+        return visible.OrderBy(row => row.Top).ToArray();
+    }
+
+    private static void AssertLibraryPosition(
+        Window window,
+        ListBox list,
+        ScrollViewer scroll,
+        (Guid NoteId, double Top)[] expectedRows,
+        double viewportTop,
+        Guid selectedId)
+    {
+        const double layoutTolerance = 6;
+        Assert.True(list.IsVisible);
+        Assert.Equal(selectedId, Assert.IsType<NativeNoteListRow>(list.SelectedItem).Note.NoteId);
+        var visible = ViewportRows(list, scroll);
+        Assert.NotEmpty(visible);
+        Assert.Equal(expectedRows[0].NoteId, visible[0].NoteId);
+        Assert.Equal(expectedRows.Select(row => row.NoteId), visible
+            .Where(row => expectedRows.Any(expected => expected.NoteId == row.NoteId))
+            .Select(row => row.NoteId));
+        foreach (var expected in expectedRows)
+        {
+            var actualTop = visible.Single(row => row.NoteId == expected.NoteId).Top;
+            Assert.InRange(actualTop - expected.Top, -layoutTolerance, layoutTolerance);
+        }
+
+        var actualViewportTop = scroll.TranslatePoint(new Point(), window).Y;
+        Assert.InRange(actualViewportTop - viewportTop, -layoutTolerance, layoutTolerance);
     }
 
     public void Dispose()
