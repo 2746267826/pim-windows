@@ -4406,7 +4406,24 @@ public partial class NativeNotesWindow : Window
             : LogicalTreeHelper.GetParent(current);
 
     private bool HasOpenInlineHandwritingEditor()
-        => FindVisualChildren<InlineHandwritingEditor>(DocumentFlowPanel).Any();
+        => DocumentFlowPanel.Children
+                .OfType<ContentControl>()
+                .Any(host => host.Content is InlineHandwritingEditor)
+            || FindVisualChildren<InlineHandwritingEditor>(DocumentFlowPanel).Any();
+
+    internal string InlineHandwritingDebugForTest()
+    {
+        var session = _selectedInlineHandwritingMaterialId is { } materialId
+            && _inlineHandwritingSessions.TryGetValue(materialId, out var selected)
+                ? selected
+                : null;
+        return $"editor={InlineHandwritingEditorForTest() is not null}; "
+            + $"draft={HasOpenInlineHandwritingEditor()}; "
+            + $"current={_current?.NoteId}; selected={_selectedInlineHandwritingMaterialId}; "
+            + $"session={session is not null}; resizes={session?.Resizes.Count ?? -1}; "
+            + $"sessionNote={session?.NoteId}; finishing={_finishing}; "
+            + $"closing={_closing}; readOnly={_current?.IsServerSourceReadOnly}";
+    }
 
     private HandwritingEditFence CaptureHandwritingFence(LocalNoteDocument note)
         => new(

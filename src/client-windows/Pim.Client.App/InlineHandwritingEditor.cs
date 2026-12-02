@@ -47,9 +47,7 @@ internal sealed class InlineHandwritingEditor : Border
             ? null
             : LocalInkDocumentCodec.Parse(LocalInkDocumentCodec.Serialize(document));
         _editor = validated is null
-            ? new LocalInkEditor(
-                NativeNoteBlockLayout.DefaultWidth,
-                NativeNoteBlockLayout.DefaultHeight)
+            ? new LocalInkEditor(620, 320)
             : new LocalInkEditor(validated);
         _editor.Brush = LocalInkStyle.Default;
 

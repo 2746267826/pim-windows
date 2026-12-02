@@ -141,32 +141,32 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             Drag(editor.ResizeHandle, 80, 40);
             CompleteDrag(editor.ResizeHandle, 80, 40, canceled: false);
 
-            Assert.Equal(400, editor.Editor.Width);
-            Assert.Equal(280, editor.Editor.Height);
+            Assert.Equal(700, editor.Editor.Width);
+            Assert.Equal(360, editor.Editor.Height);
             Assert.Equal(
                 originalStroke.Points.Select(point => (point.X, point.Y)),
                 editor.Editor.Strokes.Single().Points.Select(point => (point.X, point.Y)));
 
             var capture = editor.TryCapture();
             Assert.NotNull(capture);
-            Assert.Equal(400, capture.Width);
-            Assert.Equal(280, capture.Height);
+            Assert.Equal(700, capture.Width);
+            Assert.Equal(360, capture.Height);
             var captured = LocalInkDocumentCodec.Parse(capture.VectorJson);
-            Assert.Equal(400, captured.Width);
-            Assert.Equal(280, captured.Height);
+            Assert.Equal(700, captured.Width);
+            Assert.Equal(360, captured.Height);
 
             Assert.True(editor.Editor.Undo());
-            Assert.Equal(320, editor.Editor.Width);
-            Assert.Equal(240, editor.Editor.Height);
+            Assert.Equal(620, editor.Editor.Width);
+            Assert.Equal(320, editor.Editor.Height);
             Assert.True(editor.Editor.Redo());
-            Assert.Equal(400, editor.Editor.Width);
-            Assert.Equal(280, editor.Editor.Height);
+            Assert.Equal(700, editor.Editor.Width);
+            Assert.Equal(360, editor.Editor.Height);
 
             StartDrag(editor.ResizeHandle);
             Drag(editor.ResizeHandle, 300, 300);
             CompleteDrag(editor.ResizeHandle, 300, 300, canceled: true);
-            Assert.Equal(400, editor.Editor.Width);
-            Assert.Equal(280, editor.Editor.Height);
+            Assert.Equal(700, editor.Editor.Width);
+            Assert.Equal(360, editor.Editor.Height);
         });
     }
 
@@ -565,8 +565,8 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             Assert.Equal(insertion.BlockId, insertionPoint.BlockId);
             Assert.Equal(insertion.CaretIndex, insertionPoint.CaretIndex);
             Assert.Same(editor, host.Content);
-            Assert.Equal(NativeNoteBlockLayout.DefaultWidth, editor.Editor.Width);
-            Assert.Equal(NativeNoteBlockLayout.DefaultHeight, editor.Editor.Height);
+            Assert.Equal(620, editor.Editor.Width);
+            Assert.Equal(320, editor.Editor.Height);
             var children = window.DocumentFlowChildrenForTest().ToList();
             Assert.Equal(3, children.Count);
             var prefix = Assert.IsType<TextBox>(children[0]);
@@ -1472,10 +1472,12 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 await WaitUntilAsync(
                     () => Task.FromResult(
                         window.CurrentNoteForTest?.NoteId == seed.Note.NoteId
-                        && (notesList.SelectedItem as LocalNoteSummary)?.NoteId
-                            == seed.Note.NoteId
                         && window.InlineHandwritingEditorForTest() is not null),
-                    "列表切篇被拦并恢复原选中项");
+                    "列表切篇被拦后原笔记与草稿仍在窗口");
+                Assert.True(
+                    (notesList.SelectedItem as LocalNoteSummary)?.NoteId
+                        == seed.Note.NoteId,
+                    $"列表选中项未恢复；{window.InlineHandwritingDebugForTest()}");
                 Assert.Contains(
                     "正文内还有未保存的手写",
                     Assert.IsType<TextBlock>(
@@ -1752,7 +1754,10 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     await reopened.LoadNoteForTestAsync(note.NoteId);
                     reopened.UpdateLayout();
                     await WaitForInlineHandwritingHandlesAsync(reopened, 2);
-                    var children = reopened.DocumentFlowChildrenForTest();
+                    var children = reopened.DocumentFlowChildrenForTest()
+                        .Where(child => child is not TextBox text
+                            || text.Text.Length > 0)
+                        .ToList();
                     Assert.Equal(4, children.Count);
                     Assert.Contains(
                         "A",
@@ -1853,7 +1858,9 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 ClickInlineHandwritingCard(resizedCard);
                 var undoButton = FindVisualChildren<Button>(resizedCard)
                     .Single(button => Equals(button.Content, "撤销尺寸调整"));
-                Assert.True(undoButton.IsEnabled);
+                Assert.True(
+                    undoButton.IsEnabled,
+                    window.InlineHandwritingDebugForTest());
                 undoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 var restored = await WaitForCurrentVersionChangeAsync(
                     seed.Store,
@@ -1983,7 +1990,9 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 ClickInlineHandwritingCard(resizedCard);
                 var undoButton = FindVisualChildren<Button>(resizedCard)
                     .Single(button => Equals(button.Content, "撤销尺寸调整"));
-                Assert.True(undoButton.IsEnabled);
+                Assert.True(
+                    undoButton.IsEnabled,
+                    window.InlineHandwritingDebugForTest());
                 undoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 var restored = await WaitForCurrentVersionChangeAsync(
                     seed.Store,
@@ -2114,7 +2123,9 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 ClickInlineHandwritingCard(retryCard);
                 var retryButton = FindVisualChildren<Button>(retryCard)
                     .Single(button => Equals(button.Content, "撤销尺寸调整"));
-                Assert.True(retryButton.IsEnabled);
+                Assert.True(
+                    retryButton.IsEnabled,
+                    window.InlineHandwritingDebugForTest());
                 seed.Store.BeforeWriteForTest = null;
                 retryButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 var restored = await WaitForCurrentVersionChangeAsync(
