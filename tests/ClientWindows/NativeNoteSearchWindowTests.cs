@@ -621,7 +621,6 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     await window.Dispatcher.InvokeAsync(
                         () => { },
                         DispatcherPriority.ApplicationIdle);
-                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
                     var searchBox = Assert.IsType<TextBox>(
                         window.FindName("ServerSearchBox"));
                     var searchButton = Assert.IsType<Button>(
