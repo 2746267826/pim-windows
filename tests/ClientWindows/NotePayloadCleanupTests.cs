@@ -494,15 +494,12 @@ public sealed class NotePayloadCleanupTests : IDisposable
             }
         };
 
-        using var reader = new FileStream(
-            path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read);
+        store.MaterialDeleteFaultForTest = _ =>
+            throw new IOException("注入的删除占用");
         await Assert.ThrowsAnyAsync<Exception>(() =>
             store.CleanupUploadedVersionAsync(authorization));
         store.MetadataWriteFaultForTest = null;
-        reader.Dispose();
+        store.MaterialDeleteFaultForTest = null;
 
         Assert.True(File.Exists(path));
         Assert.Equal(original, await File.ReadAllBytesAsync(path));

@@ -235,6 +235,7 @@ public sealed partial class LocalNoteStore
                 BeforeMaterialDeleteForTest?.Invoke();
                 try
                 {
+                    MaterialDeleteFaultForTest?.Invoke(path);
                     File.Delete(path);
                     releasedBytes = checked(releasedBytes + receipt.Length);
                 }

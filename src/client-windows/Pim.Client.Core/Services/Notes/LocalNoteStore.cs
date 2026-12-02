@@ -12,6 +12,8 @@ public sealed partial class LocalNoteStore
 
     internal Action? BeforeMaterialDeleteForTest { get; set; }
 
+    internal Action<string>? MaterialDeleteFaultForTest { get; set; }
+
     private const int SchemaVersion = 1;
     private readonly string _root;
     private readonly LocalNoteImportLimits _importLimits;
