@@ -33,6 +33,7 @@ public partial class NativeNotesWindow : Window
     private readonly ObservableCollection<ServerSearchResultRow> _serverSearchRows = [];
     private readonly Dictionary<string, Guid> _localSearchNoteIds = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SearchMaterialSnapshot> _searchMaterialSnapshots = [];
+    private readonly Dictionary<Guid, Guid> _searchMaterialAnchors = [];
     private readonly NoteSearchState _noteSearch = new();
     private readonly NoteSearchFailureLog _searchFailures;
     private readonly Dictionary<NativeNoteStatusCacheKey, NoteProcessingStatusDto> _noteStatusCache = [];
@@ -616,6 +617,11 @@ public partial class NativeNotesWindow : Window
         {
             return;
         }
+        if (!TryGetSearchScope(out _, out var scopeMessage))
+        {
+            InvalidateSearchForFieldScopeChange(scopeMessage);
+            return;
+        }
 
         if (_noteSearch.IsLocalCache)
         {
@@ -643,6 +649,11 @@ public partial class NativeNotesWindow : Window
     {
         if (_noteSearch.Criteria is not { } criteria || _noteSearch.IsLoading)
         {
+            return;
+        }
+        if (!TryGetSearchScope(out _, out var scopeMessage))
+        {
+            InvalidateSearchForFieldScopeChange(scopeMessage);
             return;
         }
 
@@ -689,6 +700,40 @@ public partial class NativeNotesWindow : Window
         }
     }
 
+    private bool TryGetSearchScope(
+        out IReadOnlyList<string> noteFields,
+        out string message)
+    {
+        noteFields = SelectedSearchNoteFields();
+        if (noteFields.Count == 0)
+        {
+            message = "至少选择一类内容范围；当前空范围未发出请求，"
+                + "也不会按未传参数回退为全部六类。";
+            return false;
+        }
+        if (!NoteSearchFields.IsAll(noteFields))
+        {
+            message = "按所选内容范围检索需要搜索服务契约提供 noteFields（API #633）；"
+                + "当前部分范围未发出请求，不会把所选范围静默当成全量发送。";
+            return false;
+        }
+
+        message = string.Empty;
+        return true;
+    }
+
+    /// <summary>
+    /// A field-scope change is an execution-condition change, not just a hint.
+    /// It must invalidate the criteria and request generation so a later
+    /// load-more, retry or in-flight response cannot use the previous full
+    /// condition and cannot overwrite the new scope restriction.
+    /// </summary>
+    private void InvalidateSearchForFieldScopeChange(string message)
+    {
+        _noteSearch.Invalidate();
+        ClearSearchView(message);
+    }
+
     private void OnServerSearchFieldScopeChanged(object sender, RoutedEventArgs e)
     {
         if (ServerSearchStatusText is null)
@@ -696,18 +741,9 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        var fields = SelectedSearchNoteFields();
-        if (fields.Count == 0)
+        if (!TryGetSearchScope(out _, out var message))
         {
-            ServerSearchStatusText.Text =
-                "至少选择一类内容范围；空范围不会按未传参数回退为全部六类。";
-            return;
-        }
-        if (!NoteSearchFields.IsAll(fields))
-        {
-            ServerSearchStatusText.Text =
-                "按所选内容范围检索需要搜索服务契约提供 noteFields（API #633）；"
-                + "当前仅支持全部六类，未把部分范围静默当成全量发送。";
+            InvalidateSearchForFieldScopeChange(message);
             return;
         }
         if (_noteSearch.Criteria is not null && !_noteSearch.IsLoading)
@@ -735,27 +771,15 @@ public partial class NativeNotesWindow : Window
             ClearSearchView("全文搜索需要先登录服务器；本机笔记仍可离线使用。");
             return;
         }
-        var noteFields = SelectedSearchNoteFields();
-        if (noteFields.Count == 0)
+        if (!TryGetSearchScope(out var noteFields, out var scopeMessage))
         {
-            ServerSearchStatusText.Text =
-                "至少选择一类内容范围；空范围不会按未传参数回退为全部六类。";
-            return;
-        }
-        if (!NoteSearchFields.IsAll(noteFields))
-        {
-            // The current generated contract has no noteFields parameter. Do
-            // not silently search all six and label the subset as applied.
-            ServerSearchStatusText.Text =
-                "按所选内容范围检索需要搜索服务契约提供 noteFields（API #633）；"
-                + "当前仅支持全部六类，未发出会被误当成全量的部分范围请求。";
+            InvalidateSearchForFieldScopeChange(scopeMessage);
             return;
         }
 
         _searchReturnPending = false;
         _searchReturnView = null;
         _pendingSearchTarget = null;
-        _searchMaterialSnapshots.Clear();
         SearchReturnButton.Visibility = Visibility.Collapsed;
         var criteria = new NoteSearchCriteria(
             query,
@@ -766,6 +790,11 @@ public partial class NativeNotesWindow : Window
         };
         _localSearchNoteIds.Clear();
         var request = _noteSearch.Begin(criteria, account, _cloud.AccountGeneration);
+        await CaptureSearchMaterialAnchorsAsync(request);
+        if (!CanApplySearchRequest(request))
+        {
+            return;
+        }
         await ExecuteServerSearchAsync(request, criteria, page: 1, stage: "search");
     }
 
@@ -836,7 +865,7 @@ public partial class NativeNotesWindow : Window
                         return;
                     }
                 }
-                await CaptureSearchMaterialSnapshotsAsync(results.Items);
+                await CaptureSearchMaterialSnapshotsAsync(request, results.Items);
                 if (!CanApplySearchRequest(request))
                 {
                     return;
@@ -970,7 +999,48 @@ public partial class NativeNotesWindow : Window
         }
     }
 
+    /// <summary>
+    /// Captures the local fixed version that was current when the search was
+    /// issued. Material ordinals may only be resolved later when the note still
+    /// has exactly this version; otherwise the server hit cannot prove which
+    /// local card it described and opening must fail closed.
+    /// </summary>
+    private async Task CaptureSearchMaterialAnchorsAsync(long request)
+    {
+        _searchMaterialSnapshots.Clear();
+        _searchMaterialAnchors.Clear();
+        try
+        {
+            var summaries = await _store.ListAsync();
+            if (!CanApplySearchRequest(request))
+            {
+                return;
+            }
+            foreach (var summary in summaries)
+            {
+                if (summary.NoteId == Guid.Empty
+                    || summary.CurrentVersionId == Guid.Empty)
+                {
+                    continue;
+                }
+                _searchMaterialAnchors[summary.NoteId] = summary.CurrentVersionId;
+                if (summary.ServerSourceNoteId is { } serverNoteId
+                    && serverNoteId != Guid.Empty)
+                {
+                    _searchMaterialAnchors[serverNoteId] = summary.CurrentVersionId;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Services.Logger.Error(
+                "读取本机笔记材料身份锚点失败，图片/手写命中将按未确认处理。",
+                ex);
+        }
+    }
+
     private async Task CaptureSearchMaterialSnapshotsAsync(
+        long request,
         IReadOnlyList<SearchResult> items)
     {
         foreach (var item in items)
@@ -987,9 +1057,22 @@ public partial class NativeNotesWindow : Window
             var localNoteId = _localSearchNoteIds.TryGetValue(item.Id, out var cachedId)
                 ? cachedId
                 : serverNoteId;
+            if (!_searchMaterialAnchors.TryGetValue(serverNoteId, out var anchoredVersion)
+                && !_searchMaterialAnchors.TryGetValue(localNoteId, out anchoredVersion))
+            {
+                continue;
+            }
             try
             {
                 var note = await _store.LoadAsync(localNoteId);
+                if (note.CurrentVersionId != anchoredVersion)
+                {
+                    continue;
+                }
+                if (!CanApplySearchRequest(request))
+                {
+                    return;
+                }
                 var snapshot = SearchMaterialSnapshot.Create(note);
                 _searchMaterialSnapshots[serverNoteId] = snapshot;
                 if (localNoteId != serverNoteId)
@@ -1047,7 +1130,7 @@ public partial class NativeNotesWindow : Window
                 }
 
                 ApplyLocalCachePage(results, resultsRequest, cacheNoteIds, cachePage, networkFailureMessage);
-                await CaptureSearchMaterialSnapshotsAsync(results.Items);
+                await CaptureSearchMaterialSnapshotsAsync(request, results.Items);
                 if (!results.HasMore || page == lastPage)
                 {
                     return true;
@@ -1107,7 +1190,7 @@ public partial class NativeNotesWindow : Window
                 cachePage,
                 _noteSearch.LocalCacheFallbackMessage
                     ?? "未收到服务器响应，当前仅显示本机缓存。");
-            await CaptureSearchMaterialSnapshotsAsync(_noteSearch.Items);
+            await CaptureSearchMaterialSnapshotsAsync(request, _noteSearch.Items);
         }
         catch (Exception ex)
         {
@@ -1241,6 +1324,8 @@ public partial class NativeNotesWindow : Window
         SearchTargetNotice.Visibility = Visibility.Collapsed;
         _serverSearchRows.Clear();
         _localSearchNoteIds.Clear();
+        _searchMaterialSnapshots.Clear();
+        _searchMaterialAnchors.Clear();
         ServerSearchStatusText.Text = message;
         ServerSearchResultsList.SelectedItem = null;
         UpdateSearchSourceChoices();
