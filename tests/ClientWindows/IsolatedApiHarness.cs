@@ -40,11 +40,13 @@ internal enum IsolatedApiMode
 /// </summary>
 internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 {
-    public const string SeedSha = "a0c91a060ed96a2d665095435f6366e1489d5a93";
-    public const string ProductBaselineSha = "20edae19b56d86711a135655faf4f89dcfe9ed13";
-    public const string ContractBlob = "25d410c821a2cc9400c8356a24373c1a9a68e294";
+    // 固定 API 候选：pim-api #633 当前 head（未合并）。它同时含 seed-only 造数脚本、
+    // A02/A04 搜索与编辑时钟语义，并已合并 #640 后的 NoteProcessingChainDto.items。
+    public const string SeedSha = "3a62f183ad0b8d0230f1b1dc41fbd15be71c2556";
+    public const string ProductBaselineSha = "3a62f183ad0b8d0230f1b1dc41fbd15be71c2556";
+    public const string ContractBlob = "47a29088fc58a1c649eb33099d1cb80a526a62ce";
     public const string ContractSha256 =
-        "e4b80329b98342c3df1f7ff7ea205f91d9d54fc1d49ad23f36573b64a9ec2fa8";
+        "024f8c3d0791ba0afb431bcf81a4c60ea2e1cc3632782f42a9b4d441d1eb35ff";
     public const int ApiPort = 5999;
     public const string PostgresSource =
         "runner 镜像自带 PostgreSQL 17（PGBIN）：本轮 initdb 新数据目录 + pg_ctl 回环实例";
