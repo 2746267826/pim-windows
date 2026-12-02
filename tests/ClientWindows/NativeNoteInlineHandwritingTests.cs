@@ -2250,6 +2250,195 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
     }
 
     [Fact]
+    public async Task PhotoImportCannotReplaceDraftOpenedWhileSourceReadWasPending()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var seed = await SeedOneHandwritingCardAsync(
+                "D01 已有手写与照片导入交错", 320, 240, 320, 240);
+            var store = seed.Store;
+            var other = await store.CreateAsync("独立的存储占用夹具");
+            var photoBytes = CreatePreviewPng();
+            var photoPath = Path.Combine(_root, "concurrent-photo.png");
+            await File.WriteAllBytesAsync(photoPath, photoBytes);
+            await using var recording = new WindowsRecordingService(store);
+            var cloud = new CloudNoteMaterialService(new ApiClient(), store, () => null);
+            var window = new NativeNotesWindow(store, recording, cloud)
+            {
+                Width = 1_200,
+                Height = 800,
+            };
+            var storeWriteEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseStoreWrite = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var photoWriteEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releasePhotoWrite = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            Task storeWrite = Task.CompletedTask;
+            Task photoImport = Task.CompletedTask;
+            using var otherPhoto = new MemoryStream(photoBytes);
+            try
+            {
+                window.Show();
+                await window.AwaitInitializationForTestAsync();
+                await window.LoadNoteForTestAsync(seed.Note.NoteId);
+                window.UpdateLayout();
+                await WaitForInlineHandwritingHandlesAsync(window, 1);
+                var card = FindInlineHandwritingCard(window, seed.Preview.MaterialId);
+                var edit = FindVisualChildren<Button>(card)
+                    .Single(button => Equals(button.Content, "在正文中编辑笔迹"));
+                var photoWriteCount = 0;
+                store.BeforeMaterialWriteAsyncForTest = async kind =>
+                {
+                    if (kind != LocalNoteMaterialKind.Photo)
+                    {
+                        return;
+                    }
+
+                    if (++photoWriteCount == 1)
+                    {
+                        storeWriteEntered.SetResult();
+                        await releaseStoreWrite.Task;
+                        return;
+                    }
+
+                    photoWriteEntered.SetResult();
+                    await releasePhotoWrite.Task;
+                };
+
+                storeWrite = store.AddMaterialsAsync(
+                    other.NoteId,
+                    [new LocalNoteMaterialInput(
+                        otherPhoto, "other.png", LocalNoteMaterialKind.Photo, "image/png")]);
+                await storeWriteEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.True(edit.IsEnabled);
+                edit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.False(window.HasOpenInlineHandwritingEditorForTest());
+                photoImport = window.ImportFilesForTestAsync([photoPath], LocalNoteMaterialKind.Photo);
+                releaseStoreWrite.SetResult();
+                await storeWrite.WaitAsync(TimeSpan.FromSeconds(15));
+                await Task.WhenAny(photoWriteEntered.Task, photoImport)
+                    .WaitAsync(TimeSpan.FromSeconds(15));
+
+                window.UpdateLayout();
+                var draft = window.InlineHandwritingEditorForTest();
+                var canDrawDuringImport = photoWriteEntered.Task.IsCompleted
+                    && draft is not null
+                    && FindVisualChildren<InkCanvas>(draft).Any(canvas => canvas.IsEnabled);
+                var strokesDuringImport = draft?.Editor.Strokes.Count ?? 0;
+                if (canDrawDuringImport)
+                {
+                    draft!.Editor.BeginStroke(new LocalInkPoint(40, 50, 0.5));
+                    draft.Editor.AppendPoint(new LocalInkPoint(100, 90, 0.7));
+                    Assert.NotNull(draft.Editor.EndStroke());
+                    strokesDuringImport = draft.Editor.Strokes.Count;
+                }
+
+                releasePhotoWrite.SetResult();
+                await photoImport.WaitAsync(TimeSpan.FromSeconds(30));
+                window.UpdateLayout();
+                var draftRemained = window.HasOpenInlineHandwritingEditorForTest();
+                var reopenedStore = new LocalNoteStore(store.Root);
+                var reopened = await reopenedStore.LoadAsync(seed.Note.NoteId);
+                var photo = reopened.Materials.SingleOrDefault(
+                    material => material.Kind == LocalNoteMaterialKind.Photo);
+                var photoPlaced = photo is not null && reopened.Markdown.Contains(
+                    NativeNoteDocumentLayout.CreateMarker(photo.MaterialId),
+                    StringComparison.Ordinal);
+                var source = LocalInkMaterialPairing.ResolveSource(
+                    seed.Preview.MaterialId, reopened.Materials);
+                var sourceFile = await reopenedStore.ResolveMaterialFileAsync(
+                    reopened.NoteId, source.MaterialId);
+                var savedInk = LocalInkDocumentCodec.Parse(
+                    await File.ReadAllTextAsync(sourceFile.AbsolutePath));
+                Assert.False(
+                    canDrawDuringImport,
+                    $"draftCanDraw={canDrawDuringImport}; strokesDuring={strokesDuringImport}; "
+                    + $"draftAfter={draftRemained}; photoPlaced={photoPlaced}; "
+                    + $"reopenedStrokes={savedInk.Strokes.Count}");
+            }
+            finally
+            {
+                releaseStoreWrite.TrySetResult();
+                releasePhotoWrite.TrySetResult();
+                store.BeforeMaterialWriteAsyncForTest = null;
+                await Task.WhenAll(storeWrite, photoImport).WaitAsync(TimeSpan.FromSeconds(30));
+                window.UpdateLayout();
+                if (window.InlineHandwritingEditorForTest() is { } draft)
+                {
+                    FindVisualChildren<Button>(draft)
+                        .Single(button => Equals(button.Content, "取消"))
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task PhotoMarkerCommitFailureDoesNotLeaveAnUnplacedPhoto()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+            var note = await store.CreateAsync("D01 照片定位提交失败");
+            var seeded = await store.SaveAsync(note.NoteId, note.Title, "照片前后的正文");
+            var versionCountBefore = (await store.ListVersionsAsync(note.NoteId)).Count;
+            var versions = Path.Combine(store.Root, "notes", note.NoteId.ToString("N"), "versions");
+            await using var recording = new WindowsRecordingService(store);
+            var cloud = new CloudNoteMaterialService(new ApiClient(), store, () => null);
+            var window = new NativeNotesWindow(store, recording, cloud);
+            try
+            {
+                window.Show();
+                await window.AwaitInitializationForTestAsync();
+                await window.LoadNoteForTestAsync(note.NoteId);
+                var photoPath = Path.Combine(_root, "marker-failure.png");
+                await File.WriteAllBytesAsync(photoPath, CreatePreviewPng());
+                var markerWriteFailed = false;
+                store.BeforeWriteForTest = stage =>
+                {
+                    if (stage == LocalNoteStoreWriteStage.Note
+                        && Directory.EnumerateFiles(versions, "*.json.pending").Any(
+                            path => File.ReadAllText(path).Contains(
+                                "pim-material:", StringComparison.Ordinal)))
+                    {
+                        markerWriteFailed = true;
+                        throw new IOException("模拟照片 marker 正文提交失败");
+                    }
+                };
+
+                await window.ImportFilesForTestAsync([photoPath], LocalNoteMaterialKind.Photo);
+                var reopenedStore = new LocalNoteStore(store.Root);
+                var reopened = await reopenedStore.LoadAsync(note.NoteId);
+                var photos = reopened.Materials
+                    .Where(material => material.Kind == LocalNoteMaterialKind.Photo)
+                    .ToArray();
+                var versionCountAfter = (await reopenedStore.ListVersionsAsync(note.NoteId)).Count;
+                var notice = Assert.IsType<TextBlock>(window.FindName("EditorNoticeText")).Text;
+                var addPhoto = Assert.IsType<Button>(window.FindName("AddPhotoButton"));
+                Assert.True(markerWriteFailed, notice);
+                Assert.True(
+                    photos.Length == 0,
+                    $"photos={photos.Length}; persistedMarker={reopened.Markdown != seeded.Markdown}; "
+                    + $"versionsAdded={versionCountAfter - versionCountBefore}; "
+                    + $"photoEntryRestored={addPhoto.IsEnabled}; notice={notice}");
+            }
+            finally
+            {
+                store.BeforeWriteForTest = null;
+                window.Close();
+                await WaitUntilAsync(
+                    () => Task.FromResult(!window.IsVisible),
+                    "照片定位失败探针清理");
+            }
+        });
+    }
+
+    [Fact]
     public async Task UndoResizeRestoresAuthoredCanvasForLegalEdgePoint()
     {
         await wpf.RunAsync(async () =>
