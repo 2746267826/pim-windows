@@ -68,6 +68,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private readonly SemaphoreSlim _recoveryGate = new(1, 1);
     private readonly Timer _statusTimer;
     private readonly List<PendingRecordingSegment> _pendingSegments = [];
+    private readonly HashSet<string> _recoveryFailures = new(StringComparer.Ordinal);
     private IAudioCaptureBackend? _capture;
     private WavePcmWriter? _writer;
     private Guid? _noteId;
@@ -703,39 +704,80 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
 
             Directory.CreateDirectory(_recordingsRoot);
-            var manifests = Directory.EnumerateFiles(
+            var manifestPaths = Directory.EnumerateFiles(
                     _recordingsRoot,
                     "*" + RecordingRecoveryFiles.ManifestSuffix,
                     SearchOption.TopDirectoryOnly)
                 .OrderBy(path => path, StringComparer.Ordinal)
-                .Take(MaxRecoveryManifests + 1)
                 .ToArray();
-            for (var index = 0; index < manifests.Length; index++)
+            var manifests = new List<RecoveryManifestEntry>(manifestPaths.Length);
+            foreach (var manifestPath in manifestPaths)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (index >= MaxRecoveryManifests)
+                if (!RecordingRecoveryFiles.TryReadManifest(
+                        manifestPath,
+                        out var manifest,
+                        out var manifestError))
                 {
-                    RecordingRecoveryFiles.TryReadManifest(
-                        manifests[index],
-                        out var skippedManifest,
-                        out _);
+                    manifests.Add(new RecoveryManifestEntry(manifestPath, null));
                     items.Add(new RecordingRecoveryItem(
-                        Path.GetFileName(manifests[index]),
-                        skippedManifest?.NoteId,
-                        skippedManifest?.RecordingId,
-                        skippedManifest?.RecordingSegment,
+                        Path.GetFileName(manifestPath),
+                        null,
+                        null,
+                        null,
+                        RecordingRecoveryItemStatus.Corrupted,
+                        manifestError));
+                    continue;
+                }
+
+                manifests.Add(new RecoveryManifestEntry(manifestPath, manifest));
+            }
+
+            var currentPaths = manifests
+                .Select(entry => entry.Path)
+                .ToHashSet(StringComparer.Ordinal);
+            _recoveryFailures.RemoveWhere(path => !currentPaths.Contains(path));
+            var ordered = manifests
+                .Where(entry => entry.Manifest is not null)
+                .OrderBy(entry => _recoveryFailures.Contains(entry.Path) ? 1 : 0)
+                .ThenBy(entry => entry.Path, StringComparer.Ordinal)
+                .ToArray();
+            var attempts = 0;
+            foreach (var entry in ordered)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (attempts >= MaxRecoveryManifests)
+                {
+                    items.Add(new RecordingRecoveryItem(
+                        Path.GetFileName(entry.Path),
+                        entry.Manifest!.NoteId,
+                        entry.Manifest.RecordingId,
+                        entry.Manifest.RecordingSegment,
                         RecordingRecoveryItemStatus.Skipped,
                         $"超过单次恢复上限 {MaxRecoveryManifests} 个清单。"));
                     continue;
                 }
 
-                items.Add(await RecoverOneAsync(
-                    manifests[index],
-                    cancellationToken).ConfigureAwait(false));
+                attempts++;
+                var item = await RecoverOneAsync(
+                    entry.Path,
+                    cancellationToken).ConfigureAwait(false);
+                items.Add(item);
+                if (item.Status is RecordingRecoveryItemStatus.Corrupted
+                    or RecordingRecoveryItemStatus.MissingNote
+                    or RecordingRecoveryItemStatus.Failed)
+                {
+                    _recoveryFailures.Add(entry.Path);
+                }
+                else
+                {
+                    _recoveryFailures.Remove(entry.Path);
+                }
             }
 
             await UpdateInterruptedRecordingPresentationAsync(
                 items,
+                manifests,
                 cancellationToken).ConfigureAwait(false);
             return new WindowsRecordingRecoveryReport(items);
         }
@@ -747,24 +789,41 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private async Task UpdateInterruptedRecordingPresentationAsync(
         IReadOnlyList<RecordingRecoveryItem> items,
+        IReadOnlyList<RecoveryManifestEntry> manifests,
         CancellationToken cancellationToken)
     {
+        var manifestGroups = manifests
+            .Where(entry => entry.Manifest is not null
+                && File.Exists(entry.Path))
+            .GroupBy(entry => (
+                NoteId: entry.Manifest!.NoteId,
+                RecordingId: entry.Manifest.RecordingId))
+            .ToDictionary(
+                group => group.Key,
+                group => group
+                    .Select(entry => entry.Manifest!.RecordingSegment)
+                    .Distinct()
+                    .OrderBy(segment => segment)
+                    .ToArray());
         var groups = items
             .Where(item => item.NoteId is not null && item.RecordingId is not null)
             .GroupBy(item => (
                 NoteId: item.NoteId!.Value,
-                RecordingId: item.RecordingId!.Value));
+                RecordingId: item.RecordingId!.Value))
+            .Select(group => group.Key)
+            .Concat(manifestGroups.Keys)
+            .Distinct();
         foreach (var group in groups)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 var note = await _store.LoadAsync(
-                    group.Key.NoteId,
+                    group.NoteId,
                     cancellationToken).ConfigureAwait(false);
                 var marker = note.EffectiveInterruptedRecordings
                     .FirstOrDefault(recording =>
-                        recording.RecordingId == group.Key.RecordingId);
+                        recording.RecordingId == group.RecordingId);
                 if (marker is null)
                 {
                     continue;
@@ -772,7 +831,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
                 var recordingMaterials = note.Materials
                     .Where(material =>
-                        material.RecordingId == group.Key.RecordingId
+                        material.RecordingId == group.RecordingId
                         && material.Kind is LocalNoteMaterialKind.Recording
                             or LocalNoteMaterialKind.RecordingSegment)
                     .ToArray();
@@ -780,19 +839,14 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     .Select(material => material.RecordingSegment ?? 1)
                     .Distinct()
                     .ToArray();
-                var pendingSegments = group
-                    .Where(item => item.Status is
-                        RecordingRecoveryItemStatus.Corrupted
-                        or RecordingRecoveryItemStatus.MissingNote
-                        or RecordingRecoveryItemStatus.Failed
-                        or RecordingRecoveryItemStatus.Skipped
-                        && item.RecordingSegment is not null)
-                    .Select(item => item.RecordingSegment!.Value)
-                    .Distinct()
-                    .ToArray();
+                var pendingSegments = manifestGroups.TryGetValue(
+                    group,
+                    out var manifestSegments)
+                    ? manifestSegments
+                    : [];
                 var highestPendingSegment = FindHighestPendingRecordingSegment(
-                    group.Key.NoteId,
-                    group.Key.RecordingId);
+                    group.NoteId,
+                    group.RecordingId);
                 var nextSegment = Math.Max(
                     marker.NextRecordingSegment,
                     Math.Max(
@@ -1960,10 +2014,83 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             .Distinct()
             .Count();
 
+    private static int ResolvePersistedRecordingNumber(LocalNoteMaterial material)
+    {
+        if (material.Kind is not (
+                LocalNoteMaterialKind.Recording
+                or LocalNoteMaterialKind.RecordingSegment))
+        {
+            return 0;
+        }
+
+        var name = Path.GetFileNameWithoutExtension(material.DisplayName);
+        var markerIndex = name.IndexOf("-s", StringComparison.OrdinalIgnoreCase);
+        while (markerIndex >= 0)
+        {
+            var digitStart = markerIndex + 2;
+            var digitEnd = digitStart;
+            while (digitEnd < name.Length && char.IsAsciiDigit(name[digitEnd]))
+            {
+                digitEnd++;
+            }
+
+            if (digitEnd > digitStart
+                && digitEnd < name.Length
+                && name[digitEnd] == '-'
+                && int.TryParse(
+                    name.AsSpan(digitStart, digitEnd - digitStart),
+                    out var segmentNumber)
+                && segmentNumber > 0)
+            {
+                return segmentNumber;
+            }
+
+            markerIndex = name.IndexOf(
+                "-s",
+                markerIndex + 2,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        var recoveredName = name.TrimStart();
+        if (recoveredName.StartsWith("录音", StringComparison.Ordinal))
+        {
+            var index = 2;
+            while (index < recoveredName.Length && char.IsWhiteSpace(recoveredName[index]))
+            {
+                index++;
+            }
+
+            var digitStart = index;
+            while (index < recoveredName.Length && char.IsAsciiDigit(recoveredName[index]))
+            {
+                index++;
+            }
+
+            if (index > digitStart
+                && index < recoveredName.Length
+                && recoveredName[index] is '-' or '－'
+                && int.TryParse(
+                    recoveredName.AsSpan(digitStart, index - digitStart),
+                    out var recordingNumber)
+                && recordingNumber > 0)
+            {
+                return recordingNumber;
+            }
+        }
+
+        return 0;
+    }
+
     private int ResolveNextRecordingNumber(LocalNoteDocument note)
     {
+        var highestPersistedNumber = note.Materials
+            .Select(ResolvePersistedRecordingNumber)
+            .DefaultIfEmpty(0)
+            .Max();
         var highest = Math.Max(
-            CountExistingRecordingSessions(note),
+            Math.Max(
+                CountExistingRecordingSessions(note),
+                highestPersistedNumber),
             note.EffectiveInterruptedRecordings
                 .Select(recording => recording.RecordingNumber)
                 .DefaultIfEmpty(0)
@@ -2063,6 +2190,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         {
         }
     }
+
+    private sealed record RecoveryManifestEntry(
+        string Path,
+        RecordingManifest? Manifest);
 
     private readonly record struct PendingRecordingSegment(
         int SegmentNumber,

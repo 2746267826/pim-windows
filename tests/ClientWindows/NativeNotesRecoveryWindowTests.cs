@@ -504,6 +504,461 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
     }
 
     [Fact]
+    public async Task RecoveryScanOverflowWindowRefreshAdvancesToReadableSecondSegment()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("窗口刷新推进扫描上限外段");
+        var recordings = Path.Combine(_root, "recordings");
+        var recordingId = Guid.NewGuid();
+        var firstPcm = RecordingRecoveryTestArtifacts.PcmSamples(200);
+        var secondPcm = RecordingRecoveryTestArtifacts.PcmSamples(300);
+        var firstWave = RecordingRecoveryTestArtifacts.WriteUnsealedWave(
+            recordings,
+            "000-window-overflow-first.wav",
+            firstPcm);
+        RecordingRecoveryTestArtifacts.WriteManifest(
+            firstWave,
+            note.NoteId,
+            recordingId,
+            recordingNumber: 1,
+            recordingSegment: 1);
+        var fillerWaves = new List<string>();
+        for (var index = 0; index < 65; index++)
+        {
+            var filler = RecordingRecoveryTestArtifacts.WriteSealedWave(
+                recordings,
+                $"100-window-unreadable-{index:D2}.wav",
+                RecordingRecoveryTestArtifacts.PcmSamples(2));
+            RecordingRecoveryTestArtifacts.WriteManifest(
+                filler,
+                Guid.NewGuid(),
+                Guid.NewGuid());
+            fillerWaves.Add(filler);
+        }
+
+        var secondWave = RecordingRecoveryTestArtifacts.WriteUnsealedWave(
+            recordings,
+            "zzz-window-overflow-second.wav",
+            secondPcm);
+        RecordingRecoveryTestArtifacts.WriteManifest(
+            secondWave,
+            note.NoteId,
+            recordingId,
+            recordingNumber: 1,
+            recordingSegment: 2);
+
+        var captures = new WindowCaptureFactory();
+        var recording = new WindowsRecordingService(store, captures, recordings);
+        Assert.Equal(
+            1,
+            (await recording.RecoverInterruptedRecordingsAsync()).RecoveredCount);
+        var startupMarker = Assert.Single(
+            (await store.LoadAsync(note.NoteId)).EffectiveInterruptedRecordings);
+        Assert.Equal(1, startupMarker.RecoveredSegmentCount);
+        Assert.Equal(1, startupMarker.PendingSegmentCount);
+
+        var cloud = new CloudNoteMaterialService(
+            new ApiClient(() => new ThrowingHandler()),
+            store,
+            () => null);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var refreshed = await store.LoadAsync(note.NoteId);
+                    var marker = Assert.Single(
+                        refreshed.EffectiveInterruptedRecordings);
+                    Assert.Equal(2, marker.RecoveredSegmentCount);
+                    Assert.Equal(0, marker.PendingSegmentCount);
+                    var materials = refreshed.Materials
+                        .Where(material => material.RecordingId == recordingId)
+                        .OrderBy(material => material.RecordingSegment)
+                        .ToArray();
+                    Assert.Equal(
+                        [1, 2],
+                        materials.Select(
+                            material => material.RecordingSegment.GetValueOrDefault()));
+                    await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+                        store,
+                        note.NoteId,
+                        materials[0],
+                        firstPcm);
+                    await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+                        store,
+                        note.NoteId,
+                        materials[1],
+                        secondPcm);
+                    var statusText = Assert.IsType<TextBlock>(
+                        window.FindName("RecordingStatusText"));
+                    Assert.Contains(
+                        "已中断",
+                        statusText.Text,
+                        StringComparison.Ordinal);
+                    var notesList = Assert.IsType<ListBox>(
+                        window.FindName("NotesList"));
+                    var summary = Assert.IsType<LocalNoteSummary>(
+                        notesList.Items[0]);
+                    Assert.Contains(
+                        "录音已中断",
+                        summary.ListDisplayTitle,
+                        StringComparison.Ordinal);
+                }
+                finally
+                {
+                    CloseWindow(window);
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+        }
+
+        Assert.False(File.Exists(secondWave));
+        Assert.All(fillerWaves, filler => Assert.True(File.Exists(filler)));
+        Assert.All(
+            fillerWaves,
+            filler => Assert.True(
+                File.Exists(RecordingRecoveryFiles.ManifestPath(filler))));
+
+        var reopenedStore = new LocalNoteStore(store.Root);
+        var reopenedRecording = new WindowsRecordingService(
+            reopenedStore,
+            new WindowCaptureFactory(),
+            recordings);
+        var reopenedCloud = new CloudNoteMaterialService(
+            new ApiClient(() => new ThrowingHandler()),
+            reopenedStore,
+            () => null);
+        await using var reopenedProvider = new ServiceCollection()
+            .AddSingleton(reopenedStore)
+            .AddSingleton(reopenedRecording)
+            .AddSingleton(reopenedCloud)
+            .BuildServiceProvider();
+        var previousReopened = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, reopenedProvider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var reopenedNote = await reopenedStore.LoadAsync(note.NoteId);
+                    var marker = Assert.Single(
+                        reopenedNote.EffectiveInterruptedRecordings);
+                    Assert.Equal(recordingId, marker.RecordingId);
+                    Assert.Equal(1, marker.RecordingNumber);
+                    Assert.Equal(2, marker.RecoveredSegmentCount);
+                    Assert.Equal(0, marker.PendingSegmentCount);
+                    var materials = reopenedNote.Materials
+                        .Where(material => material.RecordingId == recordingId)
+                        .OrderBy(material => material.RecordingSegment)
+                        .ToArray();
+                    Assert.Equal(
+                        [1, 2],
+                        materials.Select(
+                            material => material.RecordingSegment.GetValueOrDefault()));
+                    Assert.Equal(
+                        [200L, 300L],
+                        materials.Select(
+                            material => material.RecordingSamples.GetValueOrDefault()));
+                }
+                finally
+                {
+                    CloseWindow(window);
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previousReopened);
+        }
+    }
+
+    [Fact]
+    public async Task SavedRecordingNumberStaysReservedAcrossWindowReopenAndThirdRecording()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("窗口重开后的录音编号");
+        var recordings = Path.Combine(_root, "recordings");
+        var pendingRecordingId = Guid.NewGuid();
+        var pendingPcm = RecordingRecoveryTestArtifacts.PcmSamples(200);
+        var pendingWave = RecordingRecoveryTestArtifacts.WriteUnsealedWave(
+            recordings,
+            "window-numbering-pending.wav",
+            pendingPcm);
+        RecordingRecoveryTestArtifacts.WriteManifest(
+            pendingWave,
+            note.NoteId,
+            pendingRecordingId,
+            recordingNumber: 1,
+            recordingSegment: 1);
+        var heldPath = pendingWave + ".held";
+        File.Move(pendingWave, heldPath);
+
+        var captures = new WindowCaptureFactory();
+        var recording = new WindowsRecordingService(store, captures, recordings);
+        Assert.Equal(
+            1,
+            (await recording.RecoverInterruptedRecordingsAsync()).CorruptedCount);
+        var pendingMarker = Assert.Single(
+            (await store.LoadAsync(note.NoteId)).EffectiveInterruptedRecordings);
+        Assert.Equal(pendingRecordingId, pendingMarker.RecordingId);
+        Assert.Equal(1, pendingMarker.RecordingNumber);
+        Assert.Empty((await store.LoadAsync(note.NoteId)).Materials);
+
+        var cloud = new CloudNoteMaterialService(
+            new ApiClient(() => new ThrowingHandler()),
+            store,
+            () => null);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+        var secondPcm = RecordingRecoveryTestArtifacts.PcmSamples(120);
+        var secondRecordingId = Guid.Empty;
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var recordButton = Assert.IsType<Button>(
+                        window.FindName("RecordButton"));
+                    recordButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.IsRecording
+                            && recording.CurrentState.Phase
+                                == WindowsRecordingPhase.Recording,
+                        "窗口应按已保存会话之后的编号开始录音 B");
+                    Assert.Equal(2, recording.CurrentState.SegmentNumber);
+                    secondRecordingId = Assert.IsType<Guid>(
+                        recording.CurrentState.RecordingId);
+                    Assert.NotEqual(pendingRecordingId, secondRecordingId);
+                    captures.Last!.Emit(secondPcm);
+                    recordButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => !recording.IsRecording
+                            && recording.CurrentState.Phase
+                                == WindowsRecordingPhase.Completed,
+                        "窗口应正常停止并保存录音 B");
+                    var afterSecond = await store.LoadAsync(note.NoteId);
+                    var secondMaterial = Assert.Single(
+                        afterSecond.Materials,
+                        material => material.RecordingId == secondRecordingId);
+                    Assert.Contains(
+                        "-s0002-",
+                        secondMaterial.DisplayName,
+                        StringComparison.Ordinal);
+                    Assert.Equal(
+                        pendingRecordingId,
+                        Assert.Single(
+                            afterSecond.EffectiveInterruptedRecordings)
+                            .RecordingId);
+                }
+                finally
+                {
+                    CloseWindow(window);
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+        }
+
+        var reopenedStore = new LocalNoteStore(store.Root);
+        var reopenedCaptures = new WindowCaptureFactory();
+        var reopenedRecording = new WindowsRecordingService(
+            reopenedStore,
+            reopenedCaptures,
+            recordings);
+        var reopenedCloud = new CloudNoteMaterialService(
+            new ApiClient(() => new ThrowingHandler()),
+            reopenedStore,
+            () => null);
+        await using var reopenedProvider = new ServiceCollection()
+            .AddSingleton(reopenedStore)
+            .AddSingleton(reopenedRecording)
+            .AddSingleton(reopenedCloud)
+            .BuildServiceProvider();
+        var previousReopened = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, reopenedProvider);
+        var thirdPcm = RecordingRecoveryTestArtifacts.PcmSamples(80);
+        var thirdRecordingId = Guid.Empty;
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var recordButton = Assert.IsType<Button>(
+                        window.FindName("RecordButton"));
+                    recordButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => reopenedRecording.IsRecording
+                            && reopenedRecording.CurrentState.Phase
+                                == WindowsRecordingPhase.Recording,
+                        "重开窗口后应开始录音 C");
+                    Assert.Equal(
+                        3,
+                        reopenedRecording.CurrentState.SegmentNumber);
+                    thirdRecordingId = Assert.IsType<Guid>(
+                        reopenedRecording.CurrentState.RecordingId);
+                    Assert.NotEqual(pendingRecordingId, thirdRecordingId);
+                    Assert.NotEqual(secondRecordingId, thirdRecordingId);
+                    reopenedCaptures.Last!.Emit(thirdPcm);
+                    recordButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => !reopenedRecording.IsRecording
+                            && reopenedRecording.CurrentState.Phase
+                                == WindowsRecordingPhase.Completed,
+                        "窗口应正常停止并保存录音 C");
+
+                    var afterThird = await reopenedStore.LoadAsync(note.NoteId);
+                    var thirdMaterial = Assert.Single(
+                        afterThird.Materials,
+                        material => material.RecordingId == thirdRecordingId);
+                    Assert.Contains(
+                        "-s0003-",
+                        thirdMaterial.DisplayName,
+                        StringComparison.Ordinal);
+                    var secondMaterial = Assert.Single(
+                        afterThird.Materials,
+                        material => material.RecordingId == secondRecordingId);
+                    Assert.Contains(
+                        "-s0002-",
+                        secondMaterial.DisplayName,
+                        StringComparison.Ordinal);
+                    await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+                        reopenedStore,
+                        note.NoteId,
+                        secondMaterial,
+                        secondPcm);
+                    await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+                        reopenedStore,
+                        note.NoteId,
+                        thirdMaterial,
+                        thirdPcm);
+                    var marker = Assert.Single(
+                        afterThird.EffectiveInterruptedRecordings);
+                    Assert.Equal(pendingRecordingId, marker.RecordingId);
+                    Assert.Equal(1, marker.RecordingNumber);
+                }
+                finally
+                {
+                    CloseWindow(window);
+                }
+            });
+
+            File.Move(heldPath, pendingWave);
+            Assert.Equal(
+                1,
+                (await reopenedRecording.RecoverInterruptedRecordingsAsync())
+                    .RecoveredCount);
+            var continuedPcm = RecordingRecoveryTestArtifacts.PcmSamples(60);
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var continueButton = Assert.IsType<Button>(
+                        window.FindName("ContinueRecordingButton"));
+                    var recordButton = Assert.IsType<Button>(
+                        window.FindName("RecordButton"));
+                    Assert.Equal(Visibility.Visible, continueButton.Visibility);
+                    continueButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => reopenedRecording.IsRecording
+                            && reopenedRecording.CurrentState.RecordingId
+                                == pendingRecordingId,
+                        "窗口应按原录音身份继续录音 A");
+                    Assert.Equal(
+                        1,
+                        reopenedRecording.CurrentState.SegmentNumber);
+                    reopenedCaptures.Last!.Emit(continuedPcm);
+                    recordButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => !reopenedRecording.IsRecording
+                            && reopenedRecording.CurrentState.Phase
+                                == WindowsRecordingPhase.Completed,
+                        "窗口应保存录音 A 的续录段");
+
+                    var continued = await reopenedStore.LoadAsync(note.NoteId);
+                    var pendingMaterials = continued.Materials
+                        .Where(material =>
+                            material.RecordingId == pendingRecordingId)
+                        .OrderBy(material => material.RecordingSegment)
+                        .ToArray();
+                    Assert.Equal(
+                        [1, 2],
+                        pendingMaterials.Select(
+                            material => material.RecordingSegment.GetValueOrDefault()));
+                    Assert.Contains(
+                        "录音 1-",
+                        pendingMaterials[0].DisplayName,
+                        StringComparison.Ordinal);
+                    await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+                        reopenedStore,
+                        note.NoteId,
+                        pendingMaterials[0],
+                        pendingPcm);
+                    await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+                        reopenedStore,
+                        note.NoteId,
+                        pendingMaterials[1],
+                        continuedPcm);
+                    Assert.Empty(continued.EffectiveInterruptedRecordings);
+                    Assert.Equal(4, continued.Materials.Count);
+                }
+                finally
+                {
+                    CloseWindow(window);
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previousReopened);
+        }
+    }
+
+    [Fact]
     public async Task InterruptedRecordingPickerKeepsUniqueLabelsAndRefreshesSelectedHint()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
