@@ -712,7 +712,7 @@ public sealed class WindowsRecordingRecoveryTests : IDisposable
         var recovered = await _store.LoadAsync(note.NoteId);
         Assert.Equal(2, recovered.Materials.Count);
         Assert.Equal(
-            [pendingRecordingId, secondRecordingId],
+            new[] { pendingRecordingId, secondRecordingId }.Order().ToArray(),
             recovered.Materials
                 .Select(material => material.RecordingId!.Value)
                 .Order()
