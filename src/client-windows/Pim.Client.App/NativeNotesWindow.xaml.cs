@@ -59,6 +59,7 @@ public partial class NativeNotesWindow : Window
     private bool _loadingCloudResult;
     private bool _restoringCloudSelection;
     private bool _refreshingCloudResults;
+    private int _payloadReceiptFreezeDepth;
     private bool _refreshingCloudVersions;
     private NoteDerivedArtifactDto? _selectedArtifact;
     private NoteDerivedVersionDto? _selectedDerivedVersion;
@@ -546,7 +547,9 @@ public partial class NativeNotesWindow : Window
 
         if (!_closed && !_closing && IsCurrentNoteSelection(selectionGeneration, note.NoteId))
         {
-            SaveStateText.Text = "已加载固定版本";
+            SaveStateText.Text = note.IsLocalPayloadCleaned
+                ? "本机材料副本已清理；索引与云端版本身份保留，可从服务器目录恢复副本"
+                : "已加载固定版本";
             ClearNotice();
         }
     }
@@ -1446,6 +1449,11 @@ public partial class NativeNotesWindow : Window
     internal Task<bool> OpenNoteForTestAsync(Guid noteId)
         => OpenNoteAsync(noteId);
 
+    internal Task<bool> SavePendingForTestAsync()
+        => SavePendingAsync();
+
+    internal Guid? CurrentNoteIdForTest => _current?.NoteId;
+
     internal async Task<bool> OpenNoteAsync(Guid noteId)
     {
         var choice = ++_noteChoiceGeneration;
@@ -1546,6 +1554,49 @@ public partial class NativeNotesWindow : Window
 
         CollapseOverlayLibrary();
         return true;
+    }
+
+    internal async Task<CloudNoteMaterialSyncResult> UploadCurrentVersionForTestAsync()
+    {
+        CloudNoteMaterialSyncResult? result = null;
+        var started = await _operations.TryRunExclusiveAsync(
+            async () => await RunWithPayloadReceiptFreezeAsync(async () =>
+            {
+                result = await UploadCurrentVersionCoreAsync();
+            }));
+        if (!started)
+        {
+            throw new InvalidOperationException("当前笔记操作尚未结束，上传未开始。");
+        }
+
+        return result
+            ?? throw new InvalidOperationException("上传没有返回固定版本回执。");
+    }
+
+    internal async Task<LocalNotePayloadCleanupResult?> ReconcileCleanupFromRetryEntryForTestAsync()
+    {
+        LocalNotePayloadCleanupResult? result = null;
+        var started = await _operations.TryRunExclusiveAsync(
+            async () => await RunWithPayloadReceiptFreezeAsync(async () =>
+            {
+                result = await ReconcileCleanupCoreAsync();
+            }));
+        if (!started)
+        {
+            throw new InvalidOperationException("当前笔记操作尚未结束，清理核对未开始。");
+        }
+
+        return result;
+    }
+
+    internal async Task RefreshCloudForTestAsync()
+    {
+        var started = await _operations.TryRunExclusiveAsync(
+            () => RefreshCloudVersionsAsync(showErrors: true));
+        if (!started)
+        {
+            throw new InvalidOperationException("当前笔记操作尚未结束，云端刷新未开始。");
+        }
     }
 
     private bool IsCurrentNoteChoice(long choice)
@@ -2202,6 +2253,29 @@ public partial class NativeNotesWindow : Window
         return started;
     }
 
+    private bool PayloadReceiptInFlight => _payloadReceiptFreezeDepth > 0;
+
+    /// <summary>
+    /// Upload and cleanup-reconcile receipts are whole-version decisions.
+    /// Editing is frozen for the duration so a title or body typed in the
+    /// window cannot stay outside the fixed version that the receipt and the
+    /// material cleanup are checked against.
+    /// </summary>
+    private async Task RunWithPayloadReceiptFreezeAsync(Func<Task> operation)
+    {
+        _payloadReceiptFreezeDepth++;
+        ApplyEditorInteractionState();
+        try
+        {
+            await operation();
+        }
+        finally
+        {
+            _payloadReceiptFreezeDepth--;
+            ApplyEditorInteractionState();
+        }
+    }
+
     /// <summary>
     /// Runs a body-embedded handwriting write through the same Finish barrier
     /// as every other lifecycle entry. The lease is acquired before the save
@@ -2704,7 +2778,8 @@ public partial class NativeNotesWindow : Window
 
     private void UpdateDeleteHandwritingButtonState()
     {
-        DeleteHandwritingButton.IsEnabled = _current is { IsServerSourceReadOnly: false }
+        DeleteHandwritingButton.IsEnabled = _current is
+            { IsServerSourceReadOnly: false, IsLocalPayloadCleaned: false }
             && !_finishing
             && !_closing
             && MaterialsList.SelectedItem is LocalNoteMaterial { Kind: LocalNoteMaterialKind.Handwriting };
@@ -2713,17 +2788,20 @@ public partial class NativeNotesWindow : Window
     private void ApplyEditorInteractionState()
     {
         var hasCurrent = _current is not null;
-        var readOnly = hasCurrent && _current!.IsServerSourceReadOnly;
+        var readOnly = hasCurrent
+            && (_current!.IsServerSourceReadOnly || _current.IsLocalPayloadCleaned);
         var canInteract = !_finishing && !_closing;
-        var canEdit = hasCurrent && canInteract;
+        var canEdit = hasCurrent
+            && canInteract
+            && !PayloadReceiptInFlight;
         var recordingState = _recording.CurrentState;
         var stopping = recordingState.Phase == WindowsRecordingPhase.Stopping;
         TitleBox.IsEnabled = canEdit;
-        TitleBox.IsReadOnly = readOnly;
+        TitleBox.IsReadOnly = readOnly || PayloadReceiptInFlight;
         foreach (var editor in _flowEditors.Values)
         {
             editor.IsEnabled = canEdit;
-            editor.IsReadOnly = readOnly;
+            editor.IsReadOnly = readOnly || PayloadReceiptInFlight;
         }
         AddPhotoButton.IsEnabled = canEdit && !readOnly;
         AddHandwritingButton.IsEnabled = canEdit && !readOnly && !HasOpenInlineHandwritingEditor();
@@ -2754,7 +2832,7 @@ public partial class NativeNotesWindow : Window
                 ? $"返回录音：{recordingTitle}"
                 : "返回正在录音的笔记";
         }
-        FinishButton.IsEnabled = canEdit;
+        FinishButton.IsEnabled = canEdit && !readOnly;
         CloudPanelToggleButton.IsEnabled = canEdit;
         NotesList.IsEnabled = canInteract;
         SearchBox.IsEnabled = canInteract;
@@ -2762,7 +2840,7 @@ public partial class NativeNotesWindow : Window
         LibraryToggleButton.IsEnabled = canInteract;
         DocumentFlowPanel.IsEnabled = canInteract;
         MaterialsList.IsEnabled = canInteract;
-        CloudPanel.IsEnabled = canInteract;
+        CloudPanel.IsEnabled = canInteract && !PayloadReceiptInFlight;
         UpdateDeleteHandwritingButtonState();
     }
 
@@ -4438,25 +4516,10 @@ public partial class NativeNotesWindow : Window
         try
         {
             await TryRunNoteOperationAsync(
-                async () =>
+                () => RunWithPayloadReceiptFreezeAsync(async () =>
                 {
-                    if (!await SavePendingCoreAsync() || _current is null)
-                    {
-                        return;
-                    }
-
-                    CloudStatusText.Text = "正在校验并上传当前固定版本…";
-                    var result = await _cloud.UploadVersionAsync(
-                        _current.NoteId,
-                        _current.CurrentVersionId,
-                        userConfirmedStorage: true);
-                    CloudStatusText.Text = result.Upload.HasConflict
-                        ? $"已上传 {result.Upload.VersionId[..8]}，但服务器当前版本已被另一端更新；双方版本均保留。"
-                        : $"已上传并完成固定版本 {result.Upload.VersionId[..8]}。";
-                    await RefreshCloudVersionsAsync(showErrors: false);
-                    await RefreshProcessingStatusAsync(showErrors: false);
-                    await RefreshCloudResultsAsync(showErrors: false);
-                },
+                    await UploadCurrentVersionCoreAsync();
+                }),
                 "正在结束并保存当前笔记，云端上传未开始。");
         }
         catch (Exception ex)
@@ -4464,6 +4527,34 @@ public partial class NativeNotesWindow : Window
             CloudStatusText.Text = "云端上传未完成；本机固定版本未修改。";
             ShowFailure("上传当前固定版本失败", ex);
         }
+    }
+
+    private async Task<CloudNoteMaterialSyncResult> UploadCurrentVersionCoreAsync()
+    {
+        if (!await SavePendingCoreAsync() || _current is null)
+        {
+            throw new InvalidOperationException("当前笔记没有可上传的固定版本。");
+        }
+
+        CloudStatusText.Text = "正在校验并上传当前固定版本…";
+        var result = await _cloud.UploadVersionAsync(
+            _current.NoteId,
+            _current.CurrentVersionId,
+            userConfirmedStorage: true);
+        CloudStatusText.Text = (result.Upload.HasConflict
+            ? $"已上传 {result.Upload.VersionId[..8]}，但服务器当前版本已被另一端更新；双方版本均保留。"
+            : $"已上传并完成固定版本 {result.Upload.VersionId[..8]}。")
+            + (result.Cleanup is { Attempted: true } cleanup
+                ? " " + DescribeCleanup(cleanup)
+                : string.Empty);
+        if (result.Cleanup is { } completedCleanup)
+        {
+            await ReloadCurrentAfterPayloadChangeAsync(completedCleanup);
+        }
+        await RefreshCloudVersionsAsync(showErrors: false);
+        await RefreshProcessingStatusAsync(showErrors: false);
+        await RefreshCloudResultsAsync(showErrors: false);
+        return result;
     }
 
     private async void OnRefreshCloud(object sender, RoutedEventArgs e)
@@ -4574,6 +4665,38 @@ public partial class NativeNotesWindow : Window
             CloudStatusText.Text = _cloud.IsAvailable
                 ? $"服务器共有 {rows.Length} 个固定材料版本。上传不会自动启动模型。"
                 : "当前未登录；本机笔记仍可离线编辑和录音。";
+            try
+            {
+                LocalNotePayloadCleanupResult? cleanup = null;
+                await RunWithPayloadReceiptFreezeAsync(async () =>
+                {
+                    if (!await SavePendingCoreAsync())
+                    {
+                        return;
+                    }
+
+                    cleanup = await _cloud.ReconcileResolvedCleanupAsync(noteId);
+                });
+                if (!IsCurrentCloudRequest(
+                        expectedSelectionGeneration,
+                        noteId,
+                        accountScope,
+                        accountGeneration))
+                {
+                    return;
+                }
+
+                if (cleanup is not null
+                    && cleanup.Outcome is LocalNotePayloadCleanupOutcome.Cleaned
+                        or LocalNotePayloadCleanupOutcome.PartlyCleaned)
+                {
+                    await ReloadCurrentAfterPayloadChangeAsync(cleanup);
+                    CloudStatusText.Text += " " + DescribeCleanup(cleanup);
+                }
+            }
+            catch (Exception)
+            {
+            }
         }
         catch (Exception ex)
         {
@@ -4821,9 +4944,9 @@ public partial class NativeNotesWindow : Window
         try
         {
             await TryRunNoteOperationAsync(
-                async () =>
+                () => RunWithPayloadReceiptFreezeAsync(async () =>
                 {
-                    if (_current is null)
+                    if (!await SavePendingCoreAsync() || _current is null)
                     {
                         return;
                     }
@@ -4832,16 +4955,116 @@ public partial class NativeNotesWindow : Window
                         _current.NoteId,
                         Guid.Parse(selected.Version.VersionId),
                         current is null ? null : Guid.Parse(current.Version.VersionId));
-                    CloudStatusText.Text = $"服务器当前版本已切换为 {promoted.VersionId[..8]}。";
+                    var cleanupText = string.Empty;
+                    try
+                    {
+                        var cleanup = await _cloud.ReconfirmResolvedVersionAsync(
+                            _current.NoteId,
+                            Guid.Parse(selected.Version.VersionId));
+                        cleanupText = " " + DescribeCleanup(cleanup);
+                        await ReloadCurrentAfterPayloadChangeAsync(cleanup);
+                    }
+                    catch (Exception ex)
+                    {
+                        cleanupText = " 本机清理核对失败，本机原件保留：" + ex.Message;
+                    }
+
+                    CloudStatusText.Text = $"服务器当前版本已切换为 {promoted.VersionId[..8]}。"
+                        + cleanupText;
                     await RefreshCloudVersionsAsync(showErrors: false);
                     await RefreshProcessingStatusAsync(showErrors: false);
-                },
+                }),
                 "正在结束并保存当前笔记，云端当前版本未切换。");
         }
         catch (Exception ex)
         {
             ShowFailure("切换云端当前版本失败；服务器版本未删除", ex);
         }
+    }
+
+    private async void OnReconcileCleanup(object sender, RoutedEventArgs e)
+    {
+        if (_current is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await TryRunNoteOperationAsync(
+                () => RunWithPayloadReceiptFreezeAsync(async () =>
+                {
+                    await ReconcileCleanupCoreAsync();
+                }),
+                "正在结束并保存当前笔记，本机清理核对未开始。");
+        }
+        catch (Exception ex)
+        {
+            ShowFailure("核对本机清理失败；本机原件未被静默删除", ex);
+        }
+    }
+
+    private async Task<LocalNotePayloadCleanupResult?> ReconcileCleanupCoreAsync()
+    {
+        if (_current is null)
+        {
+            return null;
+        }
+
+        if (!await SavePendingCoreAsync())
+        {
+            throw new InvalidOperationException(
+                "当前笔记未能保存；本机清理核对未开始，本机原件保留。");
+        }
+
+        var cleanup = await _cloud.ReconcileResolvedCleanupAsync(_current.NoteId);
+        CloudStatusText.Text = cleanup is null
+            ? "没有待核对的本机清理项。"
+            : "清理核对：" + DescribeCleanup(cleanup);
+        if (cleanup is not null)
+        {
+            await ReloadCurrentAfterPayloadChangeAsync(cleanup);
+        }
+
+        return cleanup;
+    }
+
+    private async Task ReloadCurrentAfterPayloadChangeAsync(
+        LocalNotePayloadCleanupResult cleanup)
+    {
+        if (_current is null
+            || cleanup.Outcome is not (
+                LocalNotePayloadCleanupOutcome.Cleaned
+                or LocalNotePayloadCleanupOutcome.PartlyCleaned))
+        {
+            return;
+        }
+
+        _current = await _store.LoadAsync(_current.NoteId);
+        ApplyEditorInteractionState();
+        SaveStateText.Text = cleanup.IndexRepairPending
+            ? "本机材料副本已按实际结果清理；清理索引待修复，重开或重试核对可继续"
+            : cleanup.Outcome == LocalNotePayloadCleanupOutcome.Cleaned
+                ? "本机材料副本已清理；索引与云端版本身份保留"
+                : "部分本机材料副本已清理；保留项仍可查看";
+    }
+
+    private static string DescribeCleanup(LocalNotePayloadCleanupResult cleanup)
+    {
+        return cleanup.Outcome switch
+        {
+            LocalNotePayloadCleanupOutcome.Cleaned =>
+                cleanup.IndexRepairPending
+                    ? $"本机对应材料副本已按实际结果清理（释放 {cleanup.ReleasedBytes:N0} 字节），但清理索引待修复；重开或重试核对可继续。"
+                    : $"本机对应材料副本已清理（释放 {cleanup.ReleasedBytes:N0} 字节），索引与云端版本身份保留。",
+            LocalNotePayloadCleanupOutcome.PartlyCleaned =>
+                $"部分本机材料副本已清理（释放 {cleanup.ReleasedBytes:N0} 字节）：{cleanup.Reason}",
+            LocalNotePayloadCleanupOutcome.AlreadyCleaned =>
+                "该版本的本机材料副本此前已清理。",
+            LocalNotePayloadCleanupOutcome.Retained =>
+                cleanup.Reason,
+            _ => "该版本没有本机材料文件需要清理。",
+        };
     }
 
     private async void OnRefreshCloudResults(object sender, RoutedEventArgs e)

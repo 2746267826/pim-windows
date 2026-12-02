@@ -56,9 +56,15 @@ public sealed record LocalNoteDocument
     public LocalNoteInterruptedRecording? InterruptedRecording { get; init; }
     public List<LocalNoteInterruptedRecording> InterruptedRecordings { get; init; } = [];
     public LocalNoteServerSource? ServerSource { get; init; }
+    public LocalNotePayloadState PayloadState { get; init; } = LocalNotePayloadState.Present;
+    public LocalNotePayloadCleanupReceipt? LastCleanup { get; init; }
 
     [JsonIgnore]
     public bool IsServerSourceReadOnly => ServerSource is not null;
+
+    [JsonIgnore]
+    public bool IsLocalPayloadCleaned =>
+        PayloadState is LocalNotePayloadState.Cleaned or LocalNotePayloadState.PartlyCleaned;
 
     [JsonIgnore]
     public IReadOnlyList<LocalNoteInterruptedRecording> EffectiveInterruptedRecordings
@@ -92,6 +98,8 @@ public sealed record LocalNoteVersion
     public required List<Guid> MaterialIds { get; init; }
     public IReadOnlyList<LocalNoteMaterial> Materials { get; init; } = [];
     public LocalNoteServerSource? ServerSource { get; init; }
+    public LocalNotePayloadState PayloadState { get; init; } = LocalNotePayloadState.Present;
+    public LocalNotePayloadCleanupReceipt? LastCleanup { get; init; }
 }
 
 public sealed record LocalNoteServerSource(
