@@ -2085,6 +2085,171 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
     }
 
     [Fact]
+    public async Task PhotoImportCancellationDuringMaterialWriteRestoresHandwritingEntry()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+            var note = await store.CreateAsync("D01 照片取消");
+            var seeded = await store.SaveAsync(
+                note.NoteId,
+                note.Title,
+                "取消前后正文");
+            await using var recording = new WindowsRecordingService(store);
+            var cloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                store,
+                () => null);
+            var window = new NativeNotesWindow(store, recording, cloud)
+            {
+                Width = 1_200,
+                Height = 800,
+            };
+            try
+            {
+                window.Show();
+                await window.AwaitInitializationForTestAsync();
+                await window.LoadNoteForTestAsync(seeded.NoteId);
+                window.UpdateLayout();
+                var photoPath = Path.Combine(_root, "photo-canceled.png");
+                await File.WriteAllBytesAsync(photoPath, CreatePreviewPng());
+                var entered = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                store.BeforeMaterialWriteAsyncForTest = async kind =>
+                {
+                    if (kind == LocalNoteMaterialKind.Photo)
+                    {
+                        entered.TrySetResult();
+                        await release.Task;
+                        throw new OperationCanceledException(
+                            "模拟照片材料导入取消");
+                    }
+                };
+
+                var importTask = window.ImportFilesForTestAsync(
+                    [photoPath],
+                    LocalNoteMaterialKind.Photo);
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                var addHandwriting = Assert.IsType<Button>(
+                    window.FindName("AddHandwritingButton"));
+                var enabledDuringImport = addHandwriting.IsEnabled;
+                release.TrySetResult();
+                await importTask.WaitAsync(TimeSpan.FromSeconds(30));
+                store.BeforeMaterialWriteAsyncForTest = null;
+                await WaitForNoticeAsync(window, "材料未能完整保存");
+                window.UpdateLayout();
+                var hasPhoto = (await store.LoadAsync(seeded.NoteId)).Materials
+                    .Any(material => material.Kind == LocalNoteMaterialKind.Photo);
+                var diagnostic =
+                    $"enabledDuringImport={enabledDuringImport}; "
+                    + $"photo={hasPhoto}; "
+                    + $"buttonAfter={addHandwriting.IsEnabled}; "
+                    + $"draftAfter={window.InlineHandwritingEditorForTest() is not null}";
+                Assert.False(enabledDuringImport, diagnostic);
+                Assert.False(hasPhoto, diagnostic);
+                Assert.True(addHandwriting.IsEnabled, diagnostic);
+                Assert.Null(window.InlineHandwritingEditorForTest());
+
+                addHandwriting.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitUntilAsync(
+                    () => Task.FromResult(
+                        window.InlineHandwritingEditorForTest() is not null),
+                    "照片导入取消后的正文手写入口");
+                var editor = window.InlineHandwritingEditorForTest()!;
+                editor.Editor.BeginStroke(new LocalInkPoint(20, 20, 0.5));
+                editor.Editor.AppendPoint(new LocalInkPoint(100, 70, 0.7));
+                Assert.NotNull(editor.Editor.EndStroke());
+                FindVisualChildren<Button>(editor)
+                    .Single(button => Equals(button.Content, "取消"))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitUntilAsync(
+                    () => Task.FromResult(
+                        window.InlineHandwritingEditorForTest() is null),
+                    "照片导入取消后的手写取消");
+                Assert.True(addHandwriting.IsEnabled);
+            }
+            finally
+            {
+                store.BeforeMaterialWriteAsyncForTest = null;
+                if (window.IsVisible)
+                {
+                    window.Close();
+                }
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ClosingWhilePhotoImportInFlightIsDeferredUntilImportCompletes()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+            var note = await store.CreateAsync("D01 照片在途关窗");
+            var seeded = await store.SaveAsync(
+                note.NoteId,
+                note.Title,
+                "关窗前后正文");
+            await using var recording = new WindowsRecordingService(store);
+            var cloud = new CloudNoteMaterialService(
+                new ApiClient(),
+                store,
+                () => null);
+            var window = new NativeNotesWindow(store, recording, cloud)
+            {
+                Width = 1_200,
+                Height = 800,
+            };
+            try
+            {
+                window.Show();
+                await window.AwaitInitializationForTestAsync();
+                await window.LoadNoteForTestAsync(seeded.NoteId);
+                window.UpdateLayout();
+                var photoPath = Path.Combine(_root, "photo-close-in-flight.png");
+                await File.WriteAllBytesAsync(photoPath, CreatePreviewPng());
+                var entered = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                store.BeforeMaterialWriteAsyncForTest = async kind =>
+                {
+                    if (kind == LocalNoteMaterialKind.Photo)
+                    {
+                        entered.TrySetResult();
+                        await release.Task;
+                    }
+                };
+
+                var importTask = window.ImportFilesForTestAsync(
+                    [photoPath],
+                    LocalNoteMaterialKind.Photo);
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                window.Close();
+                await WaitForNoticeAsync(window, "正在导入材料");
+                Assert.True(window.IsVisible);
+                release.TrySetResult();
+                await importTask.WaitAsync(TimeSpan.FromSeconds(30));
+                store.BeforeMaterialWriteAsyncForTest = null;
+                window.Close();
+                await WaitUntilAsync(
+                    () => Task.FromResult(!window.IsVisible),
+                    "照片导入完成后的窗口关闭");
+            }
+            finally
+            {
+                store.BeforeMaterialWriteAsyncForTest = null;
+                if (window.IsVisible)
+                {
+                    window.Close();
+                }
+            }
+        });
+    }
+
+    [Fact]
     public async Task UndoResizeRestoresAuthoredCanvasForLegalEdgePoint()
     {
         await wpf.RunAsync(async () =>

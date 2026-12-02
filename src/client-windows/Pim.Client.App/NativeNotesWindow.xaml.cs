@@ -64,6 +64,7 @@ public partial class NativeNotesWindow : Window
     private bool _restoringCloudSelection;
     private bool _refreshingCloudResults;
     private bool _refreshingCloudVersions;
+    private bool _materialImportInFlight;
     private NoteDerivedArtifactDto? _selectedArtifact;
     private NoteDerivedVersionDto? _selectedDerivedVersion;
     private NoteDerivedVersionSummaryDto? _selectedDerivedVersionSummary;
@@ -753,7 +754,7 @@ public partial class NativeNotesWindow : Window
 
     private async void OnAddPhoto(object sender, RoutedEventArgs e)
     {
-        if (_current is null || _finishing)
+        if (_current is null || _finishing || _materialImportInFlight)
         {
             return;
         }
@@ -774,7 +775,7 @@ public partial class NativeNotesWindow : Window
 
     private async void OnAddRecording(object sender, RoutedEventArgs e)
     {
-        if (_current is null || _finishing)
+        if (_current is null || _finishing || _materialImportInFlight)
         {
             return;
         }
@@ -839,6 +840,12 @@ public partial class NativeNotesWindow : Window
     {
         if (_current is null || _finishing)
         {
+            return;
+        }
+
+        if (_materialImportInFlight)
+        {
+            ShowNotice("正在导入材料；请等待导入完成后再手写。");
             return;
         }
 
@@ -2384,75 +2391,97 @@ public partial class NativeNotesWindow : Window
 
     private async Task ImportFilesAsync(IReadOnlyList<string> paths, LocalNoteMaterialKind kind)
     {
+        if (_materialImportInFlight)
+        {
+            ShowNotice("材料正在导入；请等待当前导入完成。");
+            return;
+        }
+
         if (HasOpenInlineHandwritingEditor())
         {
             ShowNotice("正文内还有未保存的手写；请先保存或取消，再导入材料。");
             return;
         }
 
-        var lease = _operations.TryBeginOperation();
-        if (lease is null)
-        {
-            ShowNotice("正在结束并保存当前笔记，材料导入未开始。");
-            return;
-        }
-
-        await lease.EnterSerializedAsync();
+        _materialImportInFlight = true;
+        ApplyEditorInteractionState();
         try
         {
-            if (!await SavePendingCoreAsync() || _current is null)
+            var lease = _operations.TryBeginOperation();
+            if (lease is null)
             {
+                ShowNotice("正在结束并保存当前笔记，材料导入未开始。");
                 return;
             }
 
-            var beforeIds = _current.Materials
-                .Select(material => material.MaterialId)
-                .ToHashSet();
-            var inputs = paths.Select(path => new LocalNoteMaterialInput(
-                File.OpenRead(path),
-                Path.GetFileName(path),
-                kind,
-                InferMediaType(path))).ToArray();
+            var entered = false;
             try
             {
-                _current = await _store.AddMaterialsAsync(_current!.NoteId, inputs);
+                await lease.EnterSerializedAsync();
+                entered = true;
+                if (!await SavePendingCoreAsync() || _current is null)
+                {
+                    return;
+                }
+
+                var beforeIds = _current.Materials
+                    .Select(material => material.MaterialId)
+                    .ToHashSet();
+                var inputs = paths.Select(path => new LocalNoteMaterialInput(
+                    File.OpenRead(path),
+                    Path.GetFileName(path),
+                    kind,
+                    InferMediaType(path))).ToArray();
+                try
+                {
+                    _current = await _store.AddMaterialsAsync(_current!.NoteId, inputs);
+                }
+                finally
+                {
+                    foreach (var input in inputs)
+                    {
+                        await input.Content.DisposeAsync();
+                    }
+                }
+
+                var newMaterialIds = _current.Materials
+                    .Where(material => !beforeIds.Contains(material.MaterialId))
+                    .Where(material => kind == LocalNoteMaterialKind.Photo
+                        ? material.Kind == LocalNoteMaterialKind.Photo
+                        : material.Kind is LocalNoteMaterialKind.Recording
+                            or LocalNoteMaterialKind.RecordingSegment)
+                    .Select(material => material.MaterialId)
+                    .Distinct()
+                    .ToArray();
+                SetMarkdownWithInsertedMarkers(newMaterialIds);
+                if (!await SavePendingCoreAsync())
+                {
+                    return;
+                }
+
+                UpdateMaterials();
+                await RefreshNotesAsync(SearchBox.Text);
+                await RefreshVersionsAsync(_current.NoteId, _current.CurrentVersionId);
+                SaveStateText.Text = "材料已保存为新的固定版本";
+            }
+            catch (Exception ex)
+            {
+                ShowFailure("材料未能完整保存", ex);
             }
             finally
             {
-                foreach (var input in inputs)
+                if (entered)
                 {
-                    await input.Content.DisposeAsync();
+                    lease.ExitSerialized();
                 }
-            }
 
-            var newMaterialIds = _current.Materials
-                .Where(material => !beforeIds.Contains(material.MaterialId))
-                .Where(material => kind == LocalNoteMaterialKind.Photo
-                    ? material.Kind == LocalNoteMaterialKind.Photo
-                    : material.Kind is LocalNoteMaterialKind.Recording
-                        or LocalNoteMaterialKind.RecordingSegment)
-                .Select(material => material.MaterialId)
-                .Distinct()
-                .ToArray();
-            SetMarkdownWithInsertedMarkers(newMaterialIds);
-            if (!await SavePendingCoreAsync())
-            {
-                return;
+                lease.Dispose();
             }
-
-            UpdateMaterials();
-            await RefreshNotesAsync(SearchBox.Text);
-            await RefreshVersionsAsync(_current.NoteId, _current.CurrentVersionId);
-            SaveStateText.Text = "材料已保存为新的固定版本";
-        }
-        catch (Exception ex)
-        {
-            ShowFailure("材料未能完整保存", ex);
         }
         finally
         {
-            lease.ExitSerialized();
-            lease.Dispose();
+            _materialImportInFlight = false;
+            ApplyEditorInteractionState();
         }
     }
 
@@ -3018,10 +3047,14 @@ public partial class NativeNotesWindow : Window
             }
         }
         RefreshInlineHandwritingCardVisuals(canResize);
-        AddPhotoButton.IsEnabled = canEdit && !readOnly && !hasInlineDraft;
-        AddHandwritingButton.IsEnabled = canEdit && !readOnly && !hasInlineDraft;
-        AddRecordingButton.IsEnabled = canEdit && !readOnly && !hasInlineDraft;
-        ImportPackageButton.IsEnabled = canInteract;
+        var canStartMaterialImport = canEdit
+            && !readOnly
+            && !hasInlineDraft
+            && !_materialImportInFlight;
+        AddPhotoButton.IsEnabled = canStartMaterialImport;
+        AddHandwritingButton.IsEnabled = canStartMaterialImport;
+        AddRecordingButton.IsEnabled = canStartMaterialImport;
+        ImportPackageButton.IsEnabled = canInteract && !_materialImportInFlight;
         ExportButton.IsEnabled = canEdit;
         RecordButton.IsEnabled = canInteract
             && !stopping
@@ -5316,6 +5349,13 @@ public partial class NativeNotesWindow : Window
         {
             e.Cancel = true;
             ShowNotice("正在结束并保存本机固定版本，请稍候再关闭窗口。");
+            return;
+        }
+
+        if (_materialImportInFlight)
+        {
+            e.Cancel = true;
+            ShowNotice("正在导入材料；请等待导入完成后再关闭窗口。");
             return;
         }
 
