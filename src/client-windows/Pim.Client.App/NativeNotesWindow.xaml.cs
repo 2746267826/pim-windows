@@ -325,7 +325,24 @@ public partial class NativeNotesWindow : Window
 
     private async void OnNoteSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (NotesList.SelectedItem is not LocalNoteSummary summary || _loading)
+        if (NotesList.SelectedItem is not LocalNoteSummary summary)
+        {
+            return;
+        }
+
+        if (_current is { } current
+            && summary.NoteId != current.NoteId
+            && HasOpenInlineHandwritingEditor())
+        {
+            // This must run before the _loading guard: a programmatic
+            // selection can arrive while the window is refreshing, and an
+            // open draft still must not be abandoned.
+            RestoreSelectedNote(current.NoteId, afterSelectionChange: true);
+            ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
+            return;
+        }
+
+        if (_loading)
         {
             return;
         }
@@ -333,13 +350,6 @@ public partial class NativeNotesWindow : Window
         if (_finishing)
         {
             RestoreSelectedNote(_current?.NoteId);
-            return;
-        }
-
-        if (HasOpenInlineHandwritingEditor())
-        {
-            RestoreSelectedNote(_current?.NoteId, afterSelectionChange: true);
-            ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
             return;
         }
 
@@ -4650,6 +4660,8 @@ public partial class NativeNotesWindow : Window
                 : null;
         return $"editor={InlineHandwritingEditorForTest() is not null}; "
             + $"draft={HasOpenInlineHandwritingEditor()}; "
+            + $"loading={_loading}; notes={_notes.Count}; items={NotesList.Items.Count}; "
+            + $"listSelected={(NotesList.SelectedItem as LocalNoteSummary)?.NoteId}; "
             + $"current={_current?.NoteId}; selected={_selectedInlineHandwritingMaterialId}; "
             + $"session={session is not null}; resizes={session?.Resizes.Count ?? -1}; "
             + $"sessionNote={session?.NoteId}; finishing={_finishing}; "
