@@ -151,12 +151,13 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
-    /// A04-01/02：六类内容范围必须是真实可独立勾选的窗口入口，默认全选。
-    /// 搜索请求要携带当前选择；取消正文后不得再按全量发送；显式空范围必须
-    /// 给出明确状态且不发出请求，不能把空选择当成“未传参数”回退全量。
+    /// A04-01/02 预契约：六类内容范围必须是真实可独立勾选的窗口入口，默认
+    /// 全选。当前生成契约尚无 noteFields 时，默认全量仍可检索；部分范围必须
+    /// 明确阻断且不得发出会被误当成全量的请求；显式空范围也不得回退全量。
+    /// API #633 发布后由正式契约用例补“所选范围随请求发送”的绿证。
     /// </summary>
     [Fact]
-    public async Task SixNoteFieldControlsDefaultToAllAndCarrySelectedFieldsIntoTheSearchRequest()
+    public async Task SixNoteFieldControlsDefaultToAllAndBlockPartialScopeUntilTheContractPublishes()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         await store.EnsureInitializedAsync();
@@ -210,18 +211,21 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     searchBox.Text = "六类";
                     searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSettledSearchRequestsAsync(window, 1);
-                    Assert.Equal(
-                        "title,body,transcript,summary,overview,tags",
-                        handler.SearchNoteFields[0]);
+                    Assert.Equal(string.Empty, handler.SearchNoteFields[0]);
                     Assert.Equal("六类", handler.SearchRequests[0].Query);
 
                     body.IsChecked = false;
                     searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await WaitForSettledSearchRequestsAsync(window, 2);
-                    Assert.Equal(
-                        "title,transcript,summary,overview,tags",
-                        handler.SearchNoteFields[1]);
-                    Assert.Equal("六类", handler.SearchRequests[1].Query);
+                    await PumpAsync(window, 100);
+                    Assert.Single(handler.SearchRequests);
+                    Assert.Contains(
+                        "API #633",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                    Assert.Contains(
+                        "未发出",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
 
                     foreach (var control in new[]
                              {
@@ -233,7 +237,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
                     searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await PumpAsync(window, 100);
-                    Assert.Equal(2, handler.SearchRequests.Count);
+                    Assert.Single(handler.SearchRequests);
                     Assert.Contains(
                         "至少选择一类",
                         window.SearchStatusForTest,

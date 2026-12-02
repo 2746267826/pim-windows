@@ -166,26 +166,30 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
 
                     await window.ToggleRecordingAsync();
                     await Task.Delay(1100);
-                    Assert.Equal("录音中 00:00", row.RecordingText);
+                    Assert.Equal("累计录音 00:00 · 录音中 00:00", row.RecordingText);
                     capture.Last!.Emit(PcmSamples(9_600));
                     await WaitForWindowAsync(
                         window,
-                        () => row.RecordingText.Contains(
-                            "录音中 00:00",
-                            StringComparison.Ordinal),
-                        "交付 0.6 秒样本后行内显示 00:00");
+                        () => recording.CurrentState.Elapsed
+                            == TimeSpan.FromMilliseconds(600),
+                        "交付 0.6 秒样本后累计时长应为 600 毫秒");
+                    Assert.Equal("累计录音 00:00 · 录音中 00:00", row.RecordingText);
                     Assert.Equal("无录音", otherRow.RecordingText);
 
                     var pause = Assert.IsType<Button>(
                         window.FindName("PauseRecordingButton"));
                     pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Phase
+                            == WindowsRecordingPhase.Suspended,
+                        "暂停按钮应冻结当前录音");
                     var paused = recording.CurrentState;
                     var pausedText = row.RecordingText;
-                    Assert.Equal(WindowsRecordingPhase.Suspended, paused.Phase);
-                    Assert.Contains(
-                        "录音已暂停 00:00",
-                        pausedText,
-                        StringComparison.Ordinal);
+                    Assert.Equal(TimeSpan.FromMilliseconds(600), paused.Elapsed);
+                    Assert.Equal(
+                        "累计录音 00:00 · 录音已暂停 00:00",
+                        pausedText);
                     await Task.Delay(1100);
                     Assert.Equal(paused.Elapsed, recording.CurrentState.Elapsed);
                     Assert.Equal(pausedText, row.RecordingText);
@@ -201,13 +205,9 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                     capture.Last!.Emit(PcmSamples(6_400));
                     await WaitForWindowAsync(
                         window,
-                        () => row.RecordingText.Contains(
-                                  "累计录音 00:01",
-                                  StringComparison.Ordinal)
-                              && row.RecordingText.Contains(
-                                  "录音中 00:01",
-                                  StringComparison.Ordinal),
-                        "交付满一秒样本后行内跨到 00:01");
+                        () => recording.CurrentState.Elapsed == TimeSpan.FromSeconds(1),
+                        "继续并交付 0.4 秒样本后累计时长应为一秒");
+                    Assert.Equal("累计录音 00:01 · 录音中 00:01", row.RecordingText);
                     Assert.Equal("无录音", otherRow.RecordingText);
                 }
                 finally

@@ -841,7 +841,39 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
             Assert.Equal(version, binding.CurrentVersionId);
             Assert.Equal("Uploaded", binding.Phase);
             Assert.Equal(beforeNote, await File.ReadAllBytesAsync(notePath));
-            Assert.Equal(beforeVersion, await File.ReadAllBytesAsync(versionPath));
+            using (var beforeVersionDocument = JsonDocument.Parse(beforeVersion))
+            {
+                Assert.Equal(
+                    nameof(LocalNotePayloadState.Present),
+                    beforeVersionDocument.RootElement
+                        .GetProperty("payloadState")
+                        .GetString());
+            }
+
+            var retainedVersion = await reopenedStore.LoadVersionAsync(
+                note.NoteId,
+                version);
+            Assert.Equal(LocalNotePayloadState.Retained, retainedVersion.PayloadState);
+            var cleanup = Assert.IsType<LocalNotePayloadCleanupReceipt>(
+                retainedVersion.LastCleanup);
+            Assert.Equal(note.NoteId, cleanup.NoteId);
+            Assert.Equal(version, cleanup.VersionId);
+            Assert.Equal("Uploaded", cleanup.Phase);
+            Assert.True(cleanup.IsCurrent);
+            var retainedMaterial = Assert.Single(cleanup.Materials);
+            Assert.Equal(photo.MaterialId, retainedMaterial.MaterialId);
+            Assert.Equal(photo.RelativePath, retainedMaterial.RelativePath);
+            Assert.Equal(photo.ContentSha256, retainedMaterial.ContentSha256);
+            Assert.Equal(photo.Length, retainedMaterial.Length);
+            Assert.Equal(
+                LocalNoteCleanupMaterialOutcome.LocalDraftChanged,
+                retainedMaterial.Outcome);
+            Assert.Equal(0, retainedMaterial.ReleasedBytes);
+            var materialPath = Path.Combine(storeRoot, photo.RelativePath);
+            Assert.True(File.Exists(materialPath));
+            Assert.Equal(photo.Length, new FileInfo(materialPath).Length);
+            var afterUploadVersion = await File.ReadAllBytesAsync(versionPath);
+            Assert.NotEqual(beforeVersion, afterUploadVersion);
 
             var search = Assert.IsType<GlobalSearchResult>(
                 (await api.SearchAsync(query, sort: "recent_edited"))?.Data);
@@ -887,7 +919,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
             Assert.Equal(noteIdText, processing.NoteId);
             Assert.Equal(versionText, processing.VersionId);
             Assert.Equal(beforeNote, await File.ReadAllBytesAsync(notePath));
-            Assert.Equal(beforeVersion, await File.ReadAllBytesAsync(versionPath));
+            Assert.Equal(afterUploadVersion, await File.ReadAllBytesAsync(versionPath));
         }
         finally
         {
