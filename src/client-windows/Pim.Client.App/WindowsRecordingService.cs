@@ -174,7 +174,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         try
         {
             var note = await _store.LoadAsync(noteId, cancellationToken);
-            var segmentNumber = CountExistingRecordingSessions(note) + 1;
+            var segmentNumber = ResolveNextRecordingNumber(note);
             Directory.CreateDirectory(_recordingsRoot);
             var path = Path.Combine(
                 _recordingsRoot,
@@ -715,11 +715,15 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 if (index >= MaxRecoveryManifests)
                 {
+                    RecordingRecoveryFiles.TryReadManifest(
+                        manifests[index],
+                        out var skippedManifest,
+                        out _);
                     items.Add(new RecordingRecoveryItem(
                         Path.GetFileName(manifests[index]),
-                        null,
-                        null,
-                        null,
+                        skippedManifest?.NoteId,
+                        skippedManifest?.RecordingId,
+                        skippedManifest?.RecordingSegment,
                         RecordingRecoveryItemStatus.Skipped,
                         $"超过单次恢复上限 {MaxRecoveryManifests} 个清单。"));
                     continue;
@@ -766,13 +770,17 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     continue;
                 }
 
-                var recoveredCount = group
-                    .Where(item => item.Status == RecordingRecoveryItemStatus.Recovered
-                        && item.RecordingSegment is not null)
-                    .Select(item => item.RecordingSegment!.Value)
+                var recordingMaterials = note.Materials
+                    .Where(material =>
+                        material.RecordingId == group.Key.RecordingId
+                        && material.Kind is LocalNoteMaterialKind.Recording
+                            or LocalNoteMaterialKind.RecordingSegment)
+                    .ToArray();
+                var recoveredSegments = recordingMaterials
+                    .Select(material => material.RecordingSegment ?? 1)
                     .Distinct()
-                    .Count();
-                var pendingCount = group
+                    .ToArray();
+                var pendingSegments = group
                     .Where(item => item.Status is
                         RecordingRecoveryItemStatus.Corrupted
                         or RecordingRecoveryItemStatus.MissingNote
@@ -781,13 +789,24 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         && item.RecordingSegment is not null)
                     .Select(item => item.RecordingSegment!.Value)
                     .Distinct()
-                    .Count();
+                    .ToArray();
+                var highestPendingSegment = FindHighestPendingRecordingSegment(
+                    group.Key.NoteId,
+                    group.Key.RecordingId);
+                var nextSegment = Math.Max(
+                    marker.NextRecordingSegment,
+                    Math.Max(
+                        highestPendingSegment + 1,
+                        Math.Max(
+                            recoveredSegments.DefaultIfEmpty(0).Max() + 1,
+                            2)));
                 await _store.UpsertInterruptedRecordingAsync(
                     note.NoteId,
                     marker with
                     {
-                        RecoveredSegmentCount = recoveredCount,
-                        PendingSegmentCount = pendingCount,
+                        NextRecordingSegment = nextSegment,
+                        RecoveredSegmentCount = recoveredSegments.Length,
+                        PendingSegmentCount = pendingSegments.Length,
                     },
                     cancellationToken).ConfigureAwait(false);
             }
@@ -1322,8 +1341,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             var manifests = Directory.EnumerateFiles(
                     _recordingsRoot,
                     "*" + RecordingRecoveryFiles.ManifestSuffix,
-                    SearchOption.TopDirectoryOnly)
-                .Take(MaxRecoveryManifests + 1);
+                    SearchOption.TopDirectoryOnly);
             foreach (var manifestPath in manifests)
             {
                 if (!RecordingRecoveryFiles.TryReadManifest(
@@ -1941,6 +1959,59 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             .Select(material => material.RecordingId ?? material.MaterialId)
             .Distinct()
             .Count();
+
+    private int ResolveNextRecordingNumber(LocalNoteDocument note)
+    {
+        var highest = Math.Max(
+            CountExistingRecordingSessions(note),
+            note.EffectiveInterruptedRecordings
+                .Select(recording => recording.RecordingNumber)
+                .DefaultIfEmpty(0)
+                .Max());
+        highest = Math.Max(highest, FindHighestRecordingNumber(note.NoteId));
+        return Math.Max(highest, 0) + 1;
+    }
+
+    private int FindHighestRecordingNumber(Guid noteId)
+    {
+        try
+        {
+            if (!Directory.Exists(_recordingsRoot))
+            {
+                return 0;
+            }
+
+            var highest = 0;
+            foreach (var manifestPath in Directory.EnumerateFiles(
+                _recordingsRoot,
+                "*" + RecordingRecoveryFiles.ManifestSuffix,
+                SearchOption.TopDirectoryOnly))
+            {
+                if (!RecordingRecoveryFiles.TryReadManifest(
+                        manifestPath,
+                        out var manifest,
+                        out _)
+                    || manifest is null
+                    || manifest.NoteId != noteId)
+                {
+                    continue;
+                }
+
+                highest = Math.Max(highest, manifest.RecordingNumber);
+            }
+
+            return highest;
+        }
+        catch (Exception ex) when (ex is IOException
+            or UnauthorizedAccessException
+            or NotSupportedException)
+        {
+            // Existing materials and durable markers still keep new
+            // recording numbers from colliding if a stale manifest cannot be
+            // read here.
+            return 0;
+        }
+    }
 
     private IAudioCaptureBackend CreateCapture(WavePcmWriter writer)
     {

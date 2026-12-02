@@ -85,11 +85,11 @@ public partial class NativeNotesWindow : Window
         bool BoundToAnotherNote);
 
     internal sealed record InterruptedRecordingOption(
-        LocalNoteInterruptedRecording Marker)
+        LocalNoteInterruptedRecording Marker,
+        string DisplayLabel)
     {
         public Guid RecordingId => Marker.RecordingId;
         public int RecordingNumber => Marker.RecordingNumber;
-        public string DisplayLabel => $"录音 {Marker.RecordingNumber}";
     }
 
     public NativeNotesWindow() : this(null)
@@ -1870,10 +1870,22 @@ public partial class NativeNotesWindow : Window
 
         var previousId = (InterruptedRecordingPicker.SelectedItem as
             InterruptedRecordingOption)?.RecordingId;
-        var options = interrupted
+        var markers = interrupted
             .OrderBy(recording => recording.RecordingNumber)
             .ThenBy(recording => recording.InterruptedAt)
-            .Select(recording => new InterruptedRecordingOption(recording))
+            .ToArray();
+        var duplicateNumbers = markers
+            .GroupBy(recording => recording.RecordingNumber)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet();
+        var options = markers
+            .Select(recording => new InterruptedRecordingOption(
+                recording,
+                duplicateNumbers.Contains(recording.RecordingNumber)
+                    ? $"录音 {recording.RecordingNumber} · "
+                        + recording.RecordingId.ToString("N")[..8]
+                    : $"录音 {recording.RecordingNumber}"))
             .ToArray();
         InterruptedRecordingPicker.ItemsSource = options;
         InterruptedRecordingPicker.Visibility = options.Length > 1
@@ -1907,6 +1919,21 @@ public partial class NativeNotesWindow : Window
         return hasRecoveredMaterial
             ? $"录音 {interrupted.RecordingNumber} 已中断；已恢复本机材料，可回放或手动继续。"
             : $"录音 {interrupted.RecordingNumber} 已中断；已保留原件，尚未恢复，可稍后重试或手动继续。";
+    }
+
+    private void OnInterruptedRecordingSelectionChanged(
+        object sender,
+        SelectionChangedEventArgs e)
+    {
+        if (_current is null || _recording.IsRecording)
+        {
+            return;
+        }
+
+        if (InterruptedRecordingPicker.SelectedItem is InterruptedRecordingOption selected)
+        {
+            RecordingStatusText.Text = DescribeInterruptedRecording(selected.Marker);
+        }
     }
 
     private void ApplyRecordingState(WindowsRecordingState state)
