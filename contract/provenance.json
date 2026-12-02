@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "repo": "2746267826/pim-api",
-  "ref": "04b4d707f6fa877513223d832c2f94f0fcd0cdad",
-  "resolvedRef": "04b4d707f6fa877513223d832c2f94f0fcd0cdad",
+  "ref": "1a7b084187a61c52d4d095f6f7c4ea8fb5b37eb7",
+  "resolvedRef": "1a7b084187a61c52d4d095f6f7c4ea8fb5b37eb7",
   "resolvedRefSource": "ref-pinned",
   "sourcePath": "contract/openapi.json",
-  "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/04b4d707f6fa877513223d832c2f94f0fcd0cdad/contract/openapi.json",
-  "bytes": 1458100,
-  "sha256": "4ee4ea5bb5e1b27a173f522744957c767ca24cea4b968b7774f7a966e0448436"
+  "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/1a7b084187a61c52d4d095f6f7c4ea8fb5b37eb7/contract/openapi.json",
+  "bytes": 1476362,
+  "sha256": "c5fb27c3a56ddf8442881f9eb4300946259d4739c73e5ec2d2be526f1757db46"
 }
