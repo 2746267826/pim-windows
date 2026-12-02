@@ -153,6 +153,10 @@ public partial class NativeNotesWindow : Window
         string? InsertAfterBlockId,
         string? SuffixBlockId);
 
+    private sealed record InsertedMarkerBlock(
+        string Text,
+        IReadOnlyList<Guid> MaterialIds);
+
     private sealed record NativeNoteStatusJob(
         NativeNoteListRow Row,
         NativeNoteListStatusRequest? Request);
@@ -5124,13 +5128,15 @@ public partial class NativeNotesWindow : Window
                     .Select(material => material.MaterialId)
                     .Distinct()
                     .ToArray();
-                SetMarkdownWithInsertedMarkers(newMaterialIds);
+                var markerInsertion = SetMarkdownWithInsertedMarkers(newMaterialIds);
                 if (!await SavePendingCoreAsync())
                 {
                     _current = await _store.LoadAsync(_current.NoteId);
-                    var bodyAfterMarkerFailure = RemoveMaterialMarkers(
-                        GetDocumentMarkdown(),
-                        newMaterialIds);
+                    var bodyAfterMarkerFailure = markerInsertion is null
+                        ? GetDocumentMarkdown()
+                        : RemoveInsertedMarkerBlock(
+                            GetDocumentMarkdown(),
+                            markerInsertion);
                     SetDocumentFlow(bodyAfterMarkerFailure);
                     RestoreActiveCaret(
                         Math.Min(caretBeforeMarker, bodyAfterMarkerFailure.Length));
@@ -8468,8 +8474,10 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    private void SetMarkdownWithInsertedMarkers(IEnumerable<Guid> materialIds)
+    private InsertedMarkerBlock? SetMarkdownWithInsertedMarkers(
+        IEnumerable<Guid> materialIds)
     {
+        var insertedIds = materialIds.Distinct().ToArray();
         var markdown = GetDocumentMarkdown();
         var caret = GetActiveDocumentOffset();
         var insertion = _current is { } current
@@ -8477,14 +8485,14 @@ public partial class NativeNotesWindow : Window
                 markdown,
                 caret,
                 current.Materials,
-                materialIds)
+                insertedIds)
             : NativeNoteDocumentLayout.InsertMarkers(
                 markdown,
                 caret,
-                materialIds);
+                insertedIds);
         if (string.Equals(insertion.Markdown, markdown, StringComparison.Ordinal))
         {
-            return;
+            return null;
         }
 
         _loading = true;
@@ -8499,6 +8507,34 @@ public partial class NativeNotesWindow : Window
         }
 
         SaveStateText.Text = "材料已插入正文，正在等待自动保存…";
+        return new InsertedMarkerBlock(
+            insertion.Markdown.Substring(
+                caret,
+                insertion.CaretIndex - caret),
+            insertedIds);
+    }
+
+    private static string RemoveInsertedMarkerBlock(
+        string markdown,
+        InsertedMarkerBlock insertion)
+    {
+        if (insertion.Text.Length == 0)
+        {
+            return markdown;
+        }
+
+        var index = markdown.IndexOf(insertion.Text, StringComparison.Ordinal);
+        if (index >= 0)
+        {
+            return string.Concat(
+                markdown.AsSpan(0, index),
+                markdown.AsSpan(index + insertion.Text.Length));
+        }
+
+        // The user edited inside the failed insertion. Remove only the markers
+        // and leave every remaining character, including inserted separators,
+        // so no user text or authored whitespace can be normalized away.
+        return RemoveMaterialMarkers(markdown, insertion.MaterialIds);
     }
 
     private static string RemoveMaterialMarkers(
