@@ -31,6 +31,8 @@ public sealed class NoteProcessingStatusTests
         Assert.Equal(NoteProcessingState.PartiallyCompleted, status.State);
         Assert.Equal(NoteProcessingChainState.Succeeded, status.Asr.State);
         Assert.Equal(NoteProcessingChainState.WaitingForAsr, status.Derived.State);
+        Assert.Empty(status.Asr.Items);
+        Assert.Empty(status.Derived.Items);
         Assert.Equal("总体：部分完成 · 自动处理开启", view.OverallText);
         Assert.Equal("录音转写：已完成 · 3/3 · 已生成结果", view.AsrText);
         Assert.Equal("笔记整理：等待录音转写", view.DerivedText);
@@ -338,6 +340,7 @@ public sealed class NoteProcessingStatusTests
             ["failedItems"] = asrFailedItems,
             ["hasResult"] = true,
             ["errors"] = asrErrors,
+            ["items"] = new JsonArray(),
         };
         if (includeOptionalFields)
         {
@@ -357,6 +360,7 @@ public sealed class NoteProcessingStatusTests
             ["failedItems"] = 0,
             ["hasResult"] = false,
             ["errors"] = new JsonArray(),
+            ["items"] = new JsonArray(),
         };
         if (includeOptionalFields)
         {
