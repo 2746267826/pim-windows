@@ -2525,12 +2525,13 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             const string newText = "Text typed during photo import.";
             var store = new LocalNoteStore(Path.Combine(_root, "notes"));
             var note = await store.CreateAsync("D01 照片定位失败保全在途正文");
-            await store.SaveAsync(note.NoteId, note.Title, savedBody);
+            var seeded = await store.SaveAsync(note.NoteId, note.Title, savedBody);
             var versionCountBefore = (await store.ListVersionsAsync(note.NoteId)).Count;
             var versions = Path.Combine(
                 store.Root, "notes", note.NoteId.ToString("N"), "versions");
             var photoPath = Path.Combine(_root, "photo-with-body-edits.png");
-            await File.WriteAllBytesAsync(photoPath, CreatePreviewPng());
+            var photoBytes = CreatePreviewPng();
+            await File.WriteAllBytesAsync(photoPath, photoBytes);
 
             await using var recording = new WindowsRecordingService(store);
             var cloud = new CloudNoteMaterialService(new ApiClient(), store, () => null);
@@ -2601,6 +2602,17 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.DoesNotContain(marker, afterFailure.Markdown, StringComparison.Ordinal);
                 Assert.Equal(versionCountBefore + 1,
                     (await reopenedStore.ListVersionsAsync(note.NoteId)).Count);
+                Assert.Equal(
+                    savedBody,
+                    (await reopenedStore.LoadVersionAsync(
+                        note.NoteId,
+                        seeded.CurrentVersionId)).Markdown);
+                var failedPhotoFile = await reopenedStore.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    photo.MaterialId);
+                Assert.Equal(
+                    photoBytes,
+                    await File.ReadAllBytesAsync(failedPhotoFile.AbsolutePath));
 
                 store.BeforeWriteForTest = null;
                 window.UpdateLayout();
@@ -2617,12 +2629,78 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 var finalStore = new LocalNoteStore(store.Root);
                 var final = await finalStore.LoadAsync(note.NoteId);
                 Assert.Contains(marker, final.Markdown, StringComparison.Ordinal);
-                Assert.Single(final.Materials, material => material.Kind == LocalNoteMaterialKind.Photo);
+                var finalPhoto = Assert.Single(
+                    final.Materials,
+                    material => material.Kind == LocalNoteMaterialKind.Photo);
+                var finalLayout = NativeNoteDocumentLayout.Parse(
+                    final.Markdown,
+                    final.Materials);
+                Assert.Contains(
+                    finalLayout.Segments,
+                    segment => segment.MaterialId == finalPhoto.MaterialId);
+                Assert.DoesNotContain(
+                    finalLayout.UnplacedMaterials,
+                    material => material.MaterialId == finalPhoto.MaterialId);
+                Assert.Equal(
+                    savedBody,
+                    (await finalStore.LoadVersionAsync(
+                        note.NoteId,
+                        seeded.CurrentVersionId)).Markdown);
+                var finalPhotoFile = await finalStore.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    finalPhoto.MaterialId);
+                Assert.Equal(
+                    photoBytes,
+                    await File.ReadAllBytesAsync(finalPhotoFile.AbsolutePath));
                 var savedAfterRetry = final.Markdown.Contains(newText, StringComparison.Ordinal);
                 Assert.True(keptInWindow && savedAfterRetry,
                     $"markerWriteHadNewText={markerWriteHadNewText}; "
                     + $"keptInWindow={keptInWindow}; markerSavedAfterRetry=True; "
                     + $"savedBodyEditAfterRetry={savedAfterRetry}; notice={notice}");
+
+                await using var finalRecording = new WindowsRecordingService(finalStore);
+                var finalWindow = new NativeNotesWindow(
+                    finalStore,
+                    finalRecording,
+                    new CloudNoteMaterialService(new ApiClient(), finalStore, () => null))
+                {
+                    Width = 1_200,
+                    Height = 800,
+                };
+                try
+                {
+                    finalWindow.Show();
+                    await finalWindow.AwaitInitializationForTestAsync();
+                    await finalWindow.LoadNoteForTestAsync(note.NoteId);
+                    finalWindow.UpdateLayout();
+                    var reopenedBody = Assert.Single(
+                        finalWindow.FlowEditorsForTest(),
+                        editor => editor.Text.Contains(newText, StringComparison.Ordinal));
+                    Assert.Contains(savedBody, reopenedBody.Text, StringComparison.Ordinal);
+                    var reopenedCurrent = finalWindow.CurrentNoteForTest
+                        ?? throw new InvalidOperationException("最终窗口没有当前笔记。");
+                    Assert.Contains(marker, reopenedCurrent.Markdown, StringComparison.Ordinal);
+                    Assert.Single(
+                        reopenedCurrent.Materials,
+                        material => material.MaterialId == finalPhoto.MaterialId);
+                    Assert.Contains(
+                        FindVisualChildren<Button>(finalWindow),
+                        button => Equals(button.Content, "打开")
+                            && button.Tag is LocalNoteMaterial material
+                            && material.MaterialId == finalPhoto.MaterialId);
+                    Assert.DoesNotContain(
+                        FindVisualChildren<Button>(finalWindow),
+                        button => Equals(button.Content, "插入正文")
+                            && button.Tag is LocalNoteMaterial material
+                            && material.MaterialId == finalPhoto.MaterialId);
+                }
+                finally
+                {
+                    finalWindow.Close();
+                    await WaitUntilAsync(
+                        () => Task.FromResult(!finalWindow.IsVisible),
+                        "照片最终状态窗口关闭");
+                }
             }
             finally
             {
@@ -2678,6 +2756,10 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 material => material.Kind == LocalNoteMaterialKind.Photo);
             var marker = NativeNoteDocumentLayout.CreateMarker(photo.MaterialId);
             Assert.DoesNotContain(marker, before.Markdown, StringComparison.Ordinal);
+            var beforePhotoFile = await reopenedStore.ResolveMaterialFileAsync(
+                note.NoteId,
+                photo.MaterialId);
+            var photoBytes = await File.ReadAllBytesAsync(beforePhotoFile.AbsolutePath);
             await using var reopenedRecording = new WindowsRecordingService(reopenedStore);
             var reopened = new NativeNotesWindow(reopenedStore, reopenedRecording,
                 new CloudNoteMaterialService(new ApiClient(), reopenedStore, () => null));
@@ -2740,6 +2822,71 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.Equal(stroke.Id, Assert.Single(LocalInkDocumentCodec.Parse(
                     await File.ReadAllTextAsync(sourceFile.AbsolutePath)).Strokes).Id);
                 Assert.Contains(marker, final.Markdown, StringComparison.Ordinal);
+                var finalPhoto = Assert.Single(
+                    final.Materials,
+                    material => material.MaterialId == photo.MaterialId);
+                var finalPhotoFile = await finalStore.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    finalPhoto.MaterialId);
+                Assert.Equal(
+                    photoBytes,
+                    await File.ReadAllBytesAsync(finalPhotoFile.AbsolutePath));
+
+                await using var finalRecording = new WindowsRecordingService(finalStore);
+                var finalWindow = new NativeNotesWindow(
+                    finalStore,
+                    finalRecording,
+                    new CloudNoteMaterialService(new ApiClient(), finalStore, () => null))
+                {
+                    Width = 1_200,
+                    Height = 800,
+                };
+                try
+                {
+                    finalWindow.Show();
+                    await finalWindow.AwaitInitializationForTestAsync();
+                    await finalWindow.LoadNoteForTestAsync(note.NoteId);
+                    finalWindow.UpdateLayout();
+                    await WaitForInlineHandwritingHandlesAsync(finalWindow, 1);
+                    var finalBody = Assert.Single(
+                        finalWindow.FlowEditorsForTest(),
+                        editor => editor.Text.Contains(
+                            "照片导入前的正文",
+                            StringComparison.Ordinal));
+                    Assert.Contains(
+                        "照片导入前的正文",
+                        finalBody.Text,
+                        StringComparison.Ordinal);
+                    var reopenedFinal = finalWindow.CurrentNoteForTest
+                        ?? throw new InvalidOperationException("最终手写窗口没有当前笔记。");
+                    Assert.Contains(marker, reopenedFinal.Markdown, StringComparison.Ordinal);
+                    Assert.Single(
+                        reopenedFinal.Materials,
+                        material => material.MaterialId == preview.MaterialId);
+                    Assert.Single(
+                        reopenedFinal.Materials,
+                        material => material.MaterialId == photo.MaterialId);
+                    Assert.NotNull(FindInlineHandwritingCard(
+                        finalWindow,
+                        preview.MaterialId));
+                    Assert.Contains(
+                        FindVisualChildren<Button>(finalWindow),
+                        button => Equals(button.Content, "打开")
+                            && button.Tag is LocalNoteMaterial material
+                            && material.MaterialId == photo.MaterialId);
+                    Assert.DoesNotContain(
+                        FindVisualChildren<Button>(finalWindow),
+                        button => Equals(button.Content, "插入正文")
+                            && button.Tag is LocalNoteMaterial material
+                            && material.MaterialId == photo.MaterialId);
+                }
+                finally
+                {
+                    finalWindow.Close();
+                    await WaitUntilAsync(
+                        () => Task.FromResult(!finalWindow.IsVisible),
+                        "手写与照片最终状态窗口关闭");
+                }
             }
             finally
             {
