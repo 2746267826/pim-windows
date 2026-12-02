@@ -2654,6 +2654,9 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.False(body.IsReadOnly);
                 body.AppendText("\n" + newText);
                 Assert.Contains(newText, body.Text, StringComparison.Ordinal);
+                window.SetFlowCaretForTest(
+                    Assert.IsType<string>(body.Tag),
+                    body.Text.Length);
                 releaseWrite.SetResult();
                 await import.WaitAsync(TimeSpan.FromSeconds(30));
 
@@ -2671,11 +2674,17 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.False(keptBody.IsReadOnly);
                 keptBody.AppendText("\n" + retryText);
                 Assert.Contains(retryText, keptBody.Text, StringComparison.Ordinal);
+                var bodyWithRetry = keptBody.Text;
+                var retryCaret = savedBody.Length + 1 + newText.Length;
                 var reopenedStore = new LocalNoteStore(store.Root);
                 var afterFailure = await reopenedStore.LoadAsync(note.NoteId);
                 var photo = Assert.Single(afterFailure.Materials,
                     material => material.Kind == LocalNoteMaterialKind.Photo);
                 var marker = NativeNoteDocumentLayout.CreateMarker(photo.MaterialId);
+                var expectedFinal = NativeNoteDocumentLayout.InsertMarkers(
+                    bodyWithRetry,
+                    retryCaret,
+                    [photo.MaterialId]).Markdown;
                 Assert.DoesNotContain(marker, afterFailure.Markdown, StringComparison.Ordinal);
                 Assert.Equal(versionCountBefore + 1,
                     (await reopenedStore.ListVersionsAsync(note.NoteId)).Count);
@@ -2705,6 +2714,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
 
                 var finalStore = new LocalNoteStore(store.Root);
                 var final = await finalStore.LoadAsync(note.NoteId);
+                Assert.Equal(expectedFinal, final.Markdown);
                 Assert.Contains(marker, final.Markdown, StringComparison.Ordinal);
                 var finalPhoto = Assert.Single(
                     final.Materials,
@@ -2761,20 +2771,31 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     await finalWindow.AwaitInitializationForTestAsync();
                     await finalWindow.LoadNoteForTestAsync(note.NoteId);
                     finalWindow.UpdateLayout();
-                    var reopenedBody = Assert.Single(
-                        finalWindow.FlowEditorsForTest(),
-                        editor => editor.Text.Contains(newText, StringComparison.Ordinal));
-                    Assert.Contains(savedBody, reopenedBody.Text, StringComparison.Ordinal);
-                    Assert.Contains(retryText, reopenedBody.Text, StringComparison.Ordinal);
+                    var reopenedText = string.Concat(
+                        finalWindow.FlowEditorsForTest().Select(editor => editor.Text));
+                    Assert.Contains(savedBody, reopenedText, StringComparison.Ordinal);
+                    Assert.Contains(newText, reopenedText, StringComparison.Ordinal);
+                    Assert.Contains(retryText, reopenedText, StringComparison.Ordinal);
                     if (alsoEditDuringMarkerCommit)
                     {
-                        Assert.Contains(
-                            finalWindow.FlowEditorsForTest(),
-                            editor => editor.Text.Contains(markerCommitText, StringComparison.Ordinal));
+                        Assert.Contains(markerCommitText, reopenedText, StringComparison.Ordinal);
                     }
 
                     var reopenedCurrent = finalWindow.CurrentNoteForTest
                         ?? throw new InvalidOperationException("最终窗口没有当前笔记。");
+                    Assert.Equal(expectedFinal, reopenedCurrent.Markdown);
+                    var expectedEditors = NativeNoteFlowDocument.Create(
+                            expectedFinal,
+                            final.Materials)
+                        .Blocks
+                        .Where(block => block.IsEditableText)
+                        .Select(block => block.Text)
+                        .ToArray();
+                    Assert.Equal(
+                        expectedEditors,
+                        finalWindow.FlowEditorsForTest()
+                            .Select(editor => editor.Text)
+                            .ToArray());
                     Assert.Contains(marker, reopenedCurrent.Markdown, StringComparison.Ordinal);
                     Assert.Single(
                         reopenedCurrent.Materials,
