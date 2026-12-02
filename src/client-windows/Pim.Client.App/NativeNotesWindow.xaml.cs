@@ -459,11 +459,22 @@ public partial class NativeNotesWindow : Window
         {
             // WPF can finish the outer Selector change after this handler
             // returns, which would undo the synchronous restore. Re-apply on
-            // the next dispatcher turn so a blocked switch cannot leave the
+            // two later dispatcher turns, after the original selection
+            // event has fully unwound, so a blocked switch cannot leave the
             // list pointing at the note that was not opened.
             Dispatcher.BeginInvoke(
-                DispatcherPriority.DataBind,
-                new Action(() => ApplySelectedNote(noteId)));
+                DispatcherPriority.ContextIdle,
+                new Action(() =>
+                {
+                    ApplySelectedNote(noteId);
+                    if (NotesList.SelectedItem is not LocalNoteSummary selected
+                        || selected.NoteId != noteId)
+                    {
+                        Dispatcher.BeginInvoke(
+                            DispatcherPriority.ApplicationIdle,
+                            new Action(() => ApplySelectedNote(noteId)));
+                    }
+                }));
         }
     }
 
@@ -473,9 +484,23 @@ public partial class NativeNotesWindow : Window
         _loading = true;
         try
         {
-            NotesList.SelectedItem = noteId is { } id
-                ? _notes.FirstOrDefault(note => note.NoteId == id)
-                : null;
+            var index = -1;
+            if (noteId is { } id)
+            {
+                for (var candidate = 0;
+                     candidate < NotesList.Items.Count;
+                     candidate++)
+                {
+                    if (NotesList.Items[candidate] is LocalNoteSummary summary
+                        && summary.NoteId == id)
+                    {
+                        index = candidate;
+                        break;
+                    }
+                }
+            }
+
+            NotesList.SelectedIndex = index;
         }
         finally
         {
