@@ -57,7 +57,7 @@ public partial class NativeNotesWindow : Window
     private bool _loadingCloudResult;
     private bool _restoringCloudSelection;
     private bool _refreshingCloudResults;
-    private bool _payloadReceiptInFlight;
+    private int _payloadReceiptFreezeDepth;
     private bool _refreshingCloudVersions;
     private NoteDerivedArtifactDto? _selectedArtifact;
     private NoteDerivedVersionDto? _selectedDerivedVersion;
@@ -1442,6 +1442,8 @@ public partial class NativeNotesWindow : Window
     internal Task<bool> SavePendingForTestAsync()
         => SavePendingAsync();
 
+    internal Guid? CurrentNoteIdForTest => _current?.NoteId;
+
     internal async Task<bool> OpenNoteAsync(Guid noteId)
     {
         var choice = ++_noteChoiceGeneration;
@@ -1575,6 +1577,16 @@ public partial class NativeNotesWindow : Window
         }
 
         return result;
+    }
+
+    internal async Task RefreshCloudForTestAsync()
+    {
+        var started = await _operations.TryRunExclusiveAsync(
+            () => RefreshCloudVersionsAsync(showErrors: true));
+        if (!started)
+        {
+            throw new InvalidOperationException("当前笔记操作尚未结束，云端刷新未开始。");
+        }
     }
 
     private bool IsCurrentNoteChoice(long choice)
@@ -2065,6 +2077,8 @@ public partial class NativeNotesWindow : Window
         return started;
     }
 
+    private bool PayloadReceiptInFlight => _payloadReceiptFreezeDepth > 0;
+
     /// <summary>
     /// Upload and cleanup-reconcile receipts are whole-version decisions.
     /// Editing is frozen for the duration so a title or body typed in the
@@ -2073,7 +2087,7 @@ public partial class NativeNotesWindow : Window
     /// </summary>
     private async Task RunWithPayloadReceiptFreezeAsync(Func<Task> operation)
     {
-        _payloadReceiptInFlight = true;
+        _payloadReceiptFreezeDepth++;
         ApplyEditorInteractionState();
         try
         {
@@ -2081,7 +2095,7 @@ public partial class NativeNotesWindow : Window
         }
         finally
         {
-            _payloadReceiptInFlight = false;
+            _payloadReceiptFreezeDepth--;
             ApplyEditorInteractionState();
         }
     }
@@ -2577,15 +2591,15 @@ public partial class NativeNotesWindow : Window
         var canInteract = !_finishing && !_closing;
         var canEdit = hasCurrent
             && canInteract
-            && !_payloadReceiptInFlight;
+            && !PayloadReceiptInFlight;
         var recordingState = _recording.CurrentState;
         var stopping = recordingState.Phase == WindowsRecordingPhase.Stopping;
         TitleBox.IsEnabled = canEdit;
-        TitleBox.IsReadOnly = readOnly || _payloadReceiptInFlight;
+        TitleBox.IsReadOnly = readOnly || PayloadReceiptInFlight;
         foreach (var editor in _flowEditors.Values)
         {
             editor.IsEnabled = canEdit;
-            editor.IsReadOnly = readOnly || _payloadReceiptInFlight;
+            editor.IsReadOnly = readOnly || PayloadReceiptInFlight;
         }
         AddPhotoButton.IsEnabled = canEdit && !readOnly;
         AddHandwritingButton.IsEnabled = canEdit && !readOnly && !HasOpenInlineHandwritingEditor();
@@ -2614,7 +2628,7 @@ public partial class NativeNotesWindow : Window
         LibraryToggleButton.IsEnabled = canInteract;
         DocumentFlowPanel.IsEnabled = canInteract;
         MaterialsList.IsEnabled = canInteract;
-        CloudPanel.IsEnabled = canInteract && !_payloadReceiptInFlight;
+        CloudPanel.IsEnabled = canInteract && !PayloadReceiptInFlight;
         UpdateDeleteHandwritingButtonState();
     }
 
@@ -4441,7 +4455,16 @@ public partial class NativeNotesWindow : Window
                 : "当前未登录；本机笔记仍可离线编辑和录音。";
             try
             {
-                var cleanup = await _cloud.ReconcileResolvedCleanupAsync(noteId);
+                LocalNotePayloadCleanupResult? cleanup = null;
+                await RunWithPayloadReceiptFreezeAsync(async () =>
+                {
+                    if (!await SavePendingCoreAsync())
+                    {
+                        return;
+                    }
+
+                    cleanup = await _cloud.ReconcileResolvedCleanupAsync(noteId);
+                });
                 if (!IsCurrentCloudRequest(
                         expectedSelectionGeneration,
                         noteId,
@@ -4709,9 +4732,9 @@ public partial class NativeNotesWindow : Window
         try
         {
             await TryRunNoteOperationAsync(
-                async () =>
+                () => RunWithPayloadReceiptFreezeAsync(async () =>
                 {
-                    if (_current is null)
+                    if (!await SavePendingCoreAsync() || _current is null)
                     {
                         return;
                     }
@@ -4738,7 +4761,7 @@ public partial class NativeNotesWindow : Window
                         + cleanupText;
                     await RefreshCloudVersionsAsync(showErrors: false);
                     await RefreshProcessingStatusAsync(showErrors: false);
-                },
+                }),
                 "正在结束并保存当前笔记，云端当前版本未切换。");
         }
         catch (Exception ex)
