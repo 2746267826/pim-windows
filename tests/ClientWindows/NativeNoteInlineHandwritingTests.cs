@@ -2689,6 +2689,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     + $"savedBodyEditAfterRetry={savedAfterRetry}; notice={notice}");
                 var markerCommitEditSavedAfterRetry = final.Markdown.Contains(
                     markerCommitText, StringComparison.Ordinal);
+                Assert.Equal(alsoEditDuringMarkerCommit, editedDuringMarkerCommit);
                 Assert.True(
                     !editedDuringMarkerCommit
                     || (markerCommitEditKeptInWindow && markerCommitEditSavedAfterRetry),
@@ -2717,6 +2718,13 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                         editor => editor.Text.Contains(newText, StringComparison.Ordinal));
                     Assert.Contains(savedBody, reopenedBody.Text, StringComparison.Ordinal);
                     Assert.Contains(retryText, reopenedBody.Text, StringComparison.Ordinal);
+                    if (alsoEditDuringMarkerCommit)
+                    {
+                        Assert.Contains(
+                            finalWindow.FlowEditorsForTest(),
+                            editor => editor.Text.Contains(markerCommitText, StringComparison.Ordinal));
+                    }
+
                     var reopenedCurrent = finalWindow.CurrentNoteForTest
                         ?? throw new InvalidOperationException("最终窗口没有当前笔记。");
                     Assert.Contains(marker, reopenedCurrent.Markdown, StringComparison.Ordinal);
@@ -2750,6 +2758,164 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 await import.WaitAsync(TimeSpan.FromSeconds(30));
                 window.Close();
                 await WaitUntilAsync(() => Task.FromResult(!window.IsVisible), "照片回归窗口关闭");
+            }
+        });
+    }
+
+    [Fact]
+    public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringRecoveryRead()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            const string savedBody = "照片导入前的正文";
+            const string recoveryReadText = "Text typed while failed marker state is being re-read.";
+            var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+            var note = await store.CreateAsync("D01 照片失败恢复读取保全正文");
+            var seeded = await store.SaveAsync(note.NoteId, note.Title, savedBody);
+            var versionCountBefore = (await store.ListVersionsAsync(note.NoteId)).Count;
+            var otherNote = await store.CreateAsync("独立的存储占用夹具");
+            var versions = Path.Combine(store.Root, "notes", note.NoteId.ToString("N"), "versions");
+            var photoPath = Path.Combine(_root, "photo-recovery-read.png");
+            var photoBytes = CreatePreviewPng();
+            await File.WriteAllBytesAsync(photoPath, photoBytes);
+            using var otherPhoto = new MemoryStream(photoBytes, writable: false);
+
+            await using var recording = new WindowsRecordingService(store);
+            var window = new NativeNotesWindow(
+                store,
+                recording,
+                new CloudNoteMaterialService(new ApiClient(), store, () => null))
+            {
+                Width = 1_200,
+                Height = 800,
+            };
+            var blockingWriteEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseBlockingWrite = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var markerWriteFailed = false;
+            Task blockingWrite = Task.CompletedTask;
+            Task import = Task.CompletedTask;
+            try
+            {
+                window.Show();
+                await window.AwaitInitializationForTestAsync();
+                await window.LoadNoteForTestAsync(note.NoteId);
+
+                store.BeforeMaterialWriteAsyncForTest = async kind =>
+                {
+                    if (markerWriteFailed && kind == LocalNoteMaterialKind.Photo)
+                    {
+                        blockingWriteEntered.SetResult();
+                        await releaseBlockingWrite.Task;
+                    }
+                };
+                store.BeforeWriteForTest = stage =>
+                {
+                    if (stage != LocalNoteStoreWriteStage.Note || markerWriteFailed)
+                    {
+                        return;
+                    }
+
+                    if (Directory.EnumerateFiles(versions, "*.json.pending").Any(path =>
+                            File.ReadAllText(path).Contains("pim-material:", StringComparison.Ordinal)))
+                    {
+                        // Queue a write before the failed SaveAsync releases the store gate.
+                        markerWriteFailed = true;
+                        blockingWrite = store.AddMaterialsAsync(
+                            otherNote.NoteId,
+                            [new LocalNoteMaterialInput(
+                                otherPhoto, "other.png", LocalNoteMaterialKind.Photo, "image/png")]);
+                        throw new IOException("模拟照片 marker 正文提交失败");
+                    }
+                };
+
+                import = window.ImportFilesForTestAsync(
+                    [photoPath],
+                    LocalNoteMaterialKind.Photo);
+                await blockingWriteEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                await WaitForNoticeAsync(window, "本机自动保存失败");
+                await window.Dispatcher.InvokeAsync(() =>
+                {
+                    // Let the import's normal-priority continuation reach the blocked store read.
+                    Assert.False(import.IsCompleted);
+                    Assert.False(blockingWrite.IsCompleted);
+                    var editor = Assert.Single(
+                        window.FlowEditorsForTest(),
+                        item => item.Text.Contains(savedBody, StringComparison.Ordinal));
+                    Assert.True(editor.IsEnabled);
+                    Assert.False(editor.IsReadOnly);
+                    editor.AppendText("\n" + recoveryReadText);
+                    Assert.Contains(recoveryReadText, editor.Text, StringComparison.Ordinal);
+                    window.StopAutoSaveTimerForTest();
+                }, System.Windows.Threading.DispatcherPriority.Background);
+                releaseBlockingWrite.SetResult();
+                await blockingWrite.WaitAsync(TimeSpan.FromSeconds(15));
+                await import.WaitAsync(TimeSpan.FromSeconds(30));
+
+                await WaitForNoticeAsync(window, "照片已保存为材料");
+                var keptAfterRecovery = window.FlowEditorsForTest().Any(
+                    editor => editor.Text.Contains(recoveryReadText, StringComparison.Ordinal));
+                var reopenedStore = new LocalNoteStore(store.Root);
+                var unplaced = await reopenedStore.LoadAsync(note.NoteId);
+                var photo = Assert.Single(unplaced.Materials, item => item.Kind == LocalNoteMaterialKind.Photo);
+                var marker = NativeNoteDocumentLayout.CreateMarker(photo.MaterialId);
+                Assert.DoesNotContain(marker, unplaced.Markdown, StringComparison.Ordinal);
+                Assert.Equal(versionCountBefore + 1, (await reopenedStore.ListVersionsAsync(note.NoteId)).Count);
+                Assert.Equal(savedBody, (await reopenedStore.LoadVersionAsync(note.NoteId, seeded.CurrentVersionId)).Markdown);
+
+                store.BeforeWriteForTest = null;
+                window.UpdateLayout();
+                var insert = FindVisualChildren<Button>(window).Single(button =>
+                    Equals(button.Content, "插入正文")
+                    && button.Tag is LocalNoteMaterial material
+                    && material.MaterialId == photo.MaterialId);
+                Assert.True(insert.IsEnabled);
+                insert.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitUntilAsync(
+                    () => Task.FromResult(window.CurrentNoteForTest?.Markdown.Contains(
+                        marker, StringComparison.Ordinal) == true),
+                    "失败恢复后重试照片定位");
+
+                var finalStore = new LocalNoteStore(store.Root);
+                var final = await finalStore.LoadAsync(note.NoteId);
+                Assert.Equal(2, final.Markdown.Split(marker, StringSplitOptions.None).Length);
+                Assert.Equal(versionCountBefore + 2, (await finalStore.ListVersionsAsync(note.NoteId)).Count);
+                var savedAfterRetry = final.Markdown.Contains(recoveryReadText, StringComparison.Ordinal);
+
+                await using var finalRecording = new WindowsRecordingService(finalStore);
+                var finalWindow = new NativeNotesWindow(
+                    finalStore,
+                    finalRecording,
+                    new CloudNoteMaterialService(new ApiClient(), finalStore, () => null));
+                try
+                {
+                    finalWindow.Show();
+                    await finalWindow.AwaitInitializationForTestAsync();
+                    await finalWindow.LoadNoteForTestAsync(note.NoteId);
+                    var keptAfterReopen = finalWindow.FlowEditorsForTest().Any(
+                        editor => editor.Text.Contains(recoveryReadText, StringComparison.Ordinal));
+                    Assert.True(keptAfterRecovery && savedAfterRetry && keptAfterReopen,
+                        $"editedDuringRecoveryRead=True; keptAfterRecovery={keptAfterRecovery}; "
+                        + $"savedAfterRetry={savedAfterRetry}; keptAfterReopen={keptAfterReopen}; "
+                        + "markerSavedExactlyOnce=True");
+                }
+                finally
+                {
+                    finalWindow.Close();
+                    await WaitUntilAsync(() => Task.FromResult(!finalWindow.IsVisible), "关闭最终读回窗口");
+                }
+            }
+            finally
+            {
+                releaseBlockingWrite.TrySetResult();
+                store.BeforeMaterialWriteAsyncForTest = null;
+                store.BeforeWriteForTest = null;
+                await Task.WhenAll(blockingWrite, import).WaitAsync(TimeSpan.FromSeconds(30));
+                window.Close();
+                await WaitUntilAsync(
+                    () => Task.FromResult(!window.IsVisible),
+                    "照片失败恢复窗口关闭");
             }
         });
     }
