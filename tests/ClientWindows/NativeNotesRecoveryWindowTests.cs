@@ -64,7 +64,7 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
                 {
                     Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
                     var notesList = Assert.IsType<ListBox>(window.FindName("NotesList"));
-                    var summary = Assert.IsType<LocalNoteSummary>(notesList.Items[0]);
+                    var summary = Assert.IsType<NativeNoteListRow>(notesList.Items[0]);
                     Assert.Contains(
                         "录音已中断",
                         summary.ListDisplayTitle,
@@ -611,7 +611,7 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
                         StringComparison.Ordinal);
                     var notesList = Assert.IsType<ListBox>(
                         window.FindName("NotesList"));
-                    var summary = Assert.IsType<LocalNoteSummary>(
+                    var summary = Assert.IsType<NativeNoteListRow>(
                         notesList.Items[0]);
                     Assert.Contains(
                         "录音已中断",
