@@ -48,6 +48,7 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
@@ -205,6 +206,7 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             .AddSingleton(readStore)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
@@ -295,6 +297,7 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
@@ -373,6 +376,7 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
@@ -462,6 +466,7 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
