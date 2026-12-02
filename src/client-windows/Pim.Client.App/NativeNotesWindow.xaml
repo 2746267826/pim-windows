@@ -47,7 +47,7 @@
 
                 <Grid>
                     <ListBox x:Name="NotesList" BorderThickness="0" Background="Transparent"
-                             SelectionChanged="OnNoteSelected" DisplayMemberPath="Title"
+                             SelectionChanged="OnNoteSelected" DisplayMemberPath="ListDisplayTitle"
                              ScrollViewer.CanContentScroll="True"
                              ScrollViewer.VerticalScrollBarVisibility="Auto"
                              VirtualizingPanel.ScrollUnit="Pixel" />
@@ -187,10 +187,19 @@
                                     <Button x:Name="RecordButton" Content="● 开始录音"
                                             Style="{StaticResource PimPrimaryButton}"
                                             Margin="0,0,6,6" Click="OnToggleRecording" />
+                                    <Button x:Name="PauseRecordingButton" Content="暂停录音"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Visibility="Collapsed"
+                                            Click="OnPauseRecording" />
                                     <Button x:Name="ContinueRecordingButton" Content="继续本次录音"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Visibility="Collapsed"
                                             Click="OnContinueRecording" />
+                                    <ComboBox x:Name="InterruptedRecordingPicker" Width="150" Height="32"
+                                              Margin="0,0,6,6" Visibility="Collapsed"
+                                              DisplayMemberPath="DisplayLabel"
+                                              SelectionChanged="OnInterruptedRecordingSelectionChanged"
+                                              ToolTip="选择要继续的中断录音" />
                                     <Button x:Name="ReturnToRecordingButton" Content="返回正在录音的笔记"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" MaxWidth="260" Visibility="Collapsed"

@@ -228,6 +228,86 @@ public sealed class WindowsRecordingServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ElapsedTracksCapturedPcmSamplesAcrossPauseAndResume()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("样本时钟");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        await service.StartAsync(note.NoteId);
+        var recordingId = service.CurrentState.RecordingId;
+        Assert.NotNull(recordingId);
+
+        await Task.Delay(300);
+
+        Assert.Equal(TimeSpan.Zero, service.CurrentState.Elapsed);
+
+        var firstCapture = captures.Last;
+        firstCapture.Emit(PcmSamples(1_600));
+
+        Assert.Equal(TimeSpan.FromMilliseconds(100), service.CurrentState.Elapsed);
+        Assert.True(service.CurrentState.PeakLevel > 0);
+        Assert.True(service.Pause());
+        Assert.Equal(1, firstCapture.StopCount);
+        var frozenElapsed = service.CurrentState.Elapsed;
+
+        await Task.Delay(300);
+        firstCapture.Emit(PcmSamples(1_600));
+
+        Assert.Equal(frozenElapsed, service.CurrentState.Elapsed);
+        Assert.Equal(recordingId, service.CurrentState.RecordingId);
+        Assert.Equal(note.NoteId, service.CurrentNoteId);
+        Assert.Equal(0, service.CurrentState.PeakLevel);
+
+        Assert.True(service.TryContinue());
+
+        await Task.Delay(300);
+
+        Assert.Equal(frozenElapsed, service.CurrentState.Elapsed);
+        Assert.Equal(recordingId, service.CurrentState.RecordingId);
+        Assert.Equal(note.NoteId, service.CurrentNoteId);
+        Assert.Equal(0, service.CurrentState.PeakLevel);
+        Assert.Equal(0, captures.Last.StopCount);
+
+        captures.Last.Emit(PcmSamples(3_200));
+
+        Assert.Equal(TimeSpan.FromMilliseconds(300), service.CurrentState.Elapsed);
+        Assert.True(service.CurrentState.PeakLevel > 0);
+
+        var result = await service.StopAsync();
+
+        Assert.NotNull(result);
+        Assert.Equal(recordingId, result.RecordingId);
+        Assert.Equal(note.NoteId, result.NoteId);
+        Assert.Equal(9_600, result.Wave.DataBytes);
+        Assert.Equal(TimeSpan.FromMilliseconds(300), result.Wave.Duration);
+        Assert.Equal(TimeSpan.FromMilliseconds(300), service.CurrentState.Elapsed);
+        Assert.Equal(
+            [1, 2],
+            result.Note.Materials.Select(material => material.RecordingSegment));
+
+        var readBackBytes = 0L;
+        var readBackDuration = TimeSpan.Zero;
+        foreach (var material in result.Note.Materials)
+        {
+            var file = await store.ResolveMaterialFileAsync(note.NoteId, material.MaterialId);
+            var bytes = await File.ReadAllBytesAsync(file.AbsolutePath);
+            var dataBytes = BitConverter.ToInt32(bytes, 40);
+            Assert.Equal(44 + dataBytes, bytes.Length);
+            readBackBytes += dataBytes;
+            readBackDuration += TimeSpan.FromTicks(
+                dataBytes * TimeSpan.TicksPerSecond / (16_000 * 2));
+        }
+
+        Assert.Equal(9_600, readBackBytes);
+        Assert.Equal(TimeSpan.FromMilliseconds(300), readBackDuration);
+    }
+
+    [Fact]
     public async Task InterruptionNoticeIsPublishedOnlyOnceAcrossFailedContinueAttempts()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
@@ -849,6 +929,19 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         }
     }
 
+    private static byte[] PcmSamples(int sampleCount)
+    {
+        var pcm = new byte[sampleCount * 2];
+        for (var index = 0; index < sampleCount; index++)
+        {
+            var sample = (short)(index % 200 - 100);
+            pcm[index * 2] = (byte)sample;
+            pcm[index * 2 + 1] = (byte)(sample >> 8);
+        }
+
+        return pcm;
+    }
+
     private static void AssertRecordingManifestHasOneChunkPerSegmentStartingAtOne(
         ServerNoteMaterialBundle bundle,
         IReadOnlyList<int> expectedSegments)
@@ -971,6 +1064,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
     {
         public event Action<byte[]>? DataAvailable;
 
+        public int StopCount { get; private set; }
+
         public void Start()
         {
         }
@@ -979,6 +1074,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
 
         public void Stop()
         {
+            StopCount++;
         }
 
         public void Dispose()
