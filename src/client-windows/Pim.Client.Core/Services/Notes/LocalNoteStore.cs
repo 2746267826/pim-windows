@@ -17,6 +17,7 @@ public sealed partial class LocalNoteStore
     private const int SchemaVersion = 1;
     private readonly string _root;
     private readonly LocalNoteImportLimits _importLimits;
+    private readonly Func<DateTimeOffset> _clock;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -24,7 +25,10 @@ public sealed partial class LocalNoteStore
         Converters = { new JsonStringEnumConverter() },
     };
 
-    public LocalNoteStore(string root, LocalNoteImportLimits? importLimits = null)
+    public LocalNoteStore(
+        string root,
+        LocalNoteImportLimits? importLimits = null,
+        Func<DateTimeOffset>? clock = null)
     {
         if (string.IsNullOrWhiteSpace(root))
         {
@@ -34,6 +38,7 @@ public sealed partial class LocalNoteStore
         _root = Path.GetFullPath(root);
         _importLimits = importLimits ?? LocalNoteImportLimits.Default;
         _importLimits.Validate();
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
     public string Root => _root;
@@ -59,7 +64,7 @@ public sealed partial class LocalNoteStore
         try
         {
             EnsureDirectoriesLocked();
-            var now = DateTimeOffset.UtcNow;
+            var now = _clock();
             var noteId = Guid.NewGuid();
             var versionId = Guid.NewGuid();
             var normalizedTitle = NormalizeTitle(title);
@@ -94,22 +99,90 @@ public sealed partial class LocalNoteStore
     public async Task<IReadOnlyList<LocalNoteSummary>> ListAsync(
         string? query = null,
         CancellationToken cancellationToken = default)
+        => await ListAsync(query, LocalNoteSort.UpdatedAtDescending, cancellationToken);
+
+    public async Task<IReadOnlyList<LocalNoteSummary>> ListAsync(
+        string? query,
+        LocalNoteSort sort,
+        CancellationToken cancellationToken = default)
+        => (await ListWithFailuresAsync(query, sort, cancellationToken)).Notes;
+
+    public async Task<LocalNoteListResult> ListWithFailuresAsync(
+        string? query,
+        LocalNoteSort sort,
+        CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
             EnsureDirectoriesLocked();
             var result = new List<LocalNoteSummary>();
-            foreach (var notePath in Directory.EnumerateFiles(NotesRootLocked(), "note.json", SearchOption.AllDirectories))
+            var failures = new List<LocalNoteReadFailure>();
+            // The note directory name carries the local identity, so a note whose
+            // metadata file is missing or unreadable must stay visible instead of
+            // silently disappearing from the list.
+            foreach (var notePath in EnumerateNoteMetadataPathsLocked())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 LocalNoteDocument note;
                 try
                 {
                     note = await ReadJsonAsync<LocalNoteDocument>(notePath, cancellationToken);
+                    var pathNoteId = TryReadNoteIdFromPath(notePath);
+                    if (note.NoteId == Guid.Empty
+                        || pathNoteId != note.NoteId
+                        || note.SchemaVersion != SchemaVersion
+                        || note.CurrentVersionId == Guid.Empty
+                        || string.IsNullOrWhiteSpace(note.Title)
+                        || note.Markdown is null
+                        || note.Materials is null)
+                    {
+                        throw new LocalNoteStoreException("笔记元数据不完整或标识不匹配。");
+                    }
+
+                    var versionPath = VersionPathLocked(note.NoteId, note.CurrentVersionId);
+                    if (!File.Exists(versionPath))
+                    {
+                        throw new LocalNoteStoreException("当前固定版本缺失。");
+                    }
+
+                    var version = await ReadJsonAsync<LocalNoteVersion>(versionPath, cancellationToken);
+                    if (version.NoteId != note.NoteId
+                        || version.VersionId != note.CurrentVersionId
+                        || version.SchemaVersion != SchemaVersion)
+                    {
+                        throw new LocalNoteStoreException("当前固定版本与笔记元数据不匹配。");
+                    }
                 }
-                catch (Exception ex) when (ex is IOException or JsonException or LocalNoteStoreException)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    var noteId = TryReadNoteIdFromPath(notePath);
+                    var timestamp = TryReadLastWriteTime(notePath);
+                    failures.Add(new LocalNoteReadFailure(
+                        noteId,
+                        ex is LocalNoteStoreException
+                            ? ex.Message
+                            : "笔记文件损坏或无法读取。"));
+                    result.Add(new LocalNoteSummary(
+                        noteId ?? Guid.Empty,
+                        noteId is null ? "无法读取的笔记" : $"无法读取的笔记 {noteId.Value.ToString("N")[..8]}",
+                        "本机笔记读取失败，可重试。",
+                        timestamp,
+                        timestamp,
+                        0,
+                        0,
+                        Guid.Empty,
+                        null,
+                        false,
+                        null,
+                        null,
+                        ex is LocalNoteStoreException
+                            ? ex.Message
+                            : "笔记文件损坏或无法读取。"));
                     continue;
                 }
 
@@ -120,6 +193,9 @@ public sealed partial class LocalNoteStore
                     continue;
                 }
 
+                var recordingMaterials = note.Materials
+                    .Where(material => material.Kind is LocalNoteMaterialKind.Recording or LocalNoteMaterialKind.RecordingSegment)
+                    .ToArray();
                 result.Add(new LocalNoteSummary(
                     note.NoteId,
                     note.Title,
@@ -127,12 +203,12 @@ public sealed partial class LocalNoteStore
                     note.CreatedAt,
                     note.UpdatedAt,
                     note.Materials.Count,
-                    note.Materials
-                        .Where(material => material.Kind is LocalNoteMaterialKind.Recording or LocalNoteMaterialKind.RecordingSegment)
-                        .Select(material => material.RecordingId ?? material.MaterialId)
-                        .Distinct()
-                        .Count(),
-                    note.CurrentVersionId)
+                    NoteRecordingMetrics.CountRecordings(recordingMaterials),
+                    note.CurrentVersionId,
+                    NoteRecordingMetrics.GetTotalDurationMilliseconds(recordingMaterials),
+                    note.ServerSource is not null,
+                    note.ServerSource?.SourceNoteId,
+                    note.ServerSource?.SourceVersionId)
                 {
                     InterruptedRecordingId =
                         note.EffectiveInterruptedRecordings.FirstOrDefault()?.RecordingId,
@@ -142,10 +218,18 @@ public sealed partial class LocalNoteStore
                 });
             }
 
-            return result
-                .OrderByDescending(note => note.UpdatedAt)
-                .ThenBy(note => note.Title, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            var ordered = sort == LocalNoteSort.CreatedAtDescending
+                ? result
+                    .OrderByDescending(note => note.CreatedAt)
+                    .ThenByDescending(note => note.UpdatedAt)
+                : result
+                    .OrderByDescending(CompareEditTime)
+                    .ThenByDescending(note => note.CreatedAt);
+            return new LocalNoteListResult(
+                ordered
+                    .ThenBy(note => note.NoteId)
+                    .ToArray(),
+                failures);
         }
         finally
         {
@@ -161,6 +245,62 @@ public sealed partial class LocalNoteStore
         try
         {
             return await LoadNoteLockedAsync(noteId, cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Finds the newest local projection for a server note. Uploaded notes keep
+    /// their server identity; restored copies keep it in <see cref="LocalNoteDocument.ServerSource"/>.
+    /// </summary>
+    public async Task<Guid?> FindLocalNoteIdByServerNoteIdAsync(
+        Guid serverNoteId,
+        CancellationToken cancellationToken = default)
+    {
+        if (serverNoteId == Guid.Empty)
+        {
+            throw new ArgumentException("服务器笔记身份不能为空。", nameof(serverNoteId));
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            Guid? result = null;
+            DateTimeOffset? newest = null;
+            foreach (var notePath in Directory.EnumerateFiles(
+                         NotesRootLocked(),
+                         "note.json",
+                         SearchOption.AllDirectories))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                LocalNoteDocument note;
+                try
+                {
+                    note = await ReadJsonAsync<LocalNoteDocument>(notePath, cancellationToken);
+                }
+                catch (Exception ex) when (ex is IOException or JsonException or LocalNoteStoreException)
+                {
+                    continue;
+                }
+
+                if (note.NoteId != serverNoteId
+                    && note.ServerSource?.SourceNoteId != serverNoteId)
+                {
+                    continue;
+                }
+                var editTime = note.UpdatedAt ?? note.CreatedAt;
+                if (newest is null || editTime > newest)
+                {
+                    newest = editTime;
+                    result = note.NoteId;
+                }
+            }
+
+            return result;
         }
         finally
         {
@@ -253,7 +393,7 @@ public sealed partial class LocalNoteStore
 
             var updated = note with
             {
-                UpdatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = _clock(),
                 Title = normalizedTitle,
                 Markdown = normalizedMarkdown,
                 Materials = normalizedMaterials.ToList(),
@@ -474,7 +614,7 @@ public sealed partial class LocalNoteStore
 
             var updated = note with
             {
-                UpdatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = _clock(),
                 Materials = OrderMaterialsForNote(note, note.Markdown, materials).ToList(),
             };
             await WriteNoteLockedAsync(updated, cancellationToken);
@@ -973,7 +1113,7 @@ public sealed partial class LocalNoteStore
                     restoredMaterials);
                 var restored = note with
                 {
-                    UpdatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = _clock(),
                     CurrentVersionId = source.VersionId,
                     Title = source.Title,
                     Markdown = source.Markdown,
@@ -1151,19 +1291,43 @@ public sealed partial class LocalNoteStore
         }
     }
 
+    public async Task<IReadOnlyList<LocalNoteCloudBinding>> ListCloudBindingsAsync(
+        string serverUrl,
+        string accountId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(serverUrl))
+        {
+            throw new ArgumentException("服务器地址不能为空。", nameof(serverUrl));
+        }
+        if (string.IsNullOrWhiteSpace(accountId))
+        {
+            throw new ArgumentException("账号标识不能为空。", nameof(accountId));
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var bindings = await ReadCloudBindingsLockedAsync(cancellationToken);
+            return bindings
+                .Where(binding =>
+                    string.Equals(binding.ServerUrl, serverUrl, StringComparison.Ordinal)
+                    && string.Equals(binding.AccountId, accountId, StringComparison.Ordinal))
+                .OrderBy(binding => binding.NoteId)
+                .ToArray();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task SaveCloudBindingAsync(
         LocalNoteCloudBinding binding,
         CancellationToken cancellationToken = default)
     {
-        if (binding.SchemaVersion != 1
-            || binding.NoteId == Guid.Empty
-            || binding.LastVersionId == Guid.Empty
-            || string.IsNullOrWhiteSpace(binding.ServerUrl)
-            || string.IsNullOrWhiteSpace(binding.AccountId)
-            || string.IsNullOrWhiteSpace(binding.Phase))
-        {
-            throw new LocalNoteStoreException("云端笔记绑定数据无效。");
-        }
+        ValidateCloudBinding(binding);
 
         await _gate.WaitAsync(cancellationToken);
         try
@@ -1182,6 +1346,52 @@ public sealed partial class LocalNoteStore
                     .ThenBy(item => item.AccountId, StringComparer.Ordinal)
                     .ToArray(),
                 cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Replaces a binding only when the stored row still belongs to the same
+    /// upload attempt. A late failure from an old attempt can never overwrite a
+    /// newer attempt for the same note/account/server.
+    /// </summary>
+    internal async Task<bool> SaveCloudBindingIfAttemptAsync(
+        LocalNoteCloudBinding binding,
+        Guid attemptId,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateCloudBinding(binding);
+        if (attemptId == Guid.Empty)
+        {
+            throw new ArgumentException("上传尝试标识不能为空。", nameof(attemptId));
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var bindings = await ReadCloudBindingsLockedAsync(cancellationToken);
+            var index = bindings.FindIndex(item =>
+                item.NoteId == binding.NoteId
+                && string.Equals(item.ServerUrl, binding.ServerUrl, StringComparison.Ordinal)
+                && string.Equals(item.AccountId, binding.AccountId, StringComparison.Ordinal));
+            if (index < 0 || bindings[index].UploadAttemptId != attemptId)
+            {
+                return false;
+            }
+
+            bindings[index] = binding;
+            await AtomicWriteJsonAsync(
+                CloudBindingsPathLocked(),
+                bindings.OrderBy(item => item.NoteId)
+                    .ThenBy(item => item.ServerUrl, StringComparer.Ordinal)
+                    .ThenBy(item => item.AccountId, StringComparer.Ordinal)
+                    .ToArray(),
+                cancellationToken);
+            return true;
         }
         finally
         {
@@ -1495,7 +1705,7 @@ public sealed partial class LocalNoteStore
                         ? InferMediaType(extension)
                         : manifestMaterial.MediaType,
                     Length = imported.Length,
-                    AddedAt = DateTimeOffset.UtcNow,
+                    AddedAt = _clock(),
                     Width = manifestMaterial.Width,
                     Height = manifestMaterial.Height,
                     DurationMilliseconds = manifestMaterial.DurationMilliseconds,
@@ -1506,7 +1716,7 @@ public sealed partial class LocalNoteStore
                 });
             }
 
-            var now = DateTimeOffset.UtcNow;
+            var now = _clock();
             var noteId = Guid.NewGuid();
             importingNoteId = noteId;
             var versionId = Guid.NewGuid();
@@ -1763,7 +1973,7 @@ public sealed partial class LocalNoteStore
                         ? InferMediaType(extension)
                         : input.MediaType,
                     Length = copied.Length,
-                    AddedAt = DateTimeOffset.UtcNow,
+                    AddedAt = _clock(),
                     Width = input.Width,
                     Height = input.Height,
                     DurationMilliseconds = input.DurationMilliseconds,
@@ -1783,15 +1993,15 @@ public sealed partial class LocalNoteStore
             var orderedMaterials = NativeNoteDocumentLayout.OrderServerSourceMaterials(
                 package.ServerSource,
                 materials);
-            var now = DateTimeOffset.UtcNow;
+            var now = _clock();
             var noteId = Guid.NewGuid();
             importingNoteId = noteId;
             var versionId = Guid.NewGuid();
             var note = new LocalNoteDocument
             {
                 NoteId = noteId,
-                CreatedAt = now,
-                UpdatedAt = now,
+                CreatedAt = package.CreatedAt ?? now,
+                UpdatedAt = package.ContentUpdatedAt,
                 CurrentVersionId = versionId,
                 Title = title,
                 Markdown = markdown,
@@ -1876,11 +2086,20 @@ public sealed partial class LocalNoteStore
         LocalNoteCheckpointReason reason,
         CancellationToken cancellationToken)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock();
         var versionId = Guid.NewGuid();
+        // A checkpoint only advances the content edit clock when the editable
+        // content actually changes. Finalizing a recording without new text or
+        // materials therefore keeps the draft's edit time, while a finish that
+        // saves new content advances it. A legacy unknown note stays unknown.
+        var contentChanged =
+            !string.Equals(note.Title, title, StringComparison.Ordinal)
+            || !string.Equals(note.Markdown, markdown, StringComparison.Ordinal)
+            || !note.Materials.Select(material => material.MaterialId)
+                .SequenceEqual(materials.Select(material => material.MaterialId));
         var updated = note with
         {
-            UpdatedAt = now,
+            UpdatedAt = contentChanged ? now : note.UpdatedAt,
             CurrentVersionId = versionId,
             Title = title,
             Markdown = markdown,
@@ -1910,6 +2129,7 @@ public sealed partial class LocalNoteStore
             NoteId = note.NoteId,
             VersionId = versionId,
             ParentVersionId = parentVersionId,
+            ContentUpdatedAt = note.UpdatedAt,
             CreatedAt = createdAt,
             Reason = reason,
             Title = note.Title,
@@ -2007,7 +2227,7 @@ public sealed partial class LocalNoteStore
                     ? InferMediaType(extension)
                     : input.MediaType,
                 Length = length,
-                AddedAt = DateTimeOffset.UtcNow,
+                AddedAt = _clock(),
                 Width = input.Width,
                 Height = input.Height,
                 DurationMilliseconds = input.DurationMilliseconds,
@@ -2108,6 +2328,48 @@ public sealed partial class LocalNoteStore
         var path = Path.Combine(_root, "cloud-bindings.json");
         EnsureUnderRootLocked(path);
         return path;
+    }
+
+    private static void ValidateCloudBinding(LocalNoteCloudBinding binding)
+    {
+        if (binding.SchemaVersion != 1
+            || binding.NoteId == Guid.Empty
+            || binding.LastVersionId == Guid.Empty
+            || string.IsNullOrWhiteSpace(binding.ServerUrl)
+            || string.IsNullOrWhiteSpace(binding.AccountId)
+            || string.IsNullOrWhiteSpace(binding.Phase))
+        {
+            throw new LocalNoteStoreException("云端笔记绑定数据无效。");
+        }
+    }
+
+    /// <summary>
+    /// Comparison-only fallback for 最近编辑: a readable legacy note without
+    /// <c>updatedAt</c> is compared by its trustworthy creation time. The value
+    /// is never written back to <c>note.json</c>, the list row's edit state, or
+    /// the upload package.
+    /// </summary>
+    private static DateTimeOffset CompareEditTime(LocalNoteSummary note)
+        => note.UpdatedAt ?? note.CreatedAt;
+
+    private static Guid? TryReadNoteIdFromPath(string notePath)
+    {
+        var folder = Path.GetFileName(Path.GetDirectoryName(notePath));
+        return Guid.TryParseExact(folder, "N", out var noteId) && noteId != Guid.Empty
+            ? noteId
+            : null;
+    }
+
+    private static DateTimeOffset TryReadLastWriteTime(string path)
+    {
+        try
+        {
+            return new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return DateTimeOffset.MinValue;
+        }
     }
 
     private async Task WriteNoteLockedAsync(
@@ -2615,6 +2877,26 @@ public sealed partial class LocalNoteStore
     private string VersionDirectoryLocked(Guid noteId) => Path.Combine(NoteDirectoryLocked(noteId), "versions");
     private string VersionPathLocked(Guid noteId, Guid versionId) =>
         Path.Combine(VersionDirectoryLocked(noteId), versionId.ToString("N") + ".json");
+
+    private IEnumerable<string> EnumerateNoteMetadataPathsLocked()
+    {
+        var root = NotesRootLocked();
+        if (!Directory.Exists(root))
+        {
+            yield break;
+        }
+
+        foreach (var directory in Directory.EnumerateDirectories(root))
+        {
+            var name = Path.GetFileName(directory);
+            if (!Guid.TryParseExact(name, "N", out var noteId) || noteId == Guid.Empty)
+            {
+                continue;
+            }
+
+            yield return Path.Combine(directory, "note.json");
+        }
+    }
 
     private static string MaterialRelativePath(string sha, string extension) =>
         Path.Combine("materials", sha[..2], sha + extension);

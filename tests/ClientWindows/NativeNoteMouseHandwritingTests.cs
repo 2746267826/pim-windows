@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -580,6 +581,7 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
             .BuildServiceProvider();
 
     [DllImport("user32.dll")]
@@ -631,5 +633,13 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
             uint dy,
             uint data,
             UIntPtr extraInfo);
+    }
+
+    private sealed class ThrowingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+            => throw new InvalidOperationException("本用例不访问网络。");
     }
 }

@@ -1220,6 +1220,19 @@ public class ContractBoundaryBehaviorTests
                 Guid.Parse("11111111-1111-1111-1111-111111111111"),
                 NoteTaskSuggestionStatusDto.Draft),
             ExpectedQuery: "?noteId=11111111-1111-1111-1111-111111111111&status=Draft"),
+        new("GET", "/api/v1/search", null,
+            (api, _) => api.SearchAsync(
+                "梯度 学习率",
+                scope: "note",
+                match: "any",
+                sort: "recent_edited",
+                page: 2,
+                pageSize: 20),
+            ExpectedQuery: "?q=%E6%A2%AF%E5%BA%A6%20%E5%AD%A6%E4%B9%A0%E7%8E%87&scope=note&match=any&sort=recent_edited&page=2&pageSize=20"),
+        new("GET", "/api/v1/native-notes/{noteId}/current", null,
+            (api, _) => api.GetNativeNoteCurrentAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111")),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/current"),
         new("GET", "/api/v1/native-notes/task-suggestions/{id}", null,
             (api, _) => api.GetNoteTaskSuggestionAsync(
                 Guid.Parse("dddddddd-dddd-dddd-dddd-dddddddddddd")),

@@ -77,7 +77,8 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(_root);
-        _isolated = await IsolatedApiEnvironment.StartAsync();
+        _isolated = await IsolatedApiEnvironment.StartAsync(
+            IsolatedApiMode.EmptyAdmin);
 
         _mainApi = new ApiClient(() => new GatedHandler(_gate));
         _mainApi.SetBaseUrl(_isolated.ApiBaseUrl);
@@ -1085,8 +1086,8 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
                     var notesList = Assert.IsType<ListBox>(
                         window.FindName("NotesList"));
                     notesList.SelectedItem = notesList.Items
-                        .Cast<LocalNoteSummary>()
-                        .Single(item => item.NoteId == otherNote.NoteId);
+                        .OfType<NativeNoteListRow>()
+                        .Single(item => item.Note.NoteId == otherNote.NoteId);
 
                     receiptGate.Release();
                     await refreshTask;
@@ -1244,8 +1245,8 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
                     var notesList = Assert.IsType<ListBox>(
                         openingWindow.FindName("NotesList"));
                     notesList.SelectedItem = notesList.Items
-                        .Cast<LocalNoteSummary>()
-                        .Single(item => item.NoteId == otherNote.NoteId);
+                        .OfType<NativeNoteListRow>()
+                        .Single(item => item.Note.NoteId == otherNote.NoteId);
 
                     receiptGate.Release();
                     Assert.True(await openTask);

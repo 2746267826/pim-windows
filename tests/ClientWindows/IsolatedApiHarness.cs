@@ -15,6 +15,12 @@ using Xunit.Sdk;
 
 namespace Pim.Client.App.Tests;
 
+internal enum IsolatedApiMode
+{
+    SeededNotes,
+    EmptyAdmin,
+}
+
 /// <summary>
 /// Windows 同作业隔离 API 的测试侧装配入口。
 ///
@@ -34,16 +40,19 @@ namespace Pim.Client.App.Tests;
 /// </summary>
 internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 {
-    public const string SeedSha = "222ae27bead4f1758ecd5a32564a0ac1c272906a";
-    public const string ProductBaselineSha = "222ae27bead4f1758ecd5a32564a0ac1c272906a";
-    public const string ContractBlob = "2cd4149bd0c7a38584c8d219a19e348f867fbba1";
+    // 固定 API 候选：pim-api #633 当前 head（未合并）。它同时含 seed-only 造数脚本、
+    // A02/A04 搜索与编辑时钟语义，并已合并 #640 后的 NoteProcessingChainDto.items。
+    public const string SeedSha = "3a62f183ad0b8d0230f1b1dc41fbd15be71c2556";
+    public const string ProductBaselineSha = "3a62f183ad0b8d0230f1b1dc41fbd15be71c2556";
+    public const string ContractBlob = "47a29088fc58a1c649eb33099d1cb80a526a62ce";
     public const string ContractSha256 =
-        "ac6a77a8c343a29ee5df93f197c1ba5f2c4753c361259043cd4c459a8a4b1d27";
+        "024f8c3d0791ba0afb431bcf81a4c60ea2e1cc3632782f42a9b4d441d1eb35ff";
     public const int ApiPort = 5999;
     public const string PostgresSource =
         "runner 镜像自带 PostgreSQL 17（PGBIN）：本轮 initdb 新数据目录 + pg_ctl 回环实例";
 
     private readonly List<IsolatedStep> _steps = [];
+    private readonly IsolatedApiMode _mode;
     private static readonly List<string> TraceLines = [];
     private Process? _apiProcess;
     private StreamWriter? _apiStdoutWriter;
@@ -52,11 +61,12 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     private bool _pgCtlStarted;
     private bool _databaseCreated;
 
-    private IsolatedApiEnvironment()
+    private IsolatedApiEnvironment(IsolatedApiMode mode)
     {
+        _mode = mode;
         var temp = Environment.GetEnvironmentVariable("RUNNER_TEMP");
         var baseDir = string.IsNullOrWhiteSpace(temp) ? Path.GetTempPath() : temp;
-        Root = Path.Combine(baseDir, "pim-windows75-isolated-" + Guid.NewGuid().ToString("N"));
+        Root = Path.Combine(baseDir, "pim-windows70-isolated-" + Guid.NewGuid().ToString("N"));
         DatabaseName = "pim_windows70_" + Guid.NewGuid().ToString("N")[..12];
     }
 
@@ -111,9 +121,10 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     public IReadOnlyList<IsolatedStep> Steps => _steps;
 
     public static async Task<IsolatedApiEnvironment> StartAsync(
+        IsolatedApiMode mode = IsolatedApiMode.SeededNotes,
         CancellationToken cancellationToken = default)
     {
-        var environment = new IsolatedApiEnvironment();
+        var environment = new IsolatedApiEnvironment(mode);
         // 整段装配的总预算：单步都有各自时限，这里再兜一层，避免任何未预料的等待拖住整个测试作业。
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(TimeSpan.FromMinutes(45));
@@ -141,6 +152,9 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
         EnsureApprovedRunner();
         var (git, gitVersion) = RequireTool("git", ["--version"], "git");
+        var (python, pythonVersion) = _mode == IsolatedApiMode.SeededNotes
+            ? ResolvePython()
+            : (string.Empty, "not-required");
         var pgBin = ResolvePgBin();
         var (dotnet, dotnetVersion) = RequireTool("dotnet", ["--version"], "dotnet");
         RequireTool("psql.exe", ["--version"], "psql", pgBin);
@@ -149,7 +163,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         RequireTool("pg_ctl.exe", ["--version"], "pg_ctl", pgBin);
         RequireTool("createdb.exe", ["--version"], "createdb", pgBin);
         Record("tools", "ok",
-            $"git={gitVersion} dotnet={dotnetVersion} PGBIN={pgBin}");
+            $"git={gitVersion} python={pythonVersion} dotnet={dotnetVersion} PGBIN={pgBin}");
 
         await CheckoutFixedApiAsync(git, cancellationToken);
 
@@ -168,7 +182,16 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         await BuildApiAsync(dotnet, cancellationToken);
         await StartApiAsync(dotnet, nativeNotes, cancellationToken);
         await RecordMigrationsAsync(pgBin, cancellationToken);
-        await RegisterAdminAsync(cancellationToken);
+        if (_mode == IsolatedApiMode.SeededNotes)
+        {
+            await SeedAsync(python, nativeNotes, cancellationToken);
+            await SeedE139TrioAsync(python, cancellationToken);
+            AdoptSeedAdmin();
+        }
+        else
+        {
+            await RegisterAdminAsync(cancellationToken);
+        }
     }
 
     private void Record(string name, string status, string detail)
@@ -221,7 +244,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     private static string TracePath()
         => Path.Combine(
             Environment.GetEnvironmentVariable("RUNNER_TEMP") ?? Path.GetTempPath(),
-            "pim-windows75-isolated-trace.log");
+            "pim-windows70-isolated-trace.log");
 
     private static void WriteRaw(string line)
     {
@@ -822,6 +845,30 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     }
 
     /// <summary>
+    /// 造数脚本在空库上首注册的甲账号就是隔离账号的管理员。这里复用同一
+    /// 账号供 Q07 窗口场景登录，避免二次注册撞上「库非空即关闭公开注册」
+    /// 的正式策略；只记录账号身份，密码不进入日志或工件。
+    /// </summary>
+    private void AdoptSeedAdmin()
+    {
+        var credentials = Credentials.Jia
+            ?? throw new InvalidOperationException("隔离造数没有产出甲账号凭据。");
+        if (!Manifest.Accounts.TryGetValue("jia", out var account)
+            || string.IsNullOrWhiteSpace(account.Id))
+        {
+            throw new InvalidOperationException("隔离造数清单缺少甲账号身份。");
+        }
+
+        AdminUsername = credentials.Username;
+        AdminPassword = credentials.Password;
+        AdminUserId = account.Id;
+        Record(
+            "auth",
+            "ok",
+            $"复用造数首注册管理员 userId={AdminUserId}；密码与 token 未记录");
+    }
+
+    /// <summary>
     /// 空库上的首注册就是隔离账号的管理员。这里只记录账号身份；
     /// 密码与 token 留在本机测试进程和 runner 临时目录，不进入日志或工件。
     /// </summary>
@@ -1383,7 +1430,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             CancellationToken.None,
             TimeSpan.FromMinutes(4));
         var lines = result.Output.Split('\n').Select(line => line.Trim()).ToArray();
-        foreach (var state in lines.Where(line => line.StartsWith("[E139-PROCESSING-STATE] ", StringComparison.Ordinal)))
+        foreach (var state in lines.Where(line => line.StartsWith("[E139-", StringComparison.Ordinal)))
         {
             Trace(state);
         }
@@ -1391,10 +1438,94 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             .SingleOrDefault(line => line.StartsWith("[E139-PROCESSING] ", StringComparison.Ordinal));
         if (result.Code != 0 || evidence is null)
         {
-            throw new XunitException($"隔离处理探针退出 {result.Code}：{TailOf(result.Output)}");
+            DumpProbeFailureLogs(noteId, FindAcceptedAsrTaskId(lines));
+            throw new XunitException(
+                $"隔离处理探针退出 {result.Code}；失败诊断见 [E139-PROCESSING-FAILURE] 与 "
+                + $"[E139-API-LOG]：{TailOf(result.Output)}");
         }
 
         Trace(evidence);
+    }
+
+    private static string? FindAcceptedAsrTaskId(IEnumerable<string> lines)
+    {
+        var accepted = lines.FirstOrDefault(line =>
+            line.StartsWith("[E139-PROCESSING-ACCEPTED] ", StringComparison.Ordinal));
+        if (accepted is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(accepted["[E139-PROCESSING-ACCEPTED] ".Length..]);
+            return document.RootElement.TryGetProperty("asr", out var asr)
+                && asr.TryGetProperty("taskId", out var taskId)
+                ? taskId.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 探针失败时临时根会在 Dispose 中删除；在抛错前把 API 日志里与本次笔记/任务
+    /// 或失败告警相关的行写进作业日志，保留可复查的来源。
+    /// </summary>
+    private void DumpProbeFailureLogs(Guid noteId, string? asrTaskId)
+    {
+        foreach (var path in new[] { ApiStdoutLog, Path.ChangeExtension(ApiStdoutLog, ".err.log") })
+        {
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            string[] lines;
+            try
+            {
+                lines = ReadSharedLines(path);
+            }
+            catch (Exception exception)
+            {
+                Trace($"[E139-API-LOG] 读取 {Path.GetFileName(path)} 失败：{exception.Message}");
+                continue;
+            }
+
+            var identity = noteId.ToString("D");
+            var matched = lines
+                .Where(line => line.Contains(identity, StringComparison.OrdinalIgnoreCase)
+                    || asrTaskId is not null
+                    && line.Contains(asrTaskId, StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("fail:", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("FTL", StringComparison.Ordinal)
+                    || line.Contains("ERR", StringComparison.Ordinal)
+                    || line.Contains("WRN", StringComparison.Ordinal))
+                .TakeLast(120);
+            var tail = lines.TakeLast(120);
+            Trace($"[E139-API-LOG] {Path.GetFileName(path)} 共 {lines.Length} 行；"
+                + "输出匹配行与尾部各至多 120 行");
+            foreach (var line in matched.Concat(tail).Distinct(StringComparer.Ordinal).TakeLast(200))
+            {
+                Trace("[E139-API-LOG] " + RedactLogLine(line));
+            }
+        }
+    }
+
+    private static string RedactLogLine(string line)
+    {
+        var redacted = Regex.Replace(
+            line,
+            "(\"(?:accessToken|refreshToken|apiKey|password|authorization)\"\\s*:\\s*)\"[^\"]*\"",
+            "$1\"***\"",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return Regex.Replace(
+            redacted,
+            "Bearer\\s+[A-Za-z0-9._~+/=-]+",
+            "Bearer ***",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     private static string ReadSharedText(string path)
@@ -1417,10 +1548,10 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         var summaryPath = Environment.GetEnvironmentVariable("GITHUB_STEP_SUMMARY");
         var builder = new StringBuilder();
         builder.AppendLine();
-        builder.AppendLine("### Windows #75 同作业隔离 API（测试侧装配）");
+        builder.AppendLine("### Windows #70 同作业隔离 API（测试侧装配）");
         builder.AppendLine();
         builder.AppendLine($"- Windows SHA：`{WindowsSha()}`");
-        builder.AppendLine($"- API 固定提交：`{SeedSha}`；产品基线：`{ProductBaselineSha}`");
+        builder.AppendLine($"- API 造数提交：`{SeedSha}`；产品基线：`{ProductBaselineSha}`");
         builder.AppendLine($"- 隔离管理员 userId：`{AdminUserId}`（凭据未记录）");
         builder.AppendLine(
             $"- PostgreSQL：{PostgresSource}；`127.0.0.1:{PgPort}`，本轮唯一库 `{DatabaseName}`");
@@ -1527,7 +1658,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         {
             schemaVersion = 1,
             windowsSha = WindowsSha(),
-            apiSha = SeedSha,
+            apiSeedSha = SeedSha,
             apiProductBaselineSha = ProductBaselineSha,
             adminUserId = AdminUserId,
             apiBase = ApiBaseUrl,
@@ -1560,7 +1691,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         {
             var stable = Path.Combine(
                 Environment.GetEnvironmentVariable("RUNNER_TEMP") ?? Path.GetTempPath(),
-                "pim-windows75-isolated-evidence.json");
+                "pim-windows70-isolated-evidence.json");
             File.WriteAllText(stable, json, Encoding.UTF8);
         }
         catch (Exception exception)

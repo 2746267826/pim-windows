@@ -27,6 +27,206 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
         "pim-native-notes-recording-tests-" + Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task RecordingRowShowsTheCumulativeTimeAndFreezesItWhilePaused()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("两次已完成录音");
+        var other = await store.CreateAsync("未录音");
+        using var first = new MemoryStream([0, 0]);
+        using var second = new MemoryStream([0, 1]);
+        note = await store.AddMaterialsAsync(note.NoteId,
+        [
+            new(first, "45 分钟.wav", LocalNoteMaterialKind.Recording, "audio/wav",
+                DurationMilliseconds: 45 * 60 * 1000, RecordingId: Guid.NewGuid()),
+            new(second, "20 分钟.wav", LocalNoteMaterialKind.Recording, "audio/wav",
+                DurationMilliseconds: 20 * 60 * 1000, RecordingId: Guid.NewGuid()),
+        ]);
+        var capture = new WindowCaptureFactory();
+        await using var recording = new WindowsRecordingService(store, capture, Path.Combine(_root, "recordings"));
+        var api = new ApiClient(() => new ThrowingHandler());
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(new CloudNoteMaterialService(api, store, () => null))
+            .AddSingleton(api)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(nameof(App.Services), BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow { Width = 1280 };
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                    var row = Assert.Single(list.Items.OfType<NativeNoteListRow>(), item => item.Note.NoteId == note.NoteId);
+                    var otherRow = Assert.Single(list.Items.OfType<NativeNoteListRow>(), item => item.Note.NoteId == other.NoteId);
+                    Assert.Equal("累计录音 1:05:00 · 2 段", row.RecordingText);
+                    Assert.Equal("无录音", otherRow.RecordingText);
+                    var created = row.CreatedText;
+                    var edited = row.UpdatedText;
+                    await window.ToggleRecordingAsync();
+                    capture.Last.Emit([0, 0, 0, 32]);
+                    Assert.Contains("录音中", row.RecordingText, StringComparison.Ordinal);
+
+                    var pause = Assert.IsType<Button>(window.FindName("PauseRecordingButton"));
+                    Assert.Equal(Visibility.Visible, pause.Visibility);
+                    pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var paused = recording.CurrentState;
+                    var pausedText = row.RecordingText;
+                    Assert.Equal(WindowsRecordingPhase.Suspended, paused.Phase);
+                    await Task.Delay(1100);
+                    Assert.Equal(paused.Elapsed, recording.CurrentState.Elapsed);
+                    Assert.Equal(pausedText, row.RecordingText);
+                    var resume = Assert.IsType<Button>(window.FindName("ContinueRecordingButton"));
+                    Assert.Equal(Visibility.Visible, resume.Visibility);
+                    resume.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Phase
+                            == WindowsRecordingPhase.Recording,
+                        "继续按钮应恢复采集");
+                    capture.Last!.Emit(PcmSamples(1_600));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Elapsed > paused.Elapsed,
+                        "继续后累计时长应随新样本推进");
+                    Assert.Equal(paused.RecordingId, recording.CurrentState.RecordingId);
+                    Assert.Contains("录音中", row.RecordingText, StringComparison.Ordinal);
+                    Assert.Equal(created, row.CreatedText);
+                    Assert.Equal(edited, row.UpdatedText);
+                    Assert.Equal(note.UpdatedAt, (await store.LoadAsync(note.NoteId)).UpdatedAt);
+                    Assert.Equal("无录音", otherRow.RecordingText);
+                    Assert.Contains("已暂停", pausedText, StringComparison.Ordinal);
+                    IsolatedApiEnvironment.Trace($"[RECORDING-ROW] note={note.NoteId:D} "
+                        + $"saved=45m+20m paused={pausedText} resumed={row.RecordingText} "
+                        + $"creation={created} edit={edited} other={otherRow.RecordingText}");
+                }
+                finally
+                {
+                    typeof(NativeNotesWindow).GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(window, true);
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+        }
+    }
+
+    /// <summary>
+    /// A02-03：列表行必须按真实交付的 PCM 样本跨秒更新。0.6 秒样本显示
+    /// 00:00；暂停后等待一秒以上仍冻结；继续并交付到累计 1.0 秒后显示 00:01。
+    /// </summary>
+    [Fact]
+    public async Task RecordingRowCrossesSecondBoundaryOnlyAfterDeliveredSamples()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("跨秒录音");
+        var other = await store.CreateAsync("未录音");
+        var capture = new WindowCaptureFactory();
+        await using var recording = new WindowsRecordingService(
+            store,
+            capture,
+            Path.Combine(_root, "recordings"));
+        var api = new ApiClient(() => new ThrowingHandler());
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(new CloudNoteMaterialService(api, store, () => null))
+            .AddSingleton(api)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow { Width = 1280 };
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                    var row = Assert.Single(
+                        list.Items.OfType<NativeNoteListRow>(),
+                        item => item.Note.NoteId == note.NoteId);
+                    var otherRow = Assert.Single(
+                        list.Items.OfType<NativeNoteListRow>(),
+                        item => item.Note.NoteId == other.NoteId);
+
+                    await window.ToggleRecordingAsync();
+                    await Task.Delay(1100);
+                    Assert.Equal("累计录音 00:00 · 录音中 00:00", row.RecordingText);
+                    capture.Last!.Emit(PcmSamples(9_600));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Elapsed
+                            == TimeSpan.FromMilliseconds(600),
+                        "交付 0.6 秒样本后累计时长应为 600 毫秒");
+                    Assert.Equal("累计录音 00:00 · 录音中 00:00", row.RecordingText);
+                    Assert.Equal("无录音", otherRow.RecordingText);
+
+                    var pause = Assert.IsType<Button>(
+                        window.FindName("PauseRecordingButton"));
+                    pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Phase
+                            == WindowsRecordingPhase.Suspended,
+                        "暂停按钮应冻结当前录音");
+                    var paused = recording.CurrentState;
+                    var pausedText = row.RecordingText;
+                    Assert.Equal(TimeSpan.FromMilliseconds(600), paused.Elapsed);
+                    Assert.Equal(
+                        "累计录音 00:00 · 录音已暂停 00:00",
+                        pausedText);
+                    await Task.Delay(1100);
+                    Assert.Equal(paused.Elapsed, recording.CurrentState.Elapsed);
+                    Assert.Equal(pausedText, row.RecordingText);
+
+                    var resume = Assert.IsType<Button>(
+                        window.FindName("ContinueRecordingButton"));
+                    resume.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Phase
+                            == WindowsRecordingPhase.Recording,
+                        "继续按钮应恢复采集");
+                    capture.Last!.Emit(PcmSamples(6_400));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Elapsed == TimeSpan.FromSeconds(1),
+                        "继续并交付 0.4 秒样本后累计时长应为一秒");
+                    Assert.Equal("累计录音 00:01 · 录音中 00:01", row.RecordingText);
+                    Assert.Equal("无录音", otherRow.RecordingText);
+                }
+                finally
+                {
+                    typeof(NativeNotesWindow).GetField(
+                            "_allowClose",
+                            BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(window, true);
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+        }
+    }
+
+    [Fact]
     public async Task TrayCreationOpensAnEditableNoteAndCanReturnToThePausedRecording()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
@@ -36,14 +236,13 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             store,
             captureFactory,
             Path.Combine(_root, "recordings"));
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
         await using var provider = new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(api)
             .BuildServiceProvider();
 
         await wpf.RunAsync(async () =>
@@ -125,7 +324,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
 
                 var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
                 list.SelectedItem = Assert.Single(
-                    list.Items.OfType<LocalNoteSummary>(), row => row.NoteId == secondNoteId);
+                    list.Items.OfType<NativeNoteListRow>(), row => row.Note.NoteId == secondNoteId);
                 await WaitForAsync(() => state.NoteId == secondNoteId
                     && saveState.Text == "已加载固定版本");
                 returnToRecording.PerformClick();
@@ -143,7 +342,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                     {
                         create.PerformClick();
                         list.SelectedItem = Assert.Single(
-                            list.Items.OfType<LocalNoteSummary>(), row => row.NoteId == existing.NoteId);
+                            list.Items.OfType<NativeNoteListRow>(), row => row.Note.NoteId == existing.NoteId);
                     }
                     finally
                     {
@@ -414,7 +613,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 if (panel.Visibility == Visibility.Visible && blockedFile is null)
                 {
                     var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
-                    createdId = Assert.IsType<LocalNoteSummary>(list.SelectedItem).NoteId;
+                    createdId = Assert.IsType<NativeNoteListRow>(list.SelectedItem).Note.NoteId;
                     Assert.NotEqual(original.NoteId, createdId);
                     blockedFile = File.Open(Path.Combine(store.Root, "notes", createdId.ToString("N"), "note.json"),
                         FileMode.Open, FileAccess.Read, FileShare.None);
@@ -438,7 +637,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             if (locateFromList)
             {
                 var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
-                list.SelectedItem = Assert.Single(list.Items.OfType<LocalNoteSummary>(), row => row.NoteId == createdId);
+                list.SelectedItem = Assert.Single(list.Items.OfType<NativeNoteListRow>(), row => row.Note.NoteId == createdId);
             }
             else if (reopenWindow)
             {
@@ -593,14 +792,16 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             store,
             captureFactory,
             Path.Combine(_root, "recordings"));
+        var api = new ApiClient(() => new ThrowingHandler());
         var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
+            api,
             store,
             () => null);
         await using var provider = new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(api)
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
@@ -678,14 +879,16 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             store,
             captureFactory,
             Path.Combine(_root, "recordings"));
+        var api = new ApiClient(() => new ThrowingHandler());
         var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
+            api,
             store,
             () => null);
         await using var provider = new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(api)
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
@@ -786,14 +989,16 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             store,
             captures,
             Path.Combine(_root, "recordings"));
+        var api = new ApiClient(() => new ThrowingHandler());
         var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
+            api,
             store,
             () => null);
         await using var provider = new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(api)
             .BuildServiceProvider();
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
@@ -965,11 +1170,13 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         var capture = new WindowCaptureFactory();
         var recording = new WindowsRecordingService(store, capture, Path.Combine(_root, "recordings"));
-        var cloud = new CloudNoteMaterialService(new ApiClient(() => new ThrowingHandler()), store, () => null);
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
         await using var provider = new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
+            .AddSingleton(api)
             .BuildServiceProvider();
 
         await wpf.RunAsync(async () =>
