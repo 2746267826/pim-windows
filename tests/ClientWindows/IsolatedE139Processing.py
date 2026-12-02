@@ -31,6 +31,16 @@ def compact(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+def try_url(url):
+    try:
+        with urlopen(url, timeout=5) as response:
+            raw = response.read()
+            return {"status": response.status,
+                    "body": json.loads(raw) if raw else None}
+    except Exception as error:  # diagnostic payload must never mask the original failure
+        return {"exception": f"{type(error).__name__}: {error}"}
+
+
 def exercise(api, model_url, credentials, note_id, version_id, query, recording_id=None):
     def request(method, path, token=None, body=None):
         status, payload, headers = api.call_full(method, path, body=body, token=token)
@@ -149,8 +159,8 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
                 f"&sourceObjectId={asr_task_id}&page=1&pageSize=20",
                 token)
         diagnostic["processingById"] = try_request("GET", f"{PROCESSING}/{processing_id}", token)
-        diagnostic["modelHealth"] = try_request("GET", model_url + "/health")
-        diagnostic["modelCalls"] = try_request("GET", model_url + "/__calls")
+        diagnostic["modelHealth"] = try_url(model_url + "/health")
+        diagnostic["modelCalls"] = try_url(model_url + "/__calls")
         print("[E139-PROCESSING-FAILURE] " + compact(diagnostic), flush=True)
         attempt_errors = []
         for source in (diagnostic.get("asrTask"), diagnostic.get("processingById")):
@@ -194,8 +204,8 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
         "lastEditedAt": after["search"]["updatedAt"],
         "readback": after["list"],
     }
-    model_health = try_request("GET", model_url + "/health")
-    model_calls = try_request("GET", model_url + "/__calls")
+    model_health = try_url(model_url + "/health")
+    model_calls = try_url(model_url + "/__calls")
     call_rows = model_calls.get("body") if isinstance(model_calls.get("body"), list) else []
     call_counts = {}
     for call in call_rows:
