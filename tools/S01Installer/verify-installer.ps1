@@ -265,8 +265,9 @@ try {
     Add-Check "$Label.installed.uninstallRegistry" ($null -ne $entry) $(if ($entry) { "version=$($entry.DisplayVersion) key=$($entry.PSChildName)" } else { 'missing' })
 
     $taskName = '\PIM\PIM Daemon'
-    & schtasks.exe /Query /TN $taskName /FO LIST 2>&1 | Set-Content -LiteralPath (Join-Path $OutDir 'scheduled-task.txt')
+    $taskOutput = & cmd.exe /c ('schtasks /Query /TN "' + $taskName + '" /FO LIST 2>&1')
     $taskExit = $LASTEXITCODE
+    $taskOutput | Set-Content -LiteralPath (Join-Path $OutDir 'scheduled-task.txt')
     $result.scheduledTaskQueryExit = $taskExit
     Add-Check "$Label.installed.scheduledTask" ($taskExit -eq 0) "schtasks exit=$taskExit"
 
@@ -437,8 +438,10 @@ try {
             Where-Object { $_.DisplayName -eq 'PIM' } | Select-Object -First 1
         Add-Check "$Label.uninstall.registryRemoved" ($null -eq $entryAfter) $(if ($entryAfter) { "still present key=$($entryAfter.PSChildName)" } else { 'removed' })
 
-        & schtasks.exe /Query /TN $taskName /FO LIST 2>&1 | Set-Content -LiteralPath (Join-Path $OutDir 'scheduled-task-after-uninstall.txt')
-        Add-Check "$Label.uninstall.scheduledTaskRemoved" ($LASTEXITCODE -ne 0) "schtasks exit=$LASTEXITCODE"
+        $taskAfterOutput = & cmd.exe /c ('schtasks /Query /TN "' + $taskName + '" /FO LIST 2>&1')
+        $taskAfterExit = $LASTEXITCODE
+        $taskAfterOutput | Set-Content -LiteralPath (Join-Path $OutDir 'scheduled-task-after-uninstall.txt')
+        Add-Check "$Label.uninstall.scheduledTaskRemoved" ($taskAfterExit -ne 0) "schtasks exit=$taskAfterExit"
         Add-Check "$Label.uninstall.userDataRemoved" (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'PIM'))) 'yes chosen: %LOCALAPPDATA%\PIM removed'
     }
 }
