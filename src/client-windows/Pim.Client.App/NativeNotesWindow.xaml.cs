@@ -3550,11 +3550,6 @@ public partial class NativeNotesWindow : Window
     internal bool HasOpenInlineHandwritingEditorForTest()
         => HasOpenInlineHandwritingEditor();
 
-    internal Task ImportFilesForTestAsync(
-        IReadOnlyList<string> paths,
-        LocalNoteMaterialKind kind)
-        => ImportFilesAsync(paths, kind);
-
     internal double InlineHandwritingAvailableWidthForTest()
         => InlineHandwritingAvailableWidth();
 
