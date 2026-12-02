@@ -49,6 +49,12 @@ internal static class LocalInkEraser
                 continue;
             }
 
+            if (!TouchesPath(stroke, segments, hitRadius))
+            {
+                next.Add(stroke);
+                continue;
+            }
+
             var pieces = SplitStroke(stroke, segments, hitRadius);
             if (pieces.Count == 1 && SamePoints(pieces[0], stroke.Points))
             {
