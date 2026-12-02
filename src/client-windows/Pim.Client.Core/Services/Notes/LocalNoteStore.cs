@@ -138,7 +138,14 @@ public sealed class LocalNoteStore
                         .Select(material => material.RecordingId ?? material.MaterialId)
                         .Distinct()
                         .Count(),
-                    note.CurrentVersionId));
+                    note.CurrentVersionId)
+                {
+                    InterruptedRecordingId =
+                        note.EffectiveInterruptedRecordings.FirstOrDefault()?.RecordingId,
+                    InterruptedRecordingIds = note.EffectiveInterruptedRecordings
+                        .Select(recording => recording.RecordingId)
+                        .ToArray(),
+                });
             }
 
             return result
@@ -263,6 +270,110 @@ public sealed class LocalNoteStore
             _gate.Release();
         }
     }
+
+    public async Task<LocalNoteDocument> SetInterruptedRecordingAsync(
+        Guid noteId,
+        LocalNoteInterruptedRecording? interrupted,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            if (interrupted is null
+                && note.InterruptedRecording is null
+                && note.InterruptedRecordings.Count == 0)
+            {
+                return note;
+            }
+
+            if (interrupted is not null
+                && note.InterruptedRecordings.Count == 1
+                && Equals(note.InterruptedRecording, interrupted)
+                && Equals(note.InterruptedRecordings[0], interrupted))
+            {
+                return note;
+            }
+
+            var updated = SetInterruptedRecordings(
+                note,
+                interrupted is null ? [] : [interrupted]);
+            await WriteNoteLockedAsync(updated, cancellationToken);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<LocalNoteDocument> ClearInterruptedRecordingIfMatchesAsync(
+        Guid noteId,
+        Guid recordingId,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            var interrupted = note.EffectiveInterruptedRecordings
+                .Where(recording => recording.RecordingId != recordingId)
+                .ToList();
+            if (interrupted.Count == note.EffectiveInterruptedRecordings.Count)
+            {
+                return note;
+            }
+
+            var updated = SetInterruptedRecordings(note, interrupted);
+            await WriteNoteLockedAsync(updated, cancellationToken);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<LocalNoteDocument> UpsertInterruptedRecordingAsync(
+        Guid noteId,
+        LocalNoteInterruptedRecording interrupted,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(interrupted);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            var recordings = note.EffectiveInterruptedRecordings.ToList();
+            var index = recordings.FindIndex(
+                recording => recording.RecordingId == interrupted.RecordingId);
+            if (index >= 0)
+            {
+                recordings[index] = interrupted;
+            }
+            else
+            {
+                recordings.Add(interrupted);
+            }
+
+            var updated = SetInterruptedRecordings(note, recordings);
+            await WriteNoteLockedAsync(updated, cancellationToken);
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private static LocalNoteDocument SetInterruptedRecordings(
+        LocalNoteDocument note,
+        IReadOnlyList<LocalNoteInterruptedRecording> recordings)
+        => note with
+        {
+            InterruptedRecording = recordings.FirstOrDefault(),
+            InterruptedRecordings = recordings.ToList(),
+        };
 
     public async Task<LocalNoteDocument> FinalizeAsync(
         Guid noteId,
@@ -1993,6 +2104,7 @@ public sealed class LocalNoteStore
                 RecordingId = input.RecordingId,
                 RecordingSegment = input.RecordingSegment,
                 RecordingChunkIndex = input.RecordingChunkIndex,
+                RecordingSamples = input.RecordingSamples,
             };
         }
         finally
