@@ -138,6 +138,7 @@ public sealed partial class LocalNoteStore
                     continue;
                 }
 
+                BeforeMaterialDeleteForTest?.Invoke();
                 try
                 {
                     var length = new FileInfo(path).Length;

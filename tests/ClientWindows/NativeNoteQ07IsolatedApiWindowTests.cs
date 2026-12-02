@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -593,6 +594,367 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             });
     }
 
+    [Fact]
+    public async Task ReceiptEntriesSaveTheTypedDraftAndFreezeEditingUntilTheyFinish()
+    {
+        const string uploadTitle = "Q07 上传在途编辑";
+        const string typedUploadTitle = "Q07 上传在途编辑：已输入标题";
+        const string typedUploadBody = "Q07 上传在途编辑：回执在途前已输入、尚未保存的正文。";
+        const string unlockedTitle = "Q07 上传失败解锁：已保存标题";
+        const string unlockedBody = "Q07 上传失败解锁：解锁后输入并保存的正文。";
+
+        var (uploadNote, uploadMaterial) = await CreateMaterialNoteAsync(
+            _mainStore,
+            uploadTitle,
+            "Q07 上传在途编辑：初始正文。");
+        var uploadVersionId = uploadNote.CurrentVersionId;
+        var uploadMaterialPath = Path.Combine(
+            _mainStore.Root,
+            uploadMaterial.RelativePath);
+
+        var uploadGate = _gate.Arm();
+        CloudNoteMaterialSyncResult? uploaded = null;
+        NativeNotesWindow? uploadWindow = null;
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                uploadWindow = await OpenWindowAsync(uploadNote.NoteId);
+                var titleBox = Assert.IsType<TextBox>(
+                    uploadWindow.FindName("TitleBox"));
+                var body = BodyEditor(uploadWindow);
+                titleBox.Text = typedUploadTitle;
+                body.Text = typedUploadBody;
+
+                var uploadTask = uploadWindow.UploadCurrentVersionForTestAsync();
+                await uploadGate.WaitReachedAsync(TimeSpan.FromMinutes(3));
+
+                var duringReceiptStore = new LocalNoteStore(_mainStore.Root);
+                var savedDraft = await duringReceiptStore.LoadAsync(uploadNote.NoteId);
+                Assert.NotEqual(uploadVersionId, savedDraft.CurrentVersionId);
+                Assert.Equal(typedUploadTitle, savedDraft.Title);
+                Assert.Contains(typedUploadBody, savedDraft.Markdown, StringComparison.Ordinal);
+                Assert.True(File.Exists(uploadMaterialPath));
+                Assert.False(titleBox.IsEnabled);
+                Assert.False(body.IsEnabled);
+                Assert.True(body.IsReadOnly);
+                Assert.False(
+                    Assert.IsType<Button>(uploadWindow.FindName("FinishButton")).IsEnabled);
+
+                uploadGate.Release();
+                uploaded = await uploadTask;
+
+                Assert.True(titleBox.IsEnabled);
+                Assert.True(body.IsReadOnly);
+            });
+        }
+        finally
+        {
+            uploadGate.Release();
+            _gate.Disarm(uploadGate);
+            if (uploadWindow is not null)
+            {
+                await wpf.RunAsync(() =>
+                {
+                    CloseWindow(uploadWindow);
+                    return Task.CompletedTask;
+                });
+            }
+        }
+
+        var uploadResult = uploaded
+            ?? throw new XunitException("在途编辑上传没有返回固定版本回执。");
+        Assert.Equal("Uploaded", uploadResult.Upload.Phase);
+        Assert.Equal(
+            LocalNotePayloadCleanupOutcome.Cleaned,
+            uploadResult.Cleanup?.Outcome);
+        Assert.False(File.Exists(uploadMaterialPath));
+
+        var afterUploadStore = new LocalNoteStore(_mainStore.Root);
+        var uploadedNote = await afterUploadStore.LoadAsync(uploadNote.NoteId);
+        var uploadedVersionId = uploadedNote.CurrentVersionId;
+        Assert.Equal(typedUploadTitle, uploadedNote.Title);
+        Assert.Contains(typedUploadBody, uploadedNote.Markdown, StringComparison.Ordinal);
+        Assert.Equal(LocalNotePayloadState.Cleaned, uploadedNote.PayloadState);
+        var uploadedVersion = await afterUploadStore.LoadVersionAsync(
+            uploadNote.NoteId,
+            uploadedVersionId);
+        Assert.Equal(LocalNotePayloadState.Cleaned, uploadedVersion.PayloadState);
+        Assert.Equal(
+            uploadMaterial.MaterialId,
+            Assert.Single(uploadedVersion.Materials).MaterialId);
+
+        const string failedTitle = "Q07 上传失败解锁";
+        var (failedNote, failedMaterial) = await CreateMaterialNoteAsync(
+            _mainStore,
+            failedTitle,
+            "Q07 上传失败解锁：初始正文。",
+            [.. OnePixelPng, 0x02]);
+        var failedMaterialPath = Path.Combine(
+            _mainStore.Root,
+            failedMaterial.RelativePath);
+        var failedBytes = await File.ReadAllBytesAsync(failedMaterialPath);
+        var failureGate = _gate.Arm(failWith: HttpStatusCode.InternalServerError);
+        NativeNotesWindow? failedWindow = null;
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                failedWindow = await OpenWindowAsync(failedNote.NoteId);
+                var titleBox = Assert.IsType<TextBox>(failedWindow.FindName("TitleBox"));
+                var body = BodyEditor(failedWindow);
+                titleBox.Text = "Q07 上传失败解锁：回执前标题";
+                body.Text = "Q07 上传失败解锁：回执前正文";
+
+                var uploadTask = failedWindow.UploadCurrentVersionForTestAsync();
+                await failureGate.WaitReachedAsync(TimeSpan.FromMinutes(3));
+                Assert.False(titleBox.IsEnabled);
+                Assert.False(body.IsEnabled);
+
+                failureGate.Release();
+                await Assert.ThrowsAnyAsync<Exception>(() => uploadTask);
+
+                Assert.True(titleBox.IsEnabled);
+                Assert.False(body.IsReadOnly);
+                titleBox.Text = unlockedTitle;
+                body.Text = unlockedBody;
+                Assert.True(await failedWindow.SavePendingForTestAsync());
+            });
+        }
+        finally
+        {
+            failureGate.Release();
+            _gate.Disarm(failureGate);
+            if (failedWindow is not null)
+            {
+                await wpf.RunAsync(() =>
+                {
+                    CloseWindow(failedWindow);
+                    return Task.CompletedTask;
+                });
+            }
+        }
+
+        Assert.True(File.Exists(failedMaterialPath));
+        Assert.Equal(failedBytes, await File.ReadAllBytesAsync(failedMaterialPath));
+        var afterFailureStore = new LocalNoteStore(_mainStore.Root);
+        var savedAfterUnlock = await afterFailureStore.LoadAsync(failedNote.NoteId);
+        Assert.Equal(unlockedTitle, savedAfterUnlock.Title);
+        Assert.Contains(unlockedBody, savedAfterUnlock.Markdown, StringComparison.Ordinal);
+        Assert.Equal(LocalNotePayloadState.Present, savedAfterUnlock.PayloadState);
+        var savedMaterial = await afterFailureStore.ResolveMaterialFileAsync(
+            failedNote.NoteId,
+            failedMaterial.MaterialId);
+        Assert.Equal(failedBytes, await File.ReadAllBytesAsync(savedMaterial.AbsolutePath));
+
+        TraceReceipt(
+            "upload-in-flight-edit",
+            new
+            {
+                noteId = uploadNote.NoteId,
+                uploadedVersionId,
+                typedTitle = typedUploadTitle,
+                payloadDeleted = !File.Exists(uploadMaterialPath),
+                failedNoteId = failedNote.NoteId,
+                failedTitle = unlockedTitle,
+                failedPayloadRetained = File.Exists(failedMaterialPath),
+                failedMaterialSha256 = Sha256(failedBytes),
+            });
+    }
+
+    [Fact]
+    public async Task ReconcileReceiptSavesTheTypedDraftAndKeepsMaterialsItStillReferences()
+    {
+        const string reconcileTitle = "Q07 重试清理在途编辑";
+        const string reconcileTypedTitle = "Q07 重试清理在途编辑：已输入标题";
+        const string reconcileTypedBody = "Q07 重试清理在途编辑：清理核对前已输入、尚未保存的正文。";
+        var (reconcileNote, reconcileMaterial) = await CreateMaterialNoteAsync(
+            _mainStore,
+            reconcileTitle,
+            "Q07 重试清理在途编辑：初始正文。",
+            [.. OnePixelPng, 0x03]);
+        var reconcileVersionId = reconcileNote.CurrentVersionId;
+        var reconcileMaterialPath = Path.Combine(
+            _mainStore.Root,
+            reconcileMaterial.RelativePath);
+        var reconcileBytes = await File.ReadAllBytesAsync(reconcileMaterialPath);
+
+        var cloud = new CloudNoteMaterialService(_mainApi, _mainAuth, _mainStore);
+        var uploadGate = _gate.Arm();
+        CloudNoteMaterialSyncResult? retainedUploadResult = null;
+        try
+        {
+            var uploadTask = cloud.UploadVersionAsync(
+                reconcileNote.NoteId,
+                reconcileVersionId,
+                userConfirmedStorage: true);
+            await uploadGate.WaitReachedAsync(TimeSpan.FromMinutes(3));
+            using (new FileStream(
+                       reconcileMaterialPath,
+                       FileMode.Open,
+                       FileAccess.ReadWrite,
+                       FileShare.None))
+            {
+                uploadGate.Release();
+                retainedUploadResult = await uploadTask;
+            }
+        }
+        finally
+        {
+            uploadGate.Release();
+            _gate.Disarm(uploadGate);
+        }
+
+        var retainedUpload = retainedUploadResult
+            ?? throw new XunitException("独占文件上传没有返回固定版本回执。");
+        Assert.Equal("Uploaded", retainedUpload.Upload.Phase);
+        Assert.Equal(
+            LocalNotePayloadCleanupOutcome.Retained,
+            retainedUpload.Cleanup?.Outcome);
+        Assert.Equal(
+            LocalNoteCleanupMaterialOutcome.InUseOrPermission,
+            Assert.Single(retainedUpload.Cleanup!.Materials).Outcome);
+        Assert.True(File.Exists(reconcileMaterialPath));
+
+        var reconcileGate = _gate.Arm(IsExactVersionRead);
+        NativeNotesWindow? reconcileWindow = null;
+        LocalNotePayloadCleanupResult? reconciled = null;
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                reconcileWindow = await OpenWindowAsync(reconcileNote.NoteId);
+                var titleBox = Assert.IsType<TextBox>(
+                    reconcileWindow.FindName("TitleBox"));
+                var body = BodyEditor(reconcileWindow);
+                titleBox.Text = reconcileTypedTitle;
+                body.Text = reconcileTypedBody;
+
+                var reconcileTask =
+                    reconcileWindow.ReconcileCleanupFromRetryEntryForTestAsync();
+                await reconcileGate.WaitReachedAsync(TimeSpan.FromMinutes(3));
+
+                var duringReceiptStore = new LocalNoteStore(_mainStore.Root);
+                var savedDraft = await duringReceiptStore.LoadAsync(reconcileNote.NoteId);
+                Assert.NotEqual(reconcileVersionId, savedDraft.CurrentVersionId);
+                Assert.Equal(reconcileTypedTitle, savedDraft.Title);
+                Assert.Contains(
+                    reconcileTypedBody,
+                    savedDraft.Markdown,
+                    StringComparison.Ordinal);
+                Assert.True(File.Exists(reconcileMaterialPath));
+                Assert.False(titleBox.IsEnabled);
+                Assert.False(body.IsEnabled);
+                Assert.True(body.IsReadOnly);
+
+                reconcileGate.Release();
+                reconciled = await reconcileTask;
+
+                Assert.True(titleBox.IsEnabled);
+                Assert.False(body.IsReadOnly);
+            });
+        }
+        finally
+        {
+            reconcileGate.Release();
+            _gate.Disarm(reconcileGate);
+            if (reconcileWindow is not null)
+            {
+                await wpf.RunAsync(() =>
+                {
+                    CloseWindow(reconcileWindow);
+                    return Task.CompletedTask;
+                });
+            }
+        }
+
+        var finalizedReconcile = reconciled
+            ?? throw new XunitException("「核对并重试清理」入口没有返回结果。");
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, finalizedReconcile.Outcome);
+        Assert.Contains("草稿", finalizedReconcile.Reason, StringComparison.Ordinal);
+        Assert.True(File.Exists(reconcileMaterialPath));
+        Assert.Equal(reconcileBytes, await File.ReadAllBytesAsync(reconcileMaterialPath));
+
+        var afterReconcileStore = new LocalNoteStore(_mainStore.Root);
+        var reconciledNote = await afterReconcileStore.LoadAsync(reconcileNote.NoteId);
+        Assert.Equal(reconcileTypedTitle, reconciledNote.Title);
+        Assert.Contains(
+            reconcileTypedBody,
+            reconciledNote.Markdown,
+            StringComparison.Ordinal);
+        Assert.NotEqual(reconcileVersionId, reconciledNote.CurrentVersionId);
+        var reconciledMaterial = await afterReconcileStore.ResolveMaterialFileAsync(
+            reconcileNote.NoteId,
+            reconcileMaterial.MaterialId);
+        Assert.Equal(
+            reconcileBytes,
+            await File.ReadAllBytesAsync(reconciledMaterial.AbsolutePath));
+
+        var reopenedStore = new LocalNoteStore(_mainStore.Root);
+        var reopenedProvider = BuildServices(reopenedStore, _mainApi, _mainAuth);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                SwapServices(reopenedProvider);
+                try
+                {
+                    var reopenedWindow = await OpenWindowAsync(reconcileNote.NoteId);
+                    try
+                    {
+                        Assert.Equal(
+                            reconcileTypedTitle,
+                            Assert.IsType<TextBox>(
+                                reopenedWindow.FindName("TitleBox")).Text);
+                        Assert.Contains(
+                            reconcileTypedBody,
+                            BodyEditor(reopenedWindow).Text,
+                            StringComparison.Ordinal);
+                        var materials = Assert.IsType<ListBox>(
+                            reopenedWindow.FindName("MaterialsList"));
+                        Assert.Contains(
+                            materials.Items.Cast<LocalNoteMaterial>(),
+                            item => item.MaterialId == reconcileMaterial.MaterialId);
+                    }
+                    finally
+                    {
+                        CloseWindow(reopenedWindow);
+                    }
+                }
+                finally
+                {
+                    SwapServices(_mainServices);
+                }
+            });
+        }
+        finally
+        {
+            await reopenedProvider.DisposeAsync();
+        }
+
+        TraceReceipt(
+            "reconcile-in-flight-edit",
+            new
+            {
+                reconcileNoteId = reconcileNote.NoteId,
+                reconcileCandidateVersionId = reconcileVersionId,
+                reconcileDraftVersionId = reconciledNote.CurrentVersionId,
+                reconcileTypedTitle,
+                reconcileCleanup = finalizedReconcile.Outcome,
+                reconcilePayloadRetained = File.Exists(reconcileMaterialPath),
+                reconcileMaterialSha256 = Sha256(reconcileBytes),
+            });
+    }
+
+    private static bool IsExactVersionRead(HttpRequestMessage request)
+        => request.Method == HttpMethod.Get
+           && request.RequestUri?.AbsolutePath.StartsWith(
+               "/api/v1/native-notes/versions/",
+               StringComparison.Ordinal) == true
+           && !request.RequestUri.AbsolutePath.EndsWith(
+               "/versions",
+               StringComparison.Ordinal);
+
     private async Task AssertExclusiveFileRetryAsync()
     {
         const string title = "Q07 Uploaded 独占文件保护";
@@ -1028,9 +1390,13 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
         private readonly object _sync = new();
         private GateSession? _current;
 
-        public GateSession Arm()
+        public GateSession Arm(
+            Func<HttpRequestMessage, bool>? matches = null,
+            HttpStatusCode? failWith = null)
         {
-            var session = new GateSession();
+            var session = new GateSession(
+                matches ?? IsUploadComplete,
+                failWith);
             lock (_sync)
             {
                 _current = session;
@@ -1038,6 +1404,12 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
 
             return session;
         }
+
+        private static bool IsUploadComplete(HttpRequestMessage request)
+            => request.Method == HttpMethod.Post
+               && request.RequestUri?.AbsolutePath.EndsWith(
+                   "/complete",
+                   StringComparison.Ordinal) == true;
 
         public void Disarm(GateSession session)
         {
@@ -1062,12 +1434,18 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
         }
     }
 
-    private sealed class GateSession
+    private sealed class GateSession(
+        Func<HttpRequestMessage, bool> matches,
+        HttpStatusCode? failWith)
     {
         private readonly TaskCompletionSource _reached =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _released =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Func<HttpRequestMessage, bool> Matches => matches;
+
+        public HttpStatusCode? FailWith => failWith;
 
         public Task WaitReachedAsync(TimeSpan timeout)
             => _reached.Task.WaitAsync(timeout);
@@ -1097,14 +1475,20 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             CancellationToken cancellationToken)
         {
             var session = _gate.Current;
-            if (session is not null
-                && request.Method == HttpMethod.Post
-                && request.RequestUri?.AbsolutePath.EndsWith(
-                    "/complete",
-                    StringComparison.Ordinal) == true)
+            if (session is not null && session.Matches(request))
             {
                 session.SignalReached();
                 await session.WaitReleasedAsync(cancellationToken);
+                if (session.FailWith is { } status)
+                {
+                    return new HttpResponseMessage(status)
+                    {
+                        Content = new StringContent(
+                            "{\"code\":500,\"message\":\"injected failure\",\"data\":null}",
+                            Encoding.UTF8,
+                            "application/json"),
+                    };
+                }
             }
 
             return await base.SendAsync(request, cancellationToken);

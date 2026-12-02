@@ -8,6 +8,10 @@ namespace Pim.Client.Core.Services.Notes;
 
 public sealed partial class LocalNoteStore
 {
+    internal Action<string>? MetadataWriteFaultForTest { get; set; }
+
+    internal Action? BeforeMaterialDeleteForTest { get; set; }
+
     private const int SchemaVersion = 1;
     private readonly string _root;
     private readonly LocalNoteImportLimits _importLimits;
@@ -1996,6 +2000,7 @@ public sealed partial class LocalNoteStore
         LocalNoteDocument note,
         CancellationToken cancellationToken)
     {
+        MetadataWriteFaultForTest?.Invoke("note");
         var directory = NoteDirectoryLocked(note.NoteId);
         Directory.CreateDirectory(directory);
         await AtomicWriteJsonAsync(NotePathLocked(note.NoteId), note, cancellationToken);
@@ -2061,6 +2066,7 @@ public sealed partial class LocalNoteStore
         LocalNoteVersion version,
         CancellationToken cancellationToken)
     {
+        MetadataWriteFaultForTest?.Invoke("version");
         var directory = VersionDirectoryLocked(noteId);
         Directory.CreateDirectory(directory);
         await AtomicWriteJsonAsync(VersionPathLocked(noteId, version.VersionId), version, cancellationToken);

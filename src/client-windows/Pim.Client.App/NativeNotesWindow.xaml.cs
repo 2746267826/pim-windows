@@ -1438,6 +1438,9 @@ public partial class NativeNotesWindow : Window
     internal Task<bool> OpenNoteForTestAsync(Guid noteId)
         => OpenNoteAsync(noteId);
 
+    internal Task<bool> SavePendingForTestAsync()
+        => SavePendingAsync();
+
     internal async Task<bool> OpenNoteAsync(Guid noteId)
     {
         var choice = ++_noteChoiceGeneration;
