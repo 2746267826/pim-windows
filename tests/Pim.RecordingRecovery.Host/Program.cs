@@ -256,14 +256,28 @@ internal static class Program
                 reason = recording.Reason,
             })
             .ToArray();
+        var versions = (await store.ListVersionsAsync(note.NoteId))
+            .Select(version => new
+            {
+                versionId = version.VersionId,
+                parentVersionId = version.ParentVersionId,
+                createdAt = version.CreatedAt,
+                reason = version.Reason.ToString(),
+                materialIds = version.MaterialIds,
+            })
+            .ToArray();
         return new
         {
             noteId = note.NoteId,
             title = note.Title,
+            createdAt = note.CreatedAt,
+            updatedAt = note.UpdatedAt,
+            currentVersionId = note.CurrentVersionId,
             listDisplayTitle = listDisplayProperty?.GetValue(summary) as string
                 ?? summary.Title,
             hasInterruptedRecording = interruptedRecordings.Length > 0,
             interruptedRecordings,
+            versions,
             materialCount = note.Materials.Count,
             materials,
         };
