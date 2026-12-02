@@ -197,6 +197,211 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
         });
     }
 
+    [Fact]
+    public async Task OffCanvasEraserDragUsesActualTrajectoryAndPreservesEdgeStroke()
+    {
+        await wpf.RunAsync(async () =>
+        {
+            var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+            var note = await store.CreateAsync("D08 越界橡皮");
+            note = await store.SaveAsync(note.NoteId, note.Title, "开头正文\n\n结尾正文");
+            var appServices = typeof(App).GetProperty(
+                nameof(App.Services),
+                BindingFlags.Public | BindingFlags.Static)!;
+            var previousServices = (IServiceProvider?)appServices.GetValue(null);
+            ServiceProvider? services = null;
+            NativeNotesWindow window = null!;
+            InkStrokeSnapshot edgeSnapshot = null!;
+            InkStrokeSnapshot diagonalSnapshot = null!;
+            var edgeId = Guid.Empty;
+            var diagonalId = Guid.Empty;
+            try
+            {
+                services = BuildServices(
+                    store,
+                    new WindowsRecordingService(store),
+                    new CloudNoteMaterialService(new ApiClient(), store, () => null));
+                appServices.SetValue(null, services);
+                window = new NativeNotesWindow
+                {
+                    Width = 1_000,
+                    Height = 820,
+                    Left = 20,
+                    Top = 20,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                };
+                window.Show();
+                window.Activate();
+                Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                window.UpdateLayout();
+
+                var addButton = Assert.IsType<Button>(
+                    window.FindName("AddHandwritingButton"));
+                addButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var editor = await WaitForInlineEditorAsync(window);
+                window.UpdateLayout();
+                var canvas = editor.Canvas;
+                Assert.True(canvas.ActualWidth >= 600);
+                Assert.True(canvas.ActualHeight >= 300);
+
+                await DrawWithRealPointerAsync(
+                    window,
+                    canvas,
+                    new Point(180, 315),
+                    new Point(310, 315),
+                    new Point(440, 315));
+                await DrawWithRealPointerAsync(
+                    window,
+                    canvas,
+                    new Point(500, 250),
+                    new Point(550, 280),
+                    new Point(600, 310));
+                Assert.Equal(2, editor.Editor.Strokes.Count);
+                Assert.Equal(2, canvas.Strokes.Count);
+                var edge = editor.Editor.Strokes[0];
+                var diagonal = editor.Editor.Strokes[1];
+                edgeId = edge.Id;
+                diagonalId = diagonal.Id;
+                edgeSnapshot = Snapshot(edge);
+                diagonalSnapshot = Snapshot(diagonal);
+
+                var eraserButton = Assert.IsType<Button>(FindButton(editor, "橡皮"));
+                eraserButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(InkCanvasEditingMode.None, canvas.EditingMode);
+
+                await EraseWithRealPointerAsync(
+                    window,
+                    canvas,
+                    new Point(40, 280),
+                    new Point(40, 380),
+                    new Point(540, 380));
+                Assert.Equal(2, editor.Editor.Strokes.Count);
+                Assert.Equal(2, canvas.Strokes.Count);
+                AssertStrokePreserved(
+                    edgeSnapshot,
+                    editor.Editor.Strokes.Single(stroke => stroke.Id == edgeId));
+                AssertStrokePreserved(
+                    diagonalSnapshot,
+                    editor.Editor.Strokes.Single(stroke => stroke.Id == diagonalId));
+
+                await EraseWithRealPointerAsync(
+                    window,
+                    canvas,
+                    new Point(450, 200),
+                    new Point(680, 380),
+                    new Point(100, 380),
+                    new Point(100, 280));
+                Assert.Equal(3, editor.Editor.Strokes.Count);
+                Assert.Equal(3, canvas.Strokes.Count);
+                AssertStrokePreserved(
+                    edgeSnapshot,
+                    editor.Editor.Strokes.Single(stroke => stroke.Id == edgeId));
+                var diagonalPiece = Assert.Single(
+                    editor.Editor.Strokes.Where(stroke => stroke.Id == diagonalId));
+                Assert.False(
+                    diagonalSnapshot.Points.SequenceEqual(
+                        diagonalPiece.Points.Select(point =>
+                            (point.X, point.Y, point.Pressure))));
+
+                var undoButton = Assert.IsType<Button>(FindButton(editor, "撤销"));
+                undoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(2, editor.Editor.Strokes.Count);
+                Assert.Equal(2, canvas.Strokes.Count);
+                AssertStrokePreserved(
+                    edgeSnapshot,
+                    editor.Editor.Strokes.Single(stroke => stroke.Id == edgeId));
+                AssertStrokePreserved(
+                    diagonalSnapshot,
+                    editor.Editor.Strokes.Single(stroke => stroke.Id == diagonalId));
+
+                var beforeSave = await store.LoadAsync(note.NoteId);
+                var saveButton = Assert.IsType<Button>(FindButton(editor, "保存手写"));
+                saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var saved = await WaitForVersionChangeAsync(
+                    store,
+                    note.NoteId,
+                    beforeSave.CurrentVersionId);
+                Assert.NotEqual(beforeSave.CurrentVersionId, saved.CurrentVersionId);
+            }
+            finally
+            {
+                if (window is not null)
+                {
+                    ForceClose(window);
+                }
+
+                appServices.SetValue(null, previousServices);
+                if (services is not null)
+                {
+                    await services.DisposeAsync();
+                }
+            }
+
+            var reopenedStore = new LocalNoteStore(store.Root);
+            var reopenedNote = await reopenedStore.LoadAsync(note.NoteId);
+            var source = Assert.Single(reopenedNote.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.HandwritingSource));
+            var sourceText = await File.ReadAllTextAsync(
+                Path.Combine(reopenedStore.Root, source.RelativePath),
+                new UTF8Encoding(false, true));
+            var parsed = LocalInkDocumentCodec.Parse(sourceText);
+            Assert.Equal(2, parsed.Strokes.Count);
+            AssertStrokePreserved(
+                edgeSnapshot,
+                parsed.Strokes.Single(stroke => stroke.Id == edgeId));
+            AssertStrokePreserved(
+                diagonalSnapshot,
+                parsed.Strokes.Single(stroke => stroke.Id == diagonalId));
+
+            services = BuildServices(
+                reopenedStore,
+                new WindowsRecordingService(reopenedStore),
+                new CloudNoteMaterialService(
+                    new ApiClient(),
+                    reopenedStore,
+                    () => null));
+            appServices.SetValue(null, services);
+            var reopenedWindow = new NativeNotesWindow
+            {
+                Width = 1_000,
+                Height = 820,
+                Left = 20,
+                Top = 20,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+            };
+            try
+            {
+                reopenedWindow.Show();
+                reopenedWindow.Activate();
+                Assert.True(await reopenedWindow.OpenNoteForTestAsync(note.NoteId));
+                reopenedWindow.UpdateLayout();
+                var editButton = await WaitForButtonAsync(
+                    reopenedWindow,
+                    "在正文中编辑笔迹");
+                editButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var reopenedEditor = await WaitForInlineEditorAsync(reopenedWindow);
+                reopenedWindow.UpdateLayout();
+                Assert.Equal(2, reopenedEditor.Editor.Strokes.Count);
+                AssertStrokePreserved(
+                    edgeSnapshot,
+                    reopenedEditor.Editor.Strokes.Single(stroke => stroke.Id == edgeId));
+                AssertStrokePreserved(
+                    diagonalSnapshot,
+                    reopenedEditor.Editor.Strokes.Single(stroke => stroke.Id == diagonalId));
+                Assert.Equal(2, reopenedEditor.Canvas.Strokes.Count);
+            }
+            finally
+            {
+                ForceClose(reopenedWindow);
+                appServices.SetValue(null, previousServices);
+                if (services is not null)
+                {
+                    await services.DisposeAsync();
+                }
+            }
+        });
+    }
+
     public void Dispose()
     {
         try
@@ -260,6 +465,28 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
     private static Button? FindButton(DependencyObject root, string content)
         => FindVisualChildren<Button>(root)
             .FirstOrDefault(button => Equals(button.Content, content));
+
+    private static InkStrokeSnapshot Snapshot(LocalInkStroke stroke)
+        => new(
+            stroke.Id,
+            stroke.Points
+                .Select(point => (point.X, point.Y, point.Pressure))
+                .ToArray(),
+            stroke.Color,
+            stroke.Width);
+
+    private static void AssertStrokePreserved(
+        InkStrokeSnapshot expected,
+        LocalInkStroke actual)
+    {
+        Assert.Equal(expected.Id, actual.Id);
+        Assert.True(
+            expected.Points.SequenceEqual(
+                actual.Points.Select(point => (point.X, point.Y, point.Pressure))),
+            "笔迹采样顺序、坐标或压力不一致。");
+        Assert.Equal(expected.Color, actual.Color);
+        Assert.Equal(expected.Width, actual.Width);
+    }
 
     private static IEnumerable<T> FindVisualChildren<T>(DependencyObject parent)
         where T : DependencyObject
@@ -360,6 +587,12 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr windowHandle);
+
+    private sealed record InkStrokeSnapshot(
+        Guid Id,
+        (double X, double Y, double Pressure)[] Points,
+        string Color,
+        double Width);
 
     private static class RealPointer
     {
