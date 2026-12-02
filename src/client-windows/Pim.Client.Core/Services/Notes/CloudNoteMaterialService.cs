@@ -318,7 +318,11 @@ public sealed class CloudNoteMaterialService
                 0);
         }
 
-        if (localVersion.PayloadState == LocalNotePayloadState.Cleaned)
+        if (localVersion.PayloadState == LocalNotePayloadState.Cleaned
+            && !await _store.HasPresentCleanupReceiptFilesAsync(
+                noteId,
+                versionId,
+                cancellationToken).ConfigureAwait(false))
         {
             return new LocalNotePayloadCleanupResult(
                 LocalNotePayloadCleanupOutcome.AlreadyCleaned,
@@ -477,7 +481,8 @@ public sealed class CloudNoteMaterialService
         }
         candidates.AddRange(versions
             .Where(version => version.PayloadState is LocalNotePayloadState.Retained
-                or LocalNotePayloadState.PartlyCleaned)
+                or LocalNotePayloadState.PartlyCleaned
+                or LocalNotePayloadState.Cleaned)
             .Select(version => version.VersionId));
 
         LocalNotePayloadCleanupResult? latest = null;

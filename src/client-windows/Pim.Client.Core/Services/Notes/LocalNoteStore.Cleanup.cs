@@ -44,8 +44,15 @@ public sealed partial class LocalNoteStore
                 authorization.NoteId,
                 authorization.VersionId,
                 cancellationToken);
-            if (version.PayloadState == LocalNotePayloadState.Cleaned)
+            var wasPartlyCleaned =
+                version.PayloadState == LocalNotePayloadState.PartlyCleaned;
+            if (version.PayloadState == LocalNotePayloadState.Cleaned
+                && !CleanupReceiptHasPresentFilesLocked(version.LastCleanup))
             {
+                await RepairNoteCleanupStateLockedAsync(
+                    note,
+                    version,
+                    cancellationToken);
                 return new LocalNotePayloadCleanupResult(
                     LocalNotePayloadCleanupOutcome.AlreadyCleaned,
                     "该固定版本的本机材料副本此前已清理。",
@@ -106,7 +113,6 @@ public sealed partial class LocalNoteStore
             }
 
             var materialReceipts = new List<LocalNoteCleanupMaterialReceipt>();
-            long releasedBytes = 0;
             foreach (var material in targetMaterials
                          .GroupBy(item => item.RelativePath, StringComparer.OrdinalIgnoreCase)
                          .Select(group => group.First()))
@@ -138,7 +144,6 @@ public sealed partial class LocalNoteStore
                     continue;
                 }
 
-                BeforeMaterialDeleteForTest?.Invoke();
                 try
                 {
                     var length = new FileInfo(path).Length;
@@ -164,8 +169,6 @@ public sealed partial class LocalNoteStore
                         continue;
                     }
 
-                    File.Delete(path);
-                    releasedBytes = checked(releasedBytes + length);
                     materialReceipts.Add(new LocalNoteCleanupMaterialReceipt
                     {
                         MaterialId = material.MaterialId,
@@ -181,91 +184,105 @@ public sealed partial class LocalNoteStore
                     materialReceipts.Add(FailedMaterial(
                         material,
                         LocalNoteCleanupMaterialOutcome.InUseOrPermission,
-                        "文件被占用或权限不足，未删除：" + ex.GetType().Name));
+                        "无法读取或校验该材料文件，未删除：" + ex.GetType().Name));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     materialReceipts.Add(FailedMaterial(
                         material,
                         LocalNoteCleanupMaterialOutcome.OtherFailure,
-                        "无法校验或删除该材料文件，未删除：" + ex.GetType().Name));
+                        "无法校验该材料文件，未删除：" + ex.GetType().Name));
                 }
             }
 
-            var deleted = materialReceipts.Count(item =>
-                item.Outcome == LocalNoteCleanupMaterialOutcome.Deleted);
-            var missing = materialReceipts.Count(item =>
-                item.Outcome == LocalNoteCleanupMaterialOutcome.AlreadyMissing);
-            var retained = materialReceipts.Count - deleted - missing;
-            var wasPartlyCleaned =
-                version.PayloadState == LocalNotePayloadState.PartlyCleaned;
-            var outcome = retained == 0
-                ? deleted == 0
-                    ? LocalNotePayloadCleanupOutcome.AlreadyCleaned
-                    : LocalNotePayloadCleanupOutcome.Cleaned
-                : deleted == 0 && missing == 0 && !wasPartlyCleaned
-                    ? LocalNotePayloadCleanupOutcome.Retained
-                    : LocalNotePayloadCleanupOutcome.PartlyCleaned;
-            var state = outcome switch
+            var planned = SummarizeCleanup(materialReceipts, wasPartlyCleaned);
+            var plannedReceipt = CreateCleanupReceipt(authorization, materialReceipts);
+            await PersistCleanupMetadataLockedAsync(
+                note,
+                version,
+                planned.State,
+                plannedReceipt,
+                rollbackVersionOnNoteFailure: true,
+                cancellationToken: cancellationToken);
+
+            long releasedBytes = 0;
+            var deletionChanged = false;
+            for (var index = 0; index < materialReceipts.Count; index++)
             {
-                LocalNotePayloadCleanupOutcome.Cleaned
-                    or LocalNotePayloadCleanupOutcome.AlreadyCleaned =>
-                    LocalNotePayloadState.Cleaned,
-                LocalNotePayloadCleanupOutcome.PartlyCleaned =>
-                    LocalNotePayloadState.PartlyCleaned,
-                _ => LocalNotePayloadState.Retained,
-            };
-            var reason = outcome switch
-            {
-                LocalNotePayloadCleanupOutcome.Cleaned =>
-                    "本次固定版本对应的本机材料副本已安全清理。",
-                LocalNotePayloadCleanupOutcome.AlreadyCleaned =>
-                    "本次固定版本的候选材料文件均已不在本机。",
-                LocalNotePayloadCleanupOutcome.PartlyCleaned =>
-                    "部分材料已清理，仍被引用、占用或校验不一致的材料继续保留。",
-                _ => "没有材料可以安全删除，本机原件全部保留。",
-            };
-            var receipt = new LocalNotePayloadCleanupReceipt
-            {
-                NoteId = authorization.NoteId,
-                VersionId = authorization.VersionId,
-                AccountScopeHash = authorization.ComputeAccountScopeHash(),
-                Phase = authorization.Phase,
-                IsCurrent = authorization.IsCurrent,
-                HasConflict = authorization.HasConflict,
-                CurrentVersionId = authorization.CurrentVersionId,
-                ManifestSha256 = authorization.ManifestSha256,
-                ReceiptSha256 = authorization.ComputeReceiptSha256(),
-                ConfirmedAt = DateTimeOffset.UtcNow,
-                Files = authorization.Files,
-                Materials = materialReceipts,
-            };
-            await WriteVersionLockedAsync(
-                note.NoteId,
-                version with
+                var receipt = materialReceipts[index];
+                if (receipt.Outcome != LocalNoteCleanupMaterialOutcome.Deleted)
                 {
-                    PayloadState = state,
-                    LastCleanup = receipt,
-                },
-                CancellationToken.None);
-            if (note.CurrentVersionId == version.VersionId)
+                    continue;
+                }
+
+                var material = targetMaterials.First(item =>
+                    item.MaterialId == receipt.MaterialId
+                    && string.Equals(
+                        item.RelativePath,
+                        receipt.RelativePath,
+                        StringComparison.OrdinalIgnoreCase));
+                if (!TryResolveMaterialPathLocked(receipt.RelativePath, out var path)
+                    || !File.Exists(path))
+                {
+                    materialReceipts[index] = FailedMaterial(
+                        material,
+                        LocalNoteCleanupMaterialOutcome.AlreadyMissing,
+                        null);
+                    deletionChanged = true;
+                    continue;
+                }
+
+                BeforeMaterialDeleteForTest?.Invoke();
+                try
+                {
+                    File.Delete(path);
+                    releasedBytes = checked(releasedBytes + receipt.Length);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    materialReceipts[index] = FailedMaterial(
+                        material,
+                        LocalNoteCleanupMaterialOutcome.InUseOrPermission,
+                        "文件被占用或权限不足，未删除：" + ex.GetType().Name);
+                    deletionChanged = true;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    materialReceipts[index] = FailedMaterial(
+                        material,
+                        LocalNoteCleanupMaterialOutcome.OtherFailure,
+                        "无法删除该材料文件，未删除：" + ex.GetType().Name);
+                    deletionChanged = true;
+                }
+            }
+
+            var final = planned;
+            var finalReceipt = plannedReceipt;
+            if (deletionChanged)
             {
-                await WriteNoteLockedAsync(
-                    note with
-                    {
-                        PayloadState = state,
-                        LastCleanup = receipt,
-                    },
-                    CancellationToken.None);
+                final = SummarizeCleanup(materialReceipts, wasPartlyCleaned);
+                finalReceipt = CreateCleanupReceipt(authorization, materialReceipts);
+                await PersistCleanupMetadataLockedAsync(
+                    note,
+                    version,
+                    final.State,
+                    finalReceipt,
+                    rollbackVersionOnNoteFailure: false,
+                    cancellationToken: cancellationToken);
             }
 
             await AppendCleanupLogLockedAsync(
-                CreateCleanupLog(authorization, receipt, outcome, reason, releasedBytes),
+                CreateCleanupLog(
+                    authorization,
+                    finalReceipt,
+                    final.Outcome,
+                    final.Reason,
+                    releasedBytes),
                 CancellationToken.None);
             return new LocalNotePayloadCleanupResult(
-                outcome,
-                reason,
-                receipt,
+                final.Outcome,
+                final.Reason,
+                finalReceipt,
                 materialReceipts,
                 releasedBytes);
         }
@@ -332,9 +349,209 @@ public sealed partial class LocalNoteStore
     {
         var materials = ResolveVersionMaterials(note, version)
             .GroupBy(item => item.RelativePath, StringComparer.OrdinalIgnoreCase)
-            .Select(group => FailedMaterial(group.First(), materialOutcome, failure))
+            .Select(group =>
+            {
+                var material = group.First();
+                if (!TryResolveMaterialPathLocked(material.RelativePath, out var path)
+                    || !File.Exists(path))
+                {
+                    return FailedMaterial(
+                        material,
+                        LocalNoteCleanupMaterialOutcome.AlreadyMissing,
+                        null);
+                }
+
+                return FailedMaterial(material, materialOutcome, failure);
+            })
             .ToArray();
-        var receipt = new LocalNotePayloadCleanupReceipt
+        var wasPartlyCleaned =
+            version.PayloadState == LocalNotePayloadState.PartlyCleaned;
+        var summary = SummarizeCleanup(materials, wasPartlyCleaned);
+        var effectiveReason =
+            summary.Outcome == LocalNotePayloadCleanupOutcome.Retained
+                ? reason
+                : reason + " " + summary.Reason;
+        var receipt = CreateCleanupReceipt(authorization, materials);
+        await WriteVersionLockedAsync(
+            note.NoteId,
+            version with
+            {
+                PayloadState = summary.State,
+                LastCleanup = receipt,
+            },
+            cancellationToken);
+        if (note.CurrentVersionId == version.VersionId)
+        {
+            await WriteNoteLockedAsync(
+                note with
+                {
+                    PayloadState = summary.State,
+                    LastCleanup = receipt,
+                },
+                cancellationToken);
+        }
+
+        await AppendCleanupLogLockedAsync(
+            CreateCleanupLog(
+                authorization,
+                receipt,
+                summary.Outcome,
+                effectiveReason,
+                0),
+            cancellationToken);
+        return new LocalNotePayloadCleanupResult(
+            summary.Outcome,
+            effectiveReason,
+            receipt,
+            materials,
+            0);
+    }
+
+    internal async Task<bool> HasPresentCleanupReceiptFilesAsync(
+        Guid noteId,
+        Guid versionId,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var version = await LoadVersionLockedAsync(
+                noteId,
+                versionId,
+                cancellationToken);
+            return CleanupReceiptHasPresentFilesLocked(version.LastCleanup);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private bool CleanupReceiptHasPresentFilesLocked(
+        LocalNotePayloadCleanupReceipt? receipt)
+    {
+        if (receipt is null)
+        {
+            return false;
+        }
+
+        foreach (var material in receipt.Materials)
+        {
+            if (material.Outcome != LocalNoteCleanupMaterialOutcome.Deleted)
+            {
+                continue;
+            }
+
+            if (!TryResolveMaterialPathLocked(material.RelativePath, out var path))
+            {
+                return true;
+            }
+
+            if (File.Exists(path))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task RepairNoteCleanupStateLockedAsync(
+        LocalNoteDocument note,
+        LocalNoteVersion version,
+        CancellationToken cancellationToken)
+    {
+        if (note.CurrentVersionId != version.VersionId
+            || note.PayloadState == version.PayloadState
+                && string.Equals(
+                    note.LastCleanup?.ReceiptSha256,
+                    version.LastCleanup?.ReceiptSha256,
+                    StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        await WriteNoteLockedAsync(
+            note with
+            {
+                PayloadState = version.PayloadState,
+                LastCleanup = version.LastCleanup,
+            },
+            cancellationToken);
+    }
+
+    private async Task PersistCleanupMetadataLockedAsync(
+        LocalNoteDocument note,
+        LocalNoteVersion version,
+        LocalNotePayloadState state,
+        LocalNotePayloadCleanupReceipt receipt,
+        bool rollbackVersionOnNoteFailure,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await WriteVersionLockedAsync(
+                note.NoteId,
+                version with
+                {
+                    PayloadState = state,
+                    LastCleanup = receipt,
+                },
+                CancellationToken.None);
+        }
+        catch (Exception ex) when (
+            ex is IOException or UnauthorizedAccessException or LocalNoteStoreException)
+        {
+            throw new LocalNoteStoreException(
+                "无法持久化整版本机清理回执；未删除任何材料。",
+                ex);
+        }
+
+        if (note.CurrentVersionId != version.VersionId)
+        {
+            return;
+        }
+
+        try
+        {
+            await WriteNoteLockedAsync(
+                note with
+                {
+                    PayloadState = state,
+                    LastCleanup = receipt,
+                },
+                CancellationToken.None);
+        }
+        catch (Exception ex) when (
+            ex is IOException or UnauthorizedAccessException or LocalNoteStoreException)
+        {
+            if (rollbackVersionOnNoteFailure)
+            {
+                try
+                {
+                    await WriteVersionLockedAsync(
+                        note.NoteId,
+                        version,
+                        CancellationToken.None);
+                }
+                catch
+                {
+                }
+            }
+
+            throw new LocalNoteStoreException(
+                rollbackVersionOnNoteFailure
+                    ? "无法更新笔记清理索引；已回滚版本回执，未删除任何材料。"
+                    : "无法更新笔记清理索引；版本回执已保留，重启后可核对续做。",
+                ex);
+        }
+    }
+
+    private static LocalNotePayloadCleanupReceipt CreateCleanupReceipt(
+        LocalNotePayloadCleanupAuthorization authorization,
+        IReadOnlyList<LocalNoteCleanupMaterialReceipt> materials)
+        => new()
         {
             NoteId = authorization.NoteId,
             VersionId = authorization.VersionId,
@@ -349,39 +566,46 @@ public sealed partial class LocalNoteStore
             Files = authorization.Files,
             Materials = materials,
         };
-        await WriteVersionLockedAsync(
-            note.NoteId,
-            version with
-            {
-                PayloadState = LocalNotePayloadState.Retained,
-                LastCleanup = receipt,
-            },
-            cancellationToken);
-        if (note.CurrentVersionId == version.VersionId)
-        {
-            await WriteNoteLockedAsync(
-                note with
-                {
-                    PayloadState = LocalNotePayloadState.Retained,
-                    LastCleanup = receipt,
-                },
-                cancellationToken);
-        }
 
-        await AppendCleanupLogLockedAsync(
-            CreateCleanupLog(
-                authorization,
-                receipt,
-                LocalNotePayloadCleanupOutcome.Retained,
-                reason,
-                0),
-            cancellationToken);
-        return new LocalNotePayloadCleanupResult(
-            LocalNotePayloadCleanupOutcome.Retained,
-            reason,
-            receipt,
-            materials,
-            0);
+    private static (
+        LocalNotePayloadCleanupOutcome Outcome,
+        LocalNotePayloadState State,
+        string Reason) SummarizeCleanup(
+        IReadOnlyList<LocalNoteCleanupMaterialReceipt> materials,
+        bool wasPartlyCleaned)
+    {
+        var deleted = materials.Count(item =>
+            item.Outcome == LocalNoteCleanupMaterialOutcome.Deleted);
+        var missing = materials.Count(item =>
+            item.Outcome == LocalNoteCleanupMaterialOutcome.AlreadyMissing);
+        var retained = materials.Count - deleted - missing;
+        var outcome = retained == 0
+            ? deleted == 0
+                ? LocalNotePayloadCleanupOutcome.AlreadyCleaned
+                : LocalNotePayloadCleanupOutcome.Cleaned
+            : deleted == 0 && missing == 0 && !wasPartlyCleaned
+                ? LocalNotePayloadCleanupOutcome.Retained
+                : LocalNotePayloadCleanupOutcome.PartlyCleaned;
+        var state = outcome switch
+        {
+            LocalNotePayloadCleanupOutcome.Cleaned
+                or LocalNotePayloadCleanupOutcome.AlreadyCleaned =>
+                LocalNotePayloadState.Cleaned,
+            LocalNotePayloadCleanupOutcome.PartlyCleaned =>
+                LocalNotePayloadState.PartlyCleaned,
+            _ => LocalNotePayloadState.Retained,
+        };
+        var reason = outcome switch
+        {
+            LocalNotePayloadCleanupOutcome.Cleaned =>
+                "本次固定版本对应的本机材料副本已安全清理。",
+            LocalNotePayloadCleanupOutcome.AlreadyCleaned =>
+                "本次固定版本的候选材料文件均已不在本机。",
+            LocalNotePayloadCleanupOutcome.PartlyCleaned =>
+                "部分材料已清理，仍被引用、占用或校验不一致的材料继续保留。",
+            _ => "没有材料可以安全删除，本机原件全部保留。",
+        };
+        return (outcome, state, reason);
     }
 
     private async Task<(HashSet<string> Paths, bool Unreadable)>

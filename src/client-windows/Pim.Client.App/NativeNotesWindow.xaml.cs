@@ -57,6 +57,7 @@ public partial class NativeNotesWindow : Window
     private bool _loadingCloudResult;
     private bool _restoringCloudSelection;
     private bool _refreshingCloudResults;
+    private bool _payloadReceiptInFlight;
     private bool _refreshingCloudVersions;
     private NoteDerivedArtifactDto? _selectedArtifact;
     private NoteDerivedVersionDto? _selectedDerivedVersion;
@@ -1547,7 +1548,10 @@ public partial class NativeNotesWindow : Window
     {
         CloudNoteMaterialSyncResult? result = null;
         var started = await _operations.TryRunExclusiveAsync(
-            async () => result = await UploadCurrentVersionCoreAsync());
+            async () => await RunWithPayloadReceiptFreezeAsync(async () =>
+            {
+                result = await UploadCurrentVersionCoreAsync();
+            }));
         if (!started)
         {
             throw new InvalidOperationException("当前笔记操作尚未结束，上传未开始。");
@@ -1561,7 +1565,10 @@ public partial class NativeNotesWindow : Window
     {
         LocalNotePayloadCleanupResult? result = null;
         var started = await _operations.TryRunExclusiveAsync(
-            async () => result = await ReconcileCleanupCoreAsync());
+            async () => await RunWithPayloadReceiptFreezeAsync(async () =>
+            {
+                result = await ReconcileCleanupCoreAsync();
+            }));
         if (!started)
         {
             throw new InvalidOperationException("当前笔记操作尚未结束，清理核对未开始。");
@@ -2059,6 +2066,27 @@ public partial class NativeNotesWindow : Window
     }
 
     /// <summary>
+    /// Upload and cleanup-reconcile receipts are whole-version decisions.
+    /// Editing is frozen for the duration so a title or body typed in the
+    /// window cannot stay outside the fixed version that the receipt and the
+    /// material cleanup are checked against.
+    /// </summary>
+    private async Task RunWithPayloadReceiptFreezeAsync(Func<Task> operation)
+    {
+        _payloadReceiptInFlight = true;
+        ApplyEditorInteractionState();
+        try
+        {
+            await operation();
+        }
+        finally
+        {
+            _payloadReceiptInFlight = false;
+            ApplyEditorInteractionState();
+        }
+    }
+
+    /// <summary>
     /// Runs a body-embedded handwriting write through the same Finish barrier
     /// as every other lifecycle entry. The lease is acquired before the save
     /// starts, so Finish either waits for the complete ink save or rejects it
@@ -2547,15 +2575,17 @@ public partial class NativeNotesWindow : Window
         var readOnly = hasCurrent
             && (_current!.IsServerSourceReadOnly || _current.IsLocalPayloadCleaned);
         var canInteract = !_finishing && !_closing;
-        var canEdit = hasCurrent && canInteract;
+        var canEdit = hasCurrent
+            && canInteract
+            && !_payloadReceiptInFlight;
         var recordingState = _recording.CurrentState;
         var stopping = recordingState.Phase == WindowsRecordingPhase.Stopping;
         TitleBox.IsEnabled = canEdit;
-        TitleBox.IsReadOnly = readOnly;
+        TitleBox.IsReadOnly = readOnly || _payloadReceiptInFlight;
         foreach (var editor in _flowEditors.Values)
         {
             editor.IsEnabled = canEdit;
-            editor.IsReadOnly = readOnly;
+            editor.IsReadOnly = readOnly || _payloadReceiptInFlight;
         }
         AddPhotoButton.IsEnabled = canEdit && !readOnly;
         AddHandwritingButton.IsEnabled = canEdit && !readOnly && !HasOpenInlineHandwritingEditor();
@@ -2584,7 +2614,7 @@ public partial class NativeNotesWindow : Window
         LibraryToggleButton.IsEnabled = canInteract;
         DocumentFlowPanel.IsEnabled = canInteract;
         MaterialsList.IsEnabled = canInteract;
-        CloudPanel.IsEnabled = canInteract;
+        CloudPanel.IsEnabled = canInteract && !_payloadReceiptInFlight;
         UpdateDeleteHandwritingButtonState();
     }
 
@@ -4260,7 +4290,10 @@ public partial class NativeNotesWindow : Window
         try
         {
             await TryRunNoteOperationAsync(
-                UploadCurrentVersionCoreAsync,
+                () => RunWithPayloadReceiptFreezeAsync(async () =>
+                {
+                    await UploadCurrentVersionCoreAsync();
+                }),
                 "正在结束并保存当前笔记，云端上传未开始。");
         }
         catch (Exception ex)
@@ -4724,7 +4757,10 @@ public partial class NativeNotesWindow : Window
         try
         {
             await TryRunNoteOperationAsync(
-                ReconcileCleanupCoreAsync,
+                () => RunWithPayloadReceiptFreezeAsync(async () =>
+                {
+                    await ReconcileCleanupCoreAsync();
+                }),
                 "正在结束并保存当前笔记，本机清理核对未开始。");
         }
         catch (Exception ex)
@@ -4738,6 +4774,12 @@ public partial class NativeNotesWindow : Window
         if (_current is null)
         {
             return null;
+        }
+
+        if (!await SavePendingCoreAsync())
+        {
+            throw new InvalidOperationException(
+                "当前笔记未能保存；本机清理核对未开始，本机原件保留。");
         }
 
         var cleanup = await _cloud.ReconcileResolvedCleanupAsync(_current.NoteId);

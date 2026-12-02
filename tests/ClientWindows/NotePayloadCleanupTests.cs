@@ -376,7 +376,7 @@ public sealed class NotePayloadCleanupTests : IDisposable
         var repeated = await reopened.CleanupUploadedVersionAsync(
             Authorization(bundle, "Uploaded"));
         Assert.Equal(LocalNotePayloadCleanupOutcome.AlreadyCleaned, repeated.Outcome);
-        Assert.Equal(1, (await reopened.ReadCleanupLogAsync()).Count);
+        Assert.Single(await reopened.ReadCleanupLogAsync());
     }
 
     [Fact]
