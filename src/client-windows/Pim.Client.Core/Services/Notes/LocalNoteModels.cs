@@ -59,11 +59,30 @@ public sealed record LocalNoteDocument
     public required string Title { get; init; }
     public required string Markdown { get; init; }
     public required List<LocalNoteMaterial> Materials { get; init; }
+    public LocalNoteInterruptedRecording? InterruptedRecording { get; init; }
+    public List<LocalNoteInterruptedRecording> InterruptedRecordings { get; init; } = [];
     public LocalNoteServerSource? ServerSource { get; init; }
 
     [JsonIgnore]
     public bool IsServerSourceReadOnly => ServerSource is not null;
+
+    [JsonIgnore]
+    public IReadOnlyList<LocalNoteInterruptedRecording> EffectiveInterruptedRecordings
+        => InterruptedRecordings.Count > 0
+            ? InterruptedRecordings
+            : InterruptedRecording is { } legacy
+                ? [legacy]
+                : [];
 }
+
+public sealed record LocalNoteInterruptedRecording(
+    Guid RecordingId,
+    int RecordingNumber,
+    int NextRecordingSegment,
+    DateTimeOffset InterruptedAt,
+    string Reason,
+    int? RecoveredSegmentCount = null,
+    int? PendingSegmentCount = null);
 
 public sealed record LocalNoteVersion
 {
@@ -138,7 +157,20 @@ public sealed record LocalNoteSummary(
     bool IsServerSource = false,
     Guid? ServerSourceNoteId = null,
     Guid? ServerSourceVersionId = null,
-    string? ReadError = null);
+    string? ReadError = null)
+{
+    public Guid? InterruptedRecordingId { get; init; }
+    public IReadOnlyList<Guid> InterruptedRecordingIds { get; init; } = [];
+
+    [JsonIgnore]
+    public bool HasInterruptedRecording
+        => InterruptedRecordingIds.Count > 0 || InterruptedRecordingId is not null;
+
+    [JsonIgnore]
+    public string ListDisplayTitle => HasInterruptedRecording
+        ? $"{Title} · 录音已中断"
+        : Title;
+}
 
 public enum LocalNoteSort
 {
@@ -162,7 +194,8 @@ public sealed record LocalNoteMaterialInput(
     long? DurationMilliseconds = null,
     Guid? RecordingId = null,
     int? RecordingSegment = null,
-    int? RecordingChunkIndex = null);
+    int? RecordingChunkIndex = null,
+    long? RecordingSamples = null);
 
 public sealed record LocalNoteBundleExport(
     Guid NoteId,

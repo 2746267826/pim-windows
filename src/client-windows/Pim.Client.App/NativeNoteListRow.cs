@@ -68,6 +68,10 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
 
     public string Title => Presentation.Title;
 
+    public string ListDisplayTitle => Note.HasInterruptedRecording
+        ? $"{Presentation.Title} · 录音已中断"
+        : Presentation.Title;
+
     public string CreatedText => Presentation.CreatedText;
 
     public string UpdatedText => Presentation.UpdatedText;

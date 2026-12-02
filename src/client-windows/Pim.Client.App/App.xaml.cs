@@ -96,6 +96,17 @@ public partial class App : Application
             Services = Pim.Client.App.Startup.ConfigureServices();
             Logger.Info("DI configured");
             BootstrapLog.Write("DI configured");
+            try
+            {
+                await Services.GetRequiredService<WindowsRecordingService>()
+                    .RecoverInterruptedRecordingsAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Interrupted recording recovery failed at startup: {ex.Message}");
+                BootstrapLog.Write($"Interrupted recording recovery failed at startup: {ex}");
+            }
+
             SingleInstanceCommandChannel.StartServer(
                 () => Dispatcher.Invoke(new Action(ShowNotesWindow)));
 
