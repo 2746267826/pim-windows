@@ -696,11 +696,16 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
                     Assert.Equal(1, recording.CurrentState.SegmentNumber);
                     captures.Last!.Emit(a2Pcm);
                     recordButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var statusText = Assert.IsType<TextBlock>(
+                        window.FindName("RecordingStatusText"));
                     await WaitForWindowAsync(
                         window,
                         () => !recording.IsRecording
                             && recording.CurrentState.Phase
-                                == WindowsRecordingPhase.Completed,
+                                == WindowsRecordingPhase.Completed
+                            && statusText.Text.Contains(
+                                "录音 2",
+                                StringComparison.Ordinal),
                         "保存 A 后应保留 B 的续录入口");
 
                     var afterA = await store.LoadAsync(note.NoteId);
@@ -717,7 +722,7 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
                     Assert.Equal(2, bMarker.RecordingNumber);
                     Assert.Contains(
                         "录音 2",
-                        ((TextBlock)window.FindName("RecordingStatusText")).Text,
+                        statusText.Text,
                         StringComparison.Ordinal);
 
                     continueButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
