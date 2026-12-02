@@ -20,6 +20,7 @@ using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Button = System.Windows.Controls.Button;
+using CheckBox = System.Windows.Controls.CheckBox;
 using ComboBox = System.Windows.Controls.ComboBox;
 using ComboBoxItem = System.Windows.Controls.ComboBoxItem;
 using Expander = System.Windows.Controls.Expander;
@@ -136,6 +137,107 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Contains("已加载 2 / 2 条", window.SearchStatusForTest, StringComparison.Ordinal);
                     Assert.False(window.SearchReturnVisibleForTest);
                     Assert.Equal(new[] { "1", "1" }, handler.SearchRequests.Select(request => request.Page));
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-01/02：六类内容范围必须是真实可独立勾选的窗口入口，默认全选。
+    /// 搜索请求要携带当前选择；取消正文后不得再按全量发送；显式空范围必须
+    /// 给出明确状态且不发出请求，不能把空选择当成“未传参数”回退全量。
+    /// </summary>
+    [Fact]
+    public async Task SixNoteFieldControlsDefaultToAllAndCarrySelectedFieldsIntoTheSearchRequest()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("六类范围");
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "六类",
+            items: [Hit(note.NoteId, note.Title, "……六类……", ("body", "正文", 1))],
+            totalCount: 1));
+        handler.EnqueuePage(Page(
+            query: "六类",
+            items: [Hit(note.NoteId, note.Title, "……六类……", ("body", "正文", 1))],
+            totalCount: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+
+                    var title = Assert.IsType<CheckBox>(
+                        window.FindName("ServerSearchFieldTitle"));
+                    var body = Assert.IsType<CheckBox>(
+                        window.FindName("ServerSearchFieldBody"));
+                    var transcript = Assert.IsType<CheckBox>(
+                        window.FindName("ServerSearchFieldTranscript"));
+                    var summary = Assert.IsType<CheckBox>(
+                        window.FindName("ServerSearchFieldSummary"));
+                    var overview = Assert.IsType<CheckBox>(
+                        window.FindName("ServerSearchFieldOverview"));
+                    var tags = Assert.IsType<CheckBox>(
+                        window.FindName("ServerSearchFieldTags"));
+                    Assert.All(
+                        new[] { title, body, transcript, summary, overview, tags },
+                        control => Assert.True(
+                            control.IsChecked == true,
+                            $"六类范围默认必须全选：{control.Name}"));
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    searchBox.Text = "六类";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 1);
+                    Assert.Equal(
+                        "title,body,transcript,summary,overview,tags",
+                        handler.SearchNoteFields[0]);
+                    Assert.Equal("六类", handler.SearchRequests[0].Query);
+
+                    body.IsChecked = false;
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 2);
+                    Assert.Equal(
+                        "title,transcript,summary,overview,tags",
+                        handler.SearchNoteFields[1]);
+                    Assert.Equal("六类", handler.SearchRequests[1].Query);
+
+                    foreach (var control in new[]
+                             {
+                                 title, body, transcript, summary, overview, tags,
+                             })
+                    {
+                        control.IsChecked = false;
+                    }
+
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await PumpAsync(window, 100);
+                    Assert.Equal(2, handler.SearchRequests.Count);
+                    Assert.Contains(
+                        "至少选择一类",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
                 }
                 finally
                 {
@@ -596,6 +698,130 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         text => text.Text.Contains("旧签名", StringComparison.Ordinal));
                     var notice = Assert.IsType<string>(window.SearchNoticeForTest);
                     Assert.Contains("本机材料卡片中没有找到对应条目", notice, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-04：结果里的手写序号 0 指向打开前的原卡 A。打开前删除 A，原第二
+    /// 张手写卡 B 会移入序号 0；此时必须按“同一固定版、同一材料身份”核对，
+    /// 不得把 A 的摘录贴到 B，也不得静默选中替代卡。
+    /// </summary>
+    [Fact]
+    public async Task StaleHandwritingOrdinalFailsClosedAfterTheOriginalCardIsRemoved()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("旧序号手写");
+        var ink = """{"schemaVersion":1,"width":320,"height":180,"strokes":[[[10,20,0.5],[30,40,0.5]]]}""";
+        await using (var firstPng = new MemoryStream(PhotoBytes()))
+        {
+            note = await store.AddHandwritingAsync(
+                note.NoteId,
+                firstPng,
+                ink,
+                "手写-A",
+                320,
+                180,
+                expectedCurrentVersionId: note.CurrentVersionId);
+        }
+        var firstPreview = Assert.Single(
+            note.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting));
+        await using (var secondPng = new MemoryStream(PhotoBytes()))
+        {
+            note = await store.AddMaterialsAsync(
+                note.NoteId,
+                [
+                    new LocalNoteMaterialInput(
+                        secondPng,
+                        "手写-B.png",
+                        LocalNoteMaterialKind.Handwriting,
+                        "image/png",
+                        320,
+                        180),
+                ]);
+        }
+        var secondPreview = Assert.Single(
+            note.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting
+                && material.MaterialId != firstPreview.MaterialId));
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "甲手写摘录",
+            items:
+            [
+                Hit(
+                    note.NoteId,
+                    note.Title,
+                    "……甲手写摘录……",
+                    ("handwriting", "手写文字", 0)),
+            ],
+            totalCount: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    Assert.Equal(1, await window.SearchForTestAsync("甲手写摘录"));
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var materialsList = Assert.IsType<ListBox>(
+                        window.FindName("MaterialsList"));
+                    var document = Assert.IsType<StackPanel>(
+                        window.FindName("DocumentFlowPanel"));
+
+                    var beforeRemoval = await store.LoadAsync(note.NoteId);
+                    await store.RemoveHandwritingAsync(
+                        note.NoteId,
+                        firstPreview.MaterialId,
+                        expectedCurrentVersionId: beforeRemoval.CurrentVersionId);
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var remaining = Assert.Single(
+                        materialsList.Items.OfType<LocalNoteMaterial>());
+                    Assert.Equal(secondPreview.MaterialId, remaining.MaterialId);
+
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    Assert.True(openButton.IsEnabled);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId
+                              && window.SearchNoticeForTest is not null,
+                        "打开已被删除材料的手写搜索结果");
+
+                    Assert.Null(materialsList.SelectedItem);
+                    Assert.DoesNotContain(
+                        FindVisualChildren<TextBlock>(document),
+                        text => text.Text.Contains(
+                            "甲手写摘录",
+                            StringComparison.Ordinal));
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.True(
+                        notice.Contains("已更新", StringComparison.Ordinal)
+                        || notice.Contains("不存在", StringComparison.Ordinal)
+                        || notice.Contains("材料已变化", StringComparison.Ordinal),
+                        $"旧手写命中应提示材料已变化，实际：{notice}");
                 }
                 finally
                 {
@@ -3234,6 +3460,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 .Where(request => request.Path == "/api/v1/search")
                 .ToList();
 
+        public List<string> SearchNoteFields { get; } = [];
+
         public List<(Guid NoteId, Guid VersionId)> ProcessingRequests { get; } = [];
 
         public List<(Guid TaskId, int Offset, int Limit)> SegmentRequests { get; } = [];
@@ -3366,6 +3594,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             }
 
             var query = ParseQuery(request.RequestUri!.Query);
+            SearchNoteFields.Add(query.GetValueOrDefault("noteFields", string.Empty));
             Requests.Add((
                 request.RequestUri.AbsolutePath,
                 query.GetValueOrDefault("scope", string.Empty),

@@ -120,6 +120,110 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
         }
     }
 
+    /// <summary>
+    /// A02-03：列表行必须按真实交付的 PCM 样本跨秒更新。0.6 秒样本显示
+    /// 00:00；暂停后等待一秒以上仍冻结；继续并交付到累计 1.0 秒后显示 00:01。
+    /// </summary>
+    [Fact]
+    public async Task RecordingRowCrossesSecondBoundaryOnlyAfterDeliveredSamples()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("跨秒录音");
+        var other = await store.CreateAsync("未录音");
+        var capture = new WindowCaptureFactory();
+        await using var recording = new WindowsRecordingService(
+            store,
+            capture,
+            Path.Combine(_root, "recordings"));
+        var api = new ApiClient(() => new ThrowingHandler());
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(new CloudNoteMaterialService(api, store, () => null))
+            .AddSingleton(api)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow { Width = 1280 };
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
+                    var row = Assert.Single(
+                        list.Items.OfType<NativeNoteListRow>(),
+                        item => item.Note.NoteId == note.NoteId);
+                    var otherRow = Assert.Single(
+                        list.Items.OfType<NativeNoteListRow>(),
+                        item => item.Note.NoteId == other.NoteId);
+
+                    await window.ToggleRecordingAsync();
+                    capture.Last!.Emit(PcmSamples(9_600));
+                    await WaitForWindowAsync(
+                        window,
+                        () => row.RecordingText.Contains(
+                            "录音中 00:00",
+                            StringComparison.Ordinal),
+                        "交付 0.6 秒样本后行内显示 00:00");
+                    Assert.Equal("无录音", otherRow.RecordingText);
+
+                    var pause = Assert.IsType<Button>(
+                        window.FindName("PauseRecordingButton"));
+                    pause.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var paused = recording.CurrentState;
+                    var pausedText = row.RecordingText;
+                    Assert.Equal(WindowsRecordingPhase.Suspended, paused.Phase);
+                    Assert.Contains(
+                        "录音已暂停 00:00",
+                        pausedText,
+                        StringComparison.Ordinal);
+                    await Task.Delay(1100);
+                    Assert.Equal(paused.Elapsed, recording.CurrentState.Elapsed);
+                    Assert.Equal(pausedText, row.RecordingText);
+
+                    var resume = Assert.IsType<Button>(
+                        window.FindName("ContinueRecordingButton"));
+                    resume.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Phase
+                            == WindowsRecordingPhase.Recording,
+                        "继续按钮应恢复采集");
+                    capture.Last!.Emit(PcmSamples(6_400));
+                    await WaitForWindowAsync(
+                        window,
+                        () => row.RecordingText.Contains(
+                                  "累计录音 00:01",
+                                  StringComparison.Ordinal)
+                              && row.RecordingText.Contains(
+                                  "录音中 00:01",
+                                  StringComparison.Ordinal),
+                        "交付满一秒样本后行内跨到 00:01");
+                    Assert.Equal("无录音", otherRow.RecordingText);
+                }
+                finally
+                {
+                    typeof(NativeNotesWindow).GetField(
+                            "_allowClose",
+                            BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(window, true);
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+        }
+    }
+
     [Fact]
     public async Task TrayCreationOpensAnEditableNoteAndCanReturnToThePausedRecording()
     {
