@@ -50,6 +50,7 @@
     <Compile Include="../ClientWindows/NativeWorkbenchBehaviorTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteMouseHandwritingTests.cs" />
     <Compile Include="../ClientWindows/NativeNotesRecordingWindowTests.cs" />
+    <Compile Include="../ClientWindows/NativeNotesRecoveryWindowTests.cs" />
     <Compile Include="../ClientWindows/NoteEntryWindowBehaviorTests.cs" />
     <Compile Include="../ClientWindows/RemoteComputerHistoryWindowTests.cs" />
     <Compile Include="../ClientWindows/NoteTaskSuggestionUiStateTests.cs" />
@@ -58,6 +59,9 @@
     <Compile Include="../ClientWindows/WpfApplicationFixture.cs" />
     <Compile Include="../ClientWindows/WindowsControlledProcessRunnerTests.cs" />
     <Compile Include="../ClientWindows/WindowsRecordingServiceTests.cs" />
+    <Compile Include="../ClientWindows/WindowsRecordingRecoveryTests.cs" />
+    <Compile Include="../ClientWindows/WindowsRecordingRecoveryProcessTests.cs" />
+    <Compile Include="../ClientWindows/RecordingRecoveryTestSupport.cs" />
     <Compile Include="../ClientWindows/WindowsResourceSnapshotProviderTests.cs" />
   </ItemGroup>
 
@@ -67,6 +71,8 @@
     <ProjectReference Include="../../src/client-windows/Pim.Client.Infrastructure/Pim.Client.Infrastructure.csproj" />
     <ProjectReference Include="../Pim.LocalRuntime.Helper/Pim.LocalRuntime.Helper.csproj"
                       ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../Pim.RecordingRecovery.Host/Pim.RecordingRecovery.Host.csproj"
+                      ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <Target Name="CopyLocalRuntimeHelper" AfterTargets="Build">
@@ -75,6 +81,15 @@
     </ItemGroup>
     <Copy SourceFiles="@(LocalRuntimeHelperFiles)"
           DestinationFolder="$(OutDir)helper\%(RecursiveDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyRecordingRecoveryHost" AfterTargets="Build">
+    <ItemGroup>
+      <RecordingRecoveryHostFiles Include="$(MSBuildThisFileDirectory)..\Pim.RecordingRecovery.Host\bin\$(Configuration)\net8.0-windows\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(RecordingRecoveryHostFiles)"
+          DestinationFolder="$(OutDir)recovery-host\%(RecursiveDir)"
           SkipUnchangedFiles="true" />
   </Target>
 
