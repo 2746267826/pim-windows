@@ -2412,9 +2412,10 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
     {
         await wpf.RunAsync(async () =>
         {
+            const string originalBody = "照片前后的正文";
             var store = new LocalNoteStore(Path.Combine(_root, "notes"));
             var note = await store.CreateAsync("D01 照片定位提交失败");
-            var seeded = await store.SaveAsync(note.NoteId, note.Title, "照片前后的正文");
+            var seeded = await store.SaveAsync(note.NoteId, note.Title, originalBody);
             var versionCountBefore = (await store.ListVersionsAsync(note.NoteId)).Count;
             var versions = Path.Combine(
                 store.Root,
@@ -2429,6 +2430,11 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 window.Show();
                 await window.AwaitInitializationForTestAsync();
                 await window.LoadNoteForTestAsync(note.NoteId);
+                var bodyBeforeImport = Assert.Single(window.FlowEditorsForTest());
+                Assert.Equal(originalBody, bodyBeforeImport.Text);
+                window.SetFlowCaretForTest(
+                    Assert.IsType<string>(bodyBeforeImport.Tag),
+                    1);
                 var photoPath = Path.Combine(_root, "marker-failure.png");
                 await File.WriteAllBytesAsync(photoPath, CreatePreviewPng());
                 var markerWriteFailed = false;
@@ -2450,6 +2456,9 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.True(markerWriteFailed, notice);
                 Assert.Contains("照片已保存为材料", notice, StringComparison.Ordinal);
                 Assert.Contains("未能插入正文", notice, StringComparison.Ordinal);
+                Assert.Equal(
+                    originalBody,
+                    Assert.Single(window.FlowEditorsForTest()).Text);
                 var current = window.CurrentNoteForTest
                     ?? throw new InvalidOperationException("照片导入后没有当前笔记。");
                 var photo = current.Materials.Single(
@@ -2493,17 +2502,56 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
 
                 var finalStore = new LocalNoteStore(store.Root);
                 var finalNote = await finalStore.LoadAsync(note.NoteId);
-                Assert.Contains(marker, finalNote.Markdown, StringComparison.Ordinal);
+                var expectedFinal = NativeNoteDocumentLayout.InsertMarkers(
+                    originalBody,
+                    1,
+                    [photo.MaterialId]).Markdown;
+                Assert.Equal(expectedFinal, finalNote.Markdown);
                 Assert.NotNull(finalNote.Materials.Single(
                     material => material.Kind == LocalNoteMaterialKind.Photo));
                 Assert.Equal(
                     versionCountBefore + 2,
                     (await finalStore.ListVersionsAsync(note.NoteId)).Count);
                 Assert.Equal(
-                    "照片前后的正文",
+                    originalBody,
                     (await finalStore.LoadVersionAsync(
                         note.NoteId,
                         seeded.CurrentVersionId)).Markdown);
+
+                await using var finalRecording = new WindowsRecordingService(finalStore);
+                var finalWindow = new NativeNotesWindow(
+                    finalStore,
+                    finalRecording,
+                    new CloudNoteMaterialService(new ApiClient(), finalStore, () => null));
+                try
+                {
+                    finalWindow.Show();
+                    await finalWindow.AwaitInitializationForTestAsync();
+                    await finalWindow.LoadNoteForTestAsync(note.NoteId);
+                    finalWindow.UpdateLayout();
+                    Assert.Equal(
+                        expectedFinal,
+                        finalWindow.CurrentNoteForTest?.Markdown);
+                    var expectedEditors = NativeNoteFlowDocument.Create(
+                            expectedFinal,
+                            finalNote.Materials)
+                        .Blocks
+                        .Where(block => block.IsEditableText)
+                        .Select(block => block.Text)
+                        .ToArray();
+                    Assert.Equal(
+                        expectedEditors,
+                        finalWindow.FlowEditorsForTest()
+                            .Select(editor => editor.Text)
+                            .ToArray());
+                }
+                finally
+                {
+                    finalWindow.Close();
+                    await WaitUntilAsync(
+                        () => Task.FromResult(!finalWindow.IsVisible),
+                        "照片定位最终读回窗口关闭");
+                }
             }
             finally
             {
@@ -2854,6 +2902,9 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 await import.WaitAsync(TimeSpan.FromSeconds(30));
 
                 await WaitForNoticeAsync(window, "照片已保存为材料");
+                Assert.Equal(
+                    savedBody + "\n" + recoveryReadText,
+                    Assert.Single(window.FlowEditorsForTest()).Text);
                 var keptAfterRecovery = window.FlowEditorsForTest().Any(
                     editor => editor.Text.Contains(recoveryReadText, StringComparison.Ordinal));
                 var reopenedStore = new LocalNoteStore(store.Root);
@@ -2879,7 +2930,12 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
 
                 var finalStore = new LocalNoteStore(store.Root);
                 var final = await finalStore.LoadAsync(note.NoteId);
-                Assert.Equal(2, final.Markdown.Split(marker, StringSplitOptions.None).Length);
+                var recoveredBody = savedBody + "\n" + recoveryReadText;
+                var expectedFinal = NativeNoteDocumentLayout.InsertMarkers(
+                    recoveredBody,
+                    savedBody.Length,
+                    [photo.MaterialId]).Markdown;
+                Assert.Equal(expectedFinal, final.Markdown);
                 Assert.Equal(versionCountBefore + 2, (await finalStore.ListVersionsAsync(note.NoteId)).Count);
                 var savedAfterRetry = final.Markdown.Contains(recoveryReadText, StringComparison.Ordinal);
 
@@ -2893,6 +2949,22 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     finalWindow.Show();
                     await finalWindow.AwaitInitializationForTestAsync();
                     await finalWindow.LoadNoteForTestAsync(note.NoteId);
+                    finalWindow.UpdateLayout();
+                    Assert.Equal(
+                        expectedFinal,
+                        finalWindow.CurrentNoteForTest?.Markdown);
+                    var expectedEditors = NativeNoteFlowDocument.Create(
+                            expectedFinal,
+                            final.Materials)
+                        .Blocks
+                        .Where(block => block.IsEditableText)
+                        .Select(block => block.Text)
+                        .ToArray();
+                    Assert.Equal(
+                        expectedEditors,
+                        finalWindow.FlowEditorsForTest()
+                            .Select(editor => editor.Text)
+                            .ToArray());
                     var keptAfterReopen = finalWindow.FlowEditorsForTest().Any(
                         editor => editor.Text.Contains(recoveryReadText, StringComparison.Ordinal));
                     Assert.True(keptAfterRecovery && savedAfterRetry && keptAfterReopen,
