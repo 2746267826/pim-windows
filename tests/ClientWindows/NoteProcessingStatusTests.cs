@@ -338,6 +338,7 @@ public sealed class NoteProcessingStatusTests
             ["failedItems"] = asrFailedItems,
             ["hasResult"] = true,
             ["errors"] = asrErrors,
+            ["items"] = new JsonArray(),
         };
         if (includeOptionalFields)
         {
@@ -357,6 +358,7 @@ public sealed class NoteProcessingStatusTests
             ["failedItems"] = 0,
             ["hasResult"] = false,
             ["errors"] = new JsonArray(),
+            ["items"] = new JsonArray(),
         };
         if (includeOptionalFields)
         {

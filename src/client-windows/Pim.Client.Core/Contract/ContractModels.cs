@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // 本文件由工具生成，请勿手工修改 / GENERATED FILE — DO NOT EDIT BY HAND.
 //
-//   契约快照      : contract/openapi.json (sha256 ac6a77a8c343a29ee5df93f197c1ba5f2c4753c361259043cd4c459a8a4b1d27)
+//   契约快照      : contract/openapi.json (sha256 63168eee8ce56162e9ad84fefdc1f37c3760097ef4bd41ca9a9ae8e0b56cd92e)
 //   operation 清单: scripts/contract/client-operations.json
 //   生成器        : scripts/contract/generate-csharp.py
 //   重新生成      : bash scripts/ci/generate-contract-csharp.sh
@@ -2843,6 +2843,9 @@ public sealed class NoteProcessingChainDto
     /// <summary>契约字段 <c>hasResult</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("hasResult")]
     public required bool HasResult { get; set; }
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NoteProcessingItemDto> Items { get; set; }
     /// <summary>契约字段 <c>kind</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("kind")]
     public required NoteProcessingTaskKind Kind { get; set; }
@@ -2901,6 +2904,20 @@ public sealed class NoteProcessingIssueDto
     public NoteProcessingTaskKind? Task { get; set; }
 }
 
+/// <summary>契约 <c>components.schemas.NoteProcessingItemDto</c>（response）。</summary>
+public sealed class NoteProcessingItemDto
+{
+    /// <summary>契约字段 <c>error</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("error")]
+    public string? Error { get; set; }
+    /// <summary>契约字段 <c>key</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("key")]
+    public required string Key { get; set; }
+    /// <summary>契约字段 <c>state</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("state")]
+    public required string State { get; set; }
+}
+
 /// <summary>契约 <c>components.schemas.NoteProcessingState</c>（response）。</summary>
 /// <summary>
 /// 契约枚举 <c>NoteProcessingState</c>：wire 值由生成 converter 精确往返。
@@ -2955,6 +2972,12 @@ public sealed class NoteProcessingStatusDto
     /// <summary>契约字段 <c>processingId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("processingId")]
     public required string ProcessingId { get; set; }
+    /// <summary>契约字段 <c>recycleStopped</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recycleStopped")]
+    public bool RecycleStopped { get; set; }
+    /// <summary>契约字段 <c>resumePending</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("resumePending")]
+    public bool ResumePending { get; set; }
     /// <summary>契约字段 <c>scope</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("scope")]
     public required string Scope { get; set; }
