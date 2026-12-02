@@ -2328,8 +2328,11 @@ public sealed partial class LocalNoteStore
         MetadataWriteFaultForTest?.Invoke("version");
         var directory = VersionDirectoryLocked(noteId);
         Directory.CreateDirectory(directory);
+        var versionPath = VersionPathLocked(noteId, version.VersionId);
         await AtomicWriteJsonAsync(
-            PendingVersionPathLocked(noteId, version.VersionId),
+            File.Exists(versionPath)
+                ? versionPath
+                : PendingVersionPathLocked(noteId, version.VersionId),
             version,
             cancellationToken);
     }
