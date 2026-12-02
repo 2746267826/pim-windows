@@ -66,6 +66,7 @@ public partial class NativeNotesWindow : Window
     private int _payloadReceiptFreezeDepth;
     private bool _refreshingCloudVersions;
     private bool _materialImportInFlight;
+    private int _inlineHandwritingOpenInFlight;
     private NoteDerivedArtifactDto? _selectedArtifact;
     private NoteDerivedVersionDto? _selectedDerivedVersion;
     private NoteDerivedVersionSummaryDto? _selectedDerivedVersionSummary;
@@ -849,6 +850,12 @@ public partial class NativeNotesWindow : Window
         if (_materialImportInFlight)
         {
             ShowNotice("正在导入材料；请等待导入完成后再手写。");
+            return;
+        }
+
+        if (HasOpenInlineHandwritingEditor() || _inlineHandwritingOpenInFlight > 0)
+        {
+            ShowNotice("正文内还有未保存的手写；请先保存或取消。");
             return;
         }
 
@@ -2448,7 +2455,7 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        if (HasOpenInlineHandwritingEditor())
+        if (HasOpenInlineHandwritingEditor() || _inlineHandwritingOpenInFlight > 0)
         {
             ShowNotice("正文内还有未保存的手写；请先保存或取消，再导入材料。");
             return;
@@ -2475,6 +2482,12 @@ public partial class NativeNotesWindow : Window
                     return;
                 }
 
+                if (HasOpenInlineHandwritingEditor() || _inlineHandwritingOpenInFlight > 0)
+                {
+                    ShowNotice("正文内还有未保存的手写；请先保存或取消，再导入材料。");
+                    return;
+                }
+
                 var beforeIds = _current.Materials
                     .Select(material => material.MaterialId)
                     .ToHashSet();
@@ -2495,6 +2508,7 @@ public partial class NativeNotesWindow : Window
                     }
                 }
 
+                UpdateMaterials(rebuildFlow: false);
                 var newMaterialIds = _current.Materials
                     .Where(material => !beforeIds.Contains(material.MaterialId))
                     .Where(material => kind == LocalNoteMaterialKind.Photo
@@ -2507,10 +2521,22 @@ public partial class NativeNotesWindow : Window
                 SetMarkdownWithInsertedMarkers(newMaterialIds);
                 if (!await SavePendingCoreAsync())
                 {
+                    _current = await _store.LoadAsync(_current.NoteId);
+                    SetDocumentFlow(_current.Markdown);
+                    UpdateMaterials(rebuildFlow: false);
+                    UpdateWindowChrome();
+                    SaveStateText.Text =
+                        "材料已保存，但正文定位未保存";
+                    ShowNotice(
+                        $"{(kind == LocalNoteMaterialKind.Photo ? "照片" : "录音")}已保存为材料，"
+                        + "但未能插入正文；请在正文卡片中选择“插入正文”重试。");
+                    await RefreshNotesAsync(SearchBox.Text);
+                    await RefreshVersionsAsync(
+                        _current.NoteId,
+                        _current.CurrentVersionId);
                     return;
                 }
 
-                UpdateMaterials();
                 await RefreshNotesAsync(SearchBox.Text);
                 await RefreshVersionsAsync(_current.NoteId, _current.CurrentVersionId);
                 SaveStateText.Text = "材料已保存为新的固定版本";
@@ -3092,7 +3118,8 @@ public partial class NativeNotesWindow : Window
             && !PayloadReceiptInFlight;
         var recordingState = _recording.CurrentState;
         var stopping = recordingState.Phase == WindowsRecordingPhase.Stopping;
-        var hasInlineDraft = HasOpenInlineHandwritingEditor();
+        var hasInlineDraft =
+            HasOpenInlineHandwritingEditor() || _inlineHandwritingOpenInFlight > 0;
         TitleBox.IsEnabled = canEdit;
         TitleBox.IsReadOnly = readOnly || PayloadReceiptInFlight;
         foreach (var editor in _flowEditors.Values)
@@ -4428,6 +4455,12 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        if (_materialImportInFlight)
+        {
+            ShowNotice("正在导入材料；请等待导入完成后再手写。");
+            return;
+        }
+
         var host = FindInlineHandwritingHost(material.MaterialId);
         if (host is null)
         {
@@ -4435,9 +4468,13 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        _inlineHandwritingOpenInFlight++;
+        ApplyEditorInteractionState();
         var lease = _operations.TryBeginOperation();
         if (lease is null)
         {
+            _inlineHandwritingOpenInFlight--;
+            ApplyEditorInteractionState();
             ShowNotice("正在结束并保存当前笔记，正文内手写未打开。");
             return;
         }
@@ -4447,9 +4484,11 @@ public partial class NativeNotesWindow : Window
         {
             await lease.EnterSerializedAsync();
             entered = true;
-            if (_operations.IsFinishing || _current is null)
+            if (_materialImportInFlight || _operations.IsFinishing || _current is null)
             {
-                ShowNotice("正在结束并保存当前笔记，正文内手写未打开。");
+                ShowNotice(_materialImportInFlight
+                    ? "正在导入材料；请等待导入完成后再手写。"
+                    : "正在结束并保存当前笔记，正文内手写未打开。");
                 return;
             }
 
@@ -4498,6 +4537,8 @@ public partial class NativeNotesWindow : Window
             }
 
             lease.Dispose();
+            _inlineHandwritingOpenInFlight--;
+            ApplyEditorInteractionState();
         }
     }
 
