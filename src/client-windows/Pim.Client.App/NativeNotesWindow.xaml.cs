@@ -55,6 +55,8 @@ public partial class NativeNotesWindow : Window
     private readonly Dictionary<string, TextBox> _flowEditors = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, InlineHandwritingInkSession>
         _inlineHandwritingSessions = [];
+    private readonly Dictionary<(Guid NoteId, Guid MaterialId), int>
+        _pendingMarkerRetryOffsets = [];
     private readonly Func<string, string, MessageBoxImage, bool> _confirm;
     private LocalNoteDocument? _current;
     private NativeNoteFlowDocument? _flow;
@@ -154,8 +156,15 @@ public partial class NativeNotesWindow : Window
         string? SuffixBlockId);
 
     private sealed record InsertedMarkerBlock(
-        string Text,
-        IReadOnlyList<Guid> MaterialIds);
+        string OriginalMarkdown,
+        int InsertionIndex,
+        string Prefix,
+        string MarkerBlock,
+        string Suffix,
+        IReadOnlyList<Guid> MaterialIds)
+    {
+        public string Text => Prefix + MarkerBlock + Suffix;
+    }
 
     private sealed record NativeNoteStatusJob(
         NativeNoteListRow Row,
@@ -5137,6 +5146,10 @@ public partial class NativeNotesWindow : Window
                         : RemoveInsertedMarkerBlock(
                             GetDocumentMarkdown(),
                             markerInsertion);
+                    RememberPendingMarkerRetryOffsets(
+                        _current.NoteId,
+                        newMaterialIds,
+                        caretBeforeMarker);
                     SetDocumentFlow(bodyAfterMarkerFailure);
                     RestoreActiveCaret(
                         Math.Min(caretBeforeMarker, bodyAfterMarkerFailure.Length));
@@ -8464,8 +8477,19 @@ public partial class NativeNotesWindow : Window
                 return;
             }
 
-            SetMarkdownWithInsertedMarkers([material.MaterialId]);
-            await SavePendingCoreAsync();
+            var retryKey = (_current.NoteId, material.MaterialId);
+            var retryOffset = _pendingMarkerRetryOffsets.TryGetValue(
+                retryKey,
+                out var pendingOffset)
+                ? pendingOffset
+                : (int?)null;
+            SetMarkdownWithInsertedMarkers(
+                [material.MaterialId],
+                retryOffset);
+            if (await SavePendingCoreAsync())
+            {
+                _pendingMarkerRetryOffsets.Remove(retryKey);
+            }
         }
         finally
         {
@@ -8474,12 +8498,27 @@ public partial class NativeNotesWindow : Window
         }
     }
 
+    private void RememberPendingMarkerRetryOffsets(
+        Guid noteId,
+        IEnumerable<Guid> materialIds,
+        int offset)
+    {
+        foreach (var materialId in materialIds.Distinct())
+        {
+            _pendingMarkerRetryOffsets[(noteId, materialId)] = offset;
+        }
+    }
+
     private InsertedMarkerBlock? SetMarkdownWithInsertedMarkers(
-        IEnumerable<Guid> materialIds)
+        IEnumerable<Guid> materialIds,
+        int? caretOverride = null)
     {
         var insertedIds = materialIds.Distinct().ToArray();
         var markdown = GetDocumentMarkdown();
-        var caret = GetActiveDocumentOffset();
+        var caret = Math.Clamp(
+            caretOverride ?? GetActiveDocumentOffset(),
+            0,
+            markdown.Length);
         var insertion = _current is { } current
             ? NativeNoteDocumentLayout.InsertMarkers(
                 markdown,
@@ -8507,10 +8546,31 @@ public partial class NativeNotesWindow : Window
         }
 
         SaveStateText.Text = "材料已插入正文，正在等待自动保存…";
+        var insertedText = insertion.Markdown.Substring(
+            caret,
+            insertion.CaretIndex - caret);
+        var prefixLength = 0;
+        while (prefixLength < insertedText.Length
+            && insertedText[prefixLength] == '\n')
+        {
+            prefixLength++;
+        }
+
+        var suffixLength = 0;
+        while (suffixLength < insertedText.Length - prefixLength
+            && insertedText[^(suffixLength + 1)] == '\n')
+        {
+            suffixLength++;
+        }
+
         return new InsertedMarkerBlock(
-            insertion.Markdown.Substring(
-                caret,
-                insertion.CaretIndex - caret),
+            markdown,
+            caret,
+            insertedText[..prefixLength],
+            insertedText.Substring(
+                prefixLength,
+                insertedText.Length - prefixLength - suffixLength),
+            suffixLength == 0 ? string.Empty : insertedText[^suffixLength..],
             insertedIds);
     }
 
@@ -8518,7 +8578,7 @@ public partial class NativeNotesWindow : Window
         string markdown,
         InsertedMarkerBlock insertion)
     {
-        if (insertion.Text.Length == 0)
+        if (insertion.MarkerBlock.Length == 0)
         {
             return markdown;
         }
@@ -8531,10 +8591,79 @@ public partial class NativeNotesWindow : Window
                 markdown.AsSpan(index + insertion.Text.Length));
         }
 
-        // The user edited inside the failed insertion. Remove only the markers
-        // and leave every remaining character, including inserted separators,
-        // so no user text or authored whitespace can be normalized away.
-        return RemoveMaterialMarkers(markdown, insertion.MaterialIds);
+        var markerIndex = markdown.IndexOf(
+            insertion.MarkerBlock,
+            StringComparison.Ordinal);
+        if (markerIndex < 0)
+        {
+            return RemoveMaterialMarkers(markdown, insertion.MaterialIds);
+        }
+
+        var removals = new List<(int Index, int Length)>
+        {
+            (markerIndex, insertion.MarkerBlock.Length),
+        };
+        var suffixIndex = markerIndex + insertion.MarkerBlock.Length;
+        if (insertion.Suffix.Length > 0
+            && suffixIndex + insertion.Suffix.Length <= markdown.Length
+            && markdown.AsSpan(suffixIndex, insertion.Suffix.Length)
+                .SequenceEqual(insertion.Suffix))
+        {
+            removals.Add((suffixIndex, insertion.Suffix.Length));
+        }
+
+        var prefixIndex = FindFailedInsertionPrefix(
+            markdown,
+            insertion,
+            markerIndex);
+        if (prefixIndex >= 0)
+        {
+            removals.Add((prefixIndex, insertion.Prefix.Length));
+        }
+
+        foreach (var removal in removals.OrderByDescending(item => item.Index))
+        {
+            markdown = markdown.Remove(removal.Index, removal.Length);
+        }
+
+        return markdown;
+    }
+
+    private static int FindFailedInsertionPrefix(
+        string markdown,
+        InsertedMarkerBlock insertion,
+        int markerIndex)
+    {
+        if (insertion.Prefix.Length == 0)
+        {
+            return -1;
+        }
+
+        if (markerIndex >= insertion.Prefix.Length
+            && markdown.AsSpan(
+                    markerIndex - insertion.Prefix.Length,
+                    insertion.Prefix.Length)
+                .SequenceEqual(insertion.Prefix))
+        {
+            return markerIndex - insertion.Prefix.Length;
+        }
+
+        var before = insertion.OriginalMarkdown[..insertion.InsertionIndex];
+        var anchor = markdown.LastIndexOf(
+            before,
+            markerIndex,
+            StringComparison.Ordinal);
+        if (anchor < 0)
+        {
+            return -1;
+        }
+
+        var candidate = anchor + before.Length;
+        return candidate + insertion.Prefix.Length <= markerIndex
+            && markdown.AsSpan(candidate, insertion.Prefix.Length)
+                .SequenceEqual(insertion.Prefix)
+                ? candidate
+                : -1;
     }
 
     private static string RemoveMaterialMarkers(
