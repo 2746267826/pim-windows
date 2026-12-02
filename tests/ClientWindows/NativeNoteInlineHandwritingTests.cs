@@ -2516,13 +2516,17 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
         });
     }
 
-    [Fact]
-    public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringMaterialWrite()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringMaterialWrite(
+        bool alsoEditDuringMarkerCommit)
     {
         await wpf.RunAsync(async () =>
         {
             const string savedBody = "照片导入前的正文";
             const string newText = "Text typed during photo import.";
+            const string markerCommitText = "Text typed after the marker commit began.";
             const string retryText = "Text typed after marker failure.";
             var store = new LocalNoteStore(Path.Combine(_root, "notes"));
             var note = await store.CreateAsync("D01 照片定位失败保全在途正文");
@@ -2552,6 +2556,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 await window.AwaitInitializationForTestAsync();
                 await window.LoadNoteForTestAsync(note.NoteId);
                 var markerWriteHadNewText = false;
+                var editedDuringMarkerCommit = false;
                 store.BeforeMaterialWriteAsyncForTest = async kind =>
                 {
                     if (kind == LocalNoteMaterialKind.Photo)
@@ -2575,6 +2580,20 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     {
                         markerWriteHadNewText = markerPayload.Contains(
                             newText, StringComparison.Ordinal);
+                        if (alsoEditDuringMarkerCommit)
+                        {
+                            window.Dispatcher.Invoke(() =>
+                            {
+                                var editor = window.FlowEditorsForTest().First();
+                                if (editor.IsEnabled && !editor.IsReadOnly)
+                                {
+                                    editor.AppendText("\n" + markerCommitText);
+                                    editedDuringMarkerCommit = editor.Text.Contains(
+                                        markerCommitText, StringComparison.Ordinal);
+                                }
+                            }, System.Windows.Threading.DispatcherPriority.Input);
+                        }
+
                         throw new IOException("模拟照片 marker 正文提交失败");
                     }
                 };
@@ -2595,6 +2614,8 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.Contains("照片已保存为材料", notice, StringComparison.Ordinal);
                 var keptInWindow = window.FlowEditorsForTest().Any(editor =>
                     editor.Text.Contains(newText, StringComparison.Ordinal));
+                var markerCommitEditKeptInWindow = window.FlowEditorsForTest().Any(editor =>
+                    editor.Text.Contains(markerCommitText, StringComparison.Ordinal));
                 var keptBody = Assert.Single(
                     window.FlowEditorsForTest(),
                     editor => editor.Text.Contains(newText, StringComparison.Ordinal));
@@ -2666,6 +2687,15 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     $"markerWriteHadNewText={markerWriteHadNewText}; "
                     + $"keptInWindow={keptInWindow}; markerSavedAfterRetry=True; "
                     + $"savedBodyEditAfterRetry={savedAfterRetry}; notice={notice}");
+                var markerCommitEditSavedAfterRetry = final.Markdown.Contains(
+                    markerCommitText, StringComparison.Ordinal);
+                Assert.True(
+                    !editedDuringMarkerCommit
+                    || (markerCommitEditKeptInWindow && markerCommitEditSavedAfterRetry),
+                    $"editedDuringMarkerCommit={editedDuringMarkerCommit}; "
+                    + $"markerCommitEditKeptInWindow={markerCommitEditKeptInWindow}; "
+                    + $"markerCommitEditSavedAfterRetry={markerCommitEditSavedAfterRetry}; "
+                    + $"markerSavedAfterRetry=True; notice={notice}");
 
                 await using var finalRecording = new WindowsRecordingService(finalStore);
                 var finalWindow = new NativeNotesWindow(
