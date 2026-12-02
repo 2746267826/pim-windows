@@ -337,7 +337,8 @@ public partial class NativeNotesWindow : Window
             // This must run before the _loading guard: a programmatic
             // selection can arrive while the window is refreshing, and an
             // open draft still must not be abandoned.
-            RestoreSelectedNote(current.NoteId, afterSelectionChange: true);
+            RestoreSelectedNote(current.NoteId);
+            await RestoreSelectedNoteAfterSelectionAsync(current.NoteId);
             ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
             return;
         }
@@ -417,7 +418,8 @@ public partial class NativeNotesWindow : Window
 
             if (HasOpenInlineHandwritingEditor())
             {
-                RestoreSelectedNote(previousNoteId, afterSelectionChange: true);
+                RestoreSelectedNote(previousNoteId);
+                await RestoreSelectedNoteAfterSelectionAsync(previousNoteId);
                 RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
                 ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
                 return false;
@@ -452,34 +454,30 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    private void RestoreSelectedNote(Guid? noteId, bool afterSelectionChange = false)
+    private void RestoreSelectedNote(Guid? noteId)
+        => ApplySelectedNote(noteId);
+
+    private async Task RestoreSelectedNoteAfterSelectionAsync(Guid? noteId)
     {
         ApplySelectedNote(noteId);
-        if (afterSelectionChange && Dispatcher.CheckAccess())
+        await Dispatcher.InvokeAsync(
+            () => ApplySelectedNote(noteId),
+            DispatcherPriority.Background);
+        if (NotesList.SelectedItem is not LocalNoteSummary selected
+            || selected.NoteId != noteId)
         {
-            // WPF can finish the outer Selector change after this handler
-            // returns, which would undo the synchronous restore. Re-apply on
-            // two later dispatcher turns, after the original selection
-            // event has fully unwound, so a blocked switch cannot leave the
-            // list pointing at the note that was not opened.
-            Dispatcher.BeginInvoke(
-                DispatcherPriority.ContextIdle,
-                new Action(() =>
-                {
-                    ApplySelectedNote(noteId);
-                    if (NotesList.SelectedItem is not LocalNoteSummary selected
-                        || selected.NoteId != noteId)
-                    {
-                        Dispatcher.BeginInvoke(
-                            DispatcherPriority.ApplicationIdle,
-                            new Action(() => ApplySelectedNote(noteId)));
-                    }
-                }));
+            await Dispatcher.InvokeAsync(
+                () => ApplySelectedNote(noteId),
+                DispatcherPriority.ApplicationIdle);
         }
     }
 
+    private int _selectionRestoreAttempts;
+    private int _lastSelectionRestoreIndex = int.MinValue;
+
     private void ApplySelectedNote(Guid? noteId)
     {
+        _selectionRestoreAttempts++;
         var wasLoading = _loading;
         _loading = true;
         try
@@ -500,6 +498,7 @@ public partial class NativeNotesWindow : Window
                 }
             }
 
+            _lastSelectionRestoreIndex = index;
             NotesList.SelectedIndex = index;
         }
         finally
@@ -4687,6 +4686,8 @@ public partial class NativeNotesWindow : Window
             + $"draft={HasOpenInlineHandwritingEditor()}; "
             + $"loading={_loading}; notes={_notes.Count}; items={NotesList.Items.Count}; "
             + $"listSelected={(NotesList.SelectedItem as LocalNoteSummary)?.NoteId}; "
+            + $"restores={_selectionRestoreAttempts}; restoreIndex={_lastSelectionRestoreIndex}; "
+            + $"selectedIndex={NotesList.SelectedIndex}; "
             + $"current={_current?.NoteId}; selected={_selectedInlineHandwritingMaterialId}; "
             + $"session={session is not null}; resizes={session?.Resizes.Count ?? -1}; "
             + $"sessionNote={session?.NoteId}; finishing={_finishing}; "
