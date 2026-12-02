@@ -26,6 +26,7 @@ public sealed class LocalNoteStore
     };
 
     internal Action<LocalNoteStoreWriteStage>? BeforeWriteForTest { get; set; }
+    internal Func<LocalNoteMaterialKind, Task>? BeforeMaterialWriteAsyncForTest { get; set; }
 
     public LocalNoteStore(string root, LocalNoteImportLimits? importLimits = null)
     {
@@ -2032,6 +2033,11 @@ public sealed class LocalNoteStore
         if (input.Content is null)
         {
             throw new ArgumentException("材料内容不能为空。", nameof(input));
+        }
+
+        if (BeforeMaterialWriteAsyncForTest is { } beforeMaterialWrite)
+        {
+            await beforeMaterialWrite(input.Kind);
         }
 
         var displayName = NormalizeDisplayName(input.DisplayName);
