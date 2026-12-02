@@ -960,6 +960,85 @@ internal static class Program
                 && ParseTime(closedState.Note?["updatedAt"]?.ToString()) == ParseTime(reopened?.Note?["updatedAt"]?.ToString()));
             session.CloseNotesWindowAndStop();
             session = null;
+
+            // 第三段：旧发行 EXE 再读回当前候选写出的固定版本。只读打开并核对
+            // 身份、正文、创建/编辑时间与版本链；关闭后文件哈希不得变化。
+            var legacyExe = Path.Combine(options.ReleaseDir, "Pim.Client.App.exe");
+            var noteId = Guid.Parse(legacyNote["noteId"]!.ToString());
+            var expectedTitle = before.Note?["title"]?.ToString() ?? string.Empty;
+            session = AppSession.Launch(legacyExe, options, "legacy-read-current");
+            window = session.WaitForNotesWindow();
+            if (window is null)
+            {
+                scenario["blocked"] = "旧发行 EXE 再读回时未出现笔记窗口。";
+                Assertion(assertions, "legacyAfterCurrent.window", "旧发行笔记窗口", "missing", false);
+                return;
+            }
+
+            TryShowLibrary(window);
+            var legacyReadUi = CaptureUi(window);
+            steps.Add(SnapshotStep("legacy-read-current-opened", notesRoot, options, legacyReadUi, ReadNoteState(notesRoot, noteId)));
+            Assertion(
+                assertions,
+                "legacyAfterCurrent.listShowsCurrentNote",
+                expectedTitle,
+                string.Join(" | ", legacyReadUi.RowTexts),
+                legacyReadUi.RowTexts.Any(text => text.Contains(expectedTitle, StringComparison.Ordinal)));
+            Assertion(
+                assertions,
+                "legacyAfterCurrent.selectsCurrentNote",
+                expectedTitle,
+                legacyReadUi.RowTexts.FirstOrDefault(text => text.Contains(expectedTitle, StringComparison.Ordinal)) ?? "<missing>",
+                !string.IsNullOrEmpty(expectedTitle) && TrySelectNoteRow(window, expectedTitle));
+
+            var legacyRead = WaitForNoteState(
+                notesRoot,
+                TimeSpan.FromSeconds(30),
+                note => (note.Markdown ?? string.Empty).Contains("当前版本编辑 梯度", StringComparison.Ordinal))
+                ?? ReadNoteState(notesRoot, noteId);
+            var legacyReadChain = InspectChain(legacyRead);
+            Assertion(
+                assertions,
+                "legacyAfterCurrent.sameNoteId",
+                noteId.ToString(),
+                legacyRead.Note?["noteId"]?.ToString(),
+                string.Equals(legacyRead.Note?["noteId"]?.ToString(), noteId.ToString(), StringComparison.OrdinalIgnoreCase));
+            Assertion(
+                assertions,
+                "legacyAfterCurrent.readsCurrentMarkdown",
+                "当前版本编辑 梯度 + 旧发行两段正文",
+                legacyRead.Note?["markdown"]?.ToString(),
+                (legacyRead.Note?["markdown"]?.ToString() ?? string.Empty).Contains("当前版本编辑 梯度", StringComparison.Ordinal)
+                && (legacyRead.Note?["markdown"]?.ToString() ?? string.Empty).Contains("第二段 旧发行编辑", StringComparison.Ordinal));
+            Assertion(
+                assertions,
+                "legacyAfterCurrent.keepsCreatedAndUpdated",
+                closedState.Note?["createdAt"] + " / " + closedState.Note?["updatedAt"],
+                legacyRead.Note?["createdAt"] + " / " + legacyRead.Note?["updatedAt"],
+                ParseTime(legacyRead.Note?["createdAt"]?.ToString()) == ParseTime(closedState.Note?["createdAt"]?.ToString())
+                && ParseTime(legacyRead.Note?["updatedAt"]?.ToString()) == ParseTime(closedState.Note?["updatedAt"]?.ToString()));
+            Assertion(
+                assertions,
+                "legacyAfterCurrent.versionChainReadable",
+                "initial=1 orphans=0 chain=4 head=ManualSave",
+                legacyReadChain.ToString(),
+                legacyReadChain.InitialCount == 1
+                && legacyReadChain.OrphanCount == 0
+                && legacyReadChain.ChainLength == 4
+                && legacyReadChain.CurrentVersionIsHead
+                && string.Equals(legacyReadChain.HeadReason, "ManualSave", StringComparison.Ordinal));
+            var legacyTitleBox = WaitForTitleBox(window, TimeSpan.FromSeconds(20));
+            Assertion(
+                assertions,
+                "legacyAfterCurrent.titleBox",
+                expectedTitle,
+                legacyTitleBox is null ? "<no TitleBox>" : TryGetValue(legacyTitleBox),
+                legacyTitleBox is not null && string.Equals(TryGetValue(legacyTitleBox), expectedTitle, StringComparison.Ordinal));
+            session.CloseNotesWindowAndStop();
+            session = null;
+            var legacyClosed = ReadNoteState(notesRoot, noteId);
+            steps.Add(SnapshotStep("legacy-read-current-closed", notesRoot, options, null, legacyClosed));
+            CompareFiles(assertions, "legacyAfterCurrent.closeKeepsFiles", steps[^2] as JsonObject, steps[^1] as JsonObject);
         }
         catch (Exception ex)
         {
