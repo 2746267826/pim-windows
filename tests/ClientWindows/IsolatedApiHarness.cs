@@ -100,6 +100,12 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
     public string OpsKey { get; private set; } = string.Empty;
 
+    public string AdminUsername { get; private set; } = string.Empty;
+
+    public string AdminPassword { get; private set; } = string.Empty;
+
+    public string AdminUserId { get; private set; } = string.Empty;
+
     public IReadOnlyList<IsolatedStep> Steps => _steps;
 
     public static async Task<IsolatedApiEnvironment> StartAsync(
@@ -163,6 +169,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         await RecordMigrationsAsync(pgBin, cancellationToken);
         await SeedAsync(python, nativeNotes, cancellationToken);
         await SeedE139TrioAsync(python, cancellationToken);
+        AdoptSeedAdmin();
     }
 
     private void Record(string name, string status, string detail)
@@ -813,6 +820,30 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         Record("seed-readback", "ok",
             $"accounts={Manifest.Accounts.Count} notes={Manifest.Notes.Count} "
             + $"清单={manifestPath}（凭据只留本机内存，不上传）");
+    }
+
+    /// <summary>
+    /// 造数脚本在空库上首注册的甲账号就是隔离账号的管理员。这里复用同一
+    /// 账号供 Q07 窗口场景登录，避免二次注册撞上「库非空即关闭公开注册」
+    /// 的正式策略；只记录账号身份，密码不进入日志或工件。
+    /// </summary>
+    private void AdoptSeedAdmin()
+    {
+        var credentials = Credentials.Jia
+            ?? throw new InvalidOperationException("隔离造数没有产出甲账号凭据。");
+        if (!Manifest.Accounts.TryGetValue("jia", out var account)
+            || string.IsNullOrWhiteSpace(account.Id))
+        {
+            throw new InvalidOperationException("隔离造数清单缺少甲账号身份。");
+        }
+
+        AdminUsername = credentials.Username;
+        AdminPassword = credentials.Password;
+        AdminUserId = account.Id;
+        Record(
+            "auth",
+            "ok",
+            $"复用造数首注册管理员 userId={AdminUserId}；密码与 token 未记录");
     }
 
     /// <summary>
@@ -1467,6 +1498,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         builder.AppendLine();
         builder.AppendLine($"- Windows SHA：`{WindowsSha()}`");
         builder.AppendLine($"- API 造数提交：`{SeedSha}`；产品基线：`{ProductBaselineSha}`");
+        builder.AppendLine($"- 隔离管理员 userId：`{AdminUserId}`（凭据未记录）");
         builder.AppendLine(
             $"- PostgreSQL：{PostgresSource}；`127.0.0.1:{PgPort}`，本轮唯一库 `{DatabaseName}`");
         builder.AppendLine($"- `pg_isready`：`{PgIsReadyOutput}`");
@@ -1574,6 +1606,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             windowsSha = WindowsSha(),
             apiSeedSha = SeedSha,
             apiProductBaselineSha = ProductBaselineSha,
+            adminUserId = AdminUserId,
             apiBase = ApiBaseUrl,
             database = DatabaseName,
             postgresSource = PostgresSource,
