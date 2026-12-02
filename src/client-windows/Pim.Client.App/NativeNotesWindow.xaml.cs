@@ -12,6 +12,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
+using Pim.Client.App.Services;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
@@ -55,6 +56,7 @@ public partial class NativeNotesWindow : Window
     private bool _allowClose;
     private bool _closed;
     private bool _finishing;
+    private bool _recoveryAttempted;
     private Task? _initialLibraryLoad;
     private bool _creatingNote;
     private long _noteChoiceGeneration;
@@ -161,6 +163,14 @@ public partial class NativeNotesWindow : Window
         {
             _cts.Dispose();
         }
+    }
+
+    internal sealed record InterruptedRecordingOption(
+        LocalNoteInterruptedRecording Marker,
+        string DisplayLabel)
+    {
+        public Guid RecordingId => Marker.RecordingId;
+        public int RecordingNumber => Marker.RecordingNumber;
     }
 
     public NativeNotesWindow() : this(null)
@@ -4167,6 +4177,11 @@ public partial class NativeNotesWindow : Window
                 ? $"录音 {commit.RecordingNumber} · {NativeNotePresentation.RecordingClock(commit.Duration)} 已保存；可继续写或补录。"
                 : $"本次录音 {NativeNotePresentation.RecordingClock(commit.Duration)} 已保存；可继续写或补录。";
             SaveStateText.Text = "本次录音已保存到本机笔记草稿；整篇结束才统一固定材料版本";
+            if (_current.EffectiveInterruptedRecordings.Count > 0)
+            {
+                ApplyRecoveredRecordingPresentation();
+            }
+
             try
             {
                 await RefreshNotesAsync(SearchBox.Text);
@@ -4202,6 +4217,90 @@ public partial class NativeNotesWindow : Window
         Dispatcher.InvokeAsync(() => ApplyRecordingState(state));
     }
 
+    private void ApplyRecoveredRecordingPresentation()
+    {
+        if (_current is null || _recording.IsRecording)
+        {
+            return;
+        }
+
+        var interrupted = _current.EffectiveInterruptedRecordings;
+        if (interrupted.Count == 0)
+        {
+            ContinueRecordingButton.Visibility = Visibility.Collapsed;
+            InterruptedRecordingPicker.Visibility = Visibility.Collapsed;
+            InterruptedRecordingPicker.ItemsSource = null;
+            return;
+        }
+
+        var previousId = (InterruptedRecordingPicker.SelectedItem as
+            InterruptedRecordingOption)?.RecordingId;
+        var markers = interrupted
+            .OrderBy(recording => recording.RecordingNumber)
+            .ThenBy(recording => recording.InterruptedAt)
+            .ToArray();
+        var duplicateNumbers = markers
+            .GroupBy(recording => recording.RecordingNumber)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet();
+        var options = markers
+            .Select(recording => new InterruptedRecordingOption(
+                recording,
+                duplicateNumbers.Contains(recording.RecordingNumber)
+                    ? $"录音 {recording.RecordingNumber} · "
+                        + recording.RecordingId.ToString("N")[..8]
+                    : $"录音 {recording.RecordingNumber}"))
+            .ToArray();
+        InterruptedRecordingPicker.ItemsSource = options;
+        InterruptedRecordingPicker.Visibility = options.Length > 1
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        var selected = options.FirstOrDefault(option =>
+                option.RecordingId == previousId)
+            ?? options[0];
+        InterruptedRecordingPicker.SelectedItem = selected;
+        ContinueRecordingButton.Visibility = Visibility.Visible;
+        ContinueRecordingButton.IsEnabled = !_finishing;
+        RecordingStatusText.Text = DescribeInterruptedRecording(selected.Marker);
+    }
+
+    private string DescribeInterruptedRecording(
+        LocalNoteInterruptedRecording interrupted)
+    {
+        var recoveredSegments = interrupted.RecoveredSegmentCount ?? 0;
+        var pendingSegments = interrupted.PendingSegmentCount ?? 0;
+        if (recoveredSegments > 0 && pendingSegments > 0)
+        {
+            return $"录音 {interrupted.RecordingNumber} 已中断；"
+                + $"已恢复 {recoveredSegments} 段，{pendingSegments} 段待恢复；"
+                + "已入库材料可回放，也可手动继续。";
+        }
+
+        var hasRecoveredMaterial = _current?.Materials.Any(material =>
+            material.RecordingId == interrupted.RecordingId
+            && material.Kind is LocalNoteMaterialKind.Recording
+                or LocalNoteMaterialKind.RecordingSegment) == true;
+        return hasRecoveredMaterial
+            ? $"录音 {interrupted.RecordingNumber} 已中断；已恢复本机材料，可回放或手动继续。"
+            : $"录音 {interrupted.RecordingNumber} 已中断；已保留原件，尚未恢复，可稍后重试或手动继续。";
+    }
+
+    private void OnInterruptedRecordingSelectionChanged(
+        object sender,
+        SelectionChangedEventArgs e)
+    {
+        if (_current is null || _recording.IsRecording)
+        {
+            return;
+        }
+
+        if (InterruptedRecordingPicker.SelectedItem is InterruptedRecordingOption selected)
+        {
+            RecordingStatusText.Text = DescribeInterruptedRecording(selected.Marker);
+        }
+    }
+
     private void ApplyRecordingState(WindowsRecordingState state)
     {
         if (!string.IsNullOrWhiteSpace(state.Notice))
@@ -4233,12 +4332,25 @@ public partial class NativeNotesWindow : Window
                 };
             }
 
+            if (PauseRecordingButton is not null)
+            {
+                PauseRecordingButton.Visibility =
+                    state.Phase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed
+                        ? Visibility.Visible
+                        : Visibility.Collapsed;
+            }
+
             if (ContinueRecordingButton is not null)
             {
                 ContinueRecordingButton.Visibility =
                     state.Phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted
                         ? Visibility.Visible
                         : Visibility.Collapsed;
+            }
+
+            if (InterruptedRecordingPicker is not null)
+            {
+                InterruptedRecordingPicker.Visibility = Visibility.Collapsed;
             }
 
             if (string.IsNullOrWhiteSpace(state.Notice))
@@ -4254,21 +4366,46 @@ public partial class NativeNotesWindow : Window
         }
         else
         {
+            var interrupted = (InterruptedRecordingPicker.SelectedItem as
+                    InterruptedRecordingOption)?.Marker
+                ?? _current?.EffectiveInterruptedRecordings.FirstOrDefault();
             if (RecordButton is not null)
             {
                 RecordButton.Content = "● 开始录音";
             }
 
+            if (PauseRecordingButton is not null)
+            {
+                PauseRecordingButton.Visibility = Visibility.Collapsed;
+            }
+
             if (ContinueRecordingButton is not null)
             {
-                ContinueRecordingButton.Visibility = Visibility.Collapsed;
+                ContinueRecordingButton.Visibility = interrupted is not null
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+            }
+
+            if (InterruptedRecordingPicker is not null)
+            {
+                InterruptedRecordingPicker.Visibility =
+                    _current?.EffectiveInterruptedRecordings.Count > 1
+                        ? Visibility.Visible
+                        : Visibility.Collapsed;
             }
 
             if (string.IsNullOrWhiteSpace(state.Notice))
             {
-                RecordingStatusText.Text = state.Phase == WindowsRecordingPhase.Completed
-                    ? $"录音已结束 · {clock}"
-                    : state.Error ?? string.Empty;
+                if (interrupted is not null && state.RecordingId is null)
+                {
+                    RecordingStatusText.Text = DescribeInterruptedRecording(interrupted);
+                }
+                else
+                {
+                    RecordingStatusText.Text = state.Phase == WindowsRecordingPhase.Completed
+                        ? $"录音已结束 · {clock}"
+                        : state.Error ?? string.Empty;
+                }
             }
         }
 
@@ -4304,10 +4441,30 @@ public partial class NativeNotesWindow : Window
 
     private void OnPauseRecording(object sender, RoutedEventArgs e)
     {
-        _recording.Pause();
+        if (_current is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_recording.Pause())
+            {
+                RecordingStatusText.Text = "录音未能暂停；已采集的音频仍会保留。";
+            }
+            else if (_recording.CurrentNoteId != _current.NoteId)
+            {
+                RecordingStatusText.Text =
+                    $"已暂停录音 {_recording.CurrentState.SegmentNumber}；录音仍保存在开始时绑定的笔记。";
+            }
+        }
+        catch
+        {
+            RecordingStatusText.Text = "录音未能暂停；已采集的音频仍会保留。";
+        }
     }
 
-    private void OnContinueRecording(object sender, RoutedEventArgs e)
+    private async void OnContinueRecording(object sender, RoutedEventArgs e)
     {
         if (_current is null)
         {
@@ -4316,7 +4473,17 @@ public partial class NativeNotesWindow : Window
 
         try
         {
-            if (!_recording.TryContinue())
+            var selected = InterruptedRecordingPicker.SelectedItem as
+                InterruptedRecordingOption;
+            var started = _recording.IsRecording
+                ? _recording.TryContinue()
+                : selected is not null
+                    ? await _recording.ContinueInterruptedRecordingAsync(
+                        _current.NoteId,
+                        selected.RecordingId)
+                    : await _recording.ContinueInterruptedRecordingAsync(
+                        _current.NoteId);
+            if (!started)
             {
                 RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
             }
@@ -4324,6 +4491,10 @@ public partial class NativeNotesWindow : Window
             {
                 RecordingStatusText.Text =
                     $"已继续录音 {_recording.CurrentState.SegmentNumber}；录音仍保存在开始时绑定的笔记。";
+            }
+            else
+            {
+                ApplyRecordingState(_recording.CurrentState);
             }
         }
         catch
@@ -4543,6 +4714,28 @@ public partial class NativeNotesWindow : Window
         Func<bool>? applyGuard = null,
         long? requestGeneration = null)
     {
+        if (!_recoveryAttempted)
+        {
+            _recoveryAttempted = true;
+            try
+            {
+                var recovery = await _recording.RecoverInterruptedRecordingsAsync();
+                if (recovery.Items.Any(item => item.Status is
+                    RecordingRecoveryItemStatus.Corrupted
+                    or RecordingRecoveryItemStatus.MissingNote
+                    or RecordingRecoveryItemStatus.Failed))
+                {
+                    RecordingStatusText.Text =
+                        "部分录音恢复失败；原始 WAV 与恢复清单已保留，可在原笔记中查看。";
+                }
+            }
+            catch (Exception ex)
+            {
+                RecordingStatusText.Text = "本机录音恢复暂未完成；原始文件已保留。";
+                BootstrapLog.Write($"Interrupted recording recovery failed: {ex}");
+            }
+        }
+
         var wasShowingLoadError = _library.Error is not null;
         var querySnapshot = query ?? SearchBox.Text;
         var generation = requestGeneration ?? _library.BeginRefresh(querySnapshot);
@@ -5189,6 +5382,9 @@ public partial class NativeNotesWindow : Window
             MaterialsText.Text = "固定材料版本 · 尚无材料";
             _materialBinding.Bind([]);
             DeleteHandwritingButton.IsEnabled = false;
+            ContinueRecordingButton.Visibility = Visibility.Collapsed;
+            InterruptedRecordingPicker.Visibility = Visibility.Collapsed;
+            InterruptedRecordingPicker.ItemsSource = null;
             SetDocumentFlow(string.Empty);
             ApplyEditorInteractionState();
             return;
@@ -5196,6 +5392,7 @@ public partial class NativeNotesWindow : Window
 
         _materialBinding.Bind(_current.Materials);
         UpdateMaterialPresentation(rebuildFlow);
+        ApplyRecoveredRecordingPresentation();
     }
 
     private void UpdateMaterialPresentation(bool rebuildFlow = true)
@@ -5255,6 +5452,16 @@ public partial class NativeNotesWindow : Window
         RecordButton.IsEnabled = canInteract
             && !stopping
             && (recordingState.IsRecording || canEdit && !readOnly);
+        PauseRecordingButton.IsEnabled = canInteract
+            && !stopping
+            && recordingState.Phase is WindowsRecordingPhase.Recording
+                or WindowsRecordingPhase.Resumed;
+        ContinueRecordingButton.IsEnabled = canInteract
+            && !stopping
+            && (recordingState.Phase is WindowsRecordingPhase.Suspended
+                or WindowsRecordingPhase.Interrupted
+                || _current?.EffectiveInterruptedRecordings.Count > 0
+                    && !recordingState.IsRecording);
         var recordingNoteId = recordingState.IsRecording ? recordingState.NoteId : null;
         var recordingInAnotherNote = recordingNoteId.HasValue && recordingNoteId != _current?.NoteId;
         ReturnToRecordingButton.Visibility = recordingInAnotherNote ? Visibility.Visible : Visibility.Collapsed;

@@ -66,7 +66,7 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
 
     public Guid? RetryUploadVersionId => Presentation.RetryUploadVersionId;
 
-    public string Title => Presentation.Title;
+    public string Title => Note.ListDisplayTitle;
 
     public string CreatedText => Presentation.CreatedText;
 
