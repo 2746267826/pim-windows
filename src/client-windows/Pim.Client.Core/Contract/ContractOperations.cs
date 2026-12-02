@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // 本文件由工具生成，请勿手工修改 / GENERATED FILE — DO NOT EDIT BY HAND.
 //
-//   契约快照      : contract/openapi.json (sha256 63168eee8ce56162e9ad84fefdc1f37c3760097ef4bd41ca9a9ae8e0b56cd92e)
+//   契约快照      : contract/openapi.json (sha256 4ee4ea5bb5e1b27a173f522744957c767ca24cea4b968b7774f7a966e0448436)
 //   operation 清单: scripts/contract/client-operations.json
 //   生成器        : scripts/contract/generate-csharp.py
 //   重新生成      : bash scripts/ci/generate-contract-csharp.sh
@@ -421,7 +421,7 @@ public sealed class ContractOperation
     public static readonly ContractOperation GetTasks =
         new("GET", "/api/v1/calendar/tasks", "calendar/tasks",
             new ContractHeader[] {  },
-            new ContractQueryParameter[] { new("inbox", "boolean", false), new("search", "plain-string", false), new("calendarId", "uuid", false), new("status", "enum-array", false, new string[] { "NEEDS-ACTION", "IN-PROCESS", "COMPLETED", "CANCELLED" }), new("priority", "int32", false), new("plannedFrom", "date-time", false), new("plannedTo", "date-time", false), new("dueFrom", "date-time", false), new("dueTo", "date-time", false), new("page", "int32", false), new("pageSize", "int32", false) },
+            new ContractQueryParameter[] { new("inbox", "boolean", false), new("search", "plain-string", false), new("calendarId", "uuid", false), new("status", "enum-array", false, new string[] { "NEEDS-ACTION", "IN-PROCESS", "COMPLETED", "CANCELLED" }), new("priority", "int32", false), new("plannedFrom", "date-time", false), new("plannedTo", "date-time", false), new("dueFrom", "date-time", false), new("dueTo", "date-time", false), new("taskBookId", "uuid", false), new("page", "int32", false), new("pageSize", "int32", false) },
             new ContractHeader[] {  },
             null,
             new string[] { "application/json" },
