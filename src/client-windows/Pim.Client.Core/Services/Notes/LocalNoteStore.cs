@@ -13,8 +13,14 @@ internal enum LocalNoteStoreWriteStage
     Publish,
 }
 
-public sealed class LocalNoteStore
+public sealed partial class LocalNoteStore
 {
+    internal Action<string>? MetadataWriteFaultForTest { get; set; }
+
+    internal Action? BeforeMaterialDeleteForTest { get; set; }
+
+    internal Action<string>? MaterialDeleteFaultForTest { get; set; }
+
     private const int SchemaVersion = 1;
     private readonly string _root;
     private readonly LocalNoteImportLimits _importLimits;
@@ -185,6 +191,7 @@ public sealed class LocalNoteStore
         try
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            RequireLocalPayloadEditable(note);
             var normalizedTitle = NormalizeTitle(title);
             var normalizedMarkdown = markdown ?? string.Empty;
             if (note.IsServerSourceReadOnly
@@ -235,6 +242,7 @@ public sealed class LocalNoteStore
         try
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            RequireLocalPayloadEditable(note);
             var normalizedTitle = NormalizeTitle(title);
             var normalizedMarkdown = markdown ?? string.Empty;
             if (note.IsServerSourceReadOnly
@@ -386,6 +394,7 @@ public sealed class LocalNoteStore
         try
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            RequireLocalPayloadEditable(note);
             var normalizedTitle = NormalizeTitle(title);
             var normalizedMarkdown = markdown ?? string.Empty;
             if (note.IsServerSourceReadOnly
@@ -457,6 +466,7 @@ public sealed class LocalNoteStore
         try
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            RequireLocalPayloadEditable(note);
             if (expectedCurrentVersionId is { } expectedVersionId
                 && note.CurrentVersionId != expectedVersionId)
             {
@@ -505,6 +515,7 @@ public sealed class LocalNoteStore
         try
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            RequireLocalPayloadEditable(note);
             if (expectedCurrentVersionId is { } expectedVersionId
                 && note.CurrentVersionId != expectedVersionId)
             {
@@ -653,6 +664,7 @@ public sealed class LocalNoteStore
         try
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            RequireLocalPayloadEditable(note);
             if (expectedCurrentVersionId is { } expectedVersionId
                 && note.CurrentVersionId != expectedVersionId)
             {
@@ -859,6 +871,7 @@ public sealed class LocalNoteStore
         try
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            RequireLocalPayloadEditable(note);
             if (expectedCurrentVersionId is { } expectedVersionId
                 && note.CurrentVersionId != expectedVersionId)
             {
@@ -1055,6 +1068,7 @@ public sealed class LocalNoteStore
         try
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            RequireLocalPayloadEditable(note);
             var source = await LoadVersionLockedAsync(noteId, versionId, cancellationToken);
             var restoredMaterials = ResolveVersionMaterials(note, source);
             if (source.ServerSource is not null)
@@ -1148,6 +1162,11 @@ public sealed class LocalNoteStore
         try
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            if (note.PayloadState == LocalNotePayloadState.Cleaned)
+            {
+                throw new LocalNoteStoreException(
+                    "该笔记的本机材料副本已清理；请先从服务器目录恢复副本后再读取材料。");
+            }
             var material = note.Materials.SingleOrDefault(item => item.MaterialId == materialId)
                 ?? throw new LocalNoteStoreException("笔记材料不存在。");
             var path = Path.GetFullPath(Path.Combine(_root, material.RelativePath));
@@ -1175,6 +1194,13 @@ public sealed class LocalNoteStore
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
             var version = await LoadVersionLockedAsync(noteId, versionId, cancellationToken);
+            if (version.PayloadState == LocalNotePayloadState.Cleaned
+                || note.PayloadState == LocalNotePayloadState.Cleaned
+                && note.CurrentVersionId == versionId)
+            {
+                throw new LocalNoteStoreException(
+                    "该固定版本的本机材料副本已清理；请先从服务器目录恢复后再读取材料。");
+            }
             var versionMaterials = ResolveVersionMaterials(note, version);
             if (version.ServerSource is { } serverSource)
             {
@@ -2144,6 +2170,11 @@ public sealed class LocalNoteStore
         {
             throw new LocalNoteStoreException("笔记元数据版本或标识不匹配。");
         }
+        if (note.LastCleanup is { } cleanup
+            && (cleanup.NoteId != note.NoteId || cleanup.VersionId == Guid.Empty))
+        {
+            throw new LocalNoteStoreException("笔记本机清理回执与笔记身份不匹配。");
+        }
 
         var versionPath = VersionPathLocked(noteId, note.CurrentVersionId);
         await RecoverCurrentVersionLockedAsync(noteId, cancellationToken);
@@ -2207,6 +2238,7 @@ public sealed class LocalNoteStore
         CancellationToken cancellationToken)
     {
         BeforeWriteForTest?.Invoke(LocalNoteStoreWriteStage.Note);
+        MetadataWriteFaultForTest?.Invoke("note");
         var directory = NoteDirectoryLocked(note.NoteId);
         Directory.CreateDirectory(directory);
         await AtomicWriteJsonAsync(NotePathLocked(note.NoteId), note, cancellationToken);
@@ -2252,6 +2284,11 @@ public sealed class LocalNoteStore
         {
             throw new LocalNoteStoreException("固定版本不属于当前笔记或版本不受支持。");
         }
+        if (version.LastCleanup is { } cleanup
+            && (cleanup.NoteId != noteId || cleanup.VersionId != versionId))
+        {
+            throw new LocalNoteStoreException("固定版本本机清理回执与版本身份不匹配。");
+        }
 
         if (!string.Equals(
                 version.DocumentSha256,
@@ -2288,6 +2325,7 @@ public sealed class LocalNoteStore
         CancellationToken cancellationToken)
     {
         BeforeWriteForTest?.Invoke(LocalNoteStoreWriteStage.Version);
+        MetadataWriteFaultForTest?.Invoke("version");
         var directory = VersionDirectoryLocked(noteId);
         Directory.CreateDirectory(directory);
         await AtomicWriteJsonAsync(

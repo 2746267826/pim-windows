@@ -57,6 +57,8 @@
     <Compile Include="../ClientWindows/NoteTaskSuggestionUiStateTests.cs" />
     <Compile Include="../ClientWindows/NoteTaskSuggestionCalendarUiTests.cs" />
     <Compile Include="../ClientWindows/AppKnowledgeUiStateTests.cs" />
+    <Compile Include="../ClientWindows/IsolatedApiHarness.cs" />
+    <Compile Include="../ClientWindows/NativeNoteQ07IsolatedApiWindowTests.cs" />
     <Compile Include="../ClientWindows/WpfApplicationFixture.cs" />
     <Compile Include="../ClientWindows/WindowsControlledProcessRunnerTests.cs" />
     <Compile Include="../ClientWindows/WindowsRecordingServiceTests.cs" />
