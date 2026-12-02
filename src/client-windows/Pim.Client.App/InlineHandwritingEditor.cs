@@ -333,10 +333,7 @@ internal sealed class InlineHandwritingEditor : Border
     }
 
     private LocalInkPoint ToInkPoint(System.Windows.Point point)
-        => new(
-            Math.Clamp(point.X, 0, Math.Max(0, _canvas.Width)),
-            Math.Clamp(point.Y, 0, Math.Max(0, _canvas.Height)),
-            1);
+        => new(point.X, point.Y, 1);
 
     private void OnStrokeCollected(object? sender, InkCanvasStrokeCollectedEventArgs e)
     {
