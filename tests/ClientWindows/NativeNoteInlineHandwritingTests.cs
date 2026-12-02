@@ -2523,6 +2523,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
         {
             const string savedBody = "照片导入前的正文";
             const string newText = "Text typed during photo import.";
+            const string retryText = "Text typed after marker failure.";
             var store = new LocalNoteStore(Path.Combine(_root, "notes"));
             var note = await store.CreateAsync("D01 照片定位失败保全在途正文");
             var seeded = await store.SaveAsync(note.NoteId, note.Title, savedBody);
@@ -2594,6 +2595,13 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.Contains("照片已保存为材料", notice, StringComparison.Ordinal);
                 var keptInWindow = window.FlowEditorsForTest().Any(editor =>
                     editor.Text.Contains(newText, StringComparison.Ordinal));
+                var keptBody = Assert.Single(
+                    window.FlowEditorsForTest(),
+                    editor => editor.Text.Contains(newText, StringComparison.Ordinal));
+                Assert.True(keptBody.IsEnabled);
+                Assert.False(keptBody.IsReadOnly);
+                keptBody.AppendText("\n" + retryText);
+                Assert.Contains(retryText, keptBody.Text, StringComparison.Ordinal);
                 var reopenedStore = new LocalNoteStore(store.Root);
                 var afterFailure = await reopenedStore.LoadAsync(note.NoteId);
                 var photo = Assert.Single(afterFailure.Materials,
@@ -2652,7 +2660,8 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.Equal(
                     photoBytes,
                     await File.ReadAllBytesAsync(finalPhotoFile.AbsolutePath));
-                var savedAfterRetry = final.Markdown.Contains(newText, StringComparison.Ordinal);
+                var savedAfterRetry = final.Markdown.Contains(newText, StringComparison.Ordinal)
+                    && final.Markdown.Contains(retryText, StringComparison.Ordinal);
                 Assert.True(keptInWindow && savedAfterRetry,
                     $"markerWriteHadNewText={markerWriteHadNewText}; "
                     + $"keptInWindow={keptInWindow}; markerSavedAfterRetry=True; "
@@ -2677,6 +2686,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                         finalWindow.FlowEditorsForTest(),
                         editor => editor.Text.Contains(newText, StringComparison.Ordinal));
                     Assert.Contains(savedBody, reopenedBody.Text, StringComparison.Ordinal);
+                    Assert.Contains(retryText, reopenedBody.Text, StringComparison.Ordinal);
                     var reopenedCurrent = finalWindow.CurrentNoteForTest
                         ?? throw new InvalidOperationException("最终窗口没有当前笔记。");
                     Assert.Contains(marker, reopenedCurrent.Markdown, StringComparison.Ordinal);
