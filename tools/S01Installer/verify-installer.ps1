@@ -75,6 +75,38 @@ function Find-Descendant($Element, [string]$AutomationId, [string]$Name) {
     return $null
 }
 
+function Find-UninstallerPrompt {
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $windows = $root.FindAll(
+        [System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($window in $windows) {
+        try {
+            $processId = $window.Current.ProcessId
+            $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
+            if ($null -eq $process) { continue }
+            $path = ''
+            try { $path = $process.Path } catch { }
+            if ($path -notmatch '(_unins|unins000)') { continue }
+            $buttonCondition = New-Object System.Windows.Automation.PropertyCondition -ArgumentList @(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)
+            $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition)
+            if ($buttons.Count -gt 0) {
+                return [pscustomobject]@{
+                    window = $window
+                    buttons = @($buttons)
+                    processPath = $path
+                }
+            }
+        }
+        catch {
+            continue
+        }
+    }
+    return $null
+}
+
 function Dump-UiTree($Element, [string]$Path) {
     $lines = [System.Collections.Generic.List[string]]::new()
     function Walk($node, [int]$depth) {
@@ -363,6 +395,33 @@ try {
         $uninstallLog = Join-Path $OutDir 'uninstall.log'
         $uninstallArgs = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$uninstallLog`""
         $uninstall = Start-Process -FilePath $uninstaller -ArgumentList $uninstallArgs -PassThru
+        $prompt = $null
+        $promptDeadline = (Get-Date).AddSeconds(120)
+        while ((Get-Date) -lt $promptDeadline) {
+            $prompt = Find-UninstallerPrompt
+            if ($null -ne $prompt) { break }
+            if ($uninstall.HasExited) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        Add-Check "$Label.uninstall.promptFound" ($null -ne $prompt) $(if ($prompt) { "process=$($prompt.processPath)" } else { 'not found' }) $true
+        if ($null -ne $prompt) {
+            Dump-UiTree $prompt.window (Join-Path $OutDir 'uninstall-prompt-ui-tree.txt')
+            $promptPng = Join-Path $OutDir 'uninstall-prompt.png'
+            $promptCaptured = Save-WindowScreenshot $prompt.window $promptPng
+            $result.uninstallPromptScreenshot = [ordered]@{
+                path = 'uninstall-prompt.png'
+                printWindowReturned = [bool]$promptCaptured
+                sha256 = if (Test-Path $promptPng) { Sha256File $promptPng } else { $null }
+            }
+            $yes = $prompt.buttons | Where-Object {
+                $_.Current.AutomationId -eq '6' -or $_.Current.Name -in @('是', 'Yes', '&Yes', 'Y')
+            } | Select-Object -First 1
+            if ($null -eq $yes) { $yes = $prompt.buttons[0] }
+            $yesName = $yes.Current.Name
+            $invoke = $yes.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $invoke.Invoke()
+            Add-Check "$Label.uninstall.promptAnswered" $true "clicked=$yesName"
+        }
         if (-not $uninstall.WaitForExit(300000)) {
             try { $uninstall.Kill() } catch { }
             throw "卸载器 300 秒未退出"
@@ -380,6 +439,7 @@ try {
 
         & schtasks.exe /Query /TN $taskName /FO LIST 2>&1 | Set-Content -LiteralPath (Join-Path $OutDir 'scheduled-task-after-uninstall.txt')
         Add-Check "$Label.uninstall.scheduledTaskRemoved" ($LASTEXITCODE -ne 0) "schtasks exit=$LASTEXITCODE"
+        Add-Check "$Label.uninstall.userDataRemoved" (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'PIM'))) 'yes chosen: %LOCALAPPDATA%\PIM removed'
     }
 }
 catch {
