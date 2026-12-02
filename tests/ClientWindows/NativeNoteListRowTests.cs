@@ -273,6 +273,7 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
             CompletedItems = 1,
             FailedItems = 0,
             HasResult = true,
+            Items = [],
             Errors = [],
             Phase = null,
             Revision = null,

@@ -771,6 +771,7 @@ public sealed class NativeNoteListTests : IDisposable
             CompletedItems = state == NoteProcessingChainState.Succeeded ? 1 : 0,
             FailedItems = 0,
             HasResult = state == NoteProcessingChainState.Succeeded,
+            Items = [],
             Errors = [],
             Phase = null,
             Revision = null,
