@@ -85,9 +85,17 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                     var resume = Assert.IsType<Button>(window.FindName("ContinueRecordingButton"));
                     Assert.Equal(Visibility.Visible, resume.Visibility);
                     resume.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await Task.Delay(1100);
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Phase
+                            == WindowsRecordingPhase.Recording,
+                        "继续按钮应恢复采集");
+                    capture.Last!.Emit(PcmSamples(1_600));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.CurrentState.Elapsed > paused.Elapsed,
+                        "继续后累计时长应随新样本推进");
                     Assert.Equal(paused.RecordingId, recording.CurrentState.RecordingId);
-                    Assert.True(recording.CurrentState.Elapsed > paused.Elapsed);
                     Assert.Contains("录音中", row.RecordingText, StringComparison.Ordinal);
                     Assert.Equal(created, row.CreatedText);
                     Assert.Equal(edited, row.UpdatedText);

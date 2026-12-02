@@ -40,16 +40,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             recordingId);
         var captures = new WindowCaptureFactory();
         var recording = new WindowsRecordingService(store, captures, recordings);
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = BuildServices(store, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -198,16 +191,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
 
         var captures = new WindowCaptureFactory();
         var recording = new WindowsRecordingService(readStore, captures, recordings);
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            readStore,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(readStore)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, readStore, () => null);
+        await using var provider = BuildServices(readStore, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -289,16 +275,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             Guid.NewGuid());
         var captures = new WindowCaptureFactory();
         var recording = new WindowsRecordingService(store, captures, recordings);
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = BuildServices(store, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -368,16 +347,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
 
         var captures = new WindowCaptureFactory();
         var recording = new WindowsRecordingService(store, captures, recordings);
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = BuildServices(store, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -458,16 +430,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
         Assert.Equal(1, afterStartupScan.RecoveredSegmentCount);
         Assert.Equal(1, afterStartupScan.PendingSegmentCount);
 
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .AddSingleton(new ApiClient(() => new ThrowingHandler()))
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = BuildServices(store, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -563,15 +528,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
         Assert.Equal(1, startupMarker.RecoveredSegmentCount);
         Assert.Equal(1, startupMarker.PendingSegmentCount);
 
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = BuildServices(store, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -647,15 +606,16 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             reopenedStore,
             new WindowCaptureFactory(),
             recordings);
+        var reopenedApi = new ApiClient(() => new ThrowingHandler());
         var reopenedCloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
+            reopenedApi,
             reopenedStore,
             () => null);
-        await using var reopenedProvider = new ServiceCollection()
-            .AddSingleton(reopenedStore)
-            .AddSingleton(reopenedRecording)
-            .AddSingleton(reopenedCloud)
-            .BuildServiceProvider();
+        await using var reopenedProvider = BuildServices(
+            reopenedStore,
+            reopenedRecording,
+            reopenedCloud,
+            reopenedApi);
         var previousReopened = (IServiceProvider?)appServices.GetValue(null);
         appServices.SetValue(null, reopenedProvider);
         try
@@ -730,15 +690,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
         Assert.Equal(1, pendingMarker.RecordingNumber);
         Assert.Empty((await store.LoadAsync(note.NoteId)).Materials);
 
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = BuildServices(store, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -806,15 +760,16 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             reopenedStore,
             reopenedCaptures,
             recordings);
+        var reopenedApi = new ApiClient(() => new ThrowingHandler());
         var reopenedCloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
+            reopenedApi,
             reopenedStore,
             () => null);
-        await using var reopenedProvider = new ServiceCollection()
-            .AddSingleton(reopenedStore)
-            .AddSingleton(reopenedRecording)
-            .AddSingleton(reopenedCloud)
-            .BuildServiceProvider();
+        await using var reopenedProvider = BuildServices(
+            reopenedStore,
+            reopenedRecording,
+            reopenedCloud,
+            reopenedApi);
         var previousReopened = (IServiceProvider?)appServices.GetValue(null);
         appServices.SetValue(null, reopenedProvider);
         var thirdPcm = RecordingRecoveryTestArtifacts.PcmSamples(80);
@@ -1017,15 +972,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             .ToArray();
         Assert.Equal([other.NoteId, note.NoteId], beforeContinue);
 
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = BuildServices(store, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -1128,15 +1077,16 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             reopenedStore,
             new WindowCaptureFactory(),
             recordings);
+        var reopenedApi = new ApiClient(() => new ThrowingHandler());
         var reopenedCloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
+            reopenedApi,
             reopenedStore,
             () => null);
-        await using var reopenedProvider = new ServiceCollection()
-            .AddSingleton(reopenedStore)
-            .AddSingleton(reopenedRecording)
-            .AddSingleton(reopenedCloud)
-            .BuildServiceProvider();
+        await using var reopenedProvider = BuildServices(
+            reopenedStore,
+            reopenedRecording,
+            reopenedCloud,
+            reopenedApi);
         var previousReopened = (IServiceProvider?)appServices.GetValue(null);
         appServices.SetValue(null, reopenedProvider);
         try
@@ -1237,15 +1187,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
                 DateTimeOffset.UtcNow,
                 "测试：B 随后中断。"));
 
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = BuildServices(store, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -1343,15 +1287,9 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             (await recording.RecoverInterruptedRecordingsAsync()).RecoveredCount);
         var recovered = await store.LoadAsync(note.NoteId);
         Assert.Equal(2, recovered.EffectiveInterruptedRecordings.Count);
-        var cloud = new CloudNoteMaterialService(
-            new ApiClient(() => new ThrowingHandler()),
-            store,
-            () => null);
-        await using var provider = new ServiceCollection()
-            .AddSingleton(store)
-            .AddSingleton(recording)
-            .AddSingleton(cloud)
-            .BuildServiceProvider();
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = BuildServices(store, recording, cloud, api);
         var appServices = typeof(App).GetProperty(
             nameof(App.Services),
             BindingFlags.Public | BindingFlags.Static)!;
@@ -1520,6 +1458,18 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
             .SetValue(window, true);
         window.Close();
     }
+
+    private static ServiceProvider BuildServices(
+        LocalNoteStore store,
+        WindowsRecordingService recording,
+        CloudNoteMaterialService cloud,
+        ApiClient api)
+        => new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .AddSingleton(api)
+            .BuildServiceProvider();
 
     private sealed class WindowCaptureFactory : IAudioCaptureBackendFactory
     {
