@@ -1075,6 +1075,177 @@ public sealed class WindowsRecordingRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task ContinuationSaveUsesThisSaveTimeAndFailedRetryOnlyAppendsDeliveredSamples()
+    {
+        var note = await _store.CreateAsync("续录保存时间与失败重试");
+        var recordingId = Guid.NewGuid();
+        var firstPcm = RecordingRecoveryTestArtifacts.PcmSamples(200);
+        var firstWave = RecordingRecoveryTestArtifacts.WriteUnsealedWave(
+            _recordings,
+            "edit-time-01.wav",
+            firstPcm);
+        RecordingRecoveryTestArtifacts.WriteManifest(
+            firstWave,
+            note.NoteId,
+            recordingId,
+            recordingNumber: 1,
+            recordingSegment: 1);
+
+        var captures = new RecoveryTestCaptureFactory();
+        await using var service = CreateService(captures);
+        Assert.Equal(
+            1,
+            (await service.RecoverInterruptedRecordingsAsync()).RecoveredCount);
+        var afterFirstSave = await _store.LoadAsync(note.NoteId);
+        var createdAt = afterFirstSave.CreatedAt;
+        var versionId = afterFirstSave.CurrentVersionId;
+        var firstUpdatedAt = afterFirstSave.UpdatedAt;
+        var firstMaterial = Assert.Single(
+            RecordingMaterials(afterFirstSave, recordingId));
+        var firstResolved = await _store.ResolveMaterialFileAsync(
+            note.NoteId,
+            firstMaterial.MaterialId);
+        var firstBytes = await File.ReadAllBytesAsync(firstResolved.AbsolutePath);
+        var interrupted = Assert.Single(
+            afterFirstSave.EffectiveInterruptedRecordings);
+        Assert.Equal(recordingId, interrupted.RecordingId);
+        Assert.Equal(1, interrupted.RecordingNumber);
+        Assert.Equal(2, interrupted.NextRecordingSegment);
+
+        await Task.Delay(100);
+        Assert.True(
+            await service.ContinueInterruptedRecordingAsync(
+                note.NoteId,
+                recordingId));
+        var continuedPcm = RecordingRecoveryTestArtifacts.PcmSamples(240);
+        captures.Last!.Emit(continuedPcm);
+        var capturedAt = DateTimeOffset.UtcNow;
+        var notePath = Path.Combine(
+            _store.Root,
+            "notes",
+            note.NoteId.ToString("N"),
+            "note.json");
+        File.SetAttributes(notePath, FileAttributes.ReadOnly);
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() => service.StopAsync());
+        }
+        finally
+        {
+            File.SetAttributes(notePath, FileAttributes.Normal);
+        }
+
+        var afterFailure = await _store.LoadAsync(note.NoteId);
+        Assert.Equal(firstUpdatedAt, afterFailure.UpdatedAt);
+        Assert.Equal(createdAt, afterFailure.CreatedAt);
+        Assert.Equal(versionId, afterFailure.CurrentVersionId);
+        var failedMaterials = RecordingMaterials(afterFailure, recordingId);
+        Assert.Single(failedMaterials);
+        Assert.Equal(firstMaterial.MaterialId, failedMaterials[0].MaterialId);
+        Assert.Equal(
+            firstMaterial.ContentSha256,
+            failedMaterials[0].ContentSha256);
+        Assert.Equal(
+            firstBytes,
+            await File.ReadAllBytesAsync(
+                (await _store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    failedMaterials[0].MaterialId)).AbsolutePath));
+        Assert.Equal(
+            recordingId,
+            Assert.Single(afterFailure.EffectiveInterruptedRecordings)
+                .RecordingId);
+        Assert.Single(Directory.GetFiles(_recordings, "*.wav"));
+        Assert.Single(Directory.GetFiles(_recordings, "*.manifest.json"));
+
+        await Task.Delay(100);
+        var retried = await service.StopAsync();
+        Assert.NotNull(retried);
+        var retriedNote = retried.Note;
+        Assert.True(retriedNote.UpdatedAt > firstUpdatedAt);
+        Assert.True(retriedNote.UpdatedAt >= capturedAt);
+        Assert.Equal(createdAt, retriedNote.CreatedAt);
+        Assert.Equal(versionId, retriedNote.CurrentVersionId);
+        var retriedMaterials = RecordingMaterials(retriedNote, recordingId);
+        Assert.Equal(
+            [1, 2],
+            retriedMaterials.Select(
+                material => material.RecordingSegment.GetValueOrDefault()));
+        Assert.Equal(
+            [200L, 240L],
+            retriedMaterials.Select(
+                material => material.RecordingSamples.GetValueOrDefault()));
+        Assert.Equal(firstMaterial.MaterialId, retriedMaterials[0].MaterialId);
+        Assert.Equal(
+            firstBytes,
+            await File.ReadAllBytesAsync(
+                (await _store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    retriedMaterials[0].MaterialId)).AbsolutePath));
+        await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+            _store,
+            note.NoteId,
+            retriedMaterials[1],
+            continuedPcm);
+        Assert.Empty(retriedNote.EffectiveInterruptedRecordings);
+        Assert.Single(await _store.ListVersionsAsync(note.NoteId));
+    }
+
+    [Fact]
+    public async Task ZeroSampleContinuationKeepsEditTimeAndInterruptedMaterial()
+    {
+        var note = await _store.CreateAsync("零样本续录时间");
+        var recordingId = Guid.NewGuid();
+        var firstPcm = RecordingRecoveryTestArtifacts.PcmSamples(200);
+        var firstWave = RecordingRecoveryTestArtifacts.WriteUnsealedWave(
+            _recordings,
+            "zero-sample-01.wav",
+            firstPcm);
+        RecordingRecoveryTestArtifacts.WriteManifest(
+            firstWave,
+            note.NoteId,
+            recordingId,
+            recordingNumber: 1,
+            recordingSegment: 1);
+
+        var captures = new RecoveryTestCaptureFactory();
+        await using var service = CreateService(captures);
+        Assert.Equal(
+            1,
+            (await service.RecoverInterruptedRecordingsAsync()).RecoveredCount);
+        var before = await _store.LoadAsync(note.NoteId);
+        var updatedAt = before.UpdatedAt;
+        var versionId = before.CurrentVersionId;
+        var material = Assert.Single(RecordingMaterials(before, recordingId));
+
+        await Task.Delay(100);
+        Assert.True(
+            await service.ContinueInterruptedRecordingAsync(
+                note.NoteId,
+                recordingId));
+        Assert.Null(await service.StopAsync());
+
+        var after = await _store.LoadAsync(note.NoteId);
+        Assert.Equal(updatedAt, after.UpdatedAt);
+        Assert.Equal(before.CreatedAt, after.CreatedAt);
+        Assert.Equal(versionId, after.CurrentVersionId);
+        var afterMaterial = Assert.Single(RecordingMaterials(after, recordingId));
+        Assert.Equal(material.MaterialId, afterMaterial.MaterialId);
+        Assert.Equal(material.ContentSha256, afterMaterial.ContentSha256);
+        var marker = Assert.Single(after.EffectiveInterruptedRecordings);
+        Assert.Equal(recordingId, marker.RecordingId);
+        Assert.Equal(1, marker.RecoveredSegmentCount);
+        Assert.Equal(0, marker.PendingSegmentCount);
+        Assert.Equal(
+            TimeSpan.FromMilliseconds(12.5),
+            service.CurrentState.Elapsed);
+        Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
+        Assert.Empty(Directory.GetFiles(_recordings, "*.wav"));
+        Assert.Empty(Directory.GetFiles(_recordings, "*.manifest.json"));
+        Assert.Single(await _store.ListVersionsAsync(note.NoteId));
+    }
+
+    [Fact]
     public async Task BlockedContinuationStartExitBeforeFirstSampleKeepsInterruptedState()
     {
         var note = await _store.CreateAsync("首帧前退出的续录");

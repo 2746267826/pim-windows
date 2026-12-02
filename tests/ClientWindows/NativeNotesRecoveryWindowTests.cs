@@ -960,6 +960,234 @@ public sealed class NativeNotesRecoveryWindowTests(WpfApplicationFixture wpf) : 
     }
 
     [Fact]
+    public async Task ContinuationSaveFromWindowAdvancesEditTimeAndReopensRecentOrder()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("窗口续录保存时间");
+        var recordings = Path.Combine(_root, "recordings");
+        var recordingId = Guid.NewGuid();
+        var firstPcm = RecordingRecoveryTestArtifacts.PcmSamples(200);
+        var continuedPcm = RecordingRecoveryTestArtifacts.PcmSamples(240);
+        var firstWave = RecordingRecoveryTestArtifacts.WriteUnsealedWave(
+            recordings,
+            "window-edit-time-01.wav",
+            firstPcm);
+        RecordingRecoveryTestArtifacts.WriteManifest(
+            firstWave,
+            note.NoteId,
+            recordingId,
+            recordingNumber: 1,
+            recordingSegment: 1);
+        var captures = new WindowCaptureFactory();
+        var recording = new WindowsRecordingService(store, captures, recordings);
+        Assert.Equal(
+            1,
+            (await recording.RecoverInterruptedRecordingsAsync()).RecoveredCount);
+        var afterFirstSave = await store.LoadAsync(note.NoteId);
+        var createdAt = afterFirstSave.CreatedAt;
+        var firstUpdatedAt = afterFirstSave.UpdatedAt;
+        var versionId = afterFirstSave.CurrentVersionId;
+        var firstMaterial = Assert.Single(
+            afterFirstSave.Materials,
+            material => material.RecordingId == recordingId);
+        var firstResolved = await store.ResolveMaterialFileAsync(
+            note.NoteId,
+            firstMaterial.MaterialId);
+        var firstBytes = await File.ReadAllBytesAsync(firstResolved.AbsolutePath);
+        var marker = Assert.Single(
+            afterFirstSave.EffectiveInterruptedRecordings);
+        Assert.Equal(recordingId, marker.RecordingId);
+        Assert.Equal(1, marker.RecoveredSegmentCount);
+        Assert.Equal(0, marker.PendingSegmentCount);
+
+        await Task.Delay(100);
+        var other = await store.CreateAsync("窗口另篇编辑");
+        var editedOther = await store.SaveDraftAsync(
+            other.NoteId,
+            "窗口另篇已编辑",
+            "另篇正文在续录保存之前发生变化。");
+        Assert.True(editedOther.UpdatedAt > firstUpdatedAt);
+        var beforeContinue = (await store.ListAsync())
+            .Select(summary => summary.NoteId)
+            .ToArray();
+        Assert.Equal([other.NoteId, note.NoteId], beforeContinue);
+
+        var cloud = new CloudNoteMaterialService(
+            new ApiClient(() => new ThrowingHandler()),
+            store,
+            () => null);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var continueButton = Assert.IsType<Button>(
+                        window.FindName("ContinueRecordingButton"));
+                    var recordButton = Assert.IsType<Button>(
+                        window.FindName("RecordButton"));
+                    var notesList = Assert.IsType<ListBox>(
+                        window.FindName("NotesList"));
+                    Assert.Equal(Visibility.Visible, continueButton.Visibility);
+                    Assert.Equal(
+                        other.NoteId,
+                        Assert.IsType<NativeNoteListRow>(
+                            notesList.Items[0]).Note.NoteId);
+                    continueButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.IsRecording
+                            && recording.CurrentState.RecordingId == recordingId
+                            && recording.CurrentState.Phase
+                                == WindowsRecordingPhase.Recording,
+                        "窗口应按原录音身份继续采集");
+                    Assert.Equal(1, recording.CurrentState.SegmentNumber);
+                    captures.Last!.Emit(continuedPcm);
+                    recordButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+                    var statusText = Assert.IsType<TextBlock>(
+                        window.FindName("RecordingStatusText"));
+                    await WaitForWindowAsync(
+                        window,
+                        () => !recording.IsRecording
+                            && recording.CurrentState.Phase
+                                == WindowsRecordingPhase.Completed
+                            && statusText.Text.Contains(
+                                "已保存",
+                                StringComparison.Ordinal),
+                        "窗口应保存续录并刷新最近编辑行序");
+                    await WaitForWindowAsync(
+                        window,
+                        () => notesList.Items.Count >= 2
+                            && Assert.IsType<NativeNoteListRow>(
+                                notesList.Items[0]).Note.NoteId == note.NoteId,
+                        "续录保存后原笔记应排到最近编辑首位");
+
+                    var saved = await store.LoadAsync(note.NoteId);
+                    Assert.True(saved.UpdatedAt > editedOther.UpdatedAt);
+                    Assert.Equal(createdAt, saved.CreatedAt);
+                    Assert.Equal(versionId, saved.CurrentVersionId);
+                    var materials = saved.Materials
+                        .Where(material => material.RecordingId == recordingId)
+                        .OrderBy(material => material.RecordingSegment)
+                        .ToArray();
+                    Assert.Equal(
+                        [1, 2],
+                        materials.Select(
+                            material => material.RecordingSegment.GetValueOrDefault()));
+                    Assert.Equal(
+                        [200L, 240L],
+                        materials.Select(
+                            material => material.RecordingSamples.GetValueOrDefault()));
+                    Assert.Equal(firstMaterial.MaterialId, materials[0].MaterialId);
+                    Assert.Equal(
+                        firstBytes,
+                        await File.ReadAllBytesAsync(
+                            (await store.ResolveMaterialFileAsync(
+                                note.NoteId,
+                                materials[0].MaterialId)).AbsolutePath));
+                    await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+                        store,
+                        note.NoteId,
+                        materials[1],
+                        continuedPcm);
+                    Assert.Empty(saved.EffectiveInterruptedRecordings);
+                }
+                finally
+                {
+                    CloseWindow(window);
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+        }
+
+        var reopenedStore = new LocalNoteStore(store.Root);
+        var reopenedRecording = new WindowsRecordingService(
+            reopenedStore,
+            new WindowCaptureFactory(),
+            recordings);
+        var reopenedCloud = new CloudNoteMaterialService(
+            new ApiClient(() => new ThrowingHandler()),
+            reopenedStore,
+            () => null);
+        await using var reopenedProvider = new ServiceCollection()
+            .AddSingleton(reopenedStore)
+            .AddSingleton(reopenedRecording)
+            .AddSingleton(reopenedCloud)
+            .BuildServiceProvider();
+        var previousReopened = (IServiceProvider?)appServices.GetValue(null);
+        appServices.SetValue(null, reopenedProvider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var reopened = await reopenedStore.LoadAsync(note.NoteId);
+                    Assert.Equal(createdAt, reopened.CreatedAt);
+                    Assert.Equal(versionId, reopened.CurrentVersionId);
+                    var materials = reopened.Materials
+                        .Where(material => material.RecordingId == recordingId)
+                        .OrderBy(material => material.RecordingSegment)
+                        .ToArray();
+                    Assert.Equal(
+                        [1, 2],
+                        materials.Select(
+                            material => material.RecordingSegment.GetValueOrDefault()));
+                    Assert.Equal(
+                        firstMaterial.MaterialId,
+                        materials[0].MaterialId);
+                    Assert.Equal(
+                        firstBytes,
+                        await File.ReadAllBytesAsync(
+                            (await reopenedStore.ResolveMaterialFileAsync(
+                                note.NoteId,
+                                materials[0].MaterialId)).AbsolutePath));
+                    Assert.Single(
+                        await reopenedStore.ListVersionsAsync(note.NoteId));
+                    var notesList = Assert.IsType<ListBox>(
+                        window.FindName("NotesList"));
+                    Assert.Equal(
+                        note.NoteId,
+                        Assert.IsType<NativeNoteListRow>(
+                            notesList.Items[0]).Note.NoteId);
+                    Assert.Equal(
+                        other.NoteId,
+                        Assert.IsType<NativeNoteListRow>(
+                            notesList.Items[1]).Note.NoteId);
+                }
+                finally
+                {
+                    CloseWindow(window);
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previousReopened);
+        }
+    }
+
+    [Fact]
     public async Task InterruptedRecordingPickerKeepsUniqueLabelsAndRefreshesSelectedHint()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
