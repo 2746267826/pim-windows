@@ -7,6 +7,9 @@ name: S01 Installer Evidence (evidence)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - codex-linux/s01-installer-evidence-9ed758c
 
 permissions:
   contents: read
