@@ -7069,7 +7069,6 @@ public partial class NativeNotesWindow : Window
             BorderThickness = new Thickness(1),
             BorderBrush = (System.Windows.Media.Brush)FindResource("PimBorderBrush"),
             Background = (System.Windows.Media.Brush)FindResource("PimMutedSurfaceBrush"),
-            Tag = material,
             Focusable = true,
         };
         card.AddHandler(
