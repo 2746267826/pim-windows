@@ -338,7 +338,7 @@ public partial class NativeNotesWindow : Window
 
         if (HasOpenInlineHandwritingEditor())
         {
-            RestoreSelectedNote(_current?.NoteId);
+            RestoreSelectedNote(_current?.NoteId, afterSelectionChange: true);
             ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
             return;
         }
@@ -407,7 +407,7 @@ public partial class NativeNotesWindow : Window
 
             if (HasOpenInlineHandwritingEditor())
             {
-                RestoreSelectedNote(previousNoteId);
+                RestoreSelectedNote(previousNoteId, afterSelectionChange: true);
                 RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
                 ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
                 return false;
@@ -442,7 +442,22 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    private void RestoreSelectedNote(Guid? noteId)
+    private void RestoreSelectedNote(Guid? noteId, bool afterSelectionChange = false)
+    {
+        ApplySelectedNote(noteId);
+        if (afterSelectionChange && Dispatcher.CheckAccess())
+        {
+            // WPF can finish the outer Selector change after this handler
+            // returns, which would undo the synchronous restore. Re-apply on
+            // the next dispatcher turn so a blocked switch cannot leave the
+            // list pointing at the note that was not opened.
+            Dispatcher.BeginInvoke(
+                DispatcherPriority.DataBind,
+                new Action(() => ApplySelectedNote(noteId)));
+        }
+    }
+
+    private void ApplySelectedNote(Guid? noteId)
     {
         var wasLoading = _loading;
         _loading = true;
@@ -3972,15 +3987,18 @@ public partial class NativeNotesWindow : Window
         try
         {
             changed = editor.ResizeCanvas(target.Width, target.Height);
+            var recordResize = changed || target != current;
             var saved = await PersistInlineHandwritingCanvasAsync(
                 material,
                 editor,
-                target);
+                target,
+                afterMaterialMoved: recordResize
+                    ? () => PushInlineHandwritingResize(editor, previous)
+                    : null);
             if (saved)
             {
-                if (changed || target != current)
+                if (recordResize)
                 {
-                    PushInlineHandwritingResize(editor, previous);
                     ApplyEditorInteractionState();
                 }
             }
@@ -4010,7 +4028,8 @@ public partial class NativeNotesWindow : Window
         LocalNoteMaterial material,
         LocalInkEditor editor,
         NativeNoteBlockSize markerSize,
-        bool allowRestoringAuthoredSize = false)
+        bool allowRestoringAuthoredSize = false,
+        Action? afterMaterialMoved = null)
     {
         if (_current is null)
         {
@@ -4070,6 +4089,7 @@ public partial class NativeNotesWindow : Window
                 }
 
                 MoveInlineHandwritingSession(material, note, updated, editor);
+                afterMaterialMoved?.Invoke();
                 _current = updated;
                 var savedFence = fence with
                 {
@@ -4618,8 +4638,7 @@ public partial class NativeNotesWindow : Window
             : LogicalTreeHelper.GetParent(current);
 
     private bool HasOpenInlineHandwritingEditor()
-        => DocumentFlowPanel.Children
-                .OfType<ContentControl>()
+        => FindVisualChildren<ContentControl>(DocumentFlowPanel)
                 .Any(host => host.Content is InlineHandwritingEditor)
             || FindVisualChildren<InlineHandwritingEditor>(DocumentFlowPanel).Any();
 

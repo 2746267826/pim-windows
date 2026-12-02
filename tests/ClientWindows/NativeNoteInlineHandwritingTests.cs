@@ -1474,9 +1474,10 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                         window.CurrentNoteForTest?.NoteId == seed.Note.NoteId
                         && window.InlineHandwritingEditorForTest() is not null),
                     "列表切篇被拦后原笔记与草稿仍在窗口");
-                Assert.True(
-                    (notesList.SelectedItem as LocalNoteSummary)?.NoteId
-                        == seed.Note.NoteId,
+                await WaitUntilAsync(
+                    () => Task.FromResult(
+                        (notesList.SelectedItem as LocalNoteSummary)?.NoteId
+                            == seed.Note.NoteId),
                     $"列表选中项未恢复；{window.InlineHandwritingDebugForTest()}");
                 Assert.Contains(
                     "正文内还有未保存的手写",
@@ -1756,9 +1757,18 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     await WaitForInlineHandwritingHandlesAsync(reopened, 2);
                     var children = reopened.DocumentFlowChildrenForTest()
                         .Where(child => child is not TextBox text
-                            || text.Text.Length > 0)
+                            || !string.IsNullOrWhiteSpace(text.Text))
                         .ToList();
-                    Assert.Equal(4, children.Count);
+                    Assert.True(
+                        children.Count == 4,
+                        string.Join(
+                            " | ",
+                            children.Select(child => child switch
+                            {
+                                TextBox text => $"text:{text.Text}",
+                                Border border => $"border:{border.Tag}",
+                                _ => child.GetType().Name,
+                            })));
                     Assert.Contains(
                         "A",
                         Assert.IsType<TextBox>(children[0]).Text,
