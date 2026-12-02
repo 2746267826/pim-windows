@@ -1221,45 +1221,51 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
         NativeNotesWindow? window = null;
         try
         {
-            var receiptGate = _gate.Arm(
-                request => IsExactVersionRead(request, versionId));
-            try
+            await wpf.RunAsync(async () =>
             {
-                var (openingWindow, openTask) = await BeginOpenWindowAsync(note.NoteId);
-                window = openingWindow;
-                await receiptGate.WaitReachedAsync(TimeSpan.FromMinutes(3));
+                var receiptGate = _gate.Arm(
+                    request => IsExactVersionRead(request, versionId));
+                try
+                {
+                    var (openingWindow, openTask) =
+                        await BeginOpenWindowAsync(note.NoteId);
+                    window = openingWindow;
+                    await receiptGate.WaitReachedAsync(TimeSpan.FromMinutes(3));
 
-                var titleBox = Assert.IsType<TextBox>(
-                    window.FindName("TitleBox"));
-                var body = BodyEditor(window);
-                Assert.Equal(title, titleBox.Text);
-                Assert.Contains(bodyText, body.Text, StringComparison.Ordinal);
-                Assert.False(titleBox.IsEnabled);
-                Assert.False(body.IsEnabled);
-                Assert.True(body.IsReadOnly);
+                    var titleBox = Assert.IsType<TextBox>(
+                        openingWindow.FindName("TitleBox"));
+                    var body = BodyEditor(openingWindow);
+                    Assert.Equal(title, titleBox.Text);
+                    Assert.Contains(bodyText, body.Text, StringComparison.Ordinal);
+                    Assert.False(titleBox.IsEnabled);
+                    Assert.False(body.IsEnabled);
+                    Assert.True(body.IsReadOnly);
 
-                var notesList = Assert.IsType<ListBox>(
-                    window.FindName("NotesList"));
-                notesList.SelectedItem = notesList.Items
-                    .Cast<LocalNoteSummary>()
-                    .Single(item => item.NoteId == otherNote.NoteId);
+                    var notesList = Assert.IsType<ListBox>(
+                        openingWindow.FindName("NotesList"));
+                    notesList.SelectedItem = notesList.Items
+                        .Cast<LocalNoteSummary>()
+                        .Single(item => item.NoteId == otherNote.NoteId);
 
-                receiptGate.Release();
-                Assert.True(await openTask);
-                Assert.True(
-                    await WaitUntilAsync(
-                        () => window.CurrentNoteIdForTest == otherNote.NoteId,
-                        TimeSpan.FromSeconds(30)),
-                    "自动核对在途时切换笔记，没有完成串行保存与切换。");
-                Assert.Equal(
-                    otherTitle,
-                    Assert.IsType<TextBox>(window.FindName("TitleBox")).Text);
-            }
-            finally
-            {
-                receiptGate.Release();
-                _gate.Disarm(receiptGate);
-            }
+                    receiptGate.Release();
+                    Assert.True(await openTask);
+                    Assert.True(
+                        await WaitUntilAsync(
+                            () => openingWindow.CurrentNoteIdForTest
+                                == otherNote.NoteId,
+                            TimeSpan.FromSeconds(30)),
+                        "自动核对在途时切换笔记，没有完成串行保存与切换。");
+                    Assert.Equal(
+                        otherTitle,
+                        Assert.IsType<TextBox>(
+                            openingWindow.FindName("TitleBox")).Text);
+                }
+                finally
+                {
+                    receiptGate.Release();
+                    _gate.Disarm(receiptGate);
+                }
+            });
         }
         finally
         {
