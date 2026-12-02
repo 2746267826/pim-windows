@@ -878,6 +878,95 @@ public sealed class WindowsRecordingRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task RecoveryScanRotatesFailedManifestsUntilRestoredTargetIsRetried()
+    {
+        var note = await _store.CreateAsync("恢复失败清单轮转");
+        var recordingId = Guid.NewGuid();
+        var firstPcm = RecordingRecoveryTestArtifacts.PcmSamples(200);
+        var targetPcm = RecordingRecoveryTestArtifacts.PcmSamples(300);
+        var firstWave = RecordingRecoveryTestArtifacts.WriteUnsealedWave(
+            _recordings,
+            "000-rotate-first.wav",
+            firstPcm);
+        RecordingRecoveryTestArtifacts.WriteManifest(
+            firstWave,
+            note.NoteId,
+            recordingId,
+            recordingNumber: 1,
+            recordingSegment: 1);
+        for (var index = 0; index < 65; index++)
+        {
+            var filler = RecordingRecoveryTestArtifacts.WriteSealedWave(
+                _recordings,
+                $"100-rotate-{index:D2}.wav",
+                RecordingRecoveryTestArtifacts.PcmSamples(2));
+            RecordingRecoveryTestArtifacts.WriteManifest(
+                filler,
+                Guid.NewGuid(),
+                Guid.NewGuid());
+        }
+
+        var targetWave = RecordingRecoveryTestArtifacts.WriteUnsealedWave(
+            _recordings,
+            "zzz-rotate-target.wav",
+            targetPcm);
+        RecordingRecoveryTestArtifacts.WriteManifest(
+            targetWave,
+            note.NoteId,
+            recordingId,
+            recordingNumber: 1,
+            recordingSegment: 2);
+        var heldTarget = targetWave + ".held";
+        File.Move(targetWave, heldTarget);
+
+        await using var service = CreateService();
+        Assert.Equal(
+            1,
+            (await service.RecoverInterruptedRecordingsAsync()).RecoveredCount);
+        var afterTargetFailure = await service.RecoverInterruptedRecordingsAsync();
+        Assert.True(afterTargetFailure.CorruptedCount >= 1);
+        Assert.True(File.Exists(heldTarget));
+        Assert.True(File.Exists(
+            RecordingRecoveryFiles.ManifestPath(targetWave)));
+        var failedMarker = Assert.Single(
+            (await _store.LoadAsync(note.NoteId)).EffectiveInterruptedRecordings);
+        Assert.Equal(1, failedMarker.RecoveredSegmentCount);
+        Assert.Equal(1, failedMarker.PendingSegmentCount);
+
+        File.Move(heldTarget, targetWave);
+        Assert.Equal(
+            0,
+            (await service.RecoverInterruptedRecordingsAsync()).RecoveredCount);
+        var stillPending = Assert.Single(
+            (await _store.LoadAsync(note.NoteId)).EffectiveInterruptedRecordings);
+        Assert.Equal(1, stillPending.RecoveredSegmentCount);
+        Assert.Equal(1, stillPending.PendingSegmentCount);
+
+        Assert.Equal(
+            1,
+            (await service.RecoverInterruptedRecordingsAsync()).RecoveredCount);
+        var recovered = await _store.LoadAsync(note.NoteId);
+        var marker = Assert.Single(recovered.EffectiveInterruptedRecordings);
+        Assert.Equal(2, marker.RecoveredSegmentCount);
+        Assert.Equal(0, marker.PendingSegmentCount);
+        var materials = RecordingMaterials(recovered, recordingId);
+        Assert.Equal(
+            [1, 2],
+            materials.Select(
+                material => material.RecordingSegment.GetValueOrDefault()));
+        await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+            _store,
+            note.NoteId,
+            materials[0],
+            firstPcm);
+        await RecordingRecoveryTestArtifacts.AssertMaterialBytesAsync(
+            _store,
+            note.NoteId,
+            materials[1],
+            targetPcm);
+    }
+
+    [Fact]
     public async Task SavedRecordingNumberReservesNextNumberWhileAnotherRecordingIsPending()
     {
         var note = await _store.CreateAsync("已保存录音编号占用");
