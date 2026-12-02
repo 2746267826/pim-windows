@@ -1,0 +1,88 @@
+name: S01 Installer Evidence (evidence)
+
+# S01 发布台账：正式/预发行安装器实装与首启取证。
+#
+# 仅存在于取证分支，不进入产品 PR，不参与 CI Gate；只做安装、首启、读回与卸载，
+# 不修改仓库或正式契约。正式与预发行安装器各跑一个矩阵作业，证据分开归档。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: s01-installer-evidence-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: formal
+            tag: windows-v26.11.1262
+            asset: PIM-Setup-v26.11.1262.exe
+            version: 26.11.1262
+            release_id: '462367761'
+            asset_id: '808474423'
+            sha256: 8b3e926fc059e9e9f2dd85b528d0bb0bc2e7b4f73867edd3fcb13d4816d2ffd8
+          - label: prerelease
+            tag: windows-v26.12.1551
+            asset: PIM-Setup-v26.12.1551.exe
+            version: 26.12.1551
+            release_id: '466421241'
+            asset_id: '822587972'
+            sha256: 633ecf6fe90c637e9277f0e8ac05fbc2a58ad1075f8eeeb69369b7649429a5dc
+    name: installer (${{ matrix.label }})
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record runner
+        shell: pwsh
+        run: |
+          [Environment]::OSVersion.VersionString
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          "IMAGE=$env:ImageOS"
+          whoami
+          whoami /groups | Select-String -Pattern 'S-1-16-12288|High Mandatory'
+
+      - name: Install, launch, read back and uninstall
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP ('s01-out-' + '${{ matrix.label }}')
+          ./tools/S01Installer/verify-installer.ps1 `
+            -Label '${{ matrix.label }}' `
+            -Tag '${{ matrix.tag }}' `
+            -Asset '${{ matrix.asset }}' `
+            -ExpectedVersion '${{ matrix.version }}' `
+            -ReleaseId '${{ matrix.release_id }}' `
+            -AssetId '${{ matrix.asset_id }}' `
+            -ExpectedSha256 '${{ matrix.sha256 }}' `
+            -OutDir $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish summary
+        if: always()
+        shell: powershell
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP ('s01-out-' + '${{ matrix.label }}') 'summary.md'
+          if (Test-Path $file) {
+            Get-Content $file -Raw | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            "尚无 summary.md（取证脚本未完成）。" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s01-installer-${{ matrix.label }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/s01-out-${{ matrix.label }}
+          if-no-files-found: warn
+          retention-days: 30
