@@ -1466,8 +1466,8 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 var notesList = Assert.IsType<System.Windows.Controls.ListBox>(
                     window.FindName("NotesList"));
                 var otherSummary = notesList.Items
-                    .Cast<LocalNoteSummary>()
-                    .Single(summary => summary.NoteId == other.NoteId);
+                    .Cast<NativeNoteListRow>()
+                    .Single(row => row.Note.NoteId == other.NoteId);
                 notesList.SelectedItem = otherSummary;
                 await WaitUntilAsync(
                     () => Task.FromResult(
@@ -1476,7 +1476,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     "列表切篇被拦后原笔记与草稿仍在窗口");
                 await WaitUntilAsync(
                     () => Task.FromResult(
-                        (notesList.SelectedItem as LocalNoteSummary)?.NoteId
+                        (notesList.SelectedItem as NativeNoteListRow)?.Note.NoteId
                             == seed.Note.NoteId),
                     $"列表选中项未恢复；{window.InlineHandwritingDebugForTest()}");
                 Assert.Contains(

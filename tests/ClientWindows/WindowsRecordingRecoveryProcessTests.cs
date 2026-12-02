@@ -224,6 +224,111 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
                 .Select(recording => recording.RecordingId));
     }
 
+    [Fact]
+    public async Task ContinuationSaveAdvancesEditTimeWhilePreservingIdentityAndRecentOrder()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("进程续录编辑时间");
+        var createdAt = note.CreatedAt;
+        var versionId = note.CurrentVersionId;
+        var started = await StartRecordingAndKillAsync(note.NoteId);
+        output.WriteLine(
+            $"source={Environment.GetEnvironmentVariable("GITHUB_SHA")} "
+            + $"run={Environment.GetEnvironmentVariable("GITHUB_RUN_ID")} "
+            + $"noteId={note.NoteId:N} recordingId={started.RecordingId:N} "
+            + $"pid={started.ProcessId} unsealedBytes={started.UnsealedDataBytes}");
+
+        var firstRecovery = await RunHostAsync(
+            "recover",
+            ["--root", _root, "--result", Path.Combine(_root, "recover-edit-time.json")]);
+        var first = Assert.Single(firstRecovery.Notes);
+        Assert.Equal(createdAt, first.CreatedAt);
+        Assert.Equal(versionId, first.CurrentVersionId);
+        var firstVersion = Assert.Single(first.Versions);
+        Assert.Equal(versionId, firstVersion.VersionId);
+        var firstMaterial = Assert.Single(first.Materials);
+        Assert.Equal(started.RecordingId, firstMaterial.RecordingId);
+        Assert.Equal(1, firstMaterial.RecordingSegment);
+        Assert.Equal(firstMaterial.WavDataBytes, firstMaterial.FileLength - 44);
+        Assert.Equal(firstMaterial.ContentSha256, firstMaterial.FileSha256);
+        var firstBytes = await File.ReadAllBytesAsync(firstMaterial.ResolvedPath);
+        var firstUpdatedAt = first.UpdatedAt;
+
+        await Task.Delay(100);
+        var other = await store.CreateAsync("另篇编辑");
+        var editedOther = await store.SaveDraftAsync(
+            other.NoteId,
+            "另篇已编辑",
+            "另篇正文在两次保存之间发生变化。");
+        Assert.True(editedOther.UpdatedAt > firstUpdatedAt);
+        var beforeContinue = (await store.ListAsync())
+            .Select(summary => summary.NoteId)
+            .ToArray();
+        Assert.Equal([other.NoteId, note.NoteId], beforeContinue);
+
+        await Task.Delay(100);
+        var continued = await RunHostAsync(
+            "continue",
+            [
+                "--root", _root,
+                "--note", note.NoteId.ToString("N"),
+                "--result", Path.Combine(_root, "continue-edit-time.json"),
+            ]);
+        var continuedNote = continued.Note
+            ?? throw new InvalidOperationException("进度续录结果缺少笔记。");
+        Assert.True(continued.Started);
+        Assert.Equal(started.RecordingId, continued.RecordingId);
+        Assert.Equal(1, continued.SegmentNumber);
+        Assert.Equal(note.NoteId, continuedNote.NoteId);
+        Assert.Equal(createdAt, continuedNote.CreatedAt);
+        Assert.Equal(versionId, continuedNote.CurrentVersionId);
+        Assert.True(continuedNote.UpdatedAt > editedOther.UpdatedAt);
+        var continuedVersion = Assert.Single(continuedNote.Versions);
+        Assert.Equal(versionId, continuedVersion.VersionId);
+        Assert.Equal(firstVersion.MaterialIds, continuedVersion.MaterialIds);
+        var orderedMaterials = continuedNote.Materials
+            .OrderBy(material => material.RecordingSegment)
+            .ToArray();
+        Assert.Equal(
+            [1, 2],
+            orderedMaterials.Select(
+                material => material.RecordingSegment.GetValueOrDefault()));
+        Assert.Equal(firstMaterial.MaterialId, orderedMaterials[0].MaterialId);
+        Assert.Equal(
+            firstMaterial.ContentSha256,
+            orderedMaterials[0].FileSha256);
+        Assert.Equal(
+            firstBytes,
+            await File.ReadAllBytesAsync(orderedMaterials[0].ResolvedPath));
+        Assert.Equal(1_600, orderedMaterials[1].RecordingSamples);
+        Assert.Equal(3_200, orderedMaterials[1].WavDataBytes);
+        Assert.Equal(44 + 3_200, orderedMaterials[1].FileLength);
+        Assert.Equal(
+            orderedMaterials[1].ContentSha256,
+            orderedMaterials[1].FileSha256);
+        var afterContinue = (await store.ListAsync())
+            .Select(summary => summary.NoteId)
+            .ToArray();
+        Assert.Equal([note.NoteId, other.NoteId], afterContinue);
+
+        var reopenedStore = new LocalNoteStore(store.Root);
+        var reopened = await reopenedStore.LoadAsync(note.NoteId);
+        Assert.Equal(createdAt, reopened.CreatedAt);
+        Assert.Equal(continuedNote.UpdatedAt, reopened.UpdatedAt);
+        Assert.Equal(versionId, reopened.CurrentVersionId);
+        Assert.Equal(2, reopened.Materials.Count);
+        Assert.Equal(
+            orderedMaterials.Select(material => material.MaterialId),
+            reopened.Materials
+                .OrderBy(material => material.RecordingSegment)
+                .Select(material => material.MaterialId));
+        Assert.Single(await reopenedStore.ListVersionsAsync(note.NoteId));
+        var reopenedOrder = (await reopenedStore.ListAsync())
+            .Select(summary => summary.NoteId)
+            .ToArray();
+        Assert.Equal([note.NoteId, other.NoteId], reopenedOrder);
+    }
+
     public void Dispose()
     {
         try
@@ -385,11 +490,22 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
     private sealed record RecoveredNote(
         Guid NoteId,
         string Title,
+        DateTimeOffset CreatedAt,
+        DateTimeOffset UpdatedAt,
+        Guid CurrentVersionId,
         string ListDisplayTitle,
         bool HasInterruptedRecording,
         int MaterialCount,
         IReadOnlyList<RecoveredMaterial> Materials,
-        IReadOnlyList<RecoveredInterruptedRecording> InterruptedRecordings);
+        IReadOnlyList<RecoveredInterruptedRecording> InterruptedRecordings,
+        IReadOnlyList<RecoveredVersion> Versions);
+
+    private sealed record RecoveredVersion(
+        Guid VersionId,
+        Guid? ParentVersionId,
+        DateTimeOffset CreatedAt,
+        string Reason,
+        IReadOnlyList<Guid> MaterialIds);
 
     private sealed record RecoveredInterruptedRecording(
         Guid RecordingId,
