@@ -594,6 +594,9 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         180),
                 ]);
         }
+        // Keep another note open so the search hit's note is loaded from the
+        // post-removal fixed version only when the real Open button runs.
+        var other = await store.CreateAsync("响应前删卡占位");
 
         var handler = new SearchHandler();
         var releaseResponse = handler.EnqueueHeldPage(Page(
@@ -621,6 +624,10 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     await window.Dispatcher.InvokeAsync(
                         () => { },
                         DispatcherPriority.ApplicationIdle);
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == other.NoteId,
+                        "初始打开占位笔记");
                     var searchBox = Assert.IsType<TextBox>(
                         window.FindName("ServerSearchBox"));
                     var searchButton = Assert.IsType<Button>(
