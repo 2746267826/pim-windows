@@ -2,7 +2,36 @@ using Pim.Client.Core.Contract;
 
 namespace Pim.Client.Core.Services.Notes;
 
-public sealed record NoteSearchCriteria(string Query, string Match, string Sort);
+/// <summary>
+/// The six server-owned note content fields. Order is the contract order used
+/// by API #633; it must not be inferred from UI control order.
+/// </summary>
+public static class NoteSearchFields
+{
+    public const string Title = "title";
+    public const string Body = "body";
+    public const string Transcript = "transcript";
+    public const string Summary = "summary";
+    public const string Overview = "overview";
+    public const string Tags = "tags";
+
+    public static IReadOnlyList<string> All { get; } =
+        [Title, Body, Transcript, Summary, Overview, Tags];
+
+    public static bool IsAll(IReadOnlyCollection<string>? fields)
+        => fields is not null
+           && fields.Count == All.Count
+           && All.All(field => fields.Contains(field, StringComparer.Ordinal));
+}
+
+public sealed record NoteSearchCriteria(string Query, string Match, string Sort)
+{
+    /// <summary>
+    /// Explicitly selected content fields. Defaults to all six; an empty list
+    /// must never be treated as "no parameter" and expanded to all.
+    /// </summary>
+    public IReadOnlyList<string> NoteFields { get; init; } = NoteSearchFields.All;
+}
 
 /// <summary>
 /// Client-side paging state for the server-owned note search. It only merges

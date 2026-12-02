@@ -74,6 +74,36 @@
                                     </TextBlock.Style>
                                 </TextBlock>
                             </Grid>
+                            <WrapPanel x:Name="ServerSearchFieldScopePanel" Margin="0,6,0,0">
+                                <TextBlock Text="内容范围" VerticalAlignment="Center" FontSize="11"
+                                           Margin="0,0,8,6"
+                                           Foreground="{StaticResource PimMutedTextBrush}" />
+                                <CheckBox x:Name="ServerSearchFieldTitle" Content="标题" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldBody" Content="正文" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          ToolTip="含原始笔记中的图片与手写识别文字"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldTranscript" Content="转写" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldSummary" Content="总结" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldOverview" Content="概览" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldTags" Content="标签" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                            </WrapPanel>
                             <WrapPanel x:Name="ServerSearchControls" Margin="0,6,0,0">
                                 <WrapPanel.Resources>
                                     <Style TargetType="ComboBox">
@@ -99,7 +129,7 @@
                             </WrapPanel>
                             <TextBlock x:Name="ServerSearchStatusText" TextWrapping="Wrap"
                                        FontSize="11" Foreground="{StaticResource PimMutedTextBrush}"
-                                       Text="检索服务器上的六类有效文字；图片与手写识别文字尚未由服务端索引。" />
+                                       Text="检索服务器上的六类有效文字：标题、正文（含图片与手写识别文字）、转写、总结、概览、标签。默认全选。" />
                             <Button x:Name="ServerSearchRetryButton" Content="重试搜索"
                                     Style="{StaticResource PimSecondaryButton}"
                                     Margin="0,6,0,0" Visibility="Collapsed"

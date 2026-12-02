@@ -32,6 +32,7 @@ public partial class NativeNotesWindow : Window
     private readonly ObservableCollection<NativeNoteListRow> _notes = [];
     private readonly ObservableCollection<ServerSearchResultRow> _serverSearchRows = [];
     private readonly Dictionary<string, Guid> _localSearchNoteIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<Guid, SearchMaterialSnapshot> _searchMaterialSnapshots = [];
     private readonly NoteSearchState _noteSearch = new();
     private readonly NoteSearchFailureLog _searchFailures;
     private readonly Dictionary<NativeNoteStatusCacheKey, NoteProcessingStatusDto> _noteStatusCache = [];
@@ -668,6 +669,53 @@ public partial class NativeNotesWindow : Window
     private async void OnReturnToSearch(object sender, RoutedEventArgs e)
         => await ReturnToSearchAsync();
 
+    private IReadOnlyList<string> SelectedSearchNoteFields()
+    {
+        var fields = new List<string>(6);
+        AddIfChecked(ServerSearchFieldTitle, NoteSearchFields.Title);
+        AddIfChecked(ServerSearchFieldBody, NoteSearchFields.Body);
+        AddIfChecked(ServerSearchFieldTranscript, NoteSearchFields.Transcript);
+        AddIfChecked(ServerSearchFieldSummary, NoteSearchFields.Summary);
+        AddIfChecked(ServerSearchFieldOverview, NoteSearchFields.Overview);
+        AddIfChecked(ServerSearchFieldTags, NoteSearchFields.Tags);
+        return fields;
+
+        void AddIfChecked(CheckBox? control, string field)
+        {
+            if (control?.IsChecked == true)
+            {
+                fields.Add(field);
+            }
+        }
+    }
+
+    private void OnServerSearchFieldScopeChanged(object sender, RoutedEventArgs e)
+    {
+        if (ServerSearchStatusText is null)
+        {
+            return;
+        }
+
+        var fields = SelectedSearchNoteFields();
+        if (fields.Count == 0)
+        {
+            ServerSearchStatusText.Text =
+                "至少选择一类内容范围；空范围不会按未传参数回退为全部六类。";
+            return;
+        }
+        if (!NoteSearchFields.IsAll(fields))
+        {
+            ServerSearchStatusText.Text =
+                "按所选内容范围检索需要搜索服务契约提供 noteFields（API #633）；"
+                + "当前仅支持全部六类，未把部分范围静默当成全量发送。";
+            return;
+        }
+        if (_noteSearch.Criteria is not null && !_noteSearch.IsLoading)
+        {
+            ServerSearchStatusText.Text = "内容范围已恢复为全部六类；重新搜索后按当前条件重判。";
+        }
+    }
+
     private async Task StartServerSearchAsync()
     {
         var query = ServerSearchBox.Text.Trim();
@@ -687,15 +735,35 @@ public partial class NativeNotesWindow : Window
             ClearSearchView("全文搜索需要先登录服务器；本机笔记仍可离线使用。");
             return;
         }
+        var noteFields = SelectedSearchNoteFields();
+        if (noteFields.Count == 0)
+        {
+            ServerSearchStatusText.Text =
+                "至少选择一类内容范围；空范围不会按未传参数回退为全部六类。";
+            return;
+        }
+        if (!NoteSearchFields.IsAll(noteFields))
+        {
+            // The current generated contract has no noteFields parameter. Do
+            // not silently search all six and label the subset as applied.
+            ServerSearchStatusText.Text =
+                "按所选内容范围检索需要搜索服务契约提供 noteFields（API #633）；"
+                + "当前仅支持全部六类，未发出会被误当成全量的部分范围请求。";
+            return;
+        }
 
         _searchReturnPending = false;
         _searchReturnView = null;
         _pendingSearchTarget = null;
+        _searchMaterialSnapshots.Clear();
         SearchReturnButton.Visibility = Visibility.Collapsed;
         var criteria = new NoteSearchCriteria(
             query,
             SelectedComboTag(ServerSearchMatchBox, "all"),
-            SelectedComboTag(ServerSearchSortBox, "relevance"));
+            SelectedComboTag(ServerSearchSortBox, "relevance"))
+        {
+            NoteFields = noteFields,
+        };
         _localSearchNoteIds.Clear();
         var request = _noteSearch.Begin(criteria, account, _cloud.AccountGeneration);
         await ExecuteServerSearchAsync(request, criteria, page: 1, stage: "search");
@@ -736,7 +804,8 @@ public partial class NativeNotesWindow : Window
                     criteria.Match,
                     criteria.Sort,
                     page,
-                    pageSize: 20);
+                    pageSize: 20,
+                    noteFields: criteria.NoteFields);
                 if (!CanApplySearchRequest(request))
                 {
                     return;
@@ -766,6 +835,11 @@ public partial class NativeNotesWindow : Window
                     {
                         return;
                     }
+                }
+                await CaptureSearchMaterialSnapshotsAsync(results.Items);
+                if (!CanApplySearchRequest(request))
+                {
+                    return;
                 }
                 if (page >= lastPage || !results.HasMore)
                 {
@@ -896,6 +970,50 @@ public partial class NativeNotesWindow : Window
         }
     }
 
+    private async Task CaptureSearchMaterialSnapshotsAsync(
+        IReadOnlyList<SearchResult> items)
+    {
+        foreach (var item in items)
+        {
+            if (!item.FieldLocations?.Any(location =>
+                    IsMaterialSearchField(location.Field)) == true
+                || !Guid.TryParse(item.Id, out var serverNoteId)
+                || serverNoteId == Guid.Empty
+                || _searchMaterialSnapshots.ContainsKey(serverNoteId))
+            {
+                continue;
+            }
+
+            var localNoteId = _localSearchNoteIds.TryGetValue(item.Id, out var cachedId)
+                ? cachedId
+                : serverNoteId;
+            try
+            {
+                var note = await _store.LoadAsync(localNoteId);
+                var snapshot = SearchMaterialSnapshot.Create(note);
+                _searchMaterialSnapshots[serverNoteId] = snapshot;
+                if (localNoteId != serverNoteId)
+                {
+                    _searchMaterialSnapshots[localNoteId] = snapshot;
+                }
+            }
+            catch (Exception ex) when (ex is LocalNoteStoreException
+                or IOException
+                or UnauthorizedAccessException
+                or InvalidDataException)
+            {
+                // A cloud-only result has no local material identity to prove.
+                // Material ordinals therefore stay fail-closed at open time.
+            }
+        }
+    }
+
+    private static bool IsMaterialSearchField(string field)
+        => field is "image" or "photo" or "handwriting";
+
+    private SearchMaterialSnapshot? LookupSearchMaterialSnapshot(Guid noteId)
+        => _searchMaterialSnapshots.GetValueOrDefault(noteId);
+
     private static bool IsOfflineSearchFailure(Exception exception)
         => exception is System.Net.Http.HttpRequestException { StatusCode: null }
             || exception is TaskCanceledException;
@@ -929,6 +1047,7 @@ public partial class NativeNotesWindow : Window
                 }
 
                 ApplyLocalCachePage(results, resultsRequest, cacheNoteIds, cachePage, networkFailureMessage);
+                await CaptureSearchMaterialSnapshotsAsync(results.Items);
                 if (!results.HasMore || page == lastPage)
                 {
                     return true;
@@ -988,6 +1107,7 @@ public partial class NativeNotesWindow : Window
                 cachePage,
                 _noteSearch.LocalCacheFallbackMessage
                     ?? "未收到服务器响应，当前仅显示本机缓存。");
+            await CaptureSearchMaterialSnapshotsAsync(_noteSearch.Items);
         }
         catch (Exception ex)
         {
@@ -1207,7 +1327,8 @@ public partial class NativeNotesWindow : Window
         else if (_noteSearch.Criteria is null)
         {
             ServerSearchStatusText.Text =
-                "检索服务器上的六类有效文字；图片与手写识别文字尚未由服务端索引。";
+                "检索服务器上的六类有效文字：标题、正文（含图片与手写识别文字）、"
+                + "转写、总结、概览、标签。默认全选。";
         }
         else if (_noteSearch.IsLoading)
         {
@@ -1430,7 +1551,8 @@ public partial class NativeNotesWindow : Window
             selectedSource is null ? PreferredServerSearchIndex(row.Item) : selectedSource.Index,
             Snippet: row.Item.Snippet,
             OpenConflict: string.Equals(row.Item.SourceState, "conflict", StringComparison.Ordinal),
-            Source: selectedSource);
+            Source: selectedSource,
+            MaterialSnapshot: LookupSearchMaterialSnapshot(serverNoteId));
         try
         {
             Guid? localNoteId = null;
@@ -1876,7 +1998,8 @@ public partial class NativeNotesWindow : Window
             $"来自服务器全文搜索，命中“{label}”"
             + (target.Index is { } block ? $"，服务端第 {block} 块" : string.Empty)
             + (card is null
-                ? "。本机材料卡片中没有找到对应条目；可到右侧“云端记录与分析”核对服务器结果。"
+                ? "。原命中材料已变化或不存在：本机材料卡片中没有找到对应条目；"
+                    + "可到右侧“云端记录与分析”核对服务器结果。"
                 : $"。已定位并滚动到本机材料卡片：{card}（材料内容不参与本机文字编辑）。")
             + (card is null || string.IsNullOrWhiteSpace(target.Snippet)
                 ? string.Empty
@@ -2298,11 +2421,26 @@ public partial class NativeNotesWindow : Window
             return null;
         }
 
+        if (IsMaterialSearchField(target.Field))
+        {
+            // The pre-#633 contract has no stable sourceId/evidenceId. Keep the
+            // identity captured with the result: both the local fixed version
+            // and the material id must still match, otherwise fail closed.
+            if (target.Index is not { } materialIndex
+                || materialIndex < 0
+                || target.MaterialSnapshot is not { } snapshot
+                || snapshot.VersionId != _current.CurrentVersionId
+                || !snapshot.TryResolve(target.Field, materialIndex, out var materialId))
+            {
+                return null;
+            }
+
+            return _current.Materials.FirstOrDefault(
+                material => material.MaterialId == materialId);
+        }
+
         static bool KindMatches(string field, LocalNoteMaterialKind kind) => field switch
         {
-            "image" or "photo" => kind == LocalNoteMaterialKind.Photo,
-            "handwriting" => kind is LocalNoteMaterialKind.Handwriting
-                or LocalNoteMaterialKind.HandwritingSource,
             "record" or "transcript" or "analysis" or "summary" or "overview"
                 => kind is LocalNoteMaterialKind.Recording
                     or LocalNoteMaterialKind.RecordingSegment,
@@ -2314,10 +2452,10 @@ public partial class NativeNotesWindow : Window
             .OrderBy(material => material.AddedAt)
             .ThenBy(material => material.MaterialId)
             .ToList();
-        // Vision evidence indexes image/handwriting ordinals from zero; text
-        // sources (body blocks and ASR segments) report a one-based position.
+        // Text sources (body blocks and ASR segments) report a one-based
+        // position; material identities are resolved by the snapshot above.
         var ordinal = target.Index.GetValueOrDefault();
-        if (target.Index is not null && target.Field is not ("image" or "handwriting"))
+        if (target.Index is not null)
         {
             if (ordinal <= 0)
             {
@@ -8789,7 +8927,44 @@ public partial class NativeNotesWindow : Window
         bool ExistingLocalCopy = false,
         Guid? LocalNoteId = null,
         bool OpenConflict = false,
-        SearchFieldLocation? Source = null);
+        SearchFieldLocation? Source = null,
+        SearchMaterialSnapshot? MaterialSnapshot = null);
+
+    private sealed record SearchMaterialSnapshot(
+        Guid VersionId,
+        IReadOnlyDictionary<string, Guid> Materials)
+    {
+        public static SearchMaterialSnapshot Create(LocalNoteDocument note)
+        {
+            static IEnumerable<LocalNoteMaterial> Ordered(
+                IEnumerable<LocalNoteMaterial> materials)
+                => materials
+                    .OrderBy(material => material.AddedAt)
+                    .ThenBy(material => material.MaterialId);
+
+            var map = new Dictionary<string, Guid>(StringComparer.Ordinal);
+            var photos = Ordered(note.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.Photo)).ToArray();
+            for (var index = 0; index < photos.Length; index++)
+            {
+                map[$"image:{index}"] = photos[index].MaterialId;
+                map[$"photo:{index}"] = photos[index].MaterialId;
+            }
+
+            var handwriting = Ordered(note.Materials.Where(material =>
+                material.Kind is LocalNoteMaterialKind.Handwriting
+                    or LocalNoteMaterialKind.HandwritingSource)).ToArray();
+            for (var index = 0; index < handwriting.Length; index++)
+            {
+                map[$"handwriting:{index}"] = handwriting[index].MaterialId;
+            }
+
+            return new SearchMaterialSnapshot(note.CurrentVersionId, map);
+        }
+
+        public bool TryResolve(string field, int index, out Guid materialId)
+            => Materials.TryGetValue($"{field}:{index}", out materialId);
+    }
 
     private sealed record SearchReturnView(
         SearchOpenTarget Target,

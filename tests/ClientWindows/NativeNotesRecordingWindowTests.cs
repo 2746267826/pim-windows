@@ -165,6 +165,8 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                         item => item.Note.NoteId == other.NoteId);
 
                     await window.ToggleRecordingAsync();
+                    await Task.Delay(1100);
+                    Assert.Equal("录音中 00:00", row.RecordingText);
                     capture.Last!.Emit(PcmSamples(9_600));
                     await WaitForWindowAsync(
                         window,

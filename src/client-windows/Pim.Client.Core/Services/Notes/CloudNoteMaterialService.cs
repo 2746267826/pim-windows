@@ -885,6 +885,7 @@ public sealed partial class CloudNoteMaterialService
         string sort = "relevance",
         int page = 1,
         int pageSize = 20,
+        IReadOnlyList<string>? noteFields = null,
         CancellationToken cancellationToken = default)
     {
         var normalizedQuery = query?.Trim() ?? string.Empty;
@@ -911,6 +912,20 @@ public sealed partial class CloudNoteMaterialService
         if (pageSize is < 1 or > 100)
         {
             throw new ArgumentOutOfRangeException(nameof(pageSize));
+        }
+        if (noteFields is not null)
+        {
+            if (noteFields.Count == 0
+                || noteFields.Distinct(StringComparer.Ordinal).Count() != noteFields.Count
+                || noteFields.Any(field => !NoteSearchFields.All.Contains(field, StringComparer.Ordinal)))
+            {
+                throw new ArgumentException("内容范围必须是非空的六类已知字段。", nameof(noteFields));
+            }
+            if (!NoteSearchFields.IsAll(noteFields))
+            {
+                throw new NotSupportedException(
+                    "当前生成的搜索契约没有 noteFields；不能把部分内容范围静默当成全量发送。");
+            }
         }
 
         using var operation = BeginOperation();
