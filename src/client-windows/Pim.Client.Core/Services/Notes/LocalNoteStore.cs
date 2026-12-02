@@ -10,6 +10,7 @@ internal enum LocalNoteStoreWriteStage
 {
     Version,
     Note,
+    Publish,
 }
 
 public sealed class LocalNoteStore
@@ -2193,6 +2194,7 @@ public sealed class LocalNoteStore
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        BeforeWriteForTest?.Invoke(LocalNoteStoreWriteStage.Publish);
         var pendingPath = PendingVersionPathLocked(noteId, versionId);
         var versionPath = VersionPathLocked(noteId, versionId);
         if (File.Exists(pendingPath))

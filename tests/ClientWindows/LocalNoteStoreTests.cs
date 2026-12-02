@@ -1864,6 +1864,144 @@ public sealed class LocalNoteStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task PublishFailureKeepsPreviousPointerAndRetryAddsOneReadableVersion()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("发布回滚");
+        var seeded = await store.SaveAsync(
+            note.NoteId,
+            "发布回滚",
+            "开头正文\n\n结尾正文");
+        const string ink =
+            """{"SchemaVersion":1,"Width":320,"Height":240,"Strokes":[[{"X":12,"Y":24,"Pressure":0.25}]]}""";
+        var inserted = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream([0x89, 0x50, 0x4E, 0x47, 1]),
+            ink,
+            "板书",
+            320,
+            240,
+            expectedCurrentVersionId: seeded.CurrentVersionId,
+            insertMarkerAtIndex: "开头正文".Length,
+            markerWidth: 320,
+            markerHeight: 240);
+        var preview = inserted.Materials.Single(material =>
+            material.Kind == LocalNoteMaterialKind.Handwriting);
+        var source = LocalInkMaterialPairing.ResolveSource(
+            preview.MaterialId,
+            inserted.Materials);
+        var oldMaterialIds = inserted.Materials
+            .Select(material => material.MaterialId)
+            .ToArray();
+        var oldPreviewBytes = await File.ReadAllBytesAsync(
+            Path.Combine(_root, preview.RelativePath));
+        var oldSourceBytes = await File.ReadAllBytesAsync(
+            Path.Combine(_root, source.RelativePath));
+        var versionDirectory = Path.Combine(
+            _root,
+            "notes",
+            note.NoteId.ToString("N"),
+            "versions");
+        var versionsBefore = (await store.ListVersionsAsync(note.NoteId)).Count;
+        var notePath = Path.Combine(
+            _root,
+            "notes",
+            note.NoteId.ToString("N"),
+            "note.json");
+        var noteBytesBefore = await File.ReadAllBytesAsync(notePath);
+        var resizedInk = LocalInkDocumentCodec.Serialize(
+            LocalInkDocumentCodec.Parse(ink) with
+            {
+                Width = 400,
+                Height = 300,
+            });
+
+        store.BeforeWriteForTest = stage =>
+        {
+            if (stage == LocalNoteStoreWriteStage.Publish)
+            {
+                throw new IOException("模拟固定版本发布改名失败");
+            }
+        };
+        await Assert.ThrowsAsync<IOException>(() =>
+            store.ResizeHandwritingAsync(
+                note.NoteId,
+                preview.MaterialId,
+                new MemoryStream([0x89, 0x50, 0x4E, 0x47, 2]),
+                resizedInk,
+                400,
+                300,
+                expectedCurrentVersionId: inserted.CurrentVersionId));
+        store.BeforeWriteForTest = null;
+
+        var pendingPath = Assert.Single(
+            Directory.EnumerateFiles(
+                versionDirectory,
+                "*.json.pending",
+                SearchOption.TopDirectoryOnly));
+        var failedVersionId = Guid.Parse(
+            Path.GetFileNameWithoutExtension(
+                Path.GetFileNameWithoutExtension(pendingPath)));
+        var reopenedStore = new LocalNoteStore(_root);
+        var afterFailure = await reopenedStore.LoadAsync(note.NoteId);
+        Assert.Equal(inserted.CurrentVersionId, afterFailure.CurrentVersionId);
+        Assert.Equal(inserted.Markdown, afterFailure.Markdown);
+        Assert.Equal(
+            oldMaterialIds,
+            afterFailure.Materials.Select(material => material.MaterialId));
+        Assert.Equal(
+            versionsBefore,
+            (await reopenedStore.ListVersionsAsync(note.NoteId)).Count);
+        Assert.Equal(
+            Convert.ToHexString(SHA256.HashData(noteBytesBefore)),
+            Convert.ToHexString(SHA256.HashData(
+                await File.ReadAllBytesAsync(notePath))));
+        Assert.Equal(
+            oldPreviewBytes,
+            await File.ReadAllBytesAsync(Path.Combine(_root, preview.RelativePath)));
+        Assert.Equal(
+            oldSourceBytes,
+            await File.ReadAllBytesAsync(Path.Combine(_root, source.RelativePath)));
+        await Assert.ThrowsAsync<LocalNoteStoreException>(() =>
+            reopenedStore.LoadVersionAsync(note.NoteId, failedVersionId));
+
+        var retried = await reopenedStore.ResizeHandwritingAsync(
+            note.NoteId,
+            preview.MaterialId,
+            new MemoryStream([0x89, 0x50, 0x4E, 0x47, 2]),
+            resizedInk,
+            400,
+            300,
+            expectedCurrentVersionId: inserted.CurrentVersionId);
+        Assert.Equal(
+            versionsBefore + 1,
+            (await reopenedStore.ListVersionsAsync(note.NoteId)).Count);
+        var retriedPreview = Assert.Single(
+            retried.Materials,
+            material => material.Kind == LocalNoteMaterialKind.Handwriting);
+        Assert.Equal(400, retriedPreview.Width);
+        Assert.Equal(300, retriedPreview.Height);
+        Assert.Contains(
+            NativeNoteDocumentLayout.CreateMarker(
+                retriedPreview.MaterialId,
+                400,
+                300),
+            retried.Markdown,
+            StringComparison.Ordinal);
+        var oldVersion = await reopenedStore.LoadVersionAsync(
+            note.NoteId,
+            inserted.CurrentVersionId);
+        Assert.Equal(oldMaterialIds, oldVersion.MaterialIds);
+        Assert.Equal(inserted.Markdown, oldVersion.Markdown);
+        Assert.Equal(
+            oldPreviewBytes,
+            await File.ReadAllBytesAsync(Path.Combine(_root, preview.RelativePath)));
+        Assert.Equal(
+            oldSourceBytes,
+            await File.ReadAllBytesAsync(Path.Combine(_root, source.RelativePath)));
+    }
+
+    [Fact]
     public void WaveWriterFinalizesHeaderDurationAndPeakFromActualPcm()
     {
         var path = Path.Combine(_root, "recording.wav");

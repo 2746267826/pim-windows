@@ -961,6 +961,18 @@ public partial class NativeNotesWindow : Window
     internal IReadOnlyList<HandwritingResizeHandle> InlineHandwritingResizeHandlesForTest()
         => FindVisualChildren<HandwritingResizeHandle>(DocumentFlowPanel).ToArray();
 
+    internal InlineHandwritingEditor? InlineHandwritingEditorForTest()
+        => FindVisualChildren<InlineHandwritingEditor>(DocumentFlowPanel)
+            .FirstOrDefault();
+
+    internal bool HasOpenInlineHandwritingEditorForTest()
+        => HasOpenInlineHandwritingEditor();
+
+    internal Task ImportFilesForTestAsync(
+        IReadOnlyList<string> paths,
+        LocalNoteMaterialKind kind)
+        => ImportFilesAsync(paths, kind);
+
     internal double InlineHandwritingAvailableWidthForTest()
         => InlineHandwritingAvailableWidth();
 
@@ -969,6 +981,19 @@ public partial class NativeNotesWindow : Window
 
     internal NativeNoteInsertionPoint CaptureInlineInsertionPointForTest()
         => CaptureInlineInsertionPoint();
+
+    internal void SetFlowCaretForTest(string blockId, int caretIndex)
+    {
+        if (FindFlowEditor(blockId) is not { } editor)
+        {
+            throw new InvalidOperationException($"正文块 {blockId} 不存在。");
+        }
+
+        editor.Focus();
+        editor.SelectionStart = Math.Clamp(caretIndex, 0, editor.Text.Length);
+        editor.SelectionLength = 0;
+        UpdateActiveFlowCaret(blockId, editor);
+    }
 
     internal (
         InlineHandwritingEditor Editor,
