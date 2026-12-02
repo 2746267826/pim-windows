@@ -27,6 +27,10 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 def exercise(api, model_url, credentials, note_id, version_id, query, recording_id=None):
     def request(method, path, token=None, body=None):
         status, payload, headers = api.call_full(method, path, body=body, token=token)
@@ -36,6 +40,14 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
         require(status == 200 and code == 0,
                 f"{method} {path} HTTP {status} code={code} correlation={correlation}")
         return api.data_of(payload)
+
+    def try_request(method, path, token=None, body=None):
+        try:
+            status, payload, _ = api.call_full(method, path, body=body, token=token)
+            code = payload.get("code") if isinstance(payload, dict) else None
+            return {"status": status, "code": code, "body": payload}
+        except Exception as error:  # diagnostic payload must never mask the original failure
+            return {"exception": f"{type(error).__name__}: {error}"}
 
     token = request("POST", "/api/v1/auth/login", body=credentials)["accessToken"]
     model = request("POST", "/api/v1/ai/models", token, {
@@ -96,6 +108,7 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
     require(bool(processing_id and derived_id)
             and accepted["noteId"] == note_id and accepted["versionId"] == version_id,
             "Accepted processing receipt has the wrong source identity")
+    print("[E139-PROCESSING-ACCEPTED] " + compact(accepted), flush=True)
     require(api.clock_snapshot(token, note_id, query) == before,
             "Processing acceptance changed the source clocks")
 
@@ -111,14 +124,48 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
         if state != previous:
             print(f"[E139-PROCESSING-STATE] {elapsed:.1f}s {processing_id} "
                   f"overall={state[0]} asr={state[1]} organization={state[2]}", flush=True)
+            print(f"[E139-PROCESSING-STATE-JSON] {elapsed:.1f}s "
+                  + compact(completed), flush=True)
             previous = state
         if state[0] in ("Completed", "NeedsAttention") or time.monotonic() >= deadline:
             break
         time.sleep(2)
-    require(completed["state"] == "Completed",
-            f"Processing {processing_id} ended after {elapsed:.1f}s with "
-            f"overall={state[0]} asr={state[1]} organization={state[2]}; "
-            f"issueCodes={[issue['code'] for issue in completed.get('issues', [])]}")
+    if completed["state"] != "Completed":
+        diagnostic = {
+            "elapsedSeconds": round(elapsed, 1),
+            "processingId": processing_id,
+            "accepted": accepted,
+            "processingState": completed,
+        }
+        asr_task_id = accepted.get("asr", {}).get("taskId")
+        if asr_task_id:
+            asr_task = try_request("GET", f"{ASR_TASKS}/{asr_task_id}", token)
+            diagnostic["asrTask"] = asr_task
+            diagnostic["asrSegments"] = try_request(
+                "GET", f"{ASR_TASKS}/{asr_task_id}/segments?offset=0&limit=50", token)
+            diagnostic["aiRequests"] = try_request(
+                "GET",
+                "/api/v1/ai/requests?sourceObjectType=native-note-asr-task"
+                f"&sourceObjectId={asr_task_id}&page=1&pageSize=20",
+                token)
+        diagnostic["processingById"] = try_request("GET", f"{PROCESSING}/{processing_id}", token)
+        diagnostic["modelHealth"] = try_request("GET", model_url + "/health")
+        diagnostic["modelCalls"] = try_request("GET", model_url + "/__calls")
+        print("[E139-PROCESSING-FAILURE] " + compact(diagnostic), flush=True)
+        attempt_errors = []
+        for source in (diagnostic.get("asrTask"), diagnostic.get("processingById")):
+            body = (source or {}).get("body") or {}
+            data = body.get("data") if isinstance(body, dict) else None
+            attempts = (data or {}).get("attempts") or []
+            attempt_errors.extend(
+                f"{attempt.get('status')}:{attempt.get('errorMessage') or ''}"
+                for attempt in attempts
+                if attempt.get("status") not in (None, "Queued", "Running", "Succeeded"))
+        require(False,
+                f"Processing {processing_id} ended after {elapsed:.1f}s with "
+                f"overall={state[0]} asr={state[1]} organization={state[2]}; "
+                f"issueCodes={[issue['code'] for issue in completed.get('issues', [])]}; "
+                f"attemptErrors={attempt_errors}; diagnostic=[E139-PROCESSING-FAILURE]")
     by_id = request("GET", f"{PROCESSING}/{processing_id}", token)
     require(by_id["processingId"] == completed["processingId"] == processing_id
             and by_id["noteId"] == note_id and by_id["versionId"] == version_id
@@ -146,6 +193,19 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
         "createdAt": after["search"]["createdAt"],
         "lastEditedAt": after["search"]["updatedAt"],
         "readback": after["list"],
+    }
+    model_health = try_request("GET", model_url + "/health")
+    model_calls = try_request("GET", model_url + "/__calls")
+    call_rows = model_calls.get("body") if isinstance(model_calls.get("body"), list) else []
+    call_counts = {}
+    for call in call_rows:
+        kind = call.get("kind") if isinstance(call, dict) else None
+        call_counts[kind] = call_counts.get(kind, 0) + 1
+    result["accepted"] = accepted
+    result["model"] = {
+        "health": model_health.get("body"),
+        "callCounts": call_counts,
+        "recentCalls": call_rows[-10:],
     }
     if recording_id is None:
         require(by_id["asr"]["state"] == "NotApplicable", "The photo must not trigger transcription")
@@ -177,6 +237,8 @@ def exercise(api, model_url, credentials, note_id, version_id, query, recording_
         transcriptionTaskId=task_id,
         transcriptionState=by_id["asr"]["state"],
         transcriptionCompletedAt=task["updatedAt"],
+        transcriptionTask=task,
+        transcriptionSegments=segments,
         transcriptSource={
             "segmentIndex": hit_segments[0]["index"],
             "sha256": hashlib.sha256(hit_segments[0]["transcript"].encode("utf-8")).hexdigest(),

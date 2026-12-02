@@ -1345,7 +1345,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             CancellationToken.None,
             TimeSpan.FromMinutes(4));
         var lines = result.Output.Split('\n').Select(line => line.Trim()).ToArray();
-        foreach (var state in lines.Where(line => line.StartsWith("[E139-PROCESSING-STATE] ", StringComparison.Ordinal)))
+        foreach (var state in lines.Where(line => line.StartsWith("[E139-", StringComparison.Ordinal)))
         {
             Trace(state);
         }
@@ -1353,10 +1353,94 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             .SingleOrDefault(line => line.StartsWith("[E139-PROCESSING] ", StringComparison.Ordinal));
         if (result.Code != 0 || evidence is null)
         {
-            throw new XunitException($"隔离处理探针退出 {result.Code}：{TailOf(result.Output)}");
+            DumpProbeFailureLogs(noteId, FindAcceptedAsrTaskId(lines));
+            throw new XunitException(
+                $"隔离处理探针退出 {result.Code}；失败诊断见 [E139-PROCESSING-FAILURE] 与 "
+                + $"[E139-API-LOG]：{TailOf(result.Output)}");
         }
 
         Trace(evidence);
+    }
+
+    private static string? FindAcceptedAsrTaskId(IEnumerable<string> lines)
+    {
+        var accepted = lines.FirstOrDefault(line =>
+            line.StartsWith("[E139-PROCESSING-ACCEPTED] ", StringComparison.Ordinal));
+        if (accepted is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(accepted["[E139-PROCESSING-ACCEPTED] ".Length..]);
+            return document.RootElement.TryGetProperty("asr", out var asr)
+                && asr.TryGetProperty("taskId", out var taskId)
+                ? taskId.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 探针失败时临时根会在 Dispose 中删除；在抛错前把 API 日志里与本次笔记/任务
+    /// 或失败告警相关的行写进作业日志，保留可复查的来源。
+    /// </summary>
+    private void DumpProbeFailureLogs(Guid noteId, string? asrTaskId)
+    {
+        foreach (var path in new[] { ApiStdoutLog, Path.ChangeExtension(ApiStdoutLog, ".err.log") })
+        {
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            string[] lines;
+            try
+            {
+                lines = ReadSharedLines(path);
+            }
+            catch (Exception exception)
+            {
+                Trace($"[E139-API-LOG] 读取 {Path.GetFileName(path)} 失败：{exception.Message}");
+                continue;
+            }
+
+            var identity = noteId.ToString("D");
+            var matched = lines
+                .Where(line => line.Contains(identity, StringComparison.OrdinalIgnoreCase)
+                    || asrTaskId is not null
+                    && line.Contains(asrTaskId, StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("fail:", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("FTL", StringComparison.Ordinal)
+                    || line.Contains("ERR", StringComparison.Ordinal)
+                    || line.Contains("WRN", StringComparison.Ordinal))
+                .TakeLast(120);
+            var tail = lines.TakeLast(120);
+            Trace($"[E139-API-LOG] {Path.GetFileName(path)} 共 {lines.Length} 行；"
+                + "输出匹配行与尾部各至多 120 行");
+            foreach (var line in matched.Concat(tail).Distinct(StringComparer.Ordinal).TakeLast(200))
+            {
+                Trace("[E139-API-LOG] " + RedactLogLine(line));
+            }
+        }
+    }
+
+    private static string RedactLogLine(string line)
+    {
+        var redacted = Regex.Replace(
+            line,
+            "(\"(?:accessToken|refreshToken|apiKey|password|authorization)\"\\s*:\\s*)\"[^\"]*\"",
+            "$1\"***\"",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return Regex.Replace(
+            redacted,
+            "Bearer\\s+[A-Za-z0-9._~+/=-]+",
+            "Bearer ***",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
     private static string ReadSharedText(string path)
