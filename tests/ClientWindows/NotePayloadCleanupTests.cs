@@ -534,6 +534,203 @@ public sealed class NotePayloadCleanupTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
+    [Fact]
+    public async Task PartialDeletionReportsActualFilesWhenFinalVersionWriteFails()
+    {
+        var (store, note, materials, bundle) =
+            await CreateTwoPhotoNoteAsync("最终版本写入失败");
+        var first = materials.Single(item => item.DisplayName == "first.png");
+        var second = materials.Single(item => item.DisplayName == "second.png");
+        var firstPath = Path.Combine(_root, first.RelativePath);
+        var secondPath = Path.Combine(_root, second.RelativePath);
+        var secondBytes = await File.ReadAllBytesAsync(secondPath);
+        var authorization = Authorization(bundle, "Uploaded");
+        var handler = new MaterialHandler(bundle)
+        {
+            Phase = "Uploaded",
+            Current = true,
+        };
+        var service = CreateService(store, handler);
+
+        var versionWrites = 0;
+        store.MetadataWriteFaultForTest = kind =>
+        {
+            if (string.Equals(kind, "version", StringComparison.Ordinal)
+                && Interlocked.Increment(ref versionWrites) == 2)
+            {
+                throw new IOException("注入的最终版本 JSON 提交失败");
+            }
+        };
+        store.MaterialDeleteFaultForTest = path =>
+        {
+            if (string.Equals(path, secondPath, StringComparison.Ordinal))
+            {
+                throw new IOException("注入的删除占用");
+            }
+        };
+
+        var upload = await service.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+        var cleanup = upload.Cleanup
+            ?? throw new InvalidOperationException("上传结果未返回清理回执。");
+
+        Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, cleanup.Outcome);
+        Assert.True(cleanup.IndexRepairPending);
+        Assert.Equal(first.Length, cleanup.ReleasedBytes);
+        Assert.Contains("索引待修复", cleanup.Reason, StringComparison.Ordinal);
+        Assert.Equal(2, cleanup.Materials.Count);
+        AssertCleanupMaterial(cleanup, first, LocalNoteCleanupMaterialOutcome.Deleted, first.Length);
+        AssertCleanupMaterial(cleanup, second, LocalNoteCleanupMaterialOutcome.InUseOrPermission, 0);
+        Assert.False(File.Exists(firstPath));
+        Assert.True(File.Exists(secondPath));
+        Assert.Equal(secondBytes, await File.ReadAllBytesAsync(secondPath));
+
+        store.MetadataWriteFaultForTest = null;
+        store.MaterialDeleteFaultForTest = null;
+        var staleLog = Assert.Single(await store.ReadCleanupLogAsync());
+        Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, staleLog.Outcome);
+        Assert.True(staleLog.IndexRepairPending);
+        Assert.Equal(first.Length, staleLog.ReleasedBytes);
+        Assert.Equal(2, staleLog.Materials.Count);
+        var staleNote = await store.LoadAsync(note.NoteId);
+        var staleVersion = await store.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadState.Cleaned, staleNote.PayloadState);
+        Assert.Equal(LocalNotePayloadState.Cleaned, staleVersion.PayloadState);
+
+        var reopened = new LocalNoteStore(_root);
+        var deleteAttempts = new List<string>();
+        reopened.MaterialDeleteFaultForTest = path => deleteAttempts.Add(path);
+        var resumed = await reopened.CleanupUploadedVersionAsync(authorization);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, resumed.Outcome);
+        Assert.False(resumed.IndexRepairPending);
+        Assert.Equal(second.Length, resumed.ReleasedBytes);
+        Assert.Equal(new[] { secondPath }, deleteAttempts);
+        Assert.False(File.Exists(secondPath));
+
+        var repairedNote = await reopened.LoadAsync(note.NoteId);
+        var repairedVersion = await reopened.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadState.Cleaned, repairedNote.PayloadState);
+        Assert.Equal(LocalNotePayloadState.Cleaned, repairedVersion.PayloadState);
+        AssertCleanupMaterial(
+            repairedVersion.LastCleanup ?? throw new InvalidOperationException("缺少持久清理回执。"),
+            first,
+            LocalNoteCleanupMaterialOutcome.AlreadyMissing,
+            0);
+        AssertCleanupMaterial(
+            repairedVersion.LastCleanup!,
+            second,
+            LocalNoteCleanupMaterialOutcome.Deleted,
+            second.Length);
+
+        var repeated = await reopened.CleanupUploadedVersionAsync(authorization);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.AlreadyCleaned, repeated.Outcome);
+        Assert.Single(deleteAttempts);
+        var logs = await reopened.ReadCleanupLogAsync();
+        Assert.Equal(2, logs.Count);
+        Assert.True(logs[0].IndexRepairPending);
+        Assert.False(logs[1].IndexRepairPending);
+    }
+
+    [Fact]
+    public async Task PartialDeletionReportsActualFilesWhenFinalNoteIndexWriteFails()
+    {
+        var (store, note, materials, bundle) =
+            await CreateTwoPhotoNoteAsync("最终笔记索引写入失败");
+        var first = materials.Single(item => item.DisplayName == "first.png");
+        var second = materials.Single(item => item.DisplayName == "second.png");
+        var firstPath = Path.Combine(_root, first.RelativePath);
+        var secondPath = Path.Combine(_root, second.RelativePath);
+        var secondBytes = await File.ReadAllBytesAsync(secondPath);
+        var authorization = Authorization(bundle, "Uploaded");
+        var handler = new MaterialHandler(bundle)
+        {
+            Phase = "Uploaded",
+            Current = true,
+        };
+        var service = CreateService(store, handler);
+
+        var noteWrites = 0;
+        store.MetadataWriteFaultForTest = kind =>
+        {
+            if (string.Equals(kind, "note", StringComparison.Ordinal)
+                && Interlocked.Increment(ref noteWrites) == 2)
+            {
+                throw new IOException("注入的最终 note.json 提交失败");
+            }
+        };
+        store.MaterialDeleteFaultForTest = path =>
+        {
+            if (string.Equals(path, secondPath, StringComparison.Ordinal))
+            {
+                throw new IOException("注入的删除占用");
+            }
+        };
+
+        var upload = await service.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+        var cleanup = upload.Cleanup
+            ?? throw new InvalidOperationException("上传结果未返回清理回执。");
+
+        Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, cleanup.Outcome);
+        Assert.True(cleanup.IndexRepairPending);
+        Assert.Equal(first.Length, cleanup.ReleasedBytes);
+        Assert.Contains("索引待修复", cleanup.Reason, StringComparison.Ordinal);
+        Assert.Equal(2, cleanup.Materials.Count);
+        AssertCleanupMaterial(cleanup, first, LocalNoteCleanupMaterialOutcome.Deleted, first.Length);
+        AssertCleanupMaterial(cleanup, second, LocalNoteCleanupMaterialOutcome.InUseOrPermission, 0);
+        Assert.False(File.Exists(firstPath));
+        Assert.True(File.Exists(secondPath));
+        Assert.Equal(secondBytes, await File.ReadAllBytesAsync(secondPath));
+
+        store.MetadataWriteFaultForTest = null;
+        store.MaterialDeleteFaultForTest = null;
+        var staleLog = Assert.Single(await store.ReadCleanupLogAsync());
+        Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, staleLog.Outcome);
+        Assert.True(staleLog.IndexRepairPending);
+        Assert.Equal(first.Length, staleLog.ReleasedBytes);
+        var staleNote = await store.LoadAsync(note.NoteId);
+        var staleVersion = await store.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadState.Cleaned, staleNote.PayloadState);
+        Assert.Equal(LocalNotePayloadState.PartlyCleaned, staleVersion.PayloadState);
+
+        var reopened = new LocalNoteStore(_root);
+        var deleteAttempts = new List<string>();
+        reopened.MaterialDeleteFaultForTest = path => deleteAttempts.Add(path);
+        var resumed = await reopened.CleanupUploadedVersionAsync(authorization);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, resumed.Outcome);
+        Assert.False(resumed.IndexRepairPending);
+        Assert.Equal(second.Length, resumed.ReleasedBytes);
+        Assert.Equal(new[] { secondPath }, deleteAttempts);
+        Assert.False(File.Exists(secondPath));
+
+        var repairedNote = await reopened.LoadAsync(note.NoteId);
+        var repairedVersion = await reopened.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
+        Assert.Equal(LocalNotePayloadState.Cleaned, repairedNote.PayloadState);
+        Assert.Equal(LocalNotePayloadState.Cleaned, repairedVersion.PayloadState);
+        AssertCleanupMaterial(
+            repairedVersion.LastCleanup ?? throw new InvalidOperationException("缺少持久清理回执。"),
+            first,
+            LocalNoteCleanupMaterialOutcome.AlreadyMissing,
+            0);
+        AssertCleanupMaterial(
+            repairedVersion.LastCleanup!,
+            second,
+            LocalNoteCleanupMaterialOutcome.Deleted,
+            second.Length);
+
+        var repeated = await reopened.CleanupUploadedVersionAsync(authorization);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.AlreadyCleaned, repeated.Outcome);
+        Assert.Single(deleteAttempts);
+        var logs = await reopened.ReadCleanupLogAsync();
+        Assert.Equal(2, logs.Count);
+        Assert.True(logs[0].IndexRepairPending);
+        Assert.False(logs[1].IndexRepairPending);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
@@ -569,6 +766,67 @@ public sealed class NotePayloadCleanupTests : IDisposable
         var bundle = await new ServerNoteMaterialBundleBuilder(store)
             .BuildAsync(note.NoteId, note.CurrentVersionId);
         return (store, note, material, bundle);
+    }
+
+    private async Task<(
+        LocalNoteStore Store,
+        LocalNoteDocument Note,
+        IReadOnlyList<LocalNoteMaterial> Materials,
+        ServerNoteMaterialBundle Bundle)> CreateTwoPhotoNoteAsync(string title)
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync(title);
+        note = await store.SaveAsync(note.NoteId, title, "正文");
+        await using (var first = new MemoryStream(Photo("first-photo-payload")))
+        await using (var second = new MemoryStream(Photo("second-photo-payload")))
+        {
+            note = await store.AddMaterialsAsync(note.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    first,
+                    "first.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"),
+                new LocalNoteMaterialInput(
+                    second,
+                    "second.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"),
+            ]);
+        }
+
+        Assert.Equal(2, note.Materials.Count);
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        return (store, note, note.Materials, bundle);
+    }
+
+    private static void AssertCleanupMaterial(
+        LocalNotePayloadCleanupResult cleanup,
+        LocalNoteMaterial material,
+        LocalNoteCleanupMaterialOutcome outcome,
+        long releasedBytes)
+        => AssertCleanupMaterial(cleanup.Receipt?.Materials ?? cleanup.Materials, material, outcome, releasedBytes);
+
+    private static void AssertCleanupMaterial(
+        LocalNotePayloadCleanupReceipt receipt,
+        LocalNoteMaterial material,
+        LocalNoteCleanupMaterialOutcome outcome,
+        long releasedBytes)
+        => AssertCleanupMaterial(receipt.Materials, material, outcome, releasedBytes);
+
+    private static void AssertCleanupMaterial(
+        IReadOnlyList<LocalNoteCleanupMaterialReceipt> materials,
+        LocalNoteMaterial material,
+        LocalNoteCleanupMaterialOutcome outcome,
+        long releasedBytes)
+    {
+        var receipt = Assert.Single(materials, item => item.MaterialId == material.MaterialId);
+        Assert.Equal(outcome, receipt.Outcome);
+        Assert.Equal(releasedBytes, receipt.ReleasedBytes);
+        Assert.Equal(material.RelativePath, receipt.RelativePath);
+        Assert.Equal(material.ContentSha256, receipt.ContentSha256);
+        Assert.Equal(material.Length, receipt.Length);
     }
 
     private static CloudNoteMaterialService CreateService(

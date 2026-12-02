@@ -74,6 +74,14 @@ public sealed record LocalNotePayloadCleanupResult(
     long ReleasedBytes)
 {
     public bool Attempted => Outcome is not LocalNotePayloadCleanupOutcome.NotApplicable;
+
+    /// <summary>
+    /// True when materials were already processed on disk but the final
+    /// version/note receipt could not be committed. The reported materials
+    /// and released bytes reflect the disk; a retry or reopen must repair the
+    /// index before the version is treated as fully cleaned.
+    /// </summary>
+    public bool IndexRepairPending { get; init; }
 }
 
 public sealed record LocalNotePayloadCleanupFile(
@@ -216,4 +224,5 @@ public sealed record LocalNotePayloadCleanupLog
     public required string Reason { get; init; }
     public required long ReleasedBytes { get; init; }
     public required IReadOnlyList<LocalNoteCleanupMaterialReceipt> Materials { get; init; }
+    public bool IndexRepairPending { get; init; }
 }
