@@ -278,6 +278,13 @@ public sealed partial class LocalNoteStore
                 }
                 catch (LocalNoteStoreException ex)
                 {
+                    if (releasedBytes == 0
+                        && !materialReceipts.Any(item =>
+                            item.Outcome == LocalNoteCleanupMaterialOutcome.Deleted))
+                    {
+                        throw;
+                    }
+
                     indexRepairPending = true;
                     final = (
                         final.Outcome,
