@@ -8603,11 +8603,11 @@ public partial class NativeNotesWindow : Window
         {
             (markerIndex, insertion.MarkerBlock.Length),
         };
-        var suffixIndex = markerIndex + insertion.MarkerBlock.Length;
-        if (insertion.Suffix.Length > 0
-            && suffixIndex + insertion.Suffix.Length <= markdown.Length
-            && markdown.AsSpan(suffixIndex, insertion.Suffix.Length)
-                .SequenceEqual(insertion.Suffix))
+        var suffixIndex = FindFailedInsertionSuffix(
+            markdown,
+            insertion,
+            markerIndex + insertion.MarkerBlock.Length);
+        if (suffixIndex >= 0)
         {
             removals.Add((suffixIndex, insertion.Suffix.Length));
         }
@@ -8627,6 +8627,45 @@ public partial class NativeNotesWindow : Window
         }
 
         return markdown;
+    }
+
+    private static int FindFailedInsertionSuffix(
+        string markdown,
+        InsertedMarkerBlock insertion,
+        int markerEnd)
+    {
+        if (insertion.Suffix.Length == 0)
+        {
+            return -1;
+        }
+
+        if (markerEnd + insertion.Suffix.Length <= markdown.Length
+            && markdown.AsSpan(markerEnd, insertion.Suffix.Length)
+                .SequenceEqual(insertion.Suffix))
+        {
+            return markerEnd;
+        }
+
+        var after = insertion.OriginalMarkdown[insertion.InsertionIndex..];
+        if (after.Length == 0)
+        {
+            return markdown.EndsWith(insertion.Suffix, StringComparison.Ordinal)
+                ? markdown.Length - insertion.Suffix.Length
+                : -1;
+        }
+
+        var afterIndex = markdown.IndexOf(after, markerEnd, StringComparison.Ordinal);
+        if (afterIndex < markerEnd)
+        {
+            return -1;
+        }
+
+        var suffixIndex = afterIndex - insertion.Suffix.Length;
+        return suffixIndex >= markerEnd
+            && markdown.AsSpan(suffixIndex, insertion.Suffix.Length)
+                .SequenceEqual(insertion.Suffix)
+            ? suffixIndex
+            : -1;
     }
 
     private static int FindFailedInsertionPrefix(
