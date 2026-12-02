@@ -2509,7 +2509,6 @@ public partial class NativeNotesWindow : Window
                 }
 
                 UpdateMaterials(rebuildFlow: false);
-                var bodyBeforeMarker = GetDocumentMarkdown();
                 var caretBeforeMarker = GetActiveDocumentOffset();
                 var newMaterialIds = _current.Materials
                     .Where(material => !beforeIds.Contains(material.MaterialId))
@@ -2523,9 +2522,13 @@ public partial class NativeNotesWindow : Window
                 SetMarkdownWithInsertedMarkers(newMaterialIds);
                 if (!await SavePendingCoreAsync())
                 {
+                    var bodyAfterMarkerFailure = RemoveMaterialMarkers(
+                        GetDocumentMarkdown(),
+                        newMaterialIds);
                     _current = await _store.LoadAsync(_current.NoteId);
-                    SetDocumentFlow(bodyBeforeMarker);
-                    RestoreActiveCaret(caretBeforeMarker);
+                    SetDocumentFlow(bodyAfterMarkerFailure);
+                    RestoreActiveCaret(
+                        Math.Min(caretBeforeMarker, bodyAfterMarkerFailure.Length));
                     UpdateMaterials(rebuildFlow: false);
                     UpdateWindowChrome();
                     SaveStateText.Text =
@@ -5119,6 +5122,21 @@ public partial class NativeNotesWindow : Window
         }
 
         SaveStateText.Text = "材料已插入正文，正在等待自动保存…";
+    }
+
+    private static string RemoveMaterialMarkers(
+        string markdown,
+        IEnumerable<Guid> materialIds)
+    {
+        foreach (var materialId in materialIds.Distinct())
+        {
+            markdown = markdown.Replace(
+                NativeNoteDocumentLayout.CreateMarker(materialId),
+                string.Empty,
+                StringComparison.Ordinal);
+        }
+
+        return markdown;
     }
 
     private int GetActiveDocumentOffset()
