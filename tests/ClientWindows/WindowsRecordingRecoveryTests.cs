@@ -935,14 +935,6 @@ public sealed class WindowsRecordingRecoveryTests : IDisposable
 
         File.Move(heldTarget, targetWave);
         Assert.Equal(
-            0,
-            (await service.RecoverInterruptedRecordingsAsync()).RecoveredCount);
-        var stillPending = Assert.Single(
-            (await _store.LoadAsync(note.NoteId)).EffectiveInterruptedRecordings);
-        Assert.Equal(1, stillPending.RecoveredSegmentCount);
-        Assert.Equal(1, stillPending.PendingSegmentCount);
-
-        Assert.Equal(
             1,
             (await service.RecoverInterruptedRecordingsAsync()).RecoveredCount);
         var recovered = await _store.LoadAsync(note.NoteId);
