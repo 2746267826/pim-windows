@@ -337,9 +337,9 @@ public partial class NativeNotesWindow : Window
             // This must run before the _loading guard: a programmatic
             // selection can arrive while the window is refreshing, and an
             // open draft still must not be abandoned.
+            ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
             RestoreSelectedNote(current.NoteId);
             await RestoreSelectedNoteAfterSelectionAsync(current.NoteId);
-            ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
             return;
         }
 
@@ -418,10 +418,10 @@ public partial class NativeNotesWindow : Window
 
             if (HasOpenInlineHandwritingEditor())
             {
+                ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
                 RestoreSelectedNote(previousNoteId);
                 await RestoreSelectedNoteAfterSelectionAsync(previousNoteId);
                 RestoreCloudResultEditor(selectionGeneration, artifactGeneration);
-                ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
                 return false;
             }
 
