@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A02-02 / A04-03 既有发行 EXE 旧笔记往返取证工具。
+    它不是产品代码，也不进任何门禁：由 .github/workflows/release-legacy-roundtrip.yml
+    在 windows-latest 上手动触发，用固定发行 ZIP 里的真实 Pim.Client.App.exe 打开、
+    编辑、保存、重开隔离用户数据目录中的旧笔记，并记录每一步的文件与字段。
+
+    需要 UIAutomationClient（WPF 的 System.Windows.Automation）驱动真实窗口。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>
