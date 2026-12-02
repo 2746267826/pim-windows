@@ -462,18 +462,19 @@ public partial class NativeNotesWindow : Window
         ApplySelectedNote(noteId);
         await Dispatcher.InvokeAsync(
             () => ApplySelectedNote(noteId),
-            DispatcherPriority.Background);
+            DispatcherPriority.Loaded);
         if (NotesList.SelectedItem is not LocalNoteSummary selected
             || selected.NoteId != noteId)
         {
             await Dispatcher.InvokeAsync(
                 () => ApplySelectedNote(noteId),
-                DispatcherPriority.ApplicationIdle);
+                DispatcherPriority.Input);
         }
     }
 
     private int _selectionRestoreAttempts;
     private int _lastSelectionRestoreIndex = int.MinValue;
+    private string _lastSelectionRestoreTarget = "none";
 
     private void ApplySelectedNote(Guid? noteId)
     {
@@ -482,24 +483,43 @@ public partial class NativeNotesWindow : Window
         _loading = true;
         try
         {
-            var index = -1;
+            LocalNoteSummary? target = null;
             if (noteId is { } id)
             {
-                for (var candidate = 0;
-                     candidate < NotesList.Items.Count;
-                     candidate++)
+                foreach (var item in NotesList.Items)
                 {
-                    if (NotesList.Items[candidate] is LocalNoteSummary summary
+                    if (item is LocalNoteSummary summary
                         && summary.NoteId == id)
                     {
-                        index = candidate;
+                        target = summary;
                         break;
                     }
                 }
             }
 
+            var index = target is null
+                ? -1
+                : NotesList.Items.IndexOf(target);
             _lastSelectionRestoreIndex = index;
-            NotesList.SelectedIndex = index;
+            _lastSelectionRestoreTarget = target is null
+                ? "none"
+                : $"{target.NoteId}@{index}";
+            if (target is null)
+            {
+                NotesList.SelectedItem = null;
+                return;
+            }
+
+            if (!ReferenceEquals(NotesList.SelectedItem, target))
+            {
+                NotesList.SelectedItem = null;
+                NotesList.SelectedItem = target;
+            }
+
+            if (!ReferenceEquals(NotesList.SelectedItem, target))
+            {
+                NotesList.SelectedIndex = index;
+            }
         }
         finally
         {
@@ -4687,6 +4707,11 @@ public partial class NativeNotesWindow : Window
             + $"loading={_loading}; notes={_notes.Count}; items={NotesList.Items.Count}; "
             + $"listSelected={(NotesList.SelectedItem as LocalNoteSummary)?.NoteId}; "
             + $"restores={_selectionRestoreAttempts}; restoreIndex={_lastSelectionRestoreIndex}; "
+            + $"restoreTarget={_lastSelectionRestoreTarget}; "
+            + $"noteIds={string.Join(",", _notes.Select(note => note.NoteId))}; "
+            + $"itemIds={string.Join(",", NotesList.Items.Cast<object>()
+                .OfType<LocalNoteSummary>()
+                .Select(note => note.NoteId))}; "
             + $"selectedIndex={NotesList.SelectedIndex}; "
             + $"current={_current?.NoteId}; selected={_selectedInlineHandwritingMaterialId}; "
             + $"session={session is not null}; resizes={session?.Resizes.Count ?? -1}; "
