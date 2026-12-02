@@ -22,6 +22,10 @@ namespace Pim.Client.App;
 
 public partial class NativeNotesWindow : Window
 {
+    private const string DefaultServerSearchScopeText =
+        "检索服务器上的六类内容：标题、正文（Markdown 文本）、转写、总结、概览、标签。"
+        + "默认全选。图片与手写识别文字不由当前搜索服务单独索引。";
+
     private static readonly ConditionalWeakTable<LocalNoteStore, PendingNoteCreation> NoteCreations = new();
 
     private readonly LocalNoteStore _store;
@@ -750,6 +754,10 @@ public partial class NativeNotesWindow : Window
         {
             ServerSearchStatusText.Text = "内容范围已恢复为全部六类；重新搜索后按当前条件重判。";
         }
+        else if (_noteSearch.Criteria is null)
+        {
+            ServerSearchStatusText.Text = DefaultServerSearchScopeText;
+        }
     }
 
     private async Task StartServerSearchAsync()
@@ -1411,9 +1419,7 @@ public partial class NativeNotesWindow : Window
         }
         else if (_noteSearch.Criteria is null)
         {
-            ServerSearchStatusText.Text =
-                "检索服务器上的六类有效文字：标题、正文（含图片与手写识别文字）、"
-                + "转写、总结、概览、标签。默认全选。";
+            ServerSearchStatusText.Text = DefaultServerSearchScopeText;
         }
         else if (_noteSearch.IsLoading)
         {
