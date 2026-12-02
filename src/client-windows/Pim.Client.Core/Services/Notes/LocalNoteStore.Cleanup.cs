@@ -203,6 +203,7 @@ public sealed partial class LocalNoteStore
                 planned.State,
                 plannedReceipt,
                 rollbackVersionOnNoteFailure: true,
+                materialsDeleted: false,
                 cancellationToken: cancellationToken);
 
             long releasedBytes = 0;
@@ -259,17 +260,30 @@ public sealed partial class LocalNoteStore
 
             var final = planned;
             var finalReceipt = plannedReceipt;
+            var indexRepairPending = false;
             if (deletionChanged)
             {
                 final = SummarizeCleanup(materialReceipts, wasPartlyCleaned);
                 finalReceipt = CreateCleanupReceipt(authorization, materialReceipts);
-                await PersistCleanupMetadataLockedAsync(
-                    note,
-                    version,
-                    final.State,
-                    finalReceipt,
-                    rollbackVersionOnNoteFailure: false,
-                    cancellationToken: cancellationToken);
+                try
+                {
+                    await PersistCleanupMetadataLockedAsync(
+                        note,
+                        version,
+                        final.State,
+                        finalReceipt,
+                        rollbackVersionOnNoteFailure: false,
+                        materialsDeleted: true,
+                        cancellationToken: cancellationToken);
+                }
+                catch (LocalNoteStoreException ex)
+                {
+                    indexRepairPending = true;
+                    final = (
+                        final.Outcome,
+                        final.State,
+                        final.Reason + " " + ex.Message);
+                }
             }
 
             await AppendCleanupLogLockedAsync(
@@ -278,14 +292,18 @@ public sealed partial class LocalNoteStore
                     finalReceipt,
                     final.Outcome,
                     final.Reason,
-                    releasedBytes),
+                    releasedBytes,
+                    indexRepairPending),
                 CancellationToken.None);
             return new LocalNotePayloadCleanupResult(
                 final.Outcome,
                 final.Reason,
                 finalReceipt,
                 materialReceipts,
-                releasedBytes);
+                releasedBytes)
+            {
+                IndexRepairPending = indexRepairPending,
+            };
         }
         finally
         {
@@ -488,6 +506,7 @@ public sealed partial class LocalNoteStore
         LocalNotePayloadState state,
         LocalNotePayloadCleanupReceipt receipt,
         bool rollbackVersionOnNoteFailure,
+        bool materialsDeleted,
         CancellationToken cancellationToken)
     {
         try
@@ -505,7 +524,9 @@ public sealed partial class LocalNoteStore
             ex is IOException or UnauthorizedAccessException or LocalNoteStoreException)
         {
             throw new LocalNoteStoreException(
-                "无法持久化整版本机清理回执；未删除任何材料。",
+                materialsDeleted
+                    ? "无法持久化整版本机清理回执；材料已按实际删除结果处理，清理索引待修复。"
+                    : "无法持久化整版本机清理回执；未删除任何材料。",
                 ex);
         }
 
@@ -544,7 +565,7 @@ public sealed partial class LocalNoteStore
             throw new LocalNoteStoreException(
                 rollbackVersionOnNoteFailure
                     ? "无法更新笔记清理索引；已回滚版本回执，未删除任何材料。"
-                    : "无法更新笔记清理索引；版本回执已保留，重启后可核对续做。",
+                    : "无法更新笔记清理索引；材料已按实际删除结果处理，版本回执已保留，清理索引待修复。",
                 ex);
         }
     }
@@ -869,7 +890,8 @@ public sealed partial class LocalNoteStore
         LocalNotePayloadCleanupReceipt receipt,
         LocalNotePayloadCleanupOutcome outcome,
         string reason,
-        long releasedBytes)
+        long releasedBytes,
+        bool indexRepairPending = false)
         => new()
         {
             At = DateTimeOffset.UtcNow,
@@ -882,6 +904,7 @@ public sealed partial class LocalNoteStore
             Reason = reason,
             ReleasedBytes = releasedBytes,
             Materials = receipt.Materials,
+            IndexRepairPending = indexRepairPending,
         };
 
     private async Task AppendCleanupLogLockedAsync(

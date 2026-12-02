@@ -5042,9 +5042,11 @@ public partial class NativeNotesWindow : Window
 
         _current = await _store.LoadAsync(_current.NoteId);
         ApplyEditorInteractionState();
-        SaveStateText.Text = cleanup.Outcome == LocalNotePayloadCleanupOutcome.Cleaned
-            ? "本机材料副本已清理；索引与云端版本身份保留"
-            : "部分本机材料副本已清理；保留项仍可查看";
+        SaveStateText.Text = cleanup.IndexRepairPending
+            ? "本机材料副本已按实际结果清理；清理索引待修复，重开或重试核对可继续"
+            : cleanup.Outcome == LocalNotePayloadCleanupOutcome.Cleaned
+                ? "本机材料副本已清理；索引与云端版本身份保留"
+                : "部分本机材料副本已清理；保留项仍可查看";
     }
 
     private static string DescribeCleanup(LocalNotePayloadCleanupResult cleanup)
@@ -5052,7 +5054,9 @@ public partial class NativeNotesWindow : Window
         return cleanup.Outcome switch
         {
             LocalNotePayloadCleanupOutcome.Cleaned =>
-                $"本机对应材料副本已清理（释放 {cleanup.ReleasedBytes:N0} 字节），索引与云端版本身份保留。",
+                cleanup.IndexRepairPending
+                    ? $"本机对应材料副本已按实际结果清理（释放 {cleanup.ReleasedBytes:N0} 字节），但清理索引待修复；重开或重试核对可继续。"
+                    : $"本机对应材料副本已清理（释放 {cleanup.ReleasedBytes:N0} 字节），索引与云端版本身份保留。",
             LocalNotePayloadCleanupOutcome.PartlyCleaned =>
                 $"部分本机材料副本已清理（释放 {cleanup.ReleasedBytes:N0} 字节）：{cleanup.Reason}",
             LocalNotePayloadCleanupOutcome.AlreadyCleaned =>
