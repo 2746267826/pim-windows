@@ -77,7 +77,8 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(_root);
-        _isolated = await IsolatedApiEnvironment.StartAsync();
+        _isolated = await IsolatedApiEnvironment.StartAsync(
+            IsolatedApiMode.EmptyAdmin);
 
         _mainApi = new ApiClient(() => new GatedHandler(_gate));
         _mainApi.SetBaseUrl(_isolated.ApiBaseUrl);

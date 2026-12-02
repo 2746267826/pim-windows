@@ -9,9 +9,17 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Pim.Client.Core.Contract;
+using Pim.Client.Core.Services;
 using Xunit.Sdk;
 
 namespace Pim.Client.App.Tests;
+
+internal enum IsolatedApiMode
+{
+    SeededNotes,
+    EmptyAdmin,
+}
 
 /// <summary>
 /// Windows 同作业隔离 API 的测试侧装配入口。
@@ -42,6 +50,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         "runner 镜像自带 PostgreSQL 17（PGBIN）：本轮 initdb 新数据目录 + pg_ctl 回环实例";
 
     private readonly List<IsolatedStep> _steps = [];
+    private readonly IsolatedApiMode _mode;
     private static readonly List<string> TraceLines = [];
     private Process? _apiProcess;
     private StreamWriter? _apiStdoutWriter;
@@ -50,8 +59,9 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     private bool _pgCtlStarted;
     private bool _databaseCreated;
 
-    private IsolatedApiEnvironment()
+    private IsolatedApiEnvironment(IsolatedApiMode mode)
     {
+        _mode = mode;
         var temp = Environment.GetEnvironmentVariable("RUNNER_TEMP");
         var baseDir = string.IsNullOrWhiteSpace(temp) ? Path.GetTempPath() : temp;
         Root = Path.Combine(baseDir, "pim-windows70-isolated-" + Guid.NewGuid().ToString("N"));
@@ -109,9 +119,10 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     public IReadOnlyList<IsolatedStep> Steps => _steps;
 
     public static async Task<IsolatedApiEnvironment> StartAsync(
+        IsolatedApiMode mode = IsolatedApiMode.SeededNotes,
         CancellationToken cancellationToken = default)
     {
-        var environment = new IsolatedApiEnvironment();
+        var environment = new IsolatedApiEnvironment(mode);
         // 整段装配的总预算：单步都有各自时限，这里再兜一层，避免任何未预料的等待拖住整个测试作业。
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(TimeSpan.FromMinutes(45));
@@ -139,7 +150,9 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
         EnsureApprovedRunner();
         var (git, gitVersion) = RequireTool("git", ["--version"], "git");
-        var (python, pythonVersion) = ResolvePython();
+        var (python, pythonVersion) = _mode == IsolatedApiMode.SeededNotes
+            ? ResolvePython()
+            : (string.Empty, "not-required");
         var pgBin = ResolvePgBin();
         var (dotnet, dotnetVersion) = RequireTool("dotnet", ["--version"], "dotnet");
         RequireTool("psql.exe", ["--version"], "psql", pgBin);
@@ -167,9 +180,16 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         await BuildApiAsync(dotnet, cancellationToken);
         await StartApiAsync(dotnet, nativeNotes, cancellationToken);
         await RecordMigrationsAsync(pgBin, cancellationToken);
-        await SeedAsync(python, nativeNotes, cancellationToken);
-        await SeedE139TrioAsync(python, cancellationToken);
-        AdoptSeedAdmin();
+        if (_mode == IsolatedApiMode.SeededNotes)
+        {
+            await SeedAsync(python, nativeNotes, cancellationToken);
+            await SeedE139TrioAsync(python, cancellationToken);
+            AdoptSeedAdmin();
+        }
+        else
+        {
+            await RegisterAdminAsync(cancellationToken);
+        }
     }
 
     private void Record(string name, string status, string detail)
@@ -844,6 +864,38 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             "auth",
             "ok",
             $"复用造数首注册管理员 userId={AdminUserId}；密码与 token 未记录");
+    }
+
+    /// <summary>
+    /// 空库上的首注册就是隔离账号的管理员。这里只记录账号身份；
+    /// 密码与 token 留在本机测试进程和 runner 临时目录，不进入日志或工件。
+    /// </summary>
+    private async Task RegisterAdminAsync(CancellationToken cancellationToken)
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        AdminUsername = "q07-admin-" + suffix;
+        AdminPassword = "Q07-" + suffix + "-Tmp!9";
+        var api = new ApiClient();
+        api.SetBaseUrl(ApiBaseUrl);
+        var auth = new AuthService(api, Path.Combine(Root, "admin-token.json"));
+        auth.ServerUrl = ApiBaseUrl;
+        var error = await auth.RegisterAsync(
+            AdminUsername,
+            AdminUsername + "@example.invalid",
+            AdminPassword,
+            "Q07 Isolated Admin");
+        if (!string.IsNullOrWhiteSpace(error) || !auth.IsAuthenticated
+            || string.IsNullOrWhiteSpace(auth.CurrentUserId))
+        {
+            throw new InvalidOperationException(
+                "隔离管理员注册失败：" + (error ?? "未返回登录身份"));
+        }
+
+        AdminUserId = auth.CurrentUserId!;
+        Record(
+            "auth",
+            "ok",
+            $"空库首注册管理员 userId={AdminUserId}；密码与 token 未记录");
     }
 
     /// <summary>
