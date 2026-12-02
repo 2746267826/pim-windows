@@ -836,6 +836,234 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
+    /// A04-04：原卡与固定版本都未变化时，返回搜索后再次打开同一命中仍须
+    /// 定位到同一张手写卡，不能因重新读取结果而换成同序号的另一张卡。
+    /// </summary>
+    [Fact]
+    public async Task HandwritingHitReopensTheSameMaterialAfterReturningToSearch()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("手写重复打开");
+        await using (var firstPng = new MemoryStream(PhotoBytes()))
+        {
+            note = await store.AddMaterialsAsync(
+                note.NoteId,
+                [
+                    new LocalNoteMaterialInput(
+                        firstPng,
+                        "手写-01.png",
+                        LocalNoteMaterialKind.Handwriting,
+                        "image/png",
+                        320,
+                        180),
+                ]);
+        }
+        await using (var secondPng = new MemoryStream(PhotoBytes()))
+        {
+            note = await store.AddMaterialsAsync(
+                note.NoteId,
+                [
+                    new LocalNoteMaterialInput(
+                        secondPng,
+                        "手写-02.png",
+                        LocalNoteMaterialKind.Handwriting,
+                        "image/png",
+                        320,
+                        180),
+                ]);
+        }
+        var expected = Assert.Single(
+            note.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting
+                && material.DisplayName == "手写-02.png"));
+        var page = Page(
+            query: "重复打开",
+            items:
+            [
+                Hit(
+                    note.NoteId,
+                    note.Title,
+                    "……重复打开的手写摘录……",
+                    ("handwriting", "手写文字", 1)),
+            ],
+            totalCount: 1);
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(page);
+        handler.EnqueuePage(page);
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var materialsList = Assert.IsType<ListBox>(
+                        window.FindName("MaterialsList"));
+
+                    Assert.Equal(1, await window.SearchForTestAsync("重复打开"));
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId
+                              && window.SearchNoticeForTest is not null
+                              && materialsList.SelectedItem is LocalNoteMaterial,
+                        "首次打开手写命中");
+                    Assert.Equal(
+                        expected.MaterialId,
+                        Assert.IsType<LocalNoteMaterial>(
+                            materialsList.SelectedItem).MaterialId);
+
+                    await window.ReturnToSearchForTestAsync();
+                    await WaitForSettledSearchRequestsAsync(window, 2);
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId
+                              && window.SearchNoticeForTest is not null
+                              && materialsList.SelectedItem is LocalNoteMaterial,
+                        "返回搜索后再次打开手写命中");
+                    Assert.Equal(
+                        expected.MaterialId,
+                        Assert.IsType<LocalNoteMaterial>(
+                            materialsList.SelectedItem).MaterialId);
+                    Assert.Contains(
+                        "重复打开的手写摘录",
+                        Assert.IsType<string>(window.SearchNoticeForTest),
+                        StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// A04-04：卡片都还在，但本地固定版本已经变化时，旧序号不再能证明
+    /// 指向同一材料；必须 fail closed，不得把同序号卡当作旧命中。
+    /// </summary>
+    [Fact]
+    public async Task HandwritingOrdinalFailsClosedAfterTheFixedVersionChanges()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("固定版变化");
+        await using (var firstPng = new MemoryStream(PhotoBytes()))
+        {
+            note = await store.AddMaterialsAsync(
+                note.NoteId,
+                [
+                    new LocalNoteMaterialInput(
+                        firstPng,
+                        "手写-01.png",
+                        LocalNoteMaterialKind.Handwriting,
+                        "image/png",
+                        320,
+                        180),
+                ]);
+        }
+        var first = Assert.Single(
+            note.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.Handwriting));
+
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "固定版摘录",
+            items:
+            [
+                Hit(
+                    note.NoteId,
+                    note.Title,
+                    "……固定版摘录……",
+                    ("handwriting", "手写文字", 0)),
+            ],
+            totalCount: 1));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    Assert.Equal(1, await window.SearchForTestAsync("固定版摘录"));
+                    var results = Assert.IsType<ListBox>(
+                        window.FindName("ServerSearchResultsList"));
+                    var openButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchOpenButton"));
+                    var materialsList = Assert.IsType<ListBox>(
+                        window.FindName("MaterialsList"));
+                    var document = Assert.IsType<StackPanel>(
+                        window.FindName("DocumentFlowPanel"));
+
+                    await store.SaveAsync(
+                        note.NoteId,
+                        note.Title,
+                        "正文保存成新的固定版本，手写卡仍在。");
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    Assert.Contains(
+                        first.MaterialId,
+                        Assert.IsType<ListBox>(window.FindName("MaterialsList"))
+                            .Items.OfType<LocalNoteMaterial>()
+                            .Select(material => material.MaterialId));
+
+                    results.SelectedIndex = 0;
+                    await PumpAsync(window, 50);
+                    openButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        () => window.CurrentNoteIdForTest == note.NoteId
+                              && window.SearchNoticeForTest is not null,
+                        "固定版变化后打开手写命中");
+
+                    Assert.Null(materialsList.SelectedItem);
+                    Assert.DoesNotContain(
+                        FindVisualChildren<TextBlock>(document),
+                        text => text.Text.Contains(
+                            "固定版摘录",
+                            StringComparison.Ordinal));
+                    var notice = Assert.IsType<string>(window.SearchNoticeForTest);
+                    Assert.Contains("材料已变化", notice, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
     /// A04-03：相关程度排序由服务器决定。即使服务端返回的编辑时间顺序被
     /// 有意打乱，WPF 也必须按响应行序显示，不能自行按时间重排。
     /// </summary>
