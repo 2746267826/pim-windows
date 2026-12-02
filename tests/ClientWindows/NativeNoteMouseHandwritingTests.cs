@@ -291,17 +291,14 @@ public sealed class NativeNoteMouseHandwritingTests(WpfApplicationFixture wpf) :
                     new Point(680, 380),
                     new Point(100, 380),
                     new Point(100, 280));
-                Assert.Equal(3, editor.Editor.Strokes.Count);
-                Assert.Equal(3, canvas.Strokes.Count);
+                Assert.Equal(1, editor.Editor.Strokes.Count);
+                Assert.Equal(1, canvas.Strokes.Count);
                 AssertStrokePreserved(
                     edgeSnapshot,
-                    editor.Editor.Strokes.Single(stroke => stroke.Id == edgeId));
-                var diagonalPiece = Assert.Single(
-                    editor.Editor.Strokes.Where(stroke => stroke.Id == diagonalId));
-                Assert.False(
-                    diagonalSnapshot.Points.SequenceEqual(
-                        diagonalPiece.Points.Select(point =>
-                            (point.X, point.Y, point.Pressure))));
+                    Assert.Single(editor.Editor.Strokes));
+                Assert.DoesNotContain(
+                    editor.Editor.Strokes,
+                    stroke => stroke.Id == diagonalId);
 
                 var undoButton = Assert.IsType<Button>(FindButton(editor, "撤销"));
                 undoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
