@@ -2831,13 +2831,23 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
         });
     }
 
-    [Fact]
-    public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringRecoveryRead()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringRecoveryRead(
+        bool editAtStartOfSuffix)
     {
         await wpf.RunAsync(async () =>
         {
-            const string savedBody = "照片导入前的正文";
-            const string recoveryReadText = "Text typed while failed marker state is being re-read.";
+            var savedBody = editAtStartOfSuffix ? "照片前后的正文" : "照片导入前的正文";
+            const int insideBody = 1;
+            var retryCaret = editAtStartOfSuffix ? insideBody : savedBody.Length;
+            var recoveryReadText = editAtStartOfSuffix
+                ? "新增"
+                : "Text typed while failed marker state is being re-read.";
+            var recoveredBody = editAtStartOfSuffix
+                ? "照新增片前后的正文"
+                : savedBody + "\n" + recoveryReadText;
             var store = new LocalNoteStore(Path.Combine(_root, "notes"));
             var note = await store.CreateAsync("D01 照片失败恢复读取保全正文");
             var seeded = await store.SaveAsync(note.NoteId, note.Title, savedBody);
@@ -2870,6 +2880,11 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 window.Show();
                 await window.AwaitInitializationForTestAsync();
                 await window.LoadNoteForTestAsync(note.NoteId);
+                if (editAtStartOfSuffix)
+                {
+                    var body = Assert.Single(window.FlowEditorsForTest());
+                    window.SetFlowCaretForTest(Assert.IsType<string>(body.Tag), insideBody);
+                }
 
                 store.BeforeMaterialWriteAsyncForTest = async kind =>
                 {
@@ -2909,12 +2924,23 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     // Let the import's normal-priority continuation reach the blocked store read.
                     Assert.False(import.IsCompleted);
                     Assert.False(blockingWrite.IsCompleted);
+                    var bodyText = editAtStartOfSuffix ? savedBody[insideBody..] : savedBody;
                     var editor = Assert.Single(
                         window.FlowEditorsForTest(),
-                        item => item.Text.Contains(savedBody, StringComparison.Ordinal));
+                        item => item.Text.Contains(bodyText, StringComparison.Ordinal));
                     Assert.True(editor.IsEnabled);
                     Assert.False(editor.IsReadOnly);
-                    editor.AppendText("\n" + recoveryReadText);
+                    if (editAtStartOfSuffix)
+                    {
+                        Assert.Equal("\n\n片前后的正文", editor.Text);
+                        editor.Select(0, 0);
+                        editor.SelectedText = recoveryReadText;
+                        Assert.Equal("新增\n\n片前后的正文", editor.Text);
+                    }
+                    else
+                    {
+                        editor.AppendText("\n" + recoveryReadText);
+                    }
                     Assert.Contains(recoveryReadText, editor.Text, StringComparison.Ordinal);
                     window.StopAutoSaveTimerForTest();
                 }, System.Windows.Threading.DispatcherPriority.Background);
@@ -2924,7 +2950,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
 
                 await WaitForNoticeAsync(window, "照片已保存为材料");
                 Assert.Equal(
-                    savedBody + "\n" + recoveryReadText,
+                    recoveredBody,
                     Assert.Single(window.FlowEditorsForTest()).Text);
                 var keptAfterRecovery = window.FlowEditorsForTest().Any(
                     editor => editor.Text.Contains(recoveryReadText, StringComparison.Ordinal));
@@ -2951,11 +2977,12 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
 
                 var finalStore = new LocalNoteStore(store.Root);
                 var final = await finalStore.LoadAsync(note.NoteId);
-                var recoveredBody = savedBody + "\n" + recoveryReadText;
-                var expectedFinal = NativeNoteDocumentLayout.InsertMarkers(
-                    recoveredBody,
-                    savedBody.Length,
-                    [photo.MaterialId]).Markdown;
+                var expectedFinal = editAtStartOfSuffix
+                    ? $"照\n\n{marker}\n\n新增片前后的正文"
+                    : NativeNoteDocumentLayout.InsertMarkers(
+                        recoveredBody,
+                        retryCaret,
+                        [photo.MaterialId]).Markdown;
                 Assert.Equal(expectedFinal, final.Markdown);
                 Assert.Equal(versionCountBefore + 2, (await finalStore.ListVersionsAsync(note.NoteId)).Count);
                 var savedAfterRetry = final.Markdown.Contains(recoveryReadText, StringComparison.Ordinal);
