@@ -1,0 +1,166 @@
+name: Release Legacy Roundtrip (evidence)
+
+# A02-02 / A04-03 既有发行 EXE 旧笔记往返取证。
+#
+# 为什么需要单独的 workflow：真实证据必须在 Windows 上、用已发行 ZIP 里的
+# Pim.Client.App.exe 打开真实 WPF 窗口并编辑保存；Linux 上只能做源码对照。
+# 本作业不进入 CI Gate、不改产品代码，全部输出作为 artifact 与 job summary 留存。
+#
+# 触发方式：
+#   - 推送到 a02-win-release-roundtrip 分支（仅当本工具/workflow 变化时）
+#   - 手动 workflow_dispatch
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 2746267826/a02-win-release-roundtrip
+    paths:
+      - 'tools/ReleaseRoundtrip/**'
+      - '.github/workflows/release-legacy-roundtrip.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-legacy-roundtrip-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  roundtrip:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RELEASE_TAG: windows-v26.11.1262
+      RELEASE_TAG_COMMIT: 92521e584afae8e65418590af4fd6ac4b5c657fa
+      RELEASE_ASSET_ID: '808474426'
+      RELEASE_ZIP: pim-windows-v26.11.1262.zip
+      RELEASE_ZIP_SHA256: b41103907f84982348b73780f687718e02253df4767f25576ca39654dfbfe3f6
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0'
+
+      - name: Record runner toolchain
+        shell: pwsh
+        run: |
+          dotnet --info
+          node --version
+          [Environment]::OSVersion.VersionString
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          "IMAGE=$env:ImageOS"
+
+      - name: Publish current branch app (d0c0841 head)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'current-publish'
+          if (Test-Path $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+          dotnet publish src/client-windows/Pim.Client.App/Pim.Client.App.csproj `
+            -c Release `
+            -o $out `
+            --self-contained false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash (Join-Path $out 'Pim.Client.App.exe') -Algorithm SHA256 | Format-List
+
+      - name: Download released ZIP and version asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'release-download'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          gh release download $env:RELEASE_TAG `
+            --repo ${{ github.repository }} `
+            --pattern $env:RELEASE_ZIP `
+            --pattern version.json `
+            --dir $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $zip = Join-Path $dir $env:RELEASE_ZIP
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "expected=$env:RELEASE_ZIP_SHA256"
+          "actual  =$actual"
+          if ($actual -ne $env:RELEASE_ZIP_SHA256) {
+            Write-Error "released ZIP sha256 mismatch"
+            exit 1
+          }
+
+          Get-Content (Join-Path $dir 'version.json') -Raw
+          Get-FileHash (Join-Path $dir 'version.json') -Algorithm SHA256 | Format-List
+          Get-Item -LiteralPath $zip | Format-List Name,Length
+
+      - name: Verify release payload with repository checker
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP ('release-download\' + $env:RELEASE_ZIP)
+          $payload = Join-Path $env:RUNNER_TEMP 'release-payload'
+          if (Test-Path $payload) { Remove-Item -LiteralPath $payload -Recurse -Force }
+          Expand-Archive -LiteralPath $zip -DestinationPath $payload
+          node scripts/ci/verify-windows-payload.mjs --dir $payload --zip $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build roundtrip harness
+        shell: pwsh
+        run: |
+          dotnet build tools/ReleaseRoundtrip/Pim.ReleaseRoundtrip.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run released EXE roundtrip (isolated %LOCALAPPDATA%)
+        id: roundtrip
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'roundtrip-out'
+          $appData = Join-Path $env:RUNNER_TEMP 'PIM-AppData'
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'tools\ReleaseRoundtrip\bin\Release\net8.0-windows\Pim.ReleaseRoundtrip.exe'
+          & $exe `
+            --zip (Join-Path $env:RUNNER_TEMP ('release-download\' + $env:RELEASE_ZIP)) `
+            --expected-sha256 $env:RELEASE_ZIP_SHA256 `
+            --release-dir (Join-Path $env:RUNNER_TEMP 'release-extracted') `
+            --current-app-dir (Join-Path $env:RUNNER_TEMP 'current-publish') `
+            --appdata-dir $appData `
+            --out $out `
+            --current-commit ${{ github.sha }} `
+            --release-tag $env:RELEASE_TAG `
+            --release-asset-id $env:RELEASE_ASSET_ID `
+            --release-commit $env:RELEASE_TAG_COMMIT `
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" `
+            --runner-image "${{ runner.os }}-${{ runner.arch }}"
+          $code = $LASTEXITCODE
+          "harness exit code: $code" | Tee-Object -Append (Join-Path $out 'harness.log')
+          "ROUNDTRIP_EXIT=$code" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          exit 0
+
+      - name: Publish evidence to job summary
+        if: always()
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'roundtrip-out\report.md'
+          if (Test-Path $report) {
+            Get-Content $report -Raw | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            "尚无 report.md（取证工具可能未完成）。" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-legacy-roundtrip-${{ github.run_id }}
+          path: ${{ runner.temp }}/roundtrip-out
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Fail job when harness reported failure
+        if: always()
+        shell: pwsh
+        run: |
+          $code = "${{ steps.roundtrip.outputs.ROUNDTRIP_EXIT }}"
+          "harness exit code: $code"
+          if ($code -ne '0') { exit 1 }
+
