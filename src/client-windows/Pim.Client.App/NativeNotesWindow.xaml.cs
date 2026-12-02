@@ -1013,6 +1013,7 @@ public partial class NativeNotesWindow : Window
                 _current = note;
                 TitleBox.Text = note.Title;
                 SetDocumentFlow(note.Markdown);
+                RestoreSelectedNote(note.NoteId);
                 UpdateMaterials(rebuildFlow: false);
                 ShowDocument();
             }
