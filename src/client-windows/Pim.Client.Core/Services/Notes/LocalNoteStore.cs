@@ -705,7 +705,7 @@ public sealed class LocalNoteStore
         Guid? expectedCurrentVersionId = null,
         int? markerWidth = null,
         int? markerHeight = null,
-        bool allowShrinkWithoutPadding = false)
+        bool allowRestoringAuthoredSize = false)
     {
         if (string.IsNullOrWhiteSpace(vectorJson))
         {
@@ -797,14 +797,15 @@ public sealed class LocalNoteStore
                     ex);
             }
 
-            var minimum = allowShrinkWithoutPadding
-                ? NativeNoteBlockLayout.MinimumPaintableSize(ink.Strokes)
-                : NativeNoteBlockLayout.MinimumContentSize(ink.Strokes);
-            if ((width < source.Width && width < minimum.Width)
-                || (height < source.Height && height < minimum.Height))
+            if (!allowRestoringAuthoredSize)
             {
-                throw new LocalNoteStoreException(
-                    "缩小后的手写卡片会裁切既有笔迹、完整线宽或留白。");
+                var minimum = NativeNoteBlockLayout.MinimumContentSize(ink.Strokes);
+                if ((width < source.Width && width < minimum.Width)
+                    || (height < source.Height && height < minimum.Height))
+                {
+                    throw new LocalNoteStoreException(
+                        "缩小后的手写卡片会裁切既有笔迹、完整线宽或留白。");
+                }
             }
 
             var newPreview = await AddMaterialLockedAsync(
@@ -2183,9 +2184,26 @@ public sealed class LocalNoteStore
         LocalNoteDocument note,
         CancellationToken cancellationToken)
     {
+        var notePath = NotePathLocked(noteId);
+        var previousNoteBytes = File.Exists(notePath)
+            ? await File.ReadAllBytesAsync(notePath, cancellationToken)
+            : null;
         await WriteVersionLockedAsync(noteId, version, cancellationToken);
         await WriteNoteLockedAsync(note, cancellationToken);
-        await PublishVersionLockedAsync(noteId, version.VersionId, cancellationToken);
+        try
+        {
+            await PublishVersionLockedAsync(
+                noteId,
+                version.VersionId,
+                cancellationToken);
+        }
+        catch
+        {
+            await RestoreNoteAfterFailedPublishLockedAsync(
+                notePath,
+                previousNoteBytes);
+            throw;
+        }
     }
 
     private Task PublishVersionLockedAsync(
@@ -2208,6 +2226,38 @@ public sealed class LocalNoteStore
         }
 
         return Task.CompletedTask;
+    }
+
+    private static async Task RestoreNoteAfterFailedPublishLockedAsync(
+        string notePath,
+        byte[]? previousNoteBytes)
+    {
+        if (previousNoteBytes is null)
+        {
+            if (File.Exists(notePath))
+            {
+                File.Delete(notePath);
+            }
+
+            return;
+        }
+
+        var temporaryPath = notePath + "." + Guid.NewGuid().ToString("N") + ".rollback.tmp";
+        try
+        {
+            await File.WriteAllBytesAsync(
+                temporaryPath,
+                previousNoteBytes,
+                CancellationToken.None);
+            File.Move(temporaryPath, notePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+        }
     }
 
     private async Task RecoverCurrentVersionLockedAsync(

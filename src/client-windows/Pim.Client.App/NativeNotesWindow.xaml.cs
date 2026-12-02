@@ -326,6 +326,13 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        if (HasOpenInlineHandwritingEditor())
+        {
+            RestoreSelectedNote(_current?.NoteId);
+            ShowNotice("正文内还有未保存的手写；请先保存或取消，再切换笔记。");
+            return;
+        }
+
         var choice = ++_noteChoiceGeneration;
         if (_current?.NoteId == summary.NoteId)
         {
@@ -842,8 +849,7 @@ public partial class NativeNotesWindow : Window
 
                     var fence = CaptureHandwritingFence(_current);
                     var insertionOffset = ResolveInlineInsertionOffset(
-                        insertionPoint,
-                        host);
+                        insertionPoint);
                     var displaySize = new NativeNoteBlockSize(
                         capture.Width,
                         capture.Height);
@@ -2132,6 +2138,12 @@ public partial class NativeNotesWindow : Window
 
     private async Task ImportFilesAsync(IReadOnlyList<string> paths, LocalNoteMaterialKind kind)
     {
+        if (HasOpenInlineHandwritingEditor())
+        {
+            ShowNotice("正文内还有未保存的手写；请先保存或取消，再导入材料。");
+            return;
+        }
+
         var lease = _operations.TryBeginOperation();
         if (lease is null)
         {
@@ -2701,6 +2713,7 @@ public partial class NativeNotesWindow : Window
         var canEdit = hasCurrent && canInteract;
         var recordingState = _recording.CurrentState;
         var stopping = recordingState.Phase == WindowsRecordingPhase.Stopping;
+        var hasInlineDraft = HasOpenInlineHandwritingEditor();
         TitleBox.IsEnabled = canEdit;
         TitleBox.IsReadOnly = readOnly;
         foreach (var editor in _flowEditors.Values)
@@ -2708,7 +2721,7 @@ public partial class NativeNotesWindow : Window
             editor.IsEnabled = canEdit;
             editor.IsReadOnly = readOnly;
         }
-        var canResize = canEdit && !readOnly && !HasOpenInlineHandwritingEditor();
+        var canResize = canEdit && !readOnly && !hasInlineDraft;
         foreach (var resizeHandle in FindVisualChildren<HandwritingResizeHandle>(
                      DocumentFlowPanel))
         {
@@ -2733,9 +2746,9 @@ public partial class NativeNotesWindow : Window
             }
         }
         RefreshInlineHandwritingCardVisuals(canResize);
-        AddPhotoButton.IsEnabled = canEdit && !readOnly;
-        AddHandwritingButton.IsEnabled = canEdit && !readOnly && !HasOpenInlineHandwritingEditor();
-        AddRecordingButton.IsEnabled = canEdit && !readOnly;
+        AddPhotoButton.IsEnabled = canEdit && !readOnly && !hasInlineDraft;
+        AddHandwritingButton.IsEnabled = canEdit && !readOnly && !hasInlineDraft;
+        AddRecordingButton.IsEnabled = canEdit && !readOnly && !hasInlineDraft;
         ImportPackageButton.IsEnabled = canInteract;
         ExportButton.IsEnabled = canEdit;
         RecordButton.IsEnabled = canInteract
@@ -3014,61 +3027,6 @@ public partial class NativeNotesWindow : Window
             point.DocumentOffset,
             0,
             GetDocumentMarkdown().Length);
-    }
-
-    private int ResolveInlineInsertionOffset(
-        NativeNoteInsertionPoint point,
-        ContentControl host)
-    {
-        if (_flow is null)
-        {
-            return ResolveInlineInsertionOffset(point);
-        }
-
-        var hostIndex = DocumentFlowPanel.Children.IndexOf(host);
-        if (hostIndex < 0)
-        {
-            return ResolveInlineInsertionOffset(point);
-        }
-
-        for (var index = hostIndex - 1; index >= 0; index--)
-        {
-            if (DocumentFlowPanel.Children[index] is TextBox
-                {
-                    Tag: string blockId,
-                } editor
-                && _flow.Blocks.Any(block => block.IsEditableText
-                    && string.Equals(
-                        block.BlockId,
-                        blockId,
-                        StringComparison.Ordinal)))
-            {
-                return _flow.ResolveOffset(
-                    blockId,
-                    editor.Text.Length,
-                    _flowTexts);
-            }
-        }
-
-        for (var index = hostIndex + 1;
-             index < DocumentFlowPanel.Children.Count;
-             index++)
-        {
-            if (DocumentFlowPanel.Children[index] is TextBox
-                {
-                    Tag: string blockId,
-                }
-                && _flow.Blocks.Any(block => block.IsEditableText
-                    && string.Equals(
-                        block.BlockId,
-                        blockId,
-                        StringComparison.Ordinal)))
-            {
-                return _flow.ResolveOffset(blockId, 0, _flowTexts);
-            }
-        }
-
-        return ResolveInlineInsertionOffset(point);
     }
 
     private InlineHandwritingDraftPlacement PrepareInlineHandwritingDraftPlacement(
@@ -3798,7 +3756,6 @@ public partial class NativeNotesWindow : Window
         }
 
         var previous = new InlineHandwritingGeometry(canvas, current);
-        var startVersionId = _current.CurrentVersionId;
         var changed = false;
         try
         {
@@ -3807,31 +3764,26 @@ public partial class NativeNotesWindow : Window
                 material,
                 editor,
                 target);
-            if (saved && changed)
+            if (saved)
             {
-                PushInlineHandwritingResize(editor, previous);
+                if (changed || target != current)
+                {
+                    PushInlineHandwritingResize(editor, previous);
+                    ApplyEditorInteractionState();
+                }
             }
-
-            if (!saved && _current?.CurrentVersionId == startVersionId)
+            else if (changed)
             {
-                editor.Undo();
-            }
-            else if (!saved && changed)
-            {
-                PushInlineHandwritingResize(editor, previous);
+                RestoreInlineHandwritingCanvas(editor, canvas);
             }
 
             return saved;
         }
         catch (Exception ex)
         {
-            if (changed && _current?.CurrentVersionId == startVersionId)
+            if (changed)
             {
-                editor.Undo();
-            }
-            else if (changed)
-            {
-                PushInlineHandwritingResize(editor, previous);
+                RestoreInlineHandwritingCanvas(editor, canvas);
             }
 
             ShowFailure(
@@ -3846,7 +3798,7 @@ public partial class NativeNotesWindow : Window
         LocalNoteMaterial material,
         LocalInkEditor editor,
         NativeNoteBlockSize markerSize,
-        bool allowShrinkWithoutPadding = false)
+        bool allowRestoringAuthoredSize = false)
     {
         if (_current is null)
         {
@@ -3895,7 +3847,7 @@ public partial class NativeNotesWindow : Window
                     expectedCurrentVersionId: fence.VersionId,
                     markerWidth: markerSize.Width,
                     markerHeight: markerSize.Height,
-                    allowShrinkWithoutPadding: allowShrinkWithoutPadding);
+                    allowRestoringAuthoredSize: allowRestoringAuthoredSize);
                 if (!IsHandwritingSourceCurrent(
                         fence.NoteId,
                         fence.NoteSelectionGeneration,
@@ -3983,7 +3935,6 @@ public partial class NativeNotesWindow : Window
                 material.MaterialId,
                 out var session)
             || session.NoteId != _current.NoteId
-            || !session.Editor.CanUndo
             || session.Resizes.Count == 0)
         {
             return false;
@@ -3998,18 +3949,26 @@ public partial class NativeNotesWindow : Window
             return false;
         }
 
-        var startVersionId = _current.CurrentVersionId;
         var previous = session.Resizes[^1];
-        if (!session.Editor.Undo())
+        var canvas = new NativeNoteBlockSize(
+            session.Editor.Width,
+            session.Editor.Height);
+        var canvasChanged = canvas != previous.Canvas;
+        if (canvasChanged)
         {
-            return false;
-        }
-
-        if (session.Editor.Width != previous.Canvas.Width
-            || session.Editor.Height != previous.Canvas.Height)
-        {
-            session.Editor.Redo();
-            return false;
+            try
+            {
+                session.Editor.RestoreCanvasSize(
+                    previous.Canvas.Width,
+                    previous.Canvas.Height);
+            }
+            catch (Exception ex)
+            {
+                ShowFailure(
+                    "手写尺寸撤销未保存；当前固定版本未修改",
+                    ex);
+                return false;
+            }
         }
 
         try
@@ -4018,28 +3977,41 @@ public partial class NativeNotesWindow : Window
                 material,
                 session.Editor,
                 previous.Marker,
-                allowShrinkWithoutPadding: true);
-            if (!saved && _current?.CurrentVersionId == startVersionId)
-            {
-                session.Editor.Redo();
-            }
-            else if (saved)
+                allowRestoringAuthoredSize: true);
+            if (saved)
             {
                 session.Resizes.RemoveAt(session.Resizes.Count - 1);
+                ApplyEditorInteractionState();
+            }
+            else if (canvasChanged)
+            {
+                RestoreInlineHandwritingCanvas(session.Editor, canvas);
             }
 
             return saved;
         }
         catch (Exception ex)
         {
-            if (_current?.CurrentVersionId == startVersionId)
+            if (canvasChanged)
             {
-                session.Editor.Redo();
+                RestoreInlineHandwritingCanvas(session.Editor, canvas);
             }
 
             ShowFailure("手写尺寸撤销未保存；当前固定版本未修改", ex);
             return false;
         }
+    }
+
+    private static void RestoreInlineHandwritingCanvas(
+        LocalInkEditor editor,
+        NativeNoteBlockSize canvas)
+    {
+        if (editor.Width == canvas.Width && editor.Height == canvas.Height)
+        {
+            return;
+        }
+
+        editor.RestoreCanvasSize(canvas.Width, canvas.Height);
     }
 
     private void PushInlineHandwritingResize(
@@ -4381,7 +4353,7 @@ public partial class NativeNotesWindow : Window
                     material.MaterialId,
                     out var session)
                 && session.NoteId == _current?.NoteId
-                && session.Editor.CanUndo;
+                && session.Resizes.Count > 0;
             undo.IsEnabled = canUndo;
             undo.Visibility = canUndo ? Visibility.Visible : Visibility.Collapsed;
         }

@@ -331,6 +331,32 @@ public sealed class LocalInkEditor
         return true;
     }
 
+    /// <summary>
+    /// Restores a previously authored canvas size as part of an external
+    /// resize history. The drag-only padding minimum does not apply because
+    /// the target size was already accepted when the ink was authored; every
+    /// point still has to fit the target canvas. No undo snapshot is recorded:
+    /// the caller owns the resize history and rolls the canvas back on failure.
+    /// </summary>
+    public bool RestoreCanvasSize(int width, int height)
+    {
+        ValidateCanvas(width, height);
+        if (width == _width && height == _height)
+        {
+            return false;
+        }
+
+        foreach (var stroke in _strokes)
+        {
+            ValidateLoadedStroke(stroke, width, height);
+        }
+
+        _width = width;
+        _height = height;
+        _redo.Clear();
+        return true;
+    }
+
     public bool Undo()
     {
         if (IsDrawing)
