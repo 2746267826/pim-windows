@@ -2522,10 +2522,10 @@ public partial class NativeNotesWindow : Window
                 SetMarkdownWithInsertedMarkers(newMaterialIds);
                 if (!await SavePendingCoreAsync())
                 {
+                    _current = await _store.LoadAsync(_current.NoteId);
                     var bodyAfterMarkerFailure = RemoveMaterialMarkers(
                         GetDocumentMarkdown(),
                         newMaterialIds);
-                    _current = await _store.LoadAsync(_current.NoteId);
                     SetDocumentFlow(bodyAfterMarkerFailure);
                     RestoreActiveCaret(
                         Math.Min(caretBeforeMarker, bodyAfterMarkerFailure.Length));
