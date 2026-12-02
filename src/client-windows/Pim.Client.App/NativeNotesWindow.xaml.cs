@@ -2509,6 +2509,8 @@ public partial class NativeNotesWindow : Window
                 }
 
                 UpdateMaterials(rebuildFlow: false);
+                var bodyBeforeMarker = GetDocumentMarkdown();
+                var caretBeforeMarker = GetActiveDocumentOffset();
                 var newMaterialIds = _current.Materials
                     .Where(material => !beforeIds.Contains(material.MaterialId))
                     .Where(material => kind == LocalNoteMaterialKind.Photo
@@ -2522,7 +2524,8 @@ public partial class NativeNotesWindow : Window
                 if (!await SavePendingCoreAsync())
                 {
                     _current = await _store.LoadAsync(_current.NoteId);
-                    SetDocumentFlow(_current.Markdown);
+                    SetDocumentFlow(bodyBeforeMarker);
+                    RestoreActiveCaret(caretBeforeMarker);
                     UpdateMaterials(rebuildFlow: false);
                     UpdateWindowChrome();
                     SaveStateText.Text =
@@ -5053,6 +5056,12 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
+        if (HasOpenInlineHandwritingEditor() || _inlineHandwritingOpenInFlight > 0)
+        {
+            ShowNotice("正文内还有未保存的手写；请先保存或取消，再插入材料。");
+            return;
+        }
+
         var lease = _operations.TryBeginOperation();
         if (lease is null)
         {
@@ -5063,6 +5072,12 @@ public partial class NativeNotesWindow : Window
         await lease.EnterSerializedAsync();
         try
         {
+            if (HasOpenInlineHandwritingEditor() || _inlineHandwritingOpenInFlight > 0)
+            {
+                ShowNotice("正文内还有未保存的手写；请先保存或取消，再插入材料。");
+                return;
+            }
+
             SetMarkdownWithInsertedMarkers([material.MaterialId]);
             await SavePendingCoreAsync();
         }
