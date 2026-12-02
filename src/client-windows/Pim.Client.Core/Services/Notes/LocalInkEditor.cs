@@ -269,7 +269,7 @@ public sealed class LocalInkEditor
 
         foreach (var point in eraserPoints)
         {
-            ValidateInputPoint(point, _width, _height);
+            ValidateEraserPoint(point);
         }
 
         var result = LocalInkEraser.Erase(_strokes, eraserPoints, mode, radius);
@@ -546,6 +546,17 @@ public sealed class LocalInkEditor
             || point.Pressure is < 0 or > 1)
         {
             throw new ArgumentOutOfRangeException(nameof(point), "手写坐标或压力无效。");
+        }
+    }
+
+    private static void ValidateEraserPoint(LocalInkPoint point)
+    {
+        if (!double.IsFinite(point.X)
+            || !double.IsFinite(point.Y)
+            || !double.IsFinite(point.Pressure)
+            || point.Pressure is < 0 or > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(point), "橡皮坐标或压力无效。");
         }
     }
 

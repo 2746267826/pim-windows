@@ -183,6 +183,93 @@ public sealed class LocalInkEditorTests : IDisposable
     }
 
     [Fact]
+    public async Task PartialEraserPreservesUntouchedDuplicateSamplesAndStyleAcrossStoreReload()
+    {
+        var editor = new LocalInkEditor(620, 320);
+        var untouched = new LocalInkStroke(
+            Guid.NewGuid(),
+            [
+                new LocalInkPoint(60, 120, 0.5),
+                new LocalInkPoint(100, 120, 0.5),
+                new LocalInkPoint(100, 120, 0.9),
+                new LocalInkPoint(140, 120, 0.5),
+            ],
+            LocalInkPalette.BlueColor,
+            LocalInkPalette.ThinWidth);
+        editor.AddCompletedStroke(untouched);
+        var target = new LocalInkStroke(
+            Guid.NewGuid(),
+            [
+                new LocalInkPoint(500, 250, 0.4),
+                new LocalInkPoint(550, 250, 0.6),
+            ],
+            LocalInkPalette.RedColor,
+            LocalInkPalette.MediumWidth);
+        editor.AddCompletedStroke(target);
+
+        var changed = editor.Erase(
+        [
+            new LocalInkPoint(525, 220, 1),
+            new LocalInkPoint(525, 280, 1),
+        ],
+            LocalInkEraserMode.Partial);
+
+        Assert.Equal(1, changed);
+        var untouchedAfterErase = Assert.Single(
+            editor.Strokes.Where(stroke => stroke.Id == untouched.Id));
+        AssertStrokeSamples(untouched, untouchedAfterErase);
+        Assert.Equal(untouched.Color, untouchedAfterErase.Color);
+        Assert.Equal(untouched.Width, untouchedAfterErase.Width);
+        Assert.Equal(3, editor.Strokes.Count);
+        var targetPiece = Assert.Single(
+            editor.Strokes.Where(stroke => stroke.Id == target.Id));
+        Assert.NotEqual(
+            target.Points.Select(point => (point.X, point.Y, point.Pressure)),
+            targetPiece.Points.Select(point => (point.X, point.Y, point.Pressure)));
+
+        Assert.True(editor.Undo());
+        Assert.Equal(2, editor.Strokes.Count);
+        var untouchedAfterUndo = Assert.Single(
+            editor.Strokes.Where(stroke => stroke.Id == untouched.Id));
+        AssertStrokeSamples(untouched, untouchedAfterUndo);
+        Assert.Equal(untouched.Color, untouchedAfterUndo.Color);
+        Assert.Equal(untouched.Width, untouchedAfterUndo.Width);
+
+        var pngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3 };
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("D08 未命中笔迹采样保全");
+        var saved = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream(pngBytes),
+            editor.Serialize(),
+            "D08 未命中笔迹采样保全",
+            620,
+            320,
+            expectedCurrentVersionId: note.CurrentVersionId);
+        Assert.NotEqual(note.CurrentVersionId, saved.CurrentVersionId);
+
+        var reopenedStore = new LocalNoteStore(_root);
+        var reopenedNote = await reopenedStore.LoadAsync(note.NoteId);
+        var source = Assert.Single(
+            reopenedNote.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.HandwritingSource));
+        var sourceText = await File.ReadAllTextAsync(
+            Path.Combine(reopenedStore.Root, source.RelativePath),
+            new UTF8Encoding(false, true));
+        var reloaded = LocalInkDocumentCodec.Parse(sourceText);
+        var untouchedReloaded = Assert.Single(
+            reloaded.Strokes.Where(stroke => stroke.Id == untouched.Id));
+        AssertStrokeSamples(untouched, untouchedReloaded);
+        Assert.Equal(untouched.Color, untouchedReloaded.Color);
+        Assert.Equal(untouched.Width, untouchedReloaded.Width);
+        var targetReloaded = Assert.Single(
+            reloaded.Strokes.Where(stroke => stroke.Id == target.Id));
+        Assert.Equal(
+            target.Points.Select(point => (point.X, point.Y, point.Pressure)),
+            targetReloaded.Points.Select(point => (point.X, point.Y, point.Pressure)));
+    }
+
+    [Fact]
     public async Task SaveThenReloadReadsBackPngBytesAndStrokeIdentity()
     {
         var editor = new LocalInkEditor(320, 180);
@@ -884,6 +971,14 @@ public sealed class LocalInkEditorTests : IDisposable
         Assert.Equal(
             expected.SelectMany(stroke => stroke.Points.Select(point => (point.X, point.Y))),
             actual.SelectMany(stroke => stroke.Points.Select(point => (point.X, point.Y))));
+    }
+
+    private static void AssertStrokeSamples(LocalInkStroke expected, LocalInkStroke actual)
+    {
+        Assert.Equal(expected.Id, actual.Id);
+        Assert.Equal(
+            expected.Points.Select(point => (point.X, point.Y, point.Pressure)),
+            actual.Points.Select(point => (point.X, point.Y, point.Pressure)));
     }
 
     private static LocalNoteMaterial Material(
