@@ -817,7 +817,7 @@ public sealed class WindowsRecordingRecoveryTests : IDisposable
             (await _store.LoadAsync(note.NoteId)).EffectiveInterruptedRecordings);
         Assert.Equal(1, firstMarker.RecoveredSegmentCount);
         Assert.Equal(1, firstMarker.PendingSegmentCount);
-        Assert.Equal(2, firstMarker.NextRecordingSegment);
+        Assert.Equal(3, firstMarker.NextRecordingSegment);
         Assert.True(File.Exists(secondWave));
         Assert.All(fillerWaves, filler => Assert.True(File.Exists(filler)));
         Assert.All(

@@ -68,7 +68,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private readonly SemaphoreSlim _recoveryGate = new(1, 1);
     private readonly Timer _statusTimer;
     private readonly List<PendingRecordingSegment> _pendingSegments = [];
-    private readonly HashSet<string> _recoveryFailures = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _recoveryFailures =
+        new(StringComparer.Ordinal);
+    private long _recoveryFailureSequence;
     private IAudioCaptureBackend? _capture;
     private WavePcmWriter? _writer;
     private Guid? _noteId;
@@ -736,10 +738,21 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             var currentPaths = manifests
                 .Select(entry => entry.Path)
                 .ToHashSet(StringComparer.Ordinal);
-            _recoveryFailures.RemoveWhere(path => !currentPaths.Contains(path));
+            foreach (var stalePath in _recoveryFailures.Keys
+                .Where(path => !currentPaths.Contains(path))
+                .ToArray())
+            {
+                _recoveryFailures.Remove(stalePath);
+            }
+
             var ordered = manifests
                 .Where(entry => entry.Manifest is not null)
-                .OrderBy(entry => _recoveryFailures.Contains(entry.Path) ? 1 : 0)
+                .OrderBy(entry => _recoveryFailures.ContainsKey(entry.Path) ? 1 : 0)
+                .ThenBy(entry => _recoveryFailures.TryGetValue(
+                    entry.Path,
+                    out var failureOrder)
+                    ? failureOrder
+                    : 0)
                 .ThenBy(entry => entry.Path, StringComparer.Ordinal)
                 .ToArray();
             var attempts = 0;
@@ -767,7 +780,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     or RecordingRecoveryItemStatus.MissingNote
                     or RecordingRecoveryItemStatus.Failed)
                 {
-                    _recoveryFailures.Add(entry.Path);
+                    _recoveryFailures[entry.Path] = ++_recoveryFailureSequence;
                 }
                 else
                 {
