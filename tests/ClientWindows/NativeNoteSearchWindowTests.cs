@@ -256,6 +256,201 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
+    /// QA 6152450820：正式窗口的范围说明与「正文」ToolTip 只能承诺已合入
+    /// API 的 NoteSearchProvider.ReadFields 实际覆盖的 Markdown 正文；独立
+    /// 图片/手写识别结果不属于该字段。清空范围再恢复默认也不得重新出现
+    /// 旧承诺。
+    /// </summary>
+    [Fact]
+    public async Task ScopeHelpDoesNotPromiseRecognitionTextInsideBody()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        _ = await store.CreateAsync("范围文案");
+        var handler = new SearchHandler();
+        handler.EnqueuePage(Page(
+            query: "范围文案",
+            items: [],
+            totalCount: 0,
+            totalPages: 0));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    var status = Assert.IsType<TextBlock>(
+                        window.FindName("ServerSearchStatusText"));
+                    var body = Assert.IsType<CheckBox>(
+                        window.FindName("ServerSearchFieldBody"));
+                    var fields = new[]
+                    {
+                        Assert.IsType<CheckBox>(window.FindName("ServerSearchFieldTitle")),
+                        body,
+                        Assert.IsType<CheckBox>(window.FindName("ServerSearchFieldTranscript")),
+                        Assert.IsType<CheckBox>(window.FindName("ServerSearchFieldSummary")),
+                        Assert.IsType<CheckBox>(window.FindName("ServerSearchFieldOverview")),
+                        Assert.IsType<CheckBox>(window.FindName("ServerSearchFieldTags")),
+                    };
+
+                    AssertMarkdownOnlyScopeCopy(status.Text, "初始状态");
+                    Assert.NotNull(body.ToolTip);
+                    AssertMarkdownOnlyBodyToolTip(body.ToolTip.ToString() ?? string.Empty);
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    searchBox.Text = "范围文案";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 1);
+                    Assert.Empty(window.SearchItemsForTest);
+                    Assert.Contains(
+                        "没有找到",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                    AssertNoRecognitionPromise(window.SearchStatusForTest);
+
+                    foreach (var field in fields)
+                    {
+                        field.IsChecked = false;
+                    }
+
+                    await PumpAsync(window, 100);
+                    Assert.Contains(
+                        "至少选择一类",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                    AssertNoRecognitionPromise(window.SearchStatusForTest);
+
+                    foreach (var field in fields)
+                    {
+                        field.IsChecked = true;
+                    }
+
+                    await PumpAsync(window, 100);
+                    AssertMarkdownOnlyScopeCopy(
+                        window.SearchStatusForTest,
+                        "恢复默认范围");
+                    Assert.NotNull(body.ToolTip);
+                    AssertMarkdownOnlyBodyToolTip(body.ToolTip.ToString() ?? string.Empty);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
+    /// QA 6152450820：用一个只存在于独立图片/手写识别结果、Markdown 正文
+    /// 不含的唯一词走真实窗口搜索，服务端按已合入 API 的
+    /// NoteSearchProvider.ReadFields 语义（仅标题、Markdown 正文、总结、概览、
+    /// 标签）不得产生伪命中；同一唯一词写入 Markdown 正文后必须作为 body
+    /// 命中。该夹具是最小宿主替身，不冒充正式 API 服务联验。
+    /// </summary>
+    [Fact]
+    public async Task RecognitionOnlyWordDoesNotHitUntilWrittenIntoMarkdown()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        await store.EnsureInitializedAsync();
+        var note = await store.CreateAsync("识别范围夹具");
+        note = await store.SaveAsync(
+            note.NoteId,
+            note.Title,
+            "这篇正文只写普通说明");
+        var handler = new RecognitionAwareSearchHandler(note.NoteId, note.Title)
+        {
+            Markdown = "这篇正文只写普通说明",
+            Summary = "总结也不含识别词",
+            Overview = "概览也不含识别词",
+            Tags = new[] { "普通标签" },
+        };
+        handler.RecognitionFields.Add(("image", "图片识别独有词"));
+        handler.RecognitionFields.Add(("handwriting", "手写识别独有词"));
+
+        await using var provider = Services(store, handler, () => Scope(AccountA));
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    var status = Assert.IsType<TextBlock>(
+                        window.FindName("ServerSearchStatusText"));
+                    AssertMarkdownOnlyScopeCopy(status.Text, "初始状态");
+
+                    var searchBox = Assert.IsType<TextBox>(
+                        window.FindName("ServerSearchBox"));
+                    var searchButton = Assert.IsType<Button>(
+                        window.FindName("ServerSearchButton"));
+                    searchBox.Text = "图片识别独有词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 1);
+                    Assert.Empty(window.SearchItemsForTest);
+                    Assert.Contains(
+                        "没有找到",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                    Assert.Equal(
+                        new[] { "图片识别独有词" },
+                        handler.Queries.ToArray());
+                    Assert.Contains(
+                        handler.RecognitionFields,
+                        field => field.Text.Contains(
+                            "图片识别独有词",
+                            StringComparison.Ordinal));
+
+                    handler.Markdown = "现在正文写入图片识别独有词";
+                    searchBox.Text = "图片识别独有词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 2);
+                    var item = Assert.Single(window.SearchItemsForTest);
+                    var location = Assert.Single(item.FieldLocations!);
+                    Assert.Equal("body", location.Field);
+                    Assert.Equal("正文", location.Label);
+                    Assert.Contains(
+                        "图片识别独有词",
+                        item.Snippet,
+                        StringComparison.Ordinal);
+                    Assert.Contains(
+                        "已加载 1 / 1 条",
+                        window.SearchStatusForTest,
+                        StringComparison.Ordinal);
+                    Assert.Equal(2, handler.Queries.Count);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    /// <summary>
     /// A04-01/02：范围变化必须立即作废已执行的全量条件。部分范围下不得从
     /// 真实续页或重试入口重发旧全量；范围变化前已在途的旧页回执也不得覆盖
     /// 当前范围限制提示，旧结果不得继续冒充当前范围结果。
@@ -3999,6 +4194,34 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             Url = $"/native-notes?note={id:D}",
         };
 
+    private static void AssertMarkdownOnlyScopeCopy(string text, string state)
+    {
+        Assert.False(
+            string.IsNullOrWhiteSpace(text),
+            $"{state}的内容范围说明不能为空。");
+        Assert.Contains("Markdown", text, StringComparison.Ordinal);
+        AssertNoRecognitionPromise(text);
+    }
+
+    private static void AssertMarkdownOnlyBodyToolTip(string tooltip)
+    {
+        Assert.Contains("Markdown", tooltip, StringComparison.Ordinal);
+        Assert.Contains("图片", tooltip, StringComparison.Ordinal);
+        Assert.Contains("手写", tooltip, StringComparison.Ordinal);
+        AssertNoRecognitionPromise(tooltip);
+    }
+
+    private static void AssertNoRecognitionPromise(string text)
+    {
+        Assert.DoesNotContain("含图片", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("含手写", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("正文（含图片", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "含原始笔记中的图片",
+            text,
+            StringComparison.Ordinal);
+    }
+
     private static GlobalSearchResultApiResponse Page(
         string query,
         IReadOnlyList<SearchResult> items,
@@ -4554,6 +4777,161 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
     private static string Hash(byte[] value)
         => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
+
+    /// <summary>
+    /// 按 API master <c>eeadd334</c> 的 <c>NoteSearchProvider.ReadFields</c> 最小化
+    /// 实现的搜索宿主替身：只索引标题、Markdown 正文、总结、概览和标签。
+    /// <see cref="RecognitionFields"/> 仅用于证明独立图片/手写识别结果不参与
+    /// 这些字段，不会被本夹具检索。它不是正式 API 服务联验。
+    /// </summary>
+    private sealed class RecognitionAwareSearchHandler(
+        Guid noteId,
+        string title) : HttpMessageHandler
+    {
+        private readonly object _sync = new();
+        private readonly List<string> _queries = [];
+
+        public string Markdown { get; set; } = string.Empty;
+
+        public string Summary { get; set; } = string.Empty;
+
+        public string Overview { get; set; } = string.Empty;
+
+        public IReadOnlyList<string> Tags { get; set; } = [];
+
+        public List<(string Field, string Text)> RecognitionFields { get; } = [];
+
+        public IReadOnlyList<string> Queries
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _queries.ToArray();
+                }
+            }
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (!string.Equals(
+                    request.RequestUri!.AbsolutePath,
+                    "/api/v1/search",
+                    StringComparison.Ordinal))
+            {
+                return Task.FromResult(
+                    new HttpResponseMessage(HttpStatusCode.NotImplemented));
+            }
+
+            var query = ParseQuery(request.RequestUri.Query);
+            var keyword = query.GetValueOrDefault("q", string.Empty);
+            var match = query.GetValueOrDefault("match", "all");
+            var sort = query.GetValueOrDefault("sort", "relevance");
+            var page = int.TryParse(
+                query.GetValueOrDefault("page"),
+                out var requestedPage)
+                ? requestedPage
+                : 1;
+            var pageSize = int.TryParse(
+                query.GetValueOrDefault("pageSize"),
+                out var requestedPageSize)
+                ? requestedPageSize
+                : 20;
+            lock (_sync)
+            {
+                _queries.Add(keyword);
+            }
+
+            var terms = keyword
+                .Split(
+                    (char[]?)null,
+                    StringSplitOptions.RemoveEmptyEntries
+                    | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var fields = new List<(string Name, string Label, string Text)>
+            {
+                ("title", "标题", title),
+                ("body", "正文", Markdown),
+                ("summary", "总结", Summary),
+                ("overview", "概览", Overview),
+                ("tags", "标签", string.Join(' ', Tags)),
+            };
+            var matched = fields
+                .Select(field => (
+                    Name: field.Name,
+                    Label: field.Label,
+                    Hits: terms
+                        .Where(term => field.Text.Contains(
+                            term,
+                            StringComparison.OrdinalIgnoreCase))
+                        .ToArray()))
+                .Where(field => field.Hits.Length > 0)
+                .ToArray();
+            var allTermsPresent = terms.All(term => fields.Any(field =>
+                field.Text.Contains(term, StringComparison.OrdinalIgnoreCase)));
+            var isMatch = match == "any"
+                ? matched.Length > 0
+                : allTermsPresent;
+            var locations = matched
+                .Select(field => (
+                    Field: field.Name,
+                    field.Label,
+                    Index: (int?)1))
+                .ToArray();
+            var snippetText = matched.Length > 0
+                ? fields.First(field => field.Name == matched[0].Name).Text
+                : Markdown;
+            var items = isMatch
+                ? new List<SearchResult>
+                {
+                    HitSources(
+                        noteId,
+                        title,
+                        snippetText,
+                        locations),
+                }
+                : new List<SearchResult>();
+            return Task.FromResult(Json(Page(
+                keyword,
+                items,
+                page: page,
+                pageSize: pageSize,
+                totalCount: items.Count,
+                totalPages: items.Count == 0 ? 0 : 1,
+                match: match,
+                sort: sort)));
+        }
+
+        private static Dictionary<string, string> ParseQuery(string query)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in query.TrimStart('?').Split(
+                         '&',
+                         StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = pair.Split('=', 2);
+                values[parts[0]] = parts.Length == 2
+                    ? Uri.UnescapeDataString(parts[1])
+                    : string.Empty;
+            }
+
+            return values;
+        }
+
+        private static HttpResponseMessage Json<T>(T value)
+            => new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(
+                        value,
+                        new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+    }
 
     private sealed class AccountSwitchSearchHandler(
         GlobalSearchResultApiResponse oldPage,
