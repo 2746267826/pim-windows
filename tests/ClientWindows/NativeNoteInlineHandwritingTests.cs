@@ -1463,7 +1463,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     seed.Note.CurrentVersionId,
                     (await seed.Store.LoadAsync(seed.Note.NoteId)).CurrentVersionId);
 
-                var notesList = Assert.IsType<ListBox>(
+                var notesList = Assert.IsType<System.Windows.Controls.ListBox>(
                     window.FindName("NotesList"));
                 var otherSummary = notesList.Items
                     .Cast<LocalNoteSummary>()
