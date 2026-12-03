@@ -2865,6 +2865,66 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             appendAfterPrefix: false, textInsertedBetweenPhotos: null,
             undoTrackedSuffix: false, undoUserLineBreaks: true);
 
+    [Fact]
+    public Task PhotoMarkerCommitFailurePreservesAdjacentUserLineBreaksRestoredByUndo()
+        => VerifyPhotoMarkerFailureRecoveryAsync(
+            editAtStartOfSuffix: true, textInsertedAtBlockStart: "新增",
+            changeOriginalRightText: false, changeOriginalLeftText: false,
+            appendAfterPrefix: false, textInsertedBetweenPhotos: null,
+            undoTrackedSuffix: false, undoUserLineBreaks: true,
+            editUndoHistory: editor =>
+            {
+                editor.Focus();
+                editor.Select(0, 0);
+                editor.SelectedText = "\n\n";
+                Assert.Equal("\n\n\n\n片前后的正文", editor.Text);
+                editor.LockCurrentUndoUnit();
+                editor.Select(2, 2);
+                editor.SelectedText = string.Empty;
+                Assert.Equal("\n\n片前后的正文", editor.Text);
+                editor.LockCurrentUndoUnit();
+                editor.Select(0, 2);
+                editor.SelectedText = string.Empty;
+                Assert.Equal("片前后的正文", editor.Text);
+
+                var undoChanges = new List<TextChange>();
+                editor.TextChanged += (_, args) =>
+                {
+                    if (args.UndoAction == UndoAction.Undo)
+                    {
+                        undoChanges.AddRange(args.Changes);
+                    }
+                };
+                Assert.True(editor.Undo());
+                Assert.Equal("\n\n片前后的正文", editor.Text);
+                var undo = Assert.Single(undoChanges);
+                Assert.Equal((0, 2, 0), (undo.Offset, undo.AddedLength, undo.RemovedLength));
+            });
+
+    [Fact]
+    public Task PhotoMarkerCommitFailureRemovesTemporarySuffixRestoredAcrossTwoUndos()
+        => VerifyPhotoMarkerFailureRecoveryAsync(
+            editAtStartOfSuffix: true, textInsertedAtBlockStart: "新增",
+            changeOriginalRightText: false, changeOriginalLeftText: false,
+            appendAfterPrefix: false, textInsertedBetweenPhotos: null,
+            undoTrackedSuffix: false, undoUserLineBreaks: false,
+            editUndoHistory: editor =>
+            {
+                editor.Focus();
+                editor.Select(0, 2);
+                editor.SelectedText = string.Empty;
+                Assert.Equal("片前后的正文", editor.Text);
+                editor.LockCurrentUndoUnit();
+                editor.Select(0, 0);
+                editor.SelectedText = "试";
+                Assert.Equal("试片前后的正文", editor.Text);
+                editor.LockCurrentUndoUnit();
+                Assert.True(editor.Undo());
+                Assert.Equal("片前后的正文", editor.Text);
+                Assert.True(editor.Undo());
+                Assert.Equal("\n\n片前后的正文", editor.Text);
+            });
+
     private async Task VerifyPhotoMarkerFailureRecoveryAsync(
         bool editAtStartOfSuffix,
         string? textInsertedAtBlockStart,
@@ -2873,7 +2933,8 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
         bool appendAfterPrefix,
         string? textInsertedBetweenPhotos,
         bool undoTrackedSuffix,
-        bool undoUserLineBreaks)
+        bool undoUserLineBreaks,
+        Action<TextBox>? editUndoHistory = null)
     {
         await wpf.RunAsync(async () =>
         {
@@ -3023,7 +3084,11 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                             editor.Undo();
                             Assert.Equal("\n\n" + originalRight, editor.Text);
                         }
-                        if (undoUserLineBreaks)
+                        if (editUndoHistory is not null)
+                        {
+                            editUndoHistory(editor);
+                        }
+                        else if (undoUserLineBreaks)
                         {
                             editor.Focus();
                             editor.Select(0, 2);
