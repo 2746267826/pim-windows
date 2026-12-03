@@ -57,6 +57,7 @@ public partial class NativeNotesWindow : Window
         _inlineHandwritingSessions = [];
     private readonly Dictionary<(Guid NoteId, Guid MaterialId), int>
         _pendingMarkerRetryOffsets = [];
+    private InsertedMarkerBlock? _trackedMarkerInsertion;
     private readonly Func<string, string, MessageBoxImage, bool> _confirm;
     private LocalNoteDocument? _current;
     private NativeNoteFlowDocument? _flow;
@@ -164,6 +165,51 @@ public partial class NativeNotesWindow : Window
         IReadOnlyList<Guid> MaterialIds)
     {
         public string Text => Prefix + MarkerBlock + Suffix;
+        public TrackedInsertionText? SuffixTracking { get; init; }
+    }
+
+    private sealed class TrackedInsertionText
+    {
+        private readonly List<int> _offsets;
+        private readonly List<char> _characters;
+
+        public TrackedInsertionText(string blockId, int start, string text)
+        {
+            BlockId = blockId;
+            _offsets = Enumerable.Range(start, text.Length).ToList();
+            _characters = text.ToList();
+        }
+
+        public string BlockId { get; }
+        public IReadOnlyList<int> Offsets => _offsets;
+        public IReadOnlyList<char> Characters => _characters;
+
+        public void ApplyChanges(IEnumerable<TextChange> changes)
+        {
+            foreach (var change in changes.OrderByDescending(change => change.Offset))
+            {
+                var changeStart = change.Offset;
+                var removedEnd = changeStart + change.RemovedLength;
+                var delta = change.AddedLength - change.RemovedLength;
+                for (var index = _offsets.Count - 1; index >= 0; index--)
+                {
+                    var offset = _offsets[index];
+                    if (offset < changeStart)
+                    {
+                        continue;
+                    }
+
+                    if (offset >= removedEnd)
+                    {
+                        _offsets[index] = offset + delta;
+                        continue;
+                    }
+
+                    _offsets.RemoveAt(index);
+                    _characters.RemoveAt(index);
+                }
+            }
+        }
     }
 
     private sealed record NativeNoteStatusJob(
@@ -5146,6 +5192,7 @@ public partial class NativeNotesWindow : Window
                         : RemoveInsertedMarkerBlock(
                             GetDocumentMarkdown(),
                             markerInsertion);
+                    _trackedMarkerInsertion = null;
                     RememberPendingMarkerRetryOffsets(
                         _current.NoteId,
                         newMaterialIds,
@@ -5167,12 +5214,14 @@ public partial class NativeNotesWindow : Window
                     return;
                 }
 
+                _trackedMarkerInsertion = null;
                 await RefreshNotesAsync(SearchBox.Text);
                 await RefreshVersionsAsync(_current.NoteId, _current.CurrentVersionId);
                 SaveStateText.Text = "材料已保存为新的固定版本";
             }
             catch (Exception ex)
             {
+                _trackedMarkerInsertion = null;
                 ShowFailure("材料未能完整保存", ex);
             }
             finally
@@ -6166,6 +6215,7 @@ public partial class NativeNotesWindow : Window
 
     private void SetDocumentFlow(string markdown)
     {
+        _trackedMarkerInsertion = null;
         if (_current is null)
         {
             _flow = null;
@@ -6735,6 +6785,15 @@ public partial class NativeNotesWindow : Window
         }
 
         _flowTexts[blockId] = editor.Text;
+        if (_trackedMarkerInsertion?.SuffixTracking is { } suffixTracking
+            && string.Equals(
+                suffixTracking.BlockId,
+                blockId,
+                StringComparison.Ordinal))
+        {
+            suffixTracking.ApplyChanges(e.Changes);
+        }
+
         RevalidateAppliedSearchTargetAfterEdit(blockId);
         OnEditorChanged(sender, e);
     }
@@ -8493,6 +8552,7 @@ public partial class NativeNotesWindow : Window
         }
         finally
         {
+            _trackedMarkerInsertion = null;
             lease.ExitSerialized();
             lease.Dispose();
         }
@@ -8513,6 +8573,7 @@ public partial class NativeNotesWindow : Window
         IEnumerable<Guid> materialIds,
         int? caretOverride = null)
     {
+        _trackedMarkerInsertion = null;
         var insertedIds = materialIds.Distinct().ToArray();
         var markdown = GetDocumentMarkdown();
         var caret = Math.Clamp(
@@ -8563,7 +8624,7 @@ public partial class NativeNotesWindow : Window
             suffixLength++;
         }
 
-        return new InsertedMarkerBlock(
+        var insertedBlock = new InsertedMarkerBlock(
             markdown,
             caret,
             insertedText[..prefixLength],
@@ -8572,23 +8633,58 @@ public partial class NativeNotesWindow : Window
                 insertedText.Length - prefixLength - suffixLength),
             suffixLength == 0 ? string.Empty : insertedText[^suffixLength..],
             insertedIds);
+        _trackedMarkerInsertion = suffixLength == 0
+            ? insertedBlock
+            : insertedBlock with
+            {
+                SuffixTracking = TrackInsertionText(
+                    insertion.CaretIndex - suffixLength,
+                    insertedBlock.Suffix),
+            };
+        return _trackedMarkerInsertion;
     }
 
-    private static string RemoveInsertedMarkerBlock(
+    private TrackedInsertionText? TrackInsertionText(
+        int markdownOffset,
+        string text)
+    {
+        if (text.Length == 0 || _flow is null)
+        {
+            return null;
+        }
+
+        var blockStart = 0;
+        foreach (var block in _flow.Blocks)
+        {
+            var blockText = block.IsEditableText
+                && block.BlockId is { } currentBlockId
+                && _flowTexts.TryGetValue(currentBlockId, out var currentText)
+                    ? currentText
+                    : block.Text;
+            if (block.IsEditableText
+                && block.BlockId is { } blockId
+                && markdownOffset >= blockStart
+                && markdownOffset + text.Length <= blockStart + blockText.Length)
+            {
+                return new TrackedInsertionText(
+                    blockId,
+                    markdownOffset - blockStart,
+                    text);
+            }
+
+            blockStart += blockText.Length;
+        }
+
+        return null;
+    }
+
+    private string RemoveInsertedMarkerBlock(
         string markdown,
         InsertedMarkerBlock insertion)
     {
         if (insertion.MarkerBlock.Length == 0)
         {
             return markdown;
-        }
-
-        var index = markdown.IndexOf(insertion.Text, StringComparison.Ordinal);
-        if (index >= 0)
-        {
-            return string.Concat(
-                markdown.AsSpan(0, index),
-                markdown.AsSpan(index + insertion.Text.Length));
         }
 
         var markerIndex = markdown.IndexOf(
@@ -8603,13 +8699,9 @@ public partial class NativeNotesWindow : Window
         {
             (markerIndex, insertion.MarkerBlock.Length),
         };
-        var suffixIndex = FindFailedInsertionSuffix(
-            markdown,
-            insertion,
-            markerIndex + insertion.MarkerBlock.Length);
-        if (suffixIndex >= 0)
+        if (insertion.SuffixTracking is { } suffixTracking)
         {
-            removals.Add((suffixIndex, insertion.Suffix.Length));
+            AddTrackedRemovals(markdown, suffixTracking, removals);
         }
 
         var prefixIndex = FindFailedInsertionPrefix(
@@ -8621,51 +8713,65 @@ public partial class NativeNotesWindow : Window
             removals.Add((prefixIndex, insertion.Prefix.Length));
         }
 
+        var removedIndexes = new HashSet<int>();
         foreach (var removal in removals.OrderByDescending(item => item.Index))
         {
+            if (removal.Length == 0 || !removedIndexes.Add(removal.Index))
+            {
+                continue;
+            }
+
             markdown = markdown.Remove(removal.Index, removal.Length);
         }
 
         return markdown;
     }
 
-    private static int FindFailedInsertionSuffix(
+    private void AddTrackedRemovals(
         string markdown,
-        InsertedMarkerBlock insertion,
-        int markerEnd)
+        TrackedInsertionText tracking,
+        List<(int Index, int Length)> removals)
     {
-        if (insertion.Suffix.Length == 0)
+        if (_flow is null || tracking.Offsets.Count == 0)
         {
-            return -1;
+            return;
         }
 
-        if (markerEnd + insertion.Suffix.Length <= markdown.Length
-            && markdown.AsSpan(markerEnd, insertion.Suffix.Length)
-                .SequenceEqual(insertion.Suffix))
+        var blockStart = 0;
+        foreach (var block in _flow.Blocks)
         {
-            return markerEnd;
-        }
+            var blockText = block.IsEditableText
+                && block.BlockId is { } currentBlockId
+                && _flowTexts.TryGetValue(currentBlockId, out var currentText)
+                    ? currentText
+                    : block.Text;
+            if (block.IsEditableText
+                && string.Equals(
+                    block.BlockId,
+                    tracking.BlockId,
+                    StringComparison.Ordinal))
+            {
+                for (var index = 0; index < tracking.Offsets.Count; index++)
+                {
+                    var offset = tracking.Offsets[index];
+                    var absolute = blockStart + offset;
+                    if (offset < 0
+                        || offset >= blockText.Length
+                        || absolute < 0
+                        || absolute >= markdown.Length
+                        || markdown[absolute] != tracking.Characters[index])
+                    {
+                        continue;
+                    }
 
-        var after = insertion.OriginalMarkdown[insertion.InsertionIndex..];
-        if (after.Length == 0)
-        {
-            return markdown.EndsWith(insertion.Suffix, StringComparison.Ordinal)
-                ? markdown.Length - insertion.Suffix.Length
-                : -1;
-        }
+                    removals.Add((absolute, 1));
+                }
 
-        var afterIndex = markdown.IndexOf(after, markerEnd, StringComparison.Ordinal);
-        if (afterIndex < markerEnd)
-        {
-            return -1;
-        }
+                return;
+            }
 
-        var suffixIndex = afterIndex - insertion.Suffix.Length;
-        return suffixIndex >= markerEnd
-            && markdown.AsSpan(suffixIndex, insertion.Suffix.Length)
-                .SequenceEqual(insertion.Suffix)
-            ? suffixIndex
-            : -1;
+            blockStart += blockText.Length;
+        }
     }
 
     private static int FindFailedInsertionPrefix(
