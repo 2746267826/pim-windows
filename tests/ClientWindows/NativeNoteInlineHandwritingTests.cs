@@ -2832,27 +2832,33 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
     }
 
     [Theory]
-    [InlineData(false, null, false, false, false)]
-    [InlineData(true, "新增", false, false, false)]
-    [InlineData(true, "新增\n\n", false, false, false)]
-    [InlineData(true, "新增", true, false, false)]
-    [InlineData(true, "新增\n\n片前后的正文X", false, false, false)]
-    [InlineData(true, "", false, true, false)]
-    [InlineData(true, "", false, false, true)]
-    [InlineData(true, "", false, true, true)]
+    [InlineData(false, null, false, false, false, null, false)]
+    [InlineData(true, "新增", false, false, false, null, false)]
+    [InlineData(true, "新增\n\n", false, false, false, null, false)]
+    [InlineData(true, "新增", true, false, false, null, false)]
+    [InlineData(true, "新增\n\n片前后的正文X", false, false, false, null, false)]
+    [InlineData(true, "", false, true, false, null, false)]
+    [InlineData(true, "", false, false, true, null, false)]
+    [InlineData(true, "", false, true, true, null, false)]
+    [InlineData(true, null, false, false, false, "", false)]
+    [InlineData(true, null, false, false, false, "新增", false)]
+    [InlineData(true, null, false, false, false, "新增\n\n", false)]
+    [InlineData(true, "", true, false, false, null, true)]
     public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringRecoveryRead(
         bool editAtStartOfSuffix,
         string? textInsertedAtBlockStart,
         bool changeOriginalRightText,
         bool changeOriginalLeftText,
-        bool appendAfterPrefix)
+        bool appendAfterPrefix,
+        string? textInsertedBetweenPhotos,
+        bool undoTrackedSuffix)
     {
         await wpf.RunAsync(async () =>
         {
             var savedBody = editAtStartOfSuffix ? "照片前后的正文" : "照片导入前的正文";
             const int insideBody = 1;
             var retryCaret = editAtStartOfSuffix ? insideBody : savedBody.Length;
-            var recoveryReadText = textInsertedAtBlockStart
+            var recoveryReadText = textInsertedBetweenPhotos ?? textInsertedAtBlockStart
                 ?? "Text typed while failed marker state is being re-read.";
             var originalRight = savedBody[insideBody..];
             var editedRight = changeOriginalRightText ? "张前后的正文" : originalRight;
@@ -2871,6 +2877,13 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             var photoPath = Path.Combine(_root, "photo-recovery-read.png");
             var photoBytes = CreatePreviewPng();
             await File.WriteAllBytesAsync(photoPath, photoBytes);
+            string[] photoPaths = [photoPath];
+            if (textInsertedBetweenPhotos is not null)
+            {
+                var secondPhotoPath = Path.Combine(_root, "photo-recovery-read-second.png");
+                await File.WriteAllBytesAsync(secondPhotoPath, photoBytes);
+                photoPaths = [photoPath, secondPhotoPath];
+            }
             using var otherPhoto = new MemoryStream(photoBytes, writable: false);
 
             await using var recording = new WindowsRecordingService(store);
@@ -2929,7 +2942,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 };
 
                 import = window.ImportFilesForTestAsync(
-                    [photoPath],
+                    photoPaths,
                     LocalNoteMaterialKind.Photo);
                 await blockingWriteEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 await WaitForNoticeAsync(window, "本机自动保存失败");
@@ -2963,9 +2976,30 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     }
                     Assert.True(editor.IsEnabled);
                     Assert.False(editor.IsReadOnly);
-                    if (editAtStartOfSuffix)
+                    if (textInsertedBetweenPhotos is not null)
+                    {
+                        editor = Assert.Single(
+                            window.FlowEditorsForTest(),
+                            item => item.Text == "\n\n");
+                        Assert.True(editor.IsEnabled);
+                        Assert.False(editor.IsReadOnly);
+                        editor.Focus();
+                        editor.Select(0, 0);
+                        editor.SelectedText = textInsertedBetweenPhotos;
+                        Assert.Equal(textInsertedBetweenPhotos + "\n\n", editor.Text);
+                    }
+                    else if (editAtStartOfSuffix)
                     {
                         Assert.Equal("\n\n" + originalRight, editor.Text);
+                        if (undoTrackedSuffix)
+                        {
+                            editor.Select(0, 2);
+                            editor.SelectedText = string.Empty;
+                            Assert.Equal(originalRight, editor.Text);
+                            Assert.True(editor.CanUndo);
+                            editor.Undo();
+                            Assert.Equal("\n\n" + originalRight, editor.Text);
+                        }
                         if (changeOriginalRightText)
                         {
                             editor.Select(2, 1);
@@ -2994,9 +3028,14 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     editor => editor.Text.Contains(recoveryReadText, StringComparison.Ordinal));
                 var reopenedStore = new LocalNoteStore(store.Root);
                 var unplaced = await reopenedStore.LoadAsync(note.NoteId);
-                var photo = Assert.Single(unplaced.Materials, item => item.Kind == LocalNoteMaterialKind.Photo);
+                var photos = unplaced.Materials
+                    .Where(item => item.Kind == LocalNoteMaterialKind.Photo)
+                    .ToArray();
+                Assert.Equal(photoPaths.Length, photos.Length);
+                var photo = photos[0];
                 var marker = NativeNoteDocumentLayout.CreateMarker(photo.MaterialId);
-                Assert.DoesNotContain(marker, unplaced.Markdown, StringComparison.Ordinal);
+                Assert.Equal(savedBody, unplaced.Markdown);
+                Assert.Empty(NativeNoteDocumentLayout.ReferencedMaterialIds(unplaced.Markdown));
                 Assert.Equal(versionCountBefore + 1, (await reopenedStore.ListVersionsAsync(note.NoteId)).Count);
                 Assert.Equal(savedBody, (await reopenedStore.LoadVersionAsync(note.NoteId, seeded.CurrentVersionId)).Markdown);
 
@@ -3023,6 +3062,11 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                         [photo.MaterialId]).Markdown;
                 Assert.Equal(expectedFinal, final.Markdown);
                 Assert.Equal(versionCountBefore + 2, (await finalStore.ListVersionsAsync(note.NoteId)).Count);
+                foreach (var imported in photos)
+                {
+                    var materialFile = await finalStore.ResolveMaterialFileAsync(note.NoteId, imported.MaterialId);
+                    Assert.Equal(photoBytes, await File.ReadAllBytesAsync(materialFile.AbsolutePath));
+                }
                 var savedAfterRetry = final.Markdown.Contains(recoveryReadText, StringComparison.Ordinal);
 
                 await using var finalRecording = new WindowsRecordingService(finalStore);
