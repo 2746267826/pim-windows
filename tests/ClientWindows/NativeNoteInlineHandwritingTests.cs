@@ -2832,21 +2832,27 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, null, false)]
+    [InlineData(true, "新增", false)]
+    [InlineData(true, "新增", true)]
+    [InlineData(true, "新增\n\n片前后的正文X", false)]
     public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringRecoveryRead(
-        bool editAtStartOfSuffix)
+        bool editAtStartOfSuffix,
+        string? textInsertedAtBlockStart,
+        bool changeOriginalRightText)
     {
         await wpf.RunAsync(async () =>
         {
             var savedBody = editAtStartOfSuffix ? "照片前后的正文" : "照片导入前的正文";
             const int insideBody = 1;
             var retryCaret = editAtStartOfSuffix ? insideBody : savedBody.Length;
-            var recoveryReadText = editAtStartOfSuffix
-                ? "新增"
-                : "Text typed while failed marker state is being re-read.";
+            var recoveryReadText = textInsertedAtBlockStart
+                ?? "Text typed while failed marker state is being re-read.";
+            var originalRight = savedBody[insideBody..];
+            var editedRight = changeOriginalRightText ? "张前后的正文" : originalRight;
+            var rightAfterRecovery = recoveryReadText + editedRight;
             var recoveredBody = editAtStartOfSuffix
-                ? "照新增片前后的正文"
+                ? savedBody[..insideBody] + rightAfterRecovery
                 : savedBody + "\n" + recoveryReadText;
             var store = new LocalNoteStore(Path.Combine(_root, "notes"));
             var note = await store.CreateAsync("D01 照片失败恢复读取保全正文");
@@ -2932,10 +2938,15 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     Assert.False(editor.IsReadOnly);
                     if (editAtStartOfSuffix)
                     {
-                        Assert.Equal("\n\n片前后的正文", editor.Text);
+                        Assert.Equal("\n\n" + originalRight, editor.Text);
+                        if (changeOriginalRightText)
+                        {
+                            editor.Select(2, 1);
+                            editor.SelectedText = "张";
+                        }
                         editor.Select(0, 0);
                         editor.SelectedText = recoveryReadText;
-                        Assert.Equal("新增\n\n片前后的正文", editor.Text);
+                        Assert.Equal(recoveryReadText + "\n\n" + editedRight, editor.Text);
                     }
                     else
                     {
@@ -2978,7 +2989,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 var finalStore = new LocalNoteStore(store.Root);
                 var final = await finalStore.LoadAsync(note.NoteId);
                 var expectedFinal = editAtStartOfSuffix
-                    ? $"照\n\n{marker}\n\n新增片前后的正文"
+                    ? $"{savedBody[..insideBody]}\n\n{marker}\n\n{rightAfterRecovery}"
                     : NativeNoteDocumentLayout.InsertMarkers(
                         recoveredBody,
                         retryCaret,
