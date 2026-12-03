@@ -2844,7 +2844,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
     [InlineData(true, null, false, false, false, "新增", false)]
     [InlineData(true, null, false, false, false, "新增\n\n", false)]
     [InlineData(true, "", true, false, false, null, true)]
-    public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringRecoveryRead(
+    public Task PhotoMarkerCommitFailureKeepsBodyEditedDuringRecoveryRead(
         bool editAtStartOfSuffix,
         string? textInsertedAtBlockStart,
         bool changeOriginalRightText,
@@ -2852,6 +2852,28 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
         bool appendAfterPrefix,
         string? textInsertedBetweenPhotos,
         bool undoTrackedSuffix)
+        => VerifyPhotoMarkerFailureRecoveryAsync(
+            editAtStartOfSuffix, textInsertedAtBlockStart, changeOriginalRightText,
+            changeOriginalLeftText, appendAfterPrefix, textInsertedBetweenPhotos,
+            undoTrackedSuffix, undoUserLineBreaks: false);
+
+    [Fact]
+    public Task PhotoMarkerCommitFailurePreservesUserLineBreaksRestoredByUndo()
+        => VerifyPhotoMarkerFailureRecoveryAsync(
+            editAtStartOfSuffix: true, textInsertedAtBlockStart: "新增",
+            changeOriginalRightText: false, changeOriginalLeftText: false,
+            appendAfterPrefix: false, textInsertedBetweenPhotos: null,
+            undoTrackedSuffix: false, undoUserLineBreaks: true);
+
+    private async Task VerifyPhotoMarkerFailureRecoveryAsync(
+        bool editAtStartOfSuffix,
+        string? textInsertedAtBlockStart,
+        bool changeOriginalRightText,
+        bool changeOriginalLeftText,
+        bool appendAfterPrefix,
+        string? textInsertedBetweenPhotos,
+        bool undoTrackedSuffix,
+        bool undoUserLineBreaks)
     {
         await wpf.RunAsync(async () =>
         {
@@ -2862,7 +2884,8 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 ?? "Text typed while failed marker state is being re-read.";
             var originalRight = savedBody[insideBody..];
             var editedRight = changeOriginalRightText ? "张前后的正文" : originalRight;
-            var rightAfterRecovery = recoveryReadText + editedRight;
+            var userLineBreaks = undoUserLineBreaks ? "\n\n" : string.Empty;
+            var rightAfterRecovery = recoveryReadText + userLineBreaks + editedRight;
             var editedLeft = changeOriginalLeftText ? "张" : savedBody[..insideBody];
             var leftAppend = appendAfterPrefix ? "新增" : string.Empty;
             var recoveredBody = editAtStartOfSuffix
@@ -2999,6 +3022,35 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                             Assert.True(editor.CanUndo);
                             editor.Undo();
                             Assert.Equal("\n\n" + originalRight, editor.Text);
+                        }
+                        if (undoUserLineBreaks)
+                        {
+                            editor.Focus();
+                            editor.Select(0, 2);
+                            editor.SelectedText = string.Empty;
+                            Assert.Equal(originalRight, editor.Text);
+                            editor.LockCurrentUndoUnit();
+                            editor.Select(0, 0);
+                            editor.SelectedText = userLineBreaks;
+                            Assert.Equal(userLineBreaks + originalRight, editor.Text);
+                            editor.LockCurrentUndoUnit();
+                            editor.Select(0, userLineBreaks.Length);
+                            editor.SelectedText = string.Empty;
+                            Assert.Equal(originalRight, editor.Text);
+
+                            var undoChanges = new List<TextChange>();
+                            editor.TextChanged += (_, args) =>
+                            {
+                                if (args.UndoAction == UndoAction.Undo)
+                                {
+                                    undoChanges.AddRange(args.Changes);
+                                }
+                            };
+                            Assert.True(editor.Undo());
+                            Assert.Equal(userLineBreaks + originalRight, editor.Text);
+                            var undo = Assert.Single(undoChanges);
+                            Assert.Equal((0, userLineBreaks.Length, 0),
+                                (undo.Offset, undo.AddedLength, undo.RemovedLength));
                         }
                         if (changeOriginalRightText)
                         {
