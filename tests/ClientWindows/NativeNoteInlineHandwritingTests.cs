@@ -2925,6 +2925,58 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 Assert.Equal("\n\n片前后的正文", editor.Text);
             });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task PhotoMarkerCommitFailureRemovesSuffixRestoredByTypingUndo(bool mergeTyping)
+        => VerifyPhotoMarkerFailureRecoveryAsync(
+            editAtStartOfSuffix: true, textInsertedAtBlockStart: "新增",
+            changeOriginalRightText: false, changeOriginalLeftText: false,
+            appendAfterPrefix: false, textInsertedBetweenPhotos: null,
+            undoTrackedSuffix: false, undoUserLineBreaks: false,
+            editUndoHistory: editor =>
+            {
+                editor.Focus();
+                editor.Select(0, 2);
+                var actions = new List<UndoAction>();
+                TextChangedEventHandler record = (_, args) =>
+                {
+                    if (args.Changes.Count != 0)
+                    {
+                        actions.Add(args.UndoAction);
+                    }
+                };
+                editor.TextChanged += record;
+                try
+                {
+                    TypeText("a");
+                    if (mergeTyping)
+                    {
+                        TypeText("b");
+                    }
+                    Assert.Equal((mergeTyping ? "ab" : "a") + "片前后的正文", editor.Text);
+                    Assert.True(editor.Undo());
+                    Assert.Equal("\n\n片前后的正文", editor.Text);
+                    UndoAction[] expectedActions = mergeTyping
+                        ? [UndoAction.Create, UndoAction.Merge, UndoAction.Undo]
+                        : [UndoAction.Create, UndoAction.Undo];
+                    Assert.Equal(expectedActions, actions);
+                }
+                finally
+                {
+                    editor.TextChanged -= record;
+                }
+
+                void TypeText(string text)
+                {
+                    var composition = new TextComposition(InputManager.Current, editor, text);
+                    editor.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, composition)
+                    {
+                        RoutedEvent = TextCompositionManager.TextInputEvent,
+                    });
+                }
+            });
+
     private async Task VerifyPhotoMarkerFailureRecoveryAsync(
         bool editAtStartOfSuffix,
         string? textInsertedAtBlockStart,
