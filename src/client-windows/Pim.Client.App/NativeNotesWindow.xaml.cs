@@ -185,13 +185,14 @@ public partial class NativeNotesWindow : Window
         public void ApplyChanges(
             IReadOnlyList<TextChange> changes,
             string currentText,
-            bool restoreDetached)
+            UndoAction undoAction)
         {
             if (changes.Count == 0)
             {
                 return;
             }
 
+            var restoreDetached = undoAction == UndoAction.Undo;
             long generation;
             if (restoreDetached)
             {
@@ -200,6 +201,10 @@ public partial class NativeNotesWindow : Window
                 {
                     _changeGenerations.RemoveAt(_changeGenerations.Count - 1);
                 }
+            }
+            else if (undoAction == UndoAction.Merge && _changeGenerations.Count > 0)
+            {
+                generation = _changeGenerations[^1];
             }
             else
             {
@@ -6866,12 +6871,11 @@ public partial class NativeNotesWindow : Window
         if (_trackedMarkerInsertion is { } trackedInsertion)
         {
             var changes = e.Changes.ToArray();
-            var restoreDetached = e.UndoAction == UndoAction.Undo;
             foreach (var tracking in trackedInsertion.TrackedTexts)
             {
                 if (string.Equals(tracking.BlockId, blockId, StringComparison.Ordinal))
                 {
-                    tracking.ApplyChanges(changes, editor.Text, restoreDetached);
+                    tracking.ApplyChanges(changes, editor.Text, e.UndoAction);
                 }
             }
         }
