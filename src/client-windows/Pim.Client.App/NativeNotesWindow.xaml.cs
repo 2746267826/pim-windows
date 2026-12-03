@@ -168,6 +168,8 @@ public partial class NativeNotesWindow : Window
         private readonly List<int> _offsets;
         private readonly List<char> _characters;
         private readonly List<DetachedCharacter> _detached = [];
+        private readonly List<long> _changeGenerations = [];
+        private long _nextGeneration;
 
         public TrackedInsertionText(string blockId, int start, string text)
         {
@@ -185,33 +187,31 @@ public partial class NativeNotesWindow : Window
             string currentText,
             bool restoreDetached)
         {
+            if (changes.Count == 0)
+            {
+                return;
+            }
+
+            long generation;
+            if (restoreDetached)
+            {
+                generation = _changeGenerations.Count > 0 ? _changeGenerations[^1] : -1;
+                if (_changeGenerations.Count > 0)
+                {
+                    _changeGenerations.RemoveAt(_changeGenerations.Count - 1);
+                }
+            }
+            else
+            {
+                generation = ++_nextGeneration;
+                _changeGenerations.Add(generation);
+            }
+
             foreach (var change in changes.OrderByDescending(change => change.Offset))
             {
                 var changeStart = change.Offset;
                 var removedEnd = changeStart + change.RemovedLength;
                 var delta = change.AddedLength - change.RemovedLength;
-
-                // A non-undo edit at or across a detached character's position
-                // means that position now belongs to user-authored text. The
-                // old record may only authorize the immediately following
-                // undo when the deletion is still the latest edit there.
-                if (!restoreDetached)
-                {
-                    for (var index = _detached.Count - 1; index >= 0; index--)
-                    {
-                        var offset = _detached[index].Offset;
-                        if (offset < changeStart)
-                        {
-                            continue;
-                        }
-
-                        if (offset < removedEnd
-                            || (offset == changeStart && change.AddedLength > 0))
-                        {
-                            _detached.RemoveAt(index);
-                        }
-                    }
-                }
 
                 for (var index = _offsets.Count - 1; index >= 0; index--)
                 {
@@ -230,16 +230,17 @@ public partial class NativeNotesWindow : Window
                     _detached.Add(new DetachedCharacter(
                         changeStart,
                         offset - changeStart,
-                        _characters[index]));
+                        _characters[index],
+                        generation));
                     _offsets.RemoveAt(index);
                     _characters.RemoveAt(index);
                 }
 
                 // An undo restores previously deleted text verbatim. Re-attach
-                // tracked characters only when the undo inserts exactly the
-                // recorded character at the position where it was deleted, so
-                // newly typed text (including identical newlines) stays user
-                // content and is never removed on recovery.
+                // tracked characters only when the undo is reversing the same
+                // change that detached them. Identical text restored by a
+                // different undo unit (for example user-authored newlines)
+                // must stay user content and is never removed on recovery.
                 if (restoreDetached && change.AddedLength > 0)
                 {
                     var insertedEnd = changeStart + change.AddedLength;
@@ -252,7 +253,8 @@ public partial class NativeNotesWindow : Window
 
                         var sequence = position - changeStart;
                         var detachedIndex = _detached.FindIndex(item =>
-                            item.Offset == changeStart
+                            item.Generation == generation
+                            && item.Offset == changeStart
                             && item.Sequence == sequence
                             && item.Character == currentText[position]);
                         if (detachedIndex < 0)
@@ -281,7 +283,11 @@ public partial class NativeNotesWindow : Window
             }
         }
 
-        private sealed record DetachedCharacter(int Offset, int Sequence, char Character);
+        private sealed record DetachedCharacter(
+            int Offset,
+            int Sequence,
+            char Character,
+            long Generation);
     }
 
     private sealed record NativeNoteStatusJob(
