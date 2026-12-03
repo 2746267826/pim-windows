@@ -2974,6 +2974,9 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     {
                         RoutedEvent = TextCompositionManager.TextInputEvent,
                     });
+                    editor.Dispatcher.Invoke(
+                        () => { },
+                        System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 }
             });
 
