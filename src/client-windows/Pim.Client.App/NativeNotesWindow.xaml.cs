@@ -157,19 +157,17 @@ public partial class NativeNotesWindow : Window
         string? SuffixBlockId);
 
     private sealed record InsertedMarkerBlock(
-        string Prefix,
-        string MarkerBlock,
-        string Suffix,
-        IReadOnlyList<Guid> MaterialIds)
-    {
-        public TrackedInsertionText? PrefixTracking { get; init; }
-        public TrackedInsertionText? SuffixTracking { get; init; }
-    }
+        IReadOnlyList<InsertedMarkerAnchor> Anchors,
+        IReadOnlyList<TrackedInsertionText> TrackedTexts,
+        IReadOnlyList<Guid> MaterialIds);
+
+    private sealed record InsertedMarkerAnchor(string BlockId, string Marker);
 
     private sealed class TrackedInsertionText
     {
         private readonly List<int> _offsets;
         private readonly List<char> _characters;
+        private readonly List<DetachedCharacter> _detached = [];
 
         public TrackedInsertionText(string blockId, int start, string text)
         {
@@ -182,7 +180,10 @@ public partial class NativeNotesWindow : Window
         public IReadOnlyList<int> Offsets => _offsets;
         public IReadOnlyList<char> Characters => _characters;
 
-        public void ApplyChanges(IEnumerable<TextChange> changes)
+        public void ApplyChanges(
+            IReadOnlyList<TextChange> changes,
+            string currentText,
+            bool restoreDetached)
         {
             foreach (var change in changes.OrderByDescending(change => change.Offset))
             {
@@ -203,11 +204,61 @@ public partial class NativeNotesWindow : Window
                         continue;
                     }
 
+                    _detached.Add(new DetachedCharacter(
+                        changeStart,
+                        offset - changeStart,
+                        _characters[index]));
                     _offsets.RemoveAt(index);
                     _characters.RemoveAt(index);
                 }
+
+                // An undo restores previously deleted text verbatim. Re-attach
+                // tracked characters only when the undo inserts exactly the
+                // recorded character at the position where it was deleted, so
+                // newly typed text (including identical newlines) stays user
+                // content and is never removed on recovery.
+                if (restoreDetached && change.AddedLength > 0)
+                {
+                    var insertedEnd = changeStart + change.AddedLength;
+                    for (var position = changeStart; position < insertedEnd; position++)
+                    {
+                        if (position >= currentText.Length)
+                        {
+                            break;
+                        }
+
+                        var sequence = position - changeStart;
+                        var detachedIndex = _detached.FindIndex(item =>
+                            item.Offset == changeStart
+                            && item.Sequence == sequence
+                            && item.Character == currentText[position]);
+                        if (detachedIndex < 0)
+                        {
+                            continue;
+                        }
+
+                        _detached.RemoveAt(detachedIndex);
+                        _offsets.Add(position);
+                        _characters.Add(currentText[position]);
+                    }
+                }
+
+                for (var index = 0; index < _detached.Count; index++)
+                {
+                    var item = _detached[index];
+                    if (item.Offset < changeStart)
+                    {
+                        continue;
+                    }
+
+                    _detached[index] = item.Offset >= removedEnd
+                        ? item with { Offset = item.Offset + delta }
+                        : item with { Offset = changeStart };
+                }
             }
         }
+
+        private sealed record DetachedCharacter(int Offset, int Sequence, char Character);
     }
 
     private sealed record NativeNoteStatusJob(
@@ -6785,22 +6836,14 @@ public partial class NativeNotesWindow : Window
         _flowTexts[blockId] = editor.Text;
         if (_trackedMarkerInsertion is { } trackedInsertion)
         {
-            if (trackedInsertion.PrefixTracking is { } prefixTracking
-                && string.Equals(
-                    prefixTracking.BlockId,
-                    blockId,
-                    StringComparison.Ordinal))
+            var changes = e.Changes.ToArray();
+            var restoreDetached = e.UndoAction == UndoAction.Undo;
+            foreach (var tracking in trackedInsertion.TrackedTexts)
             {
-                prefixTracking.ApplyChanges(e.Changes);
-            }
-
-            if (trackedInsertion.SuffixTracking is { } suffixTracking
-                && string.Equals(
-                    suffixTracking.BlockId,
-                    blockId,
-                    StringComparison.Ordinal))
-            {
-                suffixTracking.ApplyChanges(e.Changes);
+                if (string.Equals(tracking.BlockId, blockId, StringComparison.Ordinal))
+                {
+                    tracking.ApplyChanges(changes, editor.Text, restoreDetached);
+                }
             }
         }
 
@@ -8617,59 +8660,22 @@ public partial class NativeNotesWindow : Window
         }
 
         SaveStateText.Text = "材料已插入正文，正在等待自动保存…";
-        var insertedText = insertion.Markdown.Substring(
-            caret,
-            insertion.CaretIndex - caret);
-        var prefixLength = 0;
-        while (prefixLength < insertedText.Length
-            && insertedText[prefixLength] == '\n')
-        {
-            prefixLength++;
-        }
-
-        var suffixLength = 0;
-        while (suffixLength < insertedText.Length - prefixLength
-            && insertedText[^(suffixLength + 1)] == '\n')
-        {
-            suffixLength++;
-        }
-
-        var insertedBlock = new InsertedMarkerBlock(
-            insertedText[..prefixLength],
-            insertedText.Substring(
-                prefixLength,
-                insertedText.Length - prefixLength - suffixLength),
-            suffixLength == 0 ? string.Empty : insertedText[^suffixLength..],
-            insertedIds);
-        if (prefixLength > 0)
-        {
-            insertedBlock = insertedBlock with
-            {
-                PrefixTracking = TrackInsertionText(caret, insertedBlock.Prefix),
-            };
-        }
-
-        if (suffixLength > 0)
-        {
-            insertedBlock = insertedBlock with
-            {
-                SuffixTracking = TrackInsertionText(
-                    insertion.CaretIndex - suffixLength,
-                    insertedBlock.Suffix),
-            };
-        }
-
-        _trackedMarkerInsertion = insertedBlock;
+        var anchors = new List<InsertedMarkerAnchor>();
+        var trackedTexts = new List<TrackedInsertionText>();
+        CaptureInsertedMarkerParts(caret, insertion.CaretIndex, anchors, trackedTexts);
+        _trackedMarkerInsertion = new InsertedMarkerBlock(anchors, trackedTexts, insertedIds);
         return _trackedMarkerInsertion;
     }
 
-    private TrackedInsertionText? TrackInsertionText(
-        int markdownOffset,
-        string text)
+    private void CaptureInsertedMarkerParts(
+        int start,
+        int end,
+        List<InsertedMarkerAnchor> anchors,
+        List<TrackedInsertionText> trackedTexts)
     {
-        if (text.Length == 0 || _flow is null)
+        if (_flow is null || start >= end)
         {
-            return null;
+            return;
         }
 
         var blockStart = 0;
@@ -8680,52 +8686,61 @@ public partial class NativeNotesWindow : Window
                 && _flowTexts.TryGetValue(currentBlockId, out var currentText)
                     ? currentText
                     : block.Text;
-            if (block.IsEditableText
-                && block.BlockId is { } blockId
-                && markdownOffset >= blockStart
-                && markdownOffset + text.Length <= blockStart + blockText.Length)
+            var blockEnd = blockStart + blockText.Length;
+            if (block.IsEditableText && block.BlockId is { } blockId)
             {
-                return new TrackedInsertionText(
-                    blockId,
-                    markdownOffset - blockStart,
-                    text);
+                var overlapStart = Math.Max(start, blockStart);
+                var overlapEnd = Math.Min(end, blockEnd);
+                if (overlapStart < overlapEnd)
+                {
+                    trackedTexts.Add(new TrackedInsertionText(
+                        blockId,
+                        overlapStart - blockStart,
+                        blockText.Substring(
+                            overlapStart - blockStart,
+                            overlapEnd - overlapStart)));
+                }
+            }
+            else if (block.BlockId is { } anchorBlockId
+                && blockStart >= start
+                && blockEnd <= end)
+            {
+                anchors.Add(new InsertedMarkerAnchor(anchorBlockId, blockText));
             }
 
-            blockStart += blockText.Length;
+            blockStart = blockEnd;
         }
-
-        return null;
     }
 
     private string RemoveInsertedMarkerBlock(
         string markdown,
         InsertedMarkerBlock insertion)
     {
-        if (insertion.MarkerBlock.Length == 0)
-        {
-            return markdown;
-        }
-
-        var markerIndex = markdown.IndexOf(
-            insertion.MarkerBlock,
-            StringComparison.Ordinal);
-        if (markerIndex < 0)
+        if (_flow is null
+            || (insertion.Anchors.Count == 0 && insertion.TrackedTexts.Count == 0))
         {
             return RemoveMaterialMarkers(markdown, insertion.MaterialIds);
         }
 
-        var removals = new List<(int Index, int Length)>
+        var removals = new List<(int Index, int Length)>();
+        foreach (var anchor in insertion.Anchors)
         {
-            (markerIndex, insertion.MarkerBlock.Length),
-        };
-        if (insertion.PrefixTracking is { } prefixTracking)
-        {
-            AddTrackedRemovals(markdown, prefixTracking, removals);
+            if (TryFindMarkerBlock(anchor, out var markerIndex, out var markerLength))
+            {
+                removals.Add((markerIndex, markerLength));
+                continue;
+            }
+
+            var fallbackIndex = markdown.IndexOf(anchor.Marker, StringComparison.Ordinal);
+            if (fallbackIndex >= 0)
+            {
+                removals.Add((fallbackIndex, anchor.Marker.Length));
+            }
         }
 
-        if (insertion.SuffixTracking is { } suffixTracking)
+        foreach (var tracking in insertion.TrackedTexts)
         {
-            AddTrackedRemovals(markdown, suffixTracking, removals);
+            AddTrackedRemovals(markdown, tracking, removals);
         }
 
         var removedIndexes = new HashSet<int>();
@@ -8740,6 +8755,40 @@ public partial class NativeNotesWindow : Window
         }
 
         return markdown;
+    }
+
+    private bool TryFindMarkerBlock(
+        InsertedMarkerAnchor anchor,
+        out int index,
+        out int length)
+    {
+        index = -1;
+        length = 0;
+        if (_flow is null)
+        {
+            return false;
+        }
+
+        var blockStart = 0;
+        foreach (var block in _flow.Blocks)
+        {
+            var blockText = block.IsEditableText
+                && block.BlockId is { } currentBlockId
+                && _flowTexts.TryGetValue(currentBlockId, out var currentText)
+                    ? currentText
+                    : block.Text;
+            if (!block.IsEditableText
+                && string.Equals(block.BlockId, anchor.BlockId, StringComparison.Ordinal))
+            {
+                index = blockStart;
+                length = blockText.Length;
+                return true;
+            }
+
+            blockStart += blockText.Length;
+        }
+
+        return false;
     }
 
     private void AddTrackedRemovals(
