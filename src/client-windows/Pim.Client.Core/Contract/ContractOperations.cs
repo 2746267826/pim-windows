@@ -338,14 +338,6 @@ public sealed class ContractOperation
             "application/json",
             new string[] { "application/json" },
             new ContractHeader[] {  });
-    public static readonly ContractOperation Register =
-        new("POST", "/api/v1/auth/register", "auth/register",
-            new ContractHeader[] {  },
-            new ContractQueryParameter[] {  },
-            new ContractHeader[] {  },
-            "application/json",
-            new string[] { "application/json" },
-            new ContractHeader[] {  });
     public static readonly ContractOperation RefreshToken =
         new("POST", "/api/v1/auth/refresh", "auth/refresh",
             new ContractHeader[] {  },

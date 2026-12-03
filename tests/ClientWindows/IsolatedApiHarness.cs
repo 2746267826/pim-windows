@@ -870,34 +870,61 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
     /// <summary>
     /// 空库上的首注册就是隔离账号的管理员。这里只记录账号身份；
-    /// 密码与 token 留在本机测试进程和 runner 临时目录，不进入日志或工件。
+    /// 密码与 token 留在本机测试进程，不进入日志或工件。
+    ///
+    /// <para>
+    /// 这是**测试专用 bootstrap**：固定旧 API 夹具（<see cref="SeedSha"/>）仍保留公开注册端点，
+    /// 所以这里直接向该夹具的旧端点发请求，而不是把 Q01 已移除的公开注册 operation 加回
+    /// 生产 <see cref="ApiClient"/> 或正式 operation 清单。Windows 产品不提供建号入口。
+    /// </para>
     /// </summary>
     private async Task RegisterAdminAsync(CancellationToken cancellationToken)
     {
         var suffix = Guid.NewGuid().ToString("N")[..12];
         AdminUsername = "q07-admin-" + suffix;
         AdminPassword = "Q07-" + suffix + "-Tmp!9";
-        var api = new ApiClient();
-        api.SetBaseUrl(ApiBaseUrl);
-        var auth = new AuthService(api, Path.Combine(Root, "admin-token.json"));
-        auth.ServerUrl = ApiBaseUrl;
-        var error = await auth.RegisterAsync(
-            AdminUsername,
-            AdminUsername + "@example.invalid",
-            AdminPassword,
-            "Q07 Isolated Admin");
-        if (!string.IsNullOrWhiteSpace(error) || !auth.IsAuthenticated
-            || string.IsNullOrWhiteSpace(auth.CurrentUserId))
+        using var http = new HttpClient { BaseAddress = new Uri(ApiBaseUrl + "/") };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/auth/register")
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    username = AdminUsername,
+                    email = AdminUsername + "@example.invalid",
+                    password = AdminPassword,
+                    displayName = "Q07 Isolated Admin",
+                }),
+                Encoding.UTF8,
+                "application/json"),
+        };
+        using var response = await http.SendAsync(request, cancellationToken);
+        if (response.StatusCode != HttpStatusCode.Created)
         {
             throw new InvalidOperationException(
-                "隔离管理员注册失败：" + (error ?? "未返回登录身份"));
+                "隔离管理员 bootstrap 注册失败：固定旧夹具返回 "
+                + (int)response.StatusCode + "（响应体与凭据不记录）");
         }
 
-        AdminUserId = auth.CurrentUserId!;
+        await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var document = await JsonDocument.ParseAsync(
+            responseStream,
+            cancellationToken: cancellationToken);
+        var userId = document.RootElement.TryGetProperty("data", out var data)
+                     && data.TryGetProperty("user", out var user)
+                     && user.TryGetProperty("id", out var id)
+            ? id.GetString()
+            : null;
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            throw new InvalidOperationException(
+                "隔离管理员 bootstrap 注册失败：固定旧夹具未返回 userId（响应体与凭据不记录）");
+        }
+
+        AdminUserId = userId;
         Record(
             "auth",
             "ok",
-            $"空库首注册管理员 userId={AdminUserId}；密码与 token 未记录");
+            $"空库首注册管理员 userId={AdminUserId}（测试专用旧夹具 bootstrap）；密码与 token 未记录");
     }
 
     /// <summary>

@@ -108,28 +108,6 @@ public class AuthService
         return true;
     }
 
-    public async Task<string?> RegisterAsync(
-        string username, string email, string password, string? displayName)
-    {
-        var result = await _apiClient.RegisterAsync(new RegisterRequest
-        {
-            Username = username,
-            Email = email,
-            Password = password,
-            DisplayName = displayName,
-        });
-
-        if (result is { Code: 0, Data: not null })
-        {
-            ApplyTokensAndSave(result.Data);
-            return null;
-        }
-
-        return result is null
-            ? "服务器无响应"
-            : $"错误码 {result.Code}: {result.Message}";
-    }
-
     public async Task<TokenRestoreResult> TryRestoreTokenDetailedAsync()
     {
         try

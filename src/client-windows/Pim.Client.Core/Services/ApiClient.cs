@@ -205,10 +205,6 @@ public class ApiClient
     public Task<AuthResponseApiResponse?> LoginAsync(LoginRequest request, CancellationToken ct = default)
         => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Login, request, ct);
 
-    /// <summary><c>POST /api/v1/auth/register</c>（匿名）。</summary>
-    public Task<AuthResponseApiResponse?> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
-        => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Register, request, ct);
-
     /// <summary>
     /// <c>POST /api/v1/auth/refresh</c>（匿名）。
     /// 与其它方法一样不触发任何令牌续期：否则会出现

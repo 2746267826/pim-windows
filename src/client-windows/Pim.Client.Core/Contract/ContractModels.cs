@@ -3577,23 +3577,6 @@ public sealed class RegisterNoteAsrNodeRequest
     public System.DateTimeOffset? SampledAt { get; set; }
 }
 
-/// <summary>契约 <c>components.schemas.RegisterRequest</c>（request）。</summary>
-public sealed class RegisterRequest
-{
-    /// <summary>契约字段 <c>displayName</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("displayName")]
-    public string? DisplayName { get; set; }
-    /// <summary>契约字段 <c>email</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("email")]
-    public required string Email { get; set; }
-    /// <summary>契约字段 <c>password</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("password")]
-    public required string Password { get; set; }
-    /// <summary>契约字段 <c>username</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("username")]
-    public required string Username { get; set; }
-}
-
 /// <summary>契约 <c>components.schemas.RetryNoteDerivedTaskRequest</c>（request）。</summary>
 public sealed class RetryNoteDerivedTaskRequest
 {
