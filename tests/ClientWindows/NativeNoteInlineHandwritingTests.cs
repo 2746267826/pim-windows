@@ -2834,6 +2834,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
     [Theory]
     [InlineData(false, null, false)]
     [InlineData(true, "新增", false)]
+    [InlineData(true, "新增\n\n", false)]
     [InlineData(true, "新增", true)]
     [InlineData(true, "新增\n\n片前后的正文X", false)]
     public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringRecoveryRead(
