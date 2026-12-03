@@ -2832,15 +2832,20 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
     }
 
     [Theory]
-    [InlineData(false, null, false)]
-    [InlineData(true, "新增", false)]
-    [InlineData(true, "新增\n\n", false)]
-    [InlineData(true, "新增", true)]
-    [InlineData(true, "新增\n\n片前后的正文X", false)]
+    [InlineData(false, null, false, false, false)]
+    [InlineData(true, "新增", false, false, false)]
+    [InlineData(true, "新增\n\n", false, false, false)]
+    [InlineData(true, "新增", true, false, false)]
+    [InlineData(true, "新增\n\n片前后的正文X", false, false, false)]
+    [InlineData(true, "", false, true, false)]
+    [InlineData(true, "", false, false, true)]
+    [InlineData(true, "", false, true, true)]
     public async Task PhotoMarkerCommitFailureKeepsBodyEditedDuringRecoveryRead(
         bool editAtStartOfSuffix,
         string? textInsertedAtBlockStart,
-        bool changeOriginalRightText)
+        bool changeOriginalRightText,
+        bool changeOriginalLeftText,
+        bool appendAfterPrefix)
     {
         await wpf.RunAsync(async () =>
         {
@@ -2852,8 +2857,10 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             var originalRight = savedBody[insideBody..];
             var editedRight = changeOriginalRightText ? "张前后的正文" : originalRight;
             var rightAfterRecovery = recoveryReadText + editedRight;
+            var editedLeft = changeOriginalLeftText ? "张" : savedBody[..insideBody];
+            var leftAppend = appendAfterPrefix ? "新增" : string.Empty;
             var recoveredBody = editAtStartOfSuffix
-                ? savedBody[..insideBody] + rightAfterRecovery
+                ? editedLeft + leftAppend + rightAfterRecovery
                 : savedBody + "\n" + recoveryReadText;
             var store = new LocalNoteStore(Path.Combine(_root, "notes"));
             var note = await store.CreateAsync("D01 照片失败恢复读取保全正文");
@@ -2935,6 +2942,25 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     var editor = Assert.Single(
                         window.FlowEditorsForTest(),
                         item => item.Text.Contains(bodyText, StringComparison.Ordinal));
+                    if (editAtStartOfSuffix && (changeOriginalLeftText || appendAfterPrefix))
+                    {
+                        var leftEditor = Assert.Single(
+                            window.FlowEditorsForTest(),
+                            item => item.Text == savedBody[..insideBody] + "\n\n");
+                        Assert.True(leftEditor.IsEnabled);
+                        Assert.False(leftEditor.IsReadOnly);
+                        if (changeOriginalLeftText)
+                        {
+                            leftEditor.Select(0, 1);
+                            leftEditor.SelectedText = "张";
+                        }
+                        if (appendAfterPrefix)
+                        {
+                            leftEditor.Select(leftEditor.Text.Length, 0);
+                            leftEditor.SelectedText = "新增";
+                        }
+                        Assert.Equal(editedLeft + "\n\n" + leftAppend, leftEditor.Text);
+                    }
                     Assert.True(editor.IsEnabled);
                     Assert.False(editor.IsReadOnly);
                     if (editAtStartOfSuffix)
@@ -2990,7 +3016,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 var finalStore = new LocalNoteStore(store.Root);
                 var final = await finalStore.LoadAsync(note.NoteId);
                 var expectedFinal = editAtStartOfSuffix
-                    ? $"{savedBody[..insideBody]}\n\n{marker}\n\n{rightAfterRecovery}"
+                    ? $"{recoveredBody[..insideBody]}\n\n{marker}\n\n{recoveredBody[insideBody..]}"
                     : NativeNoteDocumentLayout.InsertMarkers(
                         recoveredBody,
                         retryCaret,
