@@ -190,6 +190,29 @@ public partial class NativeNotesWindow : Window
                 var changeStart = change.Offset;
                 var removedEnd = changeStart + change.RemovedLength;
                 var delta = change.AddedLength - change.RemovedLength;
+
+                // A non-undo edit at or across a detached character's position
+                // means that position now belongs to user-authored text. The
+                // old record may only authorize the immediately following
+                // undo when the deletion is still the latest edit there.
+                if (!restoreDetached)
+                {
+                    for (var index = _detached.Count - 1; index >= 0; index--)
+                    {
+                        var offset = _detached[index].Offset;
+                        if (offset < changeStart)
+                        {
+                            continue;
+                        }
+
+                        if (offset < removedEnd
+                            || (offset == changeStart && change.AddedLength > 0))
+                        {
+                            _detached.RemoveAt(index);
+                        }
+                    }
+                }
+
                 for (var index = _offsets.Count - 1; index >= 0; index--)
                 {
                     var offset = _offsets[index];
