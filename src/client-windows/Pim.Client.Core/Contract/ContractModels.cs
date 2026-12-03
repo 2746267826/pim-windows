@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // 本文件由工具生成，请勿手工修改 / GENERATED FILE — DO NOT EDIT BY HAND.
 //
-//   契约快照      : contract/openapi.json (sha256 8ae95b407381b40d7631bb09429183796b1ee0e8500a6f85a4aaaeb6e5de1798)
+//   契约快照      : contract/openapi.json (sha256 515d0f5ee8bf9ae67300ed33b4dc9f798d1146ae4fd271d1d53e6bb67e8ff325)
 //   operation 清单: scripts/contract/client-operations.json
 //   生成器        : scripts/contract/generate-csharp.py
 //   重新生成      : bash scripts/ci/generate-contract-csharp.sh
@@ -1269,6 +1269,9 @@ public sealed class GlobalSearchResult
     /// <summary>契约字段 <c>match</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("match")]
     public required string Match { get; set; }
+    /// <summary>契约字段 <c>noteFields</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteFields")]
+    public string? NoteFields { get; set; }
     /// <summary>契约字段 <c>page</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("page")]
     public required int Page { get; set; }
@@ -1278,6 +1281,9 @@ public sealed class GlobalSearchResult
     /// <summary>契约字段 <c>query</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("query")]
     public required string Query { get; set; }
+    /// <summary>契约字段 <c>resultSetRevision</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("resultSetRevision")]
+    public string? ResultSetRevision { get; set; }
     /// <summary>契约字段 <c>scope</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("scope")]
     public required string Scope { get; set; }
@@ -2738,6 +2744,9 @@ public sealed class NoteMaterialUploadDto
     /// <summary>契约字段 <c>isCurrent</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("isCurrent")]
     public required bool IsCurrent { get; set; }
+    /// <summary>契约字段 <c>lastModifiedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("lastModifiedAt")]
+    public System.DateTimeOffset? LastModifiedAt { get; set; }
     /// <summary>契约字段 <c>limits</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("limits")]
     public required NoteMaterialUploadLimitsDto Limits { get; set; }
@@ -3666,6 +3675,12 @@ public sealed class SearchEventOccurrence
 /// <summary>契约 <c>components.schemas.SearchFieldLocation</c>（response）。</summary>
 public sealed class SearchFieldLocation
 {
+    /// <summary>契约字段 <c>evidenceId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("evidenceId")]
+    public string? EvidenceId { get; set; }
+    /// <summary>契约字段 <c>excerpt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("excerpt")]
+    public string? Excerpt { get; set; }
     /// <summary>契约字段 <c>field</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("field")]
     public required string Field { get; set; }
@@ -3675,6 +3690,21 @@ public sealed class SearchFieldLocation
     /// <summary>契约字段 <c>label</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("label")]
     public required string Label { get; set; }
+    /// <summary>契约字段 <c>pending</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pending")]
+    public bool Pending { get; set; }
+    /// <summary>契约字段 <c>segmentIndex</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("segmentIndex")]
+    public int? SegmentIndex { get; set; }
+    /// <summary>契约字段 <c>sourceId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceId")]
+    public string? SourceId { get; set; }
+    /// <summary>契约字段 <c>taskId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("taskId")]
+    public string? TaskId { get; set; }
+    /// <summary>契约字段 <c>versionId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("versionId")]
+    public string? VersionId { get; set; }
 }
 
 /// <summary>契约 <c>components.schemas.SearchGroup</c>（response）。</summary>
@@ -3729,6 +3759,9 @@ public sealed class SearchResult
     /// <summary>契约字段 <c>fieldLocations</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("fieldLocations")]
     public System.Collections.Generic.List<SearchFieldLocation>? FieldLocations { get; set; }
+    /// <summary>契约字段 <c>hasConflict</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("hasConflict")]
+    public bool HasConflict { get; set; }
     /// <summary>契约字段 <c>id</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("id")]
     public required string Id { get; set; }
