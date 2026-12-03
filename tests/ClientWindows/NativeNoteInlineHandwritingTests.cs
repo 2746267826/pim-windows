@@ -2937,7 +2937,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
             editUndoHistory: editor =>
             {
                 editor.Focus();
-                editor.Select(0, 2);
+                editor.Select(0, 3);
                 var actions = new List<UndoAction>();
                 TextChangedEventHandler record = (_, args) =>
                 {
@@ -2954,7 +2954,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     {
                         TypeText("b");
                     }
-                    Assert.Equal((mergeTyping ? "ab" : "a") + "片前后的正文", editor.Text);
+                    Assert.Equal((mergeTyping ? "ab" : "a") + "前后的正文", editor.Text);
                     Assert.True(editor.Undo());
                     Assert.Equal("\n\n片前后的正文", editor.Text);
                     UndoAction[] expectedActions = mergeTyping
@@ -2976,7 +2976,7 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                     });
                     editor.Dispatcher.Invoke(
                         () => { },
-                        System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                        System.Windows.Threading.DispatcherPriority.Background);
                 }
             });
 
