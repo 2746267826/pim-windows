@@ -17,6 +17,15 @@ public sealed class DaemonAccountPreferencesStore : IAccountPreferencesStore
         return config.TrySave(out error);
     }
 
+    public string? ReadVerifiedServerUrl() => DaemonConfig.Load().VerifiedServerUrl;
+
+    public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
+    {
+        var config = DaemonConfig.Load();
+        config.VerifiedServerUrl = serverUrl;
+        return config.TrySave(out error);
+    }
+
     public string? ReadLastUsername(string serverUrl)
     {
         var config = DaemonConfig.Load();

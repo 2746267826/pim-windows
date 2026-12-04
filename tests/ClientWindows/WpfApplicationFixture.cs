@@ -88,7 +88,15 @@ public sealed class WpfApplicationFixture : IDisposable
             Console.WriteLine($"[WPF-FIXTURE] UI teardown failed: {ex.GetType().Name}: {ex.Message}");
         }
 
-        dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+        try
+        {
+            dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine(
+                $"[WPF-FIXTURE] dispatcher shutdown request failed: {ex.GetType().Name}: {ex.Message}");
+        }
         if (!_stopped.Task.Wait(TimeSpan.FromSeconds(20)))
         {
             Console.WriteLine(

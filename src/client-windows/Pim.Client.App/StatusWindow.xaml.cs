@@ -489,7 +489,13 @@ public partial class StatusWindow : Window
 
         var config = DaemonConfig.Load();
         var previousUrl = config.ServerUrl;
+        var targetChanged = !ServerUrlPolicy.AreSameTarget(previousUrl, normalizedUrl);
         config.ServerUrl = normalizedUrl;
+        if (targetChanged)
+        {
+            // 目标变了，旧的“验证通过”不能沿用；与地址同一次写入，避免半新半旧。
+            config.VerifiedServerUrl = string.Empty;
+        }
         if (!config.TrySave(out var saveError))
         {
             // 保存失败必须保留已提交目标与旧会话，且不再继续登录。
@@ -501,7 +507,6 @@ public partial class StatusWindow : Window
             return;
         }
 
-        var targetChanged = !ServerUrlPolicy.AreSameTarget(previousUrl, normalizedUrl);
         try
         {
             if (targetChanged)
@@ -522,11 +527,13 @@ public partial class StatusWindow : Window
             await SyncLocalAsrBacklogScopeAsync();
             RefreshAll();
             MessageBox.Show(
-                $"服务器地址已更新为：\n{normalizedUrl}\n旧会话已清除，请重新登录。",
+                $"服务器地址已更新为：\n{normalizedUrl}\n旧会话已清除，请先连接并验证新服务器，再登录。",
                 "PIM",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
-            var loginWindow = new LoginWindow();
+            // 地址已保存不等于 API 可用；这里只打开连接/重试入口，
+            // 只有“连接并继续”的匿名版本探测成功后才允许进入登录页。
+            var loginWindow = new LoginWindow(startAtServerPage: true);
             if (loginWindow.ShowDialog() == true)
             {
                 await SyncLocalAsrBacklogScopeAsync();

@@ -10,6 +10,11 @@ public interface IAccountPreferencesStore
 
     bool TryWriteServerUrl(string serverUrl, out string? error);
 
+    /// <summary>最近一次匿名版本探测通过的目标；必须与当前服务器目标逐路径一致。</summary>
+    string? ReadVerifiedServerUrl();
+
+    bool TryWriteVerifiedServerUrl(string serverUrl, out string? error);
+
     string? ReadLastUsername(string serverUrl);
 
     bool TryWriteLastUsername(string serverUrl, string username, out string? error);

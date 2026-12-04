@@ -295,6 +295,7 @@ public sealed class WindowsLoginFlowTests : IDisposable
         var preferences = new InMemoryPreferencesStore
         {
             ServerUrl = "https://pim.example.test",
+            VerifiedServerUrl = "https://pim.example.test",
             LastUsername = "known@example.test",
             LastUsernameServerUrl = "https://pim.example.test",
         };
@@ -347,6 +348,7 @@ public sealed class WindowsLoginFlowTests : IDisposable
     private sealed class InMemoryPreferencesStore : IAccountPreferencesStore
     {
         public string? ServerUrl { get; set; }
+        public string? VerifiedServerUrl { get; set; }
         public string? LastUsername { get; set; }
         public string? LastUsernameServerUrl { get; set; }
 
@@ -355,6 +357,15 @@ public sealed class WindowsLoginFlowTests : IDisposable
         public bool TryWriteServerUrl(string serverUrl, out string? error)
         {
             ServerUrl = serverUrl;
+            error = null;
+            return true;
+        }
+
+        public string? ReadVerifiedServerUrl() => VerifiedServerUrl;
+
+        public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
+        {
+            VerifiedServerUrl = serverUrl;
             error = null;
             return true;
         }

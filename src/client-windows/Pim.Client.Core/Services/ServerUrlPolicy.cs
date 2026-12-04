@@ -190,7 +190,22 @@ public static class ServerUrlPolicy
             return false;
         }
 
-        return string.Equals(normalizedLeft, normalizedRight, StringComparison.OrdinalIgnoreCase);
+        if (!Uri.TryCreate(normalizedLeft, UriKind.Absolute, out var leftUri)
+            || !Uri.TryCreate(normalizedRight, UriKind.Absolute, out var rightUri))
+        {
+            return false;
+        }
+
+        // Scheme/host are case-insensitive by URL rules; the deployment path is not.
+        // PathBase selects the tenant/deployment, so /Tenant-A and /tenant-a must never
+        // share a session or a persisted token.
+        return leftUri.Scheme.Equals(rightUri.Scheme, StringComparison.OrdinalIgnoreCase)
+               && leftUri.IdnHost.Equals(rightUri.IdnHost, StringComparison.OrdinalIgnoreCase)
+               && leftUri.Port == rightUri.Port
+               && string.Equals(
+                   leftUri.AbsolutePath,
+                   rightUri.AbsolutePath,
+                   StringComparison.Ordinal);
     }
 
     public static string Normalize(string? value)
@@ -334,7 +349,7 @@ public static class ServerUrlPolicy
             : ":" + uri.Port.ToString(CultureInfo.InvariantCulture);
 
         var path = uri.AbsolutePath.TrimEnd('/');
-        if (path.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase))
+        if (path.EndsWith("/api/v1", StringComparison.Ordinal))
         {
             path = path[..^"/api/v1".Length].TrimEnd('/');
         }

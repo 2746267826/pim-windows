@@ -293,7 +293,12 @@ public partial class App : Application
             }
             else
             {
-                var firstRun = !serverConfigured;
+                // 保存过地址不等于首启完成：只有同一目标通过过匿名版本探测，
+                // 才允许直接进入登录页；否则仍从连接/重试入口开始。
+                var firstRun = !serverConfigured
+                    || !ServerUrlPolicy.AreSameTarget(
+                        config.VerifiedServerUrl,
+                        config.ServerUrl);
                 Logger.Info(firstRun
                     ? "No server configured; showing first-run server setup"
                     : "No valid saved session; showing login window");

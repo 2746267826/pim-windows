@@ -121,6 +121,7 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
         var preferences = new InMemoryPreferencesStore
         {
             ServerUrl = "https://pim.example.test",
+            VerifiedServerUrl = "https://pim.example.test",
         };
         var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
         var coordinator = new ServerConnectionCoordinator(
@@ -154,6 +155,7 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
         var preferences = new InMemoryPreferencesStore
         {
             ServerUrl = "https://pim.example.test",
+            VerifiedServerUrl = "https://pim.example.test",
         };
         var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
         var coordinator = new ServerConnectionCoordinator(
@@ -347,6 +349,7 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
     private sealed class InMemoryPreferencesStore : IAccountPreferencesStore
     {
         public string? ServerUrl { get; set; }
+        public string? VerifiedServerUrl { get; set; }
         public bool FailSave { get; set; }
         public string? LastUsername { get; private set; }
         public string? LastUsernameServerUrl { get; private set; }
@@ -362,6 +365,21 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             }
 
             ServerUrl = serverUrl;
+            error = null;
+            return true;
+        }
+
+        public string? ReadVerifiedServerUrl() => VerifiedServerUrl;
+
+        public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
+        {
+            if (FailSave)
+            {
+                error = "synthetic save failure";
+                return false;
+            }
+
+            VerifiedServerUrl = serverUrl;
             error = null;
             return true;
         }

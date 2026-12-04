@@ -90,7 +90,16 @@ public sealed class ServerConnectionCoordinator
         }
     }
 
-    public bool NeedsServerConfiguration => CommittedServerUrl is null;
+    public bool NeedsServerConfiguration => CommittedServerUrl is null || !IsTargetVerified;
+
+    /// <summary>
+    /// 当前目标是否已通过匿名版本探测。地址保存成功只是“已选择目标”，
+    /// 不能据此打开登录页；只有在同一目标上探测成功后才会变为 true。
+    /// </summary>
+    public bool IsTargetVerified => CommittedServerUrl is { } committed
+        && ServerUrlPolicy.AreSameTarget(
+            _preferences.ReadVerifiedServerUrl(),
+            committed);
 
     public string? LastUsername => CommittedServerUrl is { } server
         ? _preferences.ReadLastUsername(server)
@@ -115,6 +124,7 @@ public sealed class ServerConnectionCoordinator
             return ServerConnectResult.Fail(ServerConnectFailure.InvalidAddress, formatError);
         }
 
+        var previousServer = CommittedServerUrl;
         if (!_preferences.TryWriteServerUrl(normalized, out var saveError))
         {
             _log?.Invoke(
@@ -126,6 +136,8 @@ public sealed class ServerConnectionCoordinator
                     : $"服务器地址保存失败：{saveError}");
         }
 
+        var targetChanged = previousServer is null
+            || !ServerUrlPolicy.AreSameTarget(previousServer, normalized);
         try
         {
             _authService.ServerUrl = normalized;
@@ -139,6 +151,18 @@ public sealed class ServerConnectionCoordinator
                 "服务器地址无法应用，请检查地址格式");
         }
 
+        if (targetChanged
+            && !_preferences.TryWriteVerifiedServerUrl(string.Empty, out var clearError))
+        {
+            _log?.Invoke(
+                $"Account connect stage=clear-verification target={normalized} result=failed");
+            return ServerConnectResult.Fail(
+                ServerConnectFailure.SaveFailed,
+                string.IsNullOrWhiteSpace(clearError)
+                    ? "无法清除旧服务器的连接验证状态，请检查本机配置目录权限"
+                    : $"无法清除旧服务器的连接验证状态：{clearError}");
+        }
+
         try
         {
             var probe = _probeClientFactory();
@@ -148,9 +172,21 @@ public sealed class ServerConnectionCoordinator
             {
                 _log?.Invoke(
                     $"Account connect stage=probe target={normalized} result=invalid-payload");
+                ClearVerifiedTarget(normalized, "invalid-payload");
                 return ServerConnectResult.Fail(
                     ServerConnectFailure.NotPimService,
                     "该地址返回的不是可用的 PIM API（版本信息缺失）");
+            }
+
+            if (!_preferences.TryWriteVerifiedServerUrl(normalized, out var verifyError))
+            {
+                _log?.Invoke(
+                    $"Account connect stage=mark-verified target={normalized} result=failed");
+                return ServerConnectResult.Fail(
+                    ServerConnectFailure.SaveFailed,
+                    string.IsNullOrWhiteSpace(verifyError)
+                        ? "服务器已验证，但无法保存连接状态，请检查本机配置目录权限"
+                        : $"服务器已验证，但无法保存连接状态：{verifyError}");
             }
 
             _log?.Invoke(
@@ -161,6 +197,7 @@ public sealed class ServerConnectionCoordinator
         {
             _log?.Invoke(
                 $"Account connect stage=probe target={normalized} result=failed status={(int?)ex.StatusCode}");
+            ClearVerifiedTarget(normalized, "probe-failed");
             return ServerConnectResult.Fail(
                 ServerConnectFailure.Unreachable,
                 DescribeProbeFailure(ex));
@@ -173,6 +210,7 @@ public sealed class ServerConnectionCoordinator
         {
             _log?.Invoke(
                 $"Account connect stage=probe target={normalized} result=failed error={ex.GetType().Name}");
+            ClearVerifiedTarget(normalized, "probe-failed");
             return ServerConnectResult.Fail(
                 ServerConnectFailure.Unreachable,
                 "无法连接服务器，请检查地址和网络");
@@ -190,6 +228,13 @@ public sealed class ServerConnectionCoordinator
             return AccountLoginResult.Fail(
                 AccountLoginFailure.ServerNotConfigured,
                 "请先连接 PIM 服务器");
+        }
+
+        if (!IsTargetVerified)
+        {
+            return AccountLoginResult.Fail(
+                AccountLoginFailure.ServerNotConfigured,
+                "请先连接并验证 PIM 服务器");
         }
 
         var trimmedUsername = username?.Trim() ?? string.Empty;
@@ -218,7 +263,10 @@ public sealed class ServerConnectionCoordinator
 
         try
         {
-            var ok = await _authService.LoginAsync(trimmedUsername, password)
+            var ok = await _authService.LoginAsync(
+                    trimmedUsername,
+                    password,
+                    cancellationToken)
                 .ConfigureAwait(false);
             if (!ok)
             {
@@ -228,6 +276,7 @@ public sealed class ServerConnectionCoordinator
                     "登录失败，请检查服务器返回");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             _preferences.TryWriteLastUsername(server, trimmedUsername, out _);
             _log?.Invoke(
                 $"Account login stage=login target={server} result=ok");
@@ -271,6 +320,17 @@ public sealed class ServerConnectionCoordinator
     {
         _authService.Logout();
         _log?.Invoke("Account login stage=logout result=ok");
+    }
+
+    private void ClearVerifiedTarget(string target, string stage)
+    {
+        if (_preferences.TryWriteVerifiedServerUrl(string.Empty, out _))
+        {
+            return;
+        }
+
+        _log?.Invoke(
+            $"Account connect stage=clear-verification target={target} result=failed reason={stage}");
     }
 
     private static string DescribeProbeFailure(HttpRequestException ex)

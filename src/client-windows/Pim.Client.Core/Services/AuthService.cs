@@ -151,7 +151,14 @@ public class AuthService
 
         if (result?.Data is null) return false;
 
-        return ApplyTokensAndSave(result.Data, requestEpoch, requestServer);
+        // 窗口关闭会取消 _closed；即使延迟响应刚刚到达，也不得再写 token、
+        // 内存身份、最近账号或触发 SessionChanged。
+        cancellationToken.ThrowIfCancellationRequested();
+        return ApplyTokensAndSave(
+            result.Data,
+            requestEpoch,
+            requestServer,
+            cancellationToken);
     }
 
     public async Task<TokenRestoreResult> TryRestoreTokenDetailedAsync()
@@ -371,12 +378,14 @@ public class AuthService
     private bool ApplyTokensAndSave(
         AuthResponse data,
         int expectedEpoch,
-        string expectedServer)
+        string expectedServer,
+        CancellationToken cancellationToken)
     {
         TokenSaveStatus? failure;
         lock (_saveLock)
         {
-            if (Volatile.Read(ref _sessionEpoch) != expectedEpoch
+            if (cancellationToken.IsCancellationRequested
+                || Volatile.Read(ref _sessionEpoch) != expectedEpoch
                 || !string.Equals(
                     _apiClient.CurrentBaseUrl,
                     expectedServer,

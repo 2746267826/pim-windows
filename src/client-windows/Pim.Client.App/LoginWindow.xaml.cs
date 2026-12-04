@@ -98,7 +98,7 @@ public partial class LoginWindow : Window
     private void ShowLoginPage()
     {
         var server = _coordinator.CommittedServerUrl;
-        if (server is null)
+        if (server is null || !_coordinator.IsTargetVerified)
         {
             ShowServerPage();
             return;
@@ -214,6 +214,8 @@ public partial class LoginWindow : Window
             }
 
             LoginSucceeded?.Invoke();
+            // L09：登录成功后直接进入既有的“今日”窗口；ShowTodayWindow 会复用已开窗口。
+            App.ShowTodayWindow();
             if (_dialogMode)
             {
                 DialogResult = true;
@@ -272,7 +274,7 @@ public partial class LoginWindow : Window
 
     private void OnServerCancel(object sender, RoutedEventArgs e)
     {
-        if (_coordinator.CommittedServerUrl is not null)
+        if (_coordinator.IsTargetVerified)
         {
             ShowLoginPage();
             return;

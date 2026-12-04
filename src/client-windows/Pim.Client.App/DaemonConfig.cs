@@ -11,6 +11,13 @@ public class DaemonConfig
     /// 实际请求仍由 <c>ApiClient</c> 在未配置时使用本机默认地址。
     /// </summary>
     public string ServerUrl { get; set; } = "";
+
+    /// <summary>
+    /// 已通过匿名版本探测的服务器目标。地址保存成功不代表 API 可用；
+    /// 只有该值与 <see cref="ServerUrl"/> 逐路径一致时才允许显示登录页。
+    /// </summary>
+    public string VerifiedServerUrl { get; set; } = "";
+
     public bool AutoStart { get; set; } = true;
     public TrackerConfig Tracker { get; set; } = new();
 
