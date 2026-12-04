@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -11,6 +12,7 @@ using Pim.Client.App.Services;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.LocalRuntime;
 using Xunit;
+using Button = System.Windows.Controls.Button;
 
 namespace Pim.UnitTests.ClientWindows;
 
