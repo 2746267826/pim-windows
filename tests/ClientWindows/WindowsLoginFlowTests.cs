@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Xunit;
+using Application = System.Windows.Application;
 using WpfButton = System.Windows.Controls.Button;
 
 namespace Pim.Client.App.Tests;

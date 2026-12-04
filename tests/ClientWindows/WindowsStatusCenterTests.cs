@@ -12,7 +12,9 @@ using Pim.Client.App.Services;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.LocalRuntime;
 using Xunit;
+using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
+using TabControl = System.Windows.Controls.TabControl;
 
 namespace Pim.UnitTests.ClientWindows;
 
