@@ -243,9 +243,13 @@ public partial class NativeNotesWindow : Window
 
                 // An undo restores previously deleted text verbatim. Re-attach
                 // tracked characters only when the undo is reversing the same
-                // change that detached them. Identical text restored by a
-                // different undo unit (for example user-authored newlines)
-                // must stay user content and is never removed on recovery.
+                // change that detached them. Detached offsets stay at the
+                // change that removed them: undo is LIFO, so by the time that
+                // change is reversed, later edits are already undone and the
+                // restored text lands at the recorded offset. Migrating them
+                // on an intermediate undo insertion would push an older
+                // pending suffix past text restored by a later undo unit and
+                // make the actual suffix undo miss its anchor.
                 if (restoreDetached && change.AddedLength > 0)
                 {
                     var insertedEnd = changeStart + change.AddedLength;
@@ -271,19 +275,6 @@ public partial class NativeNotesWindow : Window
                         _offsets.Add(position);
                         _characters.Add(currentText[position]);
                     }
-                }
-
-                for (var index = 0; index < _detached.Count; index++)
-                {
-                    var item = _detached[index];
-                    if (item.Offset < changeStart)
-                    {
-                        continue;
-                    }
-
-                    _detached[index] = item.Offset >= removedEnd
-                        ? item with { Offset = item.Offset + delta }
-                        : item with { Offset = changeStart };
                 }
             }
         }
