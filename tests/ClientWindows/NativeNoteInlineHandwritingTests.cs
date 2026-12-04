@@ -2980,6 +2980,32 @@ public sealed class NativeNoteInlineHandwritingTests(WpfApplicationFixture wpf) 
                 }
             });
 
+    [Fact]
+    public Task PhotoMarkerCommitFailureRemovesSuffixAfterUndoingAdjacentBodyDeletion()
+        => VerifyPhotoMarkerFailureRecoveryAsync(
+            editAtStartOfSuffix: true, textInsertedAtBlockStart: "新增",
+            changeOriginalRightText: false, changeOriginalLeftText: false,
+            appendAfterPrefix: false, textInsertedBetweenPhotos: null,
+            undoTrackedSuffix: false, undoUserLineBreaks: false,
+            editUndoHistory: editor =>
+            {
+                editor.Focus();
+                editor.Select(0, 2);
+                editor.SelectedText = string.Empty;
+                Assert.Equal("片前后的正文", editor.Text);
+                editor.LockCurrentUndoUnit();
+
+                editor.Select(0, 1);
+                editor.SelectedText = string.Empty;
+                Assert.Equal("前后的正文", editor.Text);
+                editor.LockCurrentUndoUnit();
+
+                Assert.True(editor.Undo());
+                Assert.Equal("片前后的正文", editor.Text);
+                Assert.True(editor.Undo());
+                Assert.Equal("\n\n片前后的正文", editor.Text);
+            });
+
     private async Task VerifyPhotoMarkerFailureRecoveryAsync(
         bool editAtStartOfSuffix,
         string? textInsertedAtBlockStart,
