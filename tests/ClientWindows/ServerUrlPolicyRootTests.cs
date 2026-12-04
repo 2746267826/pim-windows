@@ -52,4 +52,19 @@ public sealed class ServerUrlPolicyRootTests
     {
         Assert.Equal(expected, ServerUrlPolicy.AreSameTarget(left, right));
     }
+
+    [Theory]
+    [InlineData("https://pim.example.test/Tenant-A", "https://pim.example.test/tenant-a", false)]
+    [InlineData("https://pim.example.test/tenant-a/Child", "https://pim.example.test/tenant-a/child", false)]
+    [InlineData("https://pim.example.test/Tenant-A/api/v1", "https://pim.example.test/tenant-a", false)]
+    [InlineData("HTTPS://PIM.EXAMPLE.TEST/Tenant-A", "https://pim.example.test/Tenant-A", true)]
+    [InlineData("https://pim.example.test:443/Tenant-A", "https://pim.example.test/Tenant-A", true)]
+    [InlineData("https://pim.example.test/Tenant-A/", "https://pim.example.test/Tenant-A/api/v1", true)]
+    public void AreSameTarget_KeepsDeploymentPathSegmentsCaseSensitive(
+        string left,
+        string right,
+        bool expected)
+    {
+        Assert.Equal(expected, ServerUrlPolicy.AreSameTarget(left, right));
+    }
 }

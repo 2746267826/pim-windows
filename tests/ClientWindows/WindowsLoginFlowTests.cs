@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Windows;
+using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Xunit;
@@ -37,6 +39,137 @@ public sealed class WindowsLoginFlowTests : IDisposable
     {
         var handler = new LoginFlowHandler();
         var preferences = new InMemoryPreferencesStore();
+        var api = new ApiClient(() => handler);
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildAppServices(
+            new ApiClient(() => new NotFoundHandler()),
+            auth);
+        var previousServices = SwapServices(services);
+
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var window = new LoginWindow(
+                    auth,
+                    preferences,
+                    () => new ApiClient(() => handler),
+                    startAtServerPage: true,
+                    dialogMode: false);
+                try
+                {
+                    window.Show();
+
+                    Assert.True(window.ServerPageVisible);
+                    Assert.False(window.LoginPageVisible);
+                    Assert.True(window.ConnectButton.IsVisible);
+                    Assert.False(File.Exists(_tokenPath));
+
+                    window.ServerUrlBox.Text = "https://pim.example.test";
+                    window.ConnectButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                    await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
+
+                    Assert.False(window.ServerPageVisible);
+                    Assert.True(window.LoginPageVisible);
+                    Assert.Equal("https://pim.example.test", preferences.ServerUrl);
+                    Assert.Equal(1, handler.Requests.Count);
+                    Assert.Equal(HttpMethod.Get, handler.Requests[0].Method);
+                    Assert.Equal("/api/version", handler.Requests[0].Path);
+                    Assert.Null(handler.Requests[0].Authorization);
+                    Assert.Contains("连接成功", window.ServerStatusText.Text);
+
+                    window.UsernameBox.Text = "alice@example.test";
+                    window.PasswordBox.Password = "synthetic-password";
+                    window.ShowPasswordCheckBox.IsChecked = true;
+
+                    Assert.Equal(Visibility.Visible, window.PasswordVisibleBox.Visibility);
+                    Assert.Equal(Visibility.Collapsed, window.PasswordBox.Visibility);
+                    Assert.Equal("synthetic-password", window.PasswordVisibleBox.Text);
+
+                    window.LoginButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                    await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
+
+                    Assert.True(auth.IsAuthenticated);
+                    Assert.Equal("alice@example.test", auth.CurrentUsername);
+                    Assert.Equal(2, handler.Requests.Count);
+                    Assert.Equal(HttpMethod.Post, handler.Requests[1].Method);
+                    Assert.Equal("/api/v1/auth/login", handler.Requests[1].Path);
+                    Assert.Contains("\"username\":\"alice@example.test\"", handler.Requests[1].Body);
+                    Assert.Contains("\"password\":\"synthetic-password\"", handler.Requests[1].Body);
+                    Assert.True(File.Exists(_tokenPath));
+                }
+                finally
+                {
+                    window.Close();
+                    CloseTodayWindows();
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task ClosingLoginWindow_DiscardsLateLoginSuccess()
+    {
+        var handler = new LoginFlowHandler { DelayLogin = true };
+        var preferences = new InMemoryPreferencesStore();
+        var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
+        var sessionChanges = 0;
+        auth.SessionChanged += () => Interlocked.Increment(ref sessionChanges);
+
+        await _wpf.RunAsync(async () =>
+        {
+            var window = new LoginWindow(
+                auth,
+                preferences,
+                () => new ApiClient(() => handler),
+                startAtServerPage: true,
+                dialogMode: false);
+            try
+            {
+                window.Show();
+                window.ServerUrlBox.Text = "https://pim.example.test";
+                window.ConnectButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.True(window.LoginPageVisible);
+
+                var changesBeforeLogin = Volatile.Read(ref sessionChanges);
+                window.UsernameBox.Text = "late@example.test";
+                window.PasswordBox.Password = "synthetic-password";
+                window.LoginButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                await handler.LoginReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                window.Close();
+                handler.ReleaseLogin.TrySetResult();
+                await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.False(auth.IsAuthenticated);
+                Assert.Null(auth.CurrentUsername);
+                Assert.Null(auth.CurrentUserId);
+                Assert.False(File.Exists(_tokenPath));
+                Assert.Null(preferences.LastUsername);
+                Assert.Equal(changesBeforeLogin, Volatile.Read(ref sessionChanges));
+            }
+            finally
+            {
+                if (window.IsVisible)
+                {
+                    window.Close();
+                }
+
+                CloseTodayWindows();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task ProbeFailure_RequiresSuccessBeforeLoginAcrossDeferAndReopen()
+    {
+        var handler = new LoginFlowHandler { FailVersion = true };
+        var preferences = new InMemoryPreferencesStore();
         var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
 
         await _wpf.RunAsync(async () =>
@@ -50,50 +183,108 @@ public sealed class WindowsLoginFlowTests : IDisposable
             try
             {
                 window.Show();
-
-                Assert.True(window.ServerPageVisible);
-                Assert.False(window.LoginPageVisible);
-                Assert.True(window.ConnectButton.IsVisible);
-                Assert.False(File.Exists(_tokenPath));
-
                 window.ServerUrlBox.Text = "https://pim.example.test";
                 window.ConnectButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
                 await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
 
-                Assert.False(window.ServerPageVisible);
-                Assert.True(window.LoginPageVisible);
+                Assert.True(window.ServerPageVisible);
+                Assert.False(window.LoginPageVisible);
+                Assert.True(window.ServerErrorText.IsVisible);
                 Assert.Equal("https://pim.example.test", preferences.ServerUrl);
                 Assert.Equal(1, handler.Requests.Count);
-                Assert.Equal(HttpMethod.Get, handler.Requests[0].Method);
-                Assert.Equal("/api/version", handler.Requests[0].Path);
-                Assert.Null(handler.Requests[0].Authorization);
-                Assert.Contains("连接成功", window.ServerStatusText.Text);
+                Assert.False(File.Exists(_tokenPath));
 
-                window.UsernameBox.Text = "alice@example.test";
-                window.PasswordBox.Password = "synthetic-password";
-                window.ShowPasswordCheckBox.IsChecked = true;
-
-                Assert.Equal(Visibility.Visible, window.PasswordVisibleBox.Visibility);
-                Assert.Equal(Visibility.Collapsed, window.PasswordBox.Visibility);
-                Assert.Equal("synthetic-password", window.PasswordVisibleBox.Text);
-
-                window.LoginButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
-                await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
-
-                Assert.True(auth.IsAuthenticated);
-                Assert.Equal("alice@example.test", auth.CurrentUsername);
-                Assert.Equal(2, handler.Requests.Count);
-                Assert.Equal(HttpMethod.Post, handler.Requests[1].Method);
-                Assert.Equal("/api/v1/auth/login", handler.Requests[1].Path);
-                Assert.Contains("\"username\":\"alice@example.test\"", handler.Requests[1].Body);
-                Assert.Contains("\"password\":\"synthetic-password\"", handler.Requests[1].Body);
-                Assert.True(File.Exists(_tokenPath));
+                window.ServerCancelButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                Assert.False(window.IsVisible);
+                Assert.False(window.LoginPageVisible);
             }
             finally
             {
-                window.Close();
+                if (window.IsVisible)
+                {
+                    window.Close();
+                }
+            }
+
+            var reopened = new LoginWindow(
+                auth,
+                preferences,
+                () => new ApiClient(() => handler),
+                startAtServerPage: false,
+                dialogMode: false);
+            try
+            {
+                reopened.Show();
+                Assert.True(reopened.ServerPageVisible);
+                Assert.False(reopened.LoginPageVisible);
+                Assert.Equal("https://pim.example.test", reopened.ServerUrlBox.Text);
+
+                handler.FailVersion = false;
+                reopened.ConnectButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                await reopened.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.False(reopened.ServerPageVisible);
+                Assert.True(reopened.LoginPageVisible);
+            }
+            finally
+            {
+                reopened.Close();
+                CloseTodayWindows();
             }
         });
+    }
+
+    [Fact]
+    public async Task FirstRunSuccessfulLogin_ShowsNativeTodayWindow()
+    {
+        var handler = new LoginFlowHandler();
+        var preferences = new InMemoryPreferencesStore();
+        var api = new ApiClient(() => handler);
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildAppServices(
+            new ApiClient(() => new NotFoundHandler()),
+            auth);
+        var previousServices = SwapServices(services);
+
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                CloseTodayWindows();
+                var window = new LoginWindow(
+                    auth,
+                    preferences,
+                    () => new ApiClient(() => handler),
+                    startAtServerPage: true,
+                    dialogMode: false);
+                try
+                {
+                    window.Show();
+                    window.ServerUrlBox.Text = "https://pim.example.test";
+                    window.ConnectButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                    await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
+
+                    window.UsernameBox.Text = "today@example.test";
+                    window.PasswordBox.Password = "synthetic-password";
+                    window.LoginButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                    await window.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
+
+                    Assert.True(auth.IsAuthenticated);
+                    var today = Assert.Single(
+                        Application.Current.Windows.OfType<NativeTodayWindow>());
+                    Assert.True(today.IsVisible);
+                }
+                finally
+                {
+                    window.Close();
+                    CloseTodayWindows();
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
     }
 
     [Fact]
@@ -184,6 +375,12 @@ public sealed class WindowsLoginFlowTests : IDisposable
     private sealed class LoginFlowHandler : HttpMessageHandler
     {
         public List<RecordedRequest> Requests { get; } = [];
+        public TaskCompletionSource LoginReceived { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseLogin { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool DelayLogin { get; init; }
+        public bool FailVersion { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -200,6 +397,11 @@ public sealed class WindowsLoginFlowTests : IDisposable
 
             if (request.RequestUri.AbsolutePath == "/api/version")
             {
+                if (FailVersion)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+                }
+
                 return Json(
                     "{\"version\":\"26.11.1073\",\"capabilities\":[\"androidEmbedV1\"]}");
             }
@@ -208,6 +410,12 @@ public sealed class WindowsLoginFlowTests : IDisposable
                     "/api/v1/auth/login",
                     StringComparison.Ordinal))
             {
+                LoginReceived.TrySetResult();
+                if (DelayLogin)
+                {
+                    await ReleaseLogin.Task.WaitAsync(cancellationToken);
+                }
+
                 return Json(
                     $$"""
                     {
@@ -237,6 +445,41 @@ public sealed class WindowsLoginFlowTests : IDisposable
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
             };
+    }
+
+    private sealed class NotFoundHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+    }
+
+    private static ServiceProvider BuildAppServices(ApiClient api, AuthService auth)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(api);
+        services.AddSingleton(auth);
+        services.AddSingleton(new CalendarTaskService(api));
+        return services.BuildServiceProvider();
+    }
+
+    private static IServiceProvider? SwapServices(IServiceProvider? provider)
+    {
+        var property = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)property.GetValue(null);
+        property.SetValue(null, provider);
+        return previous;
+    }
+
+    private static void CloseTodayWindows()
+    {
+        foreach (var window in Application.Current.Windows.OfType<NativeTodayWindow>().ToArray())
+        {
+            window.Close();
+        }
     }
 
     private sealed record RecordedRequest(

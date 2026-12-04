@@ -277,6 +277,29 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task Restore_TokenBoundToDifferentCaseDeploymentPathIsDiscarded()
+    {
+        var handler = new AccountHandler();
+        await WriteTokenAsync(
+            accessToken: "path-case-access",
+            refreshToken: "path-case-refresh",
+            expiresAt: DateTimeOffset.UtcNow.AddHours(2),
+            serverBaseUrl: "https://pim.example.test/Tenant-A/api/v1");
+
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://pim.example.test/tenant-a");
+        var auth = new AuthService(api, _tokenPath);
+
+        var result = await auth.TryRestoreTokenDetailedAsync();
+
+        Assert.Equal(Pim.Client.Core.Models.TokenRestoreResult.NoSavedToken, result);
+        Assert.False(auth.IsAuthenticated);
+        Assert.Null(auth.CurrentUsername);
+        Assert.False(File.Exists(_tokenPath));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
     public async Task Restore_LegacyTokenWithoutServerIdentityIsDiscarded()
     {
         await File.WriteAllTextAsync(

@@ -1,6 +1,16 @@
-using Xunit;
-using Pim.Client.Core.Services;
 using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using Pim.Client.App;
+using Pim.Client.App.Services;
+using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.LocalRuntime;
+using Xunit;
 
 namespace Pim.UnitTests.ClientWindows;
 
@@ -93,5 +103,415 @@ public class WindowsStatusCenterTests
             current = Directory.GetParent(current)?.FullName;
         }
         throw new FileNotFoundException(Path.Combine(parts));
+    }
+}
+
+[Collection(Pim.Client.App.Tests.WpfApplicationCollection.Name)]
+public sealed class WindowsStatusWindowServerTargetTests : IDisposable
+{
+    private const string OldUrl = "https://pim.example.test/Tenant-A";
+    private const string NewUrl = "https://pim.example.test/tenant-a";
+
+    private readonly Pim.Client.App.Tests.WpfApplicationFixture _wpf;
+    private readonly string _dir;
+    private readonly string _tokenPath;
+    private readonly string _configPath;
+    private readonly byte[]? _configBackup;
+
+    public WindowsStatusWindowServerTargetTests(Pim.Client.App.Tests.WpfApplicationFixture wpf)
+    {
+        _wpf = wpf;
+        _dir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-wpf-status-target-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
+        _tokenPath = Path.Combine(_dir, "token.json");
+        _configPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "PIM",
+            "config.json");
+        _configBackup = File.Exists(_configPath)
+            ? File.ReadAllBytes(_configPath)
+            : null;
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (_configBackup is null)
+            {
+                if (File.Exists(_configPath))
+                {
+                    File.Delete(_configPath);
+                }
+            }
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_configPath)!);
+                File.WriteAllBytes(_configPath, _configBackup);
+            }
+        }
+        catch
+        {
+        }
+
+        try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public async Task SavingPathCaseVariant_SwitchesTargetAndClearsSession()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = OldUrl;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var handler = new StatusHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(OldUrl);
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync(
+            "old@example.test",
+            "synthetic-password"));
+        Assert.True(auth.IsAuthenticated);
+        Assert.True(File.Exists(_tokenPath));
+        var requestsAtSave = handler.Requests.Count;
+        var normalizedApiTarget = NewUrl + "/api/v1";
+
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        TaskCompletionSource<(bool ServerPage, bool LoginPage)>? loginSeen = null;
+        LoginWindowObserver? observer = null;
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+
+                    var saveButton = FindButtonByContent(window, "保存");
+                    window.ServerUrlBox.Text = NewUrl;
+
+                    loginSeen = new TaskCompletionSource<(bool ServerPage, bool LoginPage)>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    observer = new LoginWindowObserver(window.Dispatcher, loginSeen);
+                    using var closer = new MessageBoxCloser();
+                    if (saveButton is not null)
+                    {
+                        saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    else
+                    {
+                        typeof(StatusWindow)
+                            .GetMethod(
+                                "OnSaveServerUrl",
+                                BindingFlags.Instance | BindingFlags.NonPublic)!
+                            .Invoke(window, new object[] { window, new RoutedEventArgs() });
+                    }
+
+                    // 修复后目标切换在第一个 await 之前同步完成；旧行为未切换时不等待登录窗。
+                    if (string.Equals(auth.ServerUrl, normalizedApiTarget, StringComparison.Ordinal))
+                    {
+                        await loginSeen.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    }
+                }
+                finally
+                {
+                    window.Close();
+                    observer?.Dispose();
+                    CloseLoginWindows();
+                }
+            });
+
+            var persisted = DaemonConfig.Load();
+            Assert.Equal(NewUrl, persisted.ServerUrl);
+            Assert.Equal(normalizedApiTarget, auth.ServerUrl);
+            Assert.False(auth.IsAuthenticated);
+            Assert.Null(auth.CurrentUserId);
+            Assert.Null(auth.CurrentUsername);
+            Assert.False(File.Exists(_tokenPath));
+            Assert.Equal(requestsAtSave, handler.Requests.Count);
+            Assert.NotNull(loginSeen);
+            var observed = await loginSeen!.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(observed.ServerPage);
+            Assert.False(observed.LoginPage);
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    private ServiceProvider BuildServices(ApiClient api, AuthService auth)
+    {
+        var root = Path.Combine(_dir, "services");
+        var downloader = new NoopArtifactDownloader();
+        var disk = new FixedDiskSpaceProbe();
+        var services = new ServiceCollection();
+        services.AddSingleton(api);
+        services.AddSingleton(auth);
+        services.AddSingleton(new KeyStatsCollectorService(api));
+        services.AddSingleton(new KeyStatsProcessManager());
+        services.AddSingleton(new ModelInstallStore(
+            Path.Combine(root, "models"),
+            downloader,
+            disk));
+        services.AddSingleton(new RuntimeInstallStore(
+            Path.Combine(root, "runtimes"),
+            downloader,
+            disk));
+        services.AddSingleton(new LocalAsrBacklogViewModel(
+            null,
+            new LocalAsrSchedulerSettingsStore(Path.Combine(root, "scheduler.json"))));
+        services.AddSingleton(new LocalRuntimeCatalogProvider(
+            operatorPath: Path.Combine(root, "catalog.json"),
+            shippedDirectory: Path.Combine(root, "shipped")));
+        return services.BuildServiceProvider();
+    }
+
+    private static IServiceProvider? SwapServices(IServiceProvider? provider)
+    {
+        var property = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)property.GetValue(null);
+        property.SetValue(null, provider);
+        return previous;
+    }
+
+    private static void SelectSettingsTab(DependencyObject root)
+    {
+        foreach (var tabControl in FindVisualChildren<TabControl>(root))
+        {
+            var settings = tabControl.Items
+                .OfType<TabItem>()
+                .FirstOrDefault(tab => string.Equals(
+                    tab.Header as string,
+                    "设置",
+                    StringComparison.Ordinal));
+            if (settings is not null)
+            {
+                settings.IsSelected = true;
+                return;
+            }
+        }
+    }
+
+    private static Button? FindButtonByContent(DependencyObject root, string content)
+    {
+        if (root is Button button
+            && string.Equals(button.Content as string, content, StringComparison.Ordinal))
+        {
+            return button;
+        }
+
+        foreach (var child in FindVisualChildren<DependencyObject>(root))
+        {
+            if (child is Button candidate
+                && string.Equals(candidate.Content as string, content, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject root)
+        where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var index = 0; index < count; index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is T match)
+            {
+                yield return match;
+            }
+
+            foreach (var descendant in FindVisualChildren<T>(child))
+            {
+                yield return descendant;
+            }
+        }
+    }
+
+    private static void CloseLoginWindows()
+    {
+        foreach (var window in Application.Current.Windows.OfType<LoginWindow>().ToArray())
+        {
+            window.Close();
+        }
+    }
+
+    private sealed class LoginWindowObserver : IDisposable
+    {
+        private readonly DispatcherTimer _timer;
+
+        public LoginWindowObserver(
+            Dispatcher dispatcher,
+            TaskCompletionSource<(bool ServerPage, bool LoginPage)> seen)
+        {
+            _timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(50),
+            };
+            _timer.Tick += (_, _) =>
+            {
+                var window = Application.Current.Windows.OfType<LoginWindow>().FirstOrDefault();
+                if (window is null)
+                {
+                    return;
+                }
+
+                seen.TrySetResult((window.ServerPageVisible, window.LoginPageVisible));
+                window.Close();
+                _timer.Stop();
+            };
+            _timer.Start();
+        }
+
+        public void Dispose()
+        {
+            _timer.Stop();
+        }
+    }
+
+    private sealed class MessageBoxCloser : IDisposable
+    {
+        private const uint WmCommand = 0x0111;
+        private const uint WmClose = 0x0010;
+        private const int IdOk = 1;
+
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Thread _thread;
+
+        public MessageBoxCloser()
+        {
+            _thread = new Thread(Run)
+            {
+                IsBackground = true,
+                Name = "PIM test message box closer",
+            };
+            _thread.Start();
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _thread.Join(TimeSpan.FromSeconds(2));
+            _stop.Dispose();
+        }
+
+        private void Run()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                var hwnd = FindWindow("#32770", "PIM");
+                if (hwnd != IntPtr.Zero)
+                {
+                    GetWindowThreadProcessId(hwnd, out var processId);
+                    if (processId == (uint)Environment.ProcessId)
+                    {
+                        PostMessage(hwnd, WmCommand, (IntPtr)IdOk, IntPtr.Zero);
+                        Thread.Sleep(50);
+                        if (IsWindow(hwnd))
+                        {
+                            PostMessage(hwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+                        }
+                    }
+                }
+
+                Thread.Sleep(20);
+            }
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string? className, string? windowName);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(
+            IntPtr hwnd,
+            uint message,
+            IntPtr wParam,
+            IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hwnd);
+    }
+
+    private sealed class NoopArtifactDownloader : IArtifactDownloader
+    {
+        public Task DownloadAsync(
+            Uri source,
+            string destinationPath,
+            long maxBytes,
+            IProgress<long>? progress,
+            CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+    }
+
+    private sealed class FixedDiskSpaceProbe : IDiskSpaceProbe
+    {
+        public long GetAvailableFreeBytes(string directoryPath) => long.MaxValue;
+    }
+
+    private sealed class StatusHandler : HttpMessageHandler
+    {
+        public List<Uri> Requests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            Requests.Add(uri);
+            if (request.Content is not null)
+            {
+                await request.Content.ReadAsStringAsync(cancellationToken);
+            }
+
+            if (uri.AbsolutePath.EndsWith("/api/v1/auth/login", StringComparison.Ordinal))
+            {
+                return Json(
+                    $$"""
+                    {
+                      "code": 0,
+                      "message": "ok",
+                      "timestamp": "2026-12-01T00:00:00Z",
+                      "data": {
+                        "accessToken": "old-access-token",
+                        "refreshToken": "old-refresh-token",
+                        "expiresAt": "{{DateTimeOffset.UtcNow.AddHours(2):O}}",
+                        "user": {
+                          "id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+                          "username": "old@example.test",
+                          "displayName": "Old User",
+                          "role": "user"
+                        }
+                      }
+                    }
+                    """);
+            }
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        }
+
+        private static HttpResponseMessage Json(string json)
+            => new(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    json,
+                    System.Text.Encoding.UTF8,
+                    "application/json"),
+            };
     }
 }
