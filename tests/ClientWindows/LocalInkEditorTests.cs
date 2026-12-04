@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 
@@ -37,6 +38,235 @@ public sealed class LocalInkEditorTests : IDisposable
         Assert.Equal(2, editor.Strokes.Count);
         Assert.NotEqual(first.Id, second.Id);
         Assert.Equal(new[] { first.Id, second.Id }, editor.Strokes.Select(stroke => stroke.Id));
+    }
+
+    [Fact]
+    public void PerStrokeBrushStyleIsCapturedAtStrokeStartAndSurvivesUndoRedoAndReload()
+    {
+        var editor = new LocalInkEditor(320, 180)
+        {
+            Brush = new LocalInkStyle(LocalInkPalette.RedColor, LocalInkPalette.ThinWidth),
+        };
+        editor.BeginStroke(new LocalInkPoint(10, 20, 0.5));
+        editor.AppendPoint(new LocalInkPoint(40, 50, 0.5));
+        editor.Brush = new LocalInkStyle(LocalInkPalette.BlueColor, LocalInkPalette.ThickWidth);
+        var first = editor.EndStroke();
+
+        editor.BeginStroke(new LocalInkPoint(80, 90, 0.5));
+        editor.AppendPoint(new LocalInkPoint(120, 130, 0.5));
+        var second = editor.EndStroke();
+
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.Equal(LocalInkPalette.RedColor, first.Color);
+        Assert.Equal(LocalInkPalette.ThinWidth, first.Width);
+        Assert.Equal(LocalInkPalette.BlueColor, second.Color);
+        Assert.Equal(LocalInkPalette.ThickWidth, second.Width);
+
+        Assert.True(editor.Undo());
+        Assert.Equal(
+            new[] { (LocalInkPalette.RedColor, LocalInkPalette.ThinWidth) },
+            editor.Strokes.Select(stroke => (stroke.Color, stroke.Width)));
+        Assert.True(editor.Redo());
+        Assert.Equal(
+            new[]
+            {
+                (LocalInkPalette.RedColor, LocalInkPalette.ThinWidth),
+                (LocalInkPalette.BlueColor, LocalInkPalette.ThickWidth),
+            },
+            editor.Strokes.Select(stroke => (stroke.Color, stroke.Width)));
+
+        var reopened = new LocalInkEditor(
+            LocalInkDocumentCodec.Parse(LocalInkDocumentCodec.Serialize(editor.CreateDocument())));
+        Assert.Equal(
+            editor.Strokes.Select(stroke => (stroke.Id, stroke.Color, stroke.Width)),
+            reopened.Strokes.Select(stroke => (stroke.Id, stroke.Color, stroke.Width)));
+    }
+
+    [Fact]
+    public void PartialEraserSplitsOneStrokeAsOneUndoStepAndPreservesStyles()
+    {
+        var editor = new LocalInkEditor(320, 180)
+        {
+            Brush = new LocalInkStyle(LocalInkPalette.RedColor, LocalInkPalette.ThickWidth),
+        };
+        DrawStroke(editor, 20, 100, 300, 100);
+        var crossed = editor.Strokes.Single();
+        editor.Brush = new LocalInkStyle(LocalInkPalette.BlueColor, LocalInkPalette.ThinWidth);
+        DrawStroke(editor, 20, 150, 300, 150);
+        var untouched = editor.Strokes[1];
+
+        var changed = editor.Erase(
+        [
+            new LocalInkPoint(150, 70, 1),
+            new LocalInkPoint(150, 130, 1),
+        ],
+            LocalInkEraserMode.Partial);
+
+        Assert.Equal(1, changed);
+        Assert.Equal(3, editor.Strokes.Count);
+        var left = editor.Strokes[0];
+        var right = editor.Strokes[1];
+        Assert.Equal(crossed.Id, left.Id);
+        Assert.NotEqual(crossed.Id, right.Id);
+        Assert.NotEqual(left.Id, right.Id);
+        Assert.Equal(20, left.Points[0].X);
+        Assert.True(left.Points[^1].X < 150);
+        Assert.Equal(300, right.Points[^1].X);
+        Assert.True(right.Points[0].X > 150);
+        Assert.All([left, right], stroke =>
+        {
+            Assert.Equal(LocalInkPalette.RedColor, stroke.Color);
+            Assert.Equal(LocalInkPalette.ThickWidth, stroke.Width);
+        });
+        Assert.Equal(untouched.Id, editor.Strokes[2].Id);
+        Assert.Equal(LocalInkPalette.BlueColor, editor.Strokes[2].Color);
+
+        Assert.True(editor.Undo());
+        Assert.Equal(new[] { crossed.Id, untouched.Id }, editor.Strokes.Select(stroke => stroke.Id));
+        Assert.True(editor.Redo());
+        Assert.Equal(3, editor.Strokes.Count);
+        Assert.Equal(
+            editor.Strokes.Select(stroke => stroke.Id).Distinct().Count(),
+            editor.Strokes.Count);
+    }
+
+    [Fact]
+    public void WholeStrokeEraserRemovesOnlyTouchedStrokesAndRedoReapplies()
+    {
+        var editor = new LocalInkEditor(320, 180)
+        {
+            Brush = new LocalInkStyle(LocalInkPalette.RedColor, LocalInkPalette.ThickWidth),
+        };
+        DrawStroke(editor, 20, 100, 300, 100);
+        var crossed = editor.Strokes.Single();
+        editor.Brush = new LocalInkStyle(LocalInkPalette.BlueColor, LocalInkPalette.ThinWidth);
+        DrawStroke(editor, 20, 150, 300, 150);
+        var untouched = editor.Strokes[1];
+
+        var changed = editor.Erase(
+        [
+            new LocalInkPoint(150, 80, 1),
+            new LocalInkPoint(150, 120, 1),
+        ],
+            LocalInkEraserMode.WholeStroke);
+
+        Assert.Equal(1, changed);
+        Assert.Equal(untouched.Id, Assert.Single(editor.Strokes).Id);
+        Assert.Equal(LocalInkPalette.BlueColor, editor.Strokes.Single().Color);
+        Assert.True(editor.Undo());
+        Assert.Equal(new[] { crossed.Id, untouched.Id }, editor.Strokes.Select(stroke => stroke.Id));
+        Assert.True(editor.Redo());
+        Assert.Equal(untouched.Id, Assert.Single(editor.Strokes).Id);
+    }
+
+    [Fact]
+    public void EraserMissIsANoOpWithoutAnExtraUndoStep()
+    {
+        var editor = new LocalInkEditor(320, 180);
+        DrawStroke(editor, 20, 20, 80, 80);
+
+        var changed = editor.Erase(
+        [
+            new LocalInkPoint(250, 150, 1),
+            new LocalInkPoint(280, 160, 1),
+        ],
+            LocalInkEraserMode.Partial);
+
+        Assert.Equal(0, changed);
+        Assert.Single(editor.Strokes);
+        Assert.True(editor.Undo());
+        Assert.Empty(editor.Strokes);
+        Assert.True(editor.CanRedo);
+        Assert.True(editor.Redo());
+        Assert.Single(editor.Strokes);
+    }
+
+    [Fact]
+    public async Task PartialEraserPreservesUntouchedDuplicateSamplesAndStyleAcrossStoreReload()
+    {
+        var editor = new LocalInkEditor(620, 320);
+        var untouched = new LocalInkStroke(
+            Guid.NewGuid(),
+            [
+                new LocalInkPoint(60, 120, 0.5),
+                new LocalInkPoint(100, 120, 0.5),
+                new LocalInkPoint(100, 120, 0.9),
+                new LocalInkPoint(140, 120, 0.5),
+            ],
+            LocalInkPalette.BlueColor,
+            LocalInkPalette.ThinWidth);
+        editor.AddCompletedStroke(untouched);
+        var target = new LocalInkStroke(
+            Guid.NewGuid(),
+            [
+                new LocalInkPoint(500, 250, 0.4),
+                new LocalInkPoint(550, 250, 0.6),
+            ],
+            LocalInkPalette.RedColor,
+            LocalInkPalette.MediumWidth);
+        editor.AddCompletedStroke(target);
+
+        var changed = editor.Erase(
+        [
+            new LocalInkPoint(525, 220, 1),
+            new LocalInkPoint(525, 280, 1),
+        ],
+            LocalInkEraserMode.Partial);
+
+        Assert.Equal(1, changed);
+        var untouchedAfterErase = Assert.Single(
+            editor.Strokes.Where(stroke => stroke.Id == untouched.Id));
+        AssertStrokeSamples(untouched, untouchedAfterErase);
+        Assert.Equal(untouched.Color, untouchedAfterErase.Color);
+        Assert.Equal(untouched.Width, untouchedAfterErase.Width);
+        Assert.Equal(3, editor.Strokes.Count);
+        var targetPiece = Assert.Single(
+            editor.Strokes.Where(stroke => stroke.Id == target.Id));
+        Assert.NotEqual(
+            target.Points.Select(point => (point.X, point.Y, point.Pressure)),
+            targetPiece.Points.Select(point => (point.X, point.Y, point.Pressure)));
+
+        Assert.True(editor.Undo());
+        Assert.Equal(2, editor.Strokes.Count);
+        var untouchedAfterUndo = Assert.Single(
+            editor.Strokes.Where(stroke => stroke.Id == untouched.Id));
+        AssertStrokeSamples(untouched, untouchedAfterUndo);
+        Assert.Equal(untouched.Color, untouchedAfterUndo.Color);
+        Assert.Equal(untouched.Width, untouchedAfterUndo.Width);
+
+        var pngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3 };
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("D08 未命中笔迹采样保全");
+        var saved = await store.AddHandwritingAsync(
+            note.NoteId,
+            new MemoryStream(pngBytes),
+            editor.Serialize(),
+            "D08 未命中笔迹采样保全",
+            620,
+            320,
+            expectedCurrentVersionId: note.CurrentVersionId);
+        Assert.NotEqual(note.CurrentVersionId, saved.CurrentVersionId);
+
+        var reopenedStore = new LocalNoteStore(_root);
+        var reopenedNote = await reopenedStore.LoadAsync(note.NoteId);
+        var source = Assert.Single(
+            reopenedNote.Materials.Where(material =>
+                material.Kind == LocalNoteMaterialKind.HandwritingSource));
+        var sourceText = await File.ReadAllTextAsync(
+            Path.Combine(reopenedStore.Root, source.RelativePath),
+            new UTF8Encoding(false, true));
+        var reloaded = LocalInkDocumentCodec.Parse(sourceText);
+        var untouchedReloaded = Assert.Single(
+            reloaded.Strokes.Where(stroke => stroke.Id == untouched.Id));
+        AssertStrokeSamples(untouched, untouchedReloaded);
+        Assert.Equal(untouched.Color, untouchedReloaded.Color);
+        Assert.Equal(untouched.Width, untouchedReloaded.Width);
+        var targetReloaded = Assert.Single(
+            reloaded.Strokes.Where(stroke => stroke.Id == target.Id));
+        Assert.Equal(
+            target.Points.Select(point => (point.X, point.Y, point.Pressure)),
+            targetReloaded.Points.Select(point => (point.X, point.Y, point.Pressure)));
     }
 
     [Fact]
@@ -302,9 +532,90 @@ public sealed class LocalInkEditorTests : IDisposable
     }
 
     [Fact]
+    public void ResizeCanvasIsOneUndoStepAndReopensAtTheAuthoredSize()
+    {
+        var editor = new LocalInkEditor(320, 240);
+        DrawStroke(editor, 20, 30, 120, 90);
+        var originalPoints = editor.Strokes.Single().Points
+            .Select(point => (point.X, point.Y))
+            .ToArray();
+
+        Assert.True(editor.ResizeCanvas(400, 260));
+        Assert.Equal(400, editor.Width);
+        Assert.Equal(260, editor.Height);
+        Assert.Equal(
+            originalPoints,
+            editor.Strokes.Single().Points.Select(point => (point.X, point.Y)));
+
+        Assert.True(editor.Undo());
+        Assert.Equal(320, editor.Width);
+        Assert.Equal(240, editor.Height);
+        Assert.Single(editor.Strokes);
+
+        Assert.True(editor.Redo());
+        Assert.Equal(400, editor.Width);
+        Assert.Equal(260, editor.Height);
+        var reopened = new LocalInkEditor(
+            LocalInkDocumentCodec.Parse(
+                LocalInkDocumentCodec.Serialize(editor.CreateDocument())));
+        Assert.Equal(400, reopened.Width);
+        Assert.Equal(260, reopened.Height);
+        Assert.Equal(
+            originalPoints,
+            reopened.Strokes.Single().Points.Select(point => (point.X, point.Y)));
+    }
+
+    [Fact]
+    public void ResizeCanvasRejectsShrinkingBelowFullStrokeWidthAndPadding()
+    {
+        var editor = new LocalInkEditor(320, 240)
+        {
+            Brush = new LocalInkStyle(
+                LocalInkPalette.InkColor,
+                LocalInkPalette.ThickWidth),
+        };
+        DrawStroke(editor, 20, 20, 300, 200);
+
+        Assert.Throws<InvalidDataException>(() =>
+            editor.ResizeCanvas(250, 240));
+        Assert.Equal(320, editor.Width);
+        Assert.Equal(240, editor.Height);
+        Assert.Single(editor.Strokes);
+        Assert.Equal(320, editor.CreateDocument().Width);
+    }
+
+    [Fact]
+    public void ResizeCanvasKeepsAxesIndependentWhenOneAxisIsAlreadyTight()
+    {
+        var editor = new LocalInkEditor(320, 240)
+        {
+            Brush = new LocalInkStyle(
+                LocalInkPalette.InkColor,
+                LocalInkPalette.ThickWidth),
+        };
+        DrawStroke(editor, 300, 40, 319, 90);
+
+        Assert.True(editor.ResizeCanvas(320, 300));
+        Assert.Equal(320, editor.Width);
+        Assert.Equal(300, editor.Height);
+        Assert.Single(editor.Strokes);
+
+        Assert.Throws<InvalidDataException>(() =>
+            editor.ResizeCanvas(300, 300));
+        Assert.Equal(320, editor.Width);
+        Assert.Equal(300, editor.Height);
+    }
+
+    [Fact]
     public void InvalidOrOutOfBoundsInputIsRejectedWithoutChangingTheDocument()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new LocalInkEditor(0, 420));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LocalInkEditor(79, 420));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LocalInkEditor(2049, 420));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LocalInkEditor(320, 79));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LocalInkEditor(320, 4097));
+        _ = new LocalInkEditor(80, 80);
+        _ = new LocalInkEditor(2048, 4096);
         var editor = new LocalInkEditor(320, 180);
 
         Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -329,6 +640,58 @@ public sealed class LocalInkEditorTests : IDisposable
         Assert.NotNull(accepted);
         Assert.Equal(accepted.Id, Assert.Single(editor.Strokes).Id);
         Assert.False(editor.CanRedo);
+    }
+
+    [Fact]
+    public void EditingAndMovingStrokesPreservesUnknownFields()
+    {
+        const string json = """
+            {
+              "schemaVersion": 1,
+              "width": 320,
+              "height": 180,
+              "futureRoot": "root",
+              "strokeIds": ["11111111-1111-4111-8111-111111111111"],
+              "strokeStyles": [{"color": "#b8373c", "width": 1.8, "futureStyle": 7}],
+              "strokes": [
+                {
+                  "color": "#b8373c",
+                  "width": 1.8,
+                  "futureStroke": "stroke",
+                  "points": [
+                    {"x": 10, "y": 20, "pressure": 0.5, "futurePoint": 1},
+                    {"x": 30, "y": 40, "pressure": 0.5, "futurePoint": 2}
+                  ]
+                }
+              ]
+            }
+            """;
+        var editor = new LocalInkEditor(LocalInkDocumentCodec.Parse(json));
+        var moved = editor.Strokes[0] with
+        {
+            Points = editor.Strokes[0].Points
+                .Select(point => new LocalInkPoint(point.X + 5, point.Y, point.Pressure))
+                .ToArray(),
+        };
+
+        Assert.Equal(1, editor.UpdateStrokeGeometry([moved]));
+        editor.BeginStroke(new LocalInkPoint(60, 80, 0.5));
+        editor.AppendPoint(new LocalInkPoint(100, 120, 0.5));
+        Assert.NotNull(editor.EndStroke());
+
+        using var saved = JsonDocument.Parse(
+            LocalInkDocumentCodec.Serialize(editor.CreateDocument()));
+        var root = saved.RootElement;
+        Assert.Equal("root", root.GetProperty("futureRoot").GetString());
+        Assert.Equal(7, root.GetProperty("strokeStyles")[0].GetProperty("futureStyle").GetInt32());
+        var stroke = root.GetProperty("strokes")[0];
+        Assert.Equal("stroke", stroke.GetProperty("futureStroke").GetString());
+        Assert.Equal(
+            new[] { 1, 2 },
+            stroke.GetProperty("points").EnumerateArray()
+                .Select(point => point.GetProperty("futurePoint").GetInt32()));
+        Assert.Equal(15d, stroke.GetProperty("points")[0].GetProperty("x").GetDouble());
+        Assert.Equal(2, root.GetProperty("strokes").GetArrayLength());
     }
 
     [Fact]
@@ -608,6 +971,14 @@ public sealed class LocalInkEditorTests : IDisposable
         Assert.Equal(
             expected.SelectMany(stroke => stroke.Points.Select(point => (point.X, point.Y))),
             actual.SelectMany(stroke => stroke.Points.Select(point => (point.X, point.Y))));
+    }
+
+    private static void AssertStrokeSamples(LocalInkStroke expected, LocalInkStroke actual)
+    {
+        Assert.Equal(expected.Id, actual.Id);
+        Assert.Equal(
+            expected.Points.Select(point => (point.X, point.Y, point.Pressure)),
+            actual.Points.Select(point => (point.X, point.Y, point.Pressure)));
     }
 
     private static LocalNoteMaterial Material(

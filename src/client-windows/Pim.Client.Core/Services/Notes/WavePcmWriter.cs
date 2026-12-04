@@ -149,9 +149,10 @@ public sealed class WavePcmWriter : IDisposable
     private WavePcmResult BuildResult()
     {
         var blockAlign = _channels * (_bitsPerSample / 8);
-        var duration = _sampleRate <= 0 || blockAlign <= 0
+        var bytesPerSecond = _sampleRate * blockAlign;
+        var duration = _dataBytes <= 0 || bytesPerSecond <= 0
             ? TimeSpan.Zero
-            : TimeSpan.FromSeconds((double)_dataBytes / blockAlign / _sampleRate);
+            : TimeSpan.FromTicks(_dataBytes * TimeSpan.TicksPerSecond / bytesPerSecond);
         return new WavePcmResult(_dataBytes, duration, _peakLevel);
     }
 

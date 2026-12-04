@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Pim.Client.Core.Contract;
 
 namespace Pim.Client.Core.Services;
@@ -209,10 +210,6 @@ public class ApiClient
     public Task<AuthResponseApiResponse?> LoginAsync(LoginRequest request, CancellationToken ct = default)
         => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Login, request, ct);
 
-    /// <summary><c>POST /api/v1/auth/register</c>（匿名）。</summary>
-    public Task<AuthResponseApiResponse?> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
-        => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Register, request, ct);
-
     /// <summary>
     /// <c>POST /api/v1/auth/refresh</c>（匿名）。
     /// 与其它方法一样不触发任何令牌续期：否则会出现
@@ -315,11 +312,25 @@ public class ApiClient
     /// <summary><c>POST /api/v1/calendar/events</c>。</summary>
     public Task<EventResponseApiResponse?> CreateCalendarEventAsync(
         CreateEventRequest request,
+        Guid? clientOperationId = null,
         CancellationToken ct = default)
-        => SendJsonAsync<EventResponseApiResponse>(
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var queryValues = clientOperationId is null
+            ? null
+            : new (string Name, string? Value)[]
+            {
+                ("clientOperationId", RequireGuid(
+                    clientOperationId.Value,
+                    nameof(clientOperationId)).ToString("D")),
+            };
+        return SendAsync<EventResponseApiResponse>(
             ContractOperation.CreateCalendarEvent,
-            request ?? throw new ArgumentNullException(nameof(request)),
-            ct);
+            null,
+            request,
+            ct,
+            queryValues: queryValues);
+    }
 
     /// <summary><c>GET /api/v1/calendar/task-books</c>。</summary>
     public Task<TaskBookDtoIReadOnlyListApiResponse?> GetTaskBooksAsync(
@@ -764,7 +775,8 @@ public class ApiClient
                 ct),
             ct,
             allowTokenRenewal: true,
-            clientLease).ConfigureAwait(false);
+            clientLease,
+            captureNoteError: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -804,11 +816,21 @@ public class ApiClient
         {
             response.EnsureSuccessStatusCode();
 
-            var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (!string.Equals(mediaType, "application/octet-stream", StringComparison.OrdinalIgnoreCase))
+            var contentType = response.Content.Headers.ContentType;
+            var mediaType = contentType?.MediaType;
+            if (!ContractOperation.DownloadNoteMaterialFile.ResponseMediaTypes.Any(
+                    allowed => string.Equals(
+                        allowed,
+                        mediaType,
+                        StringComparison.OrdinalIgnoreCase)
+                        || allowed.Contains(';')
+                            && string.Equals(
+                                allowed,
+                                contentType?.ToString(),
+                                StringComparison.OrdinalIgnoreCase)))
             {
                 throw new InvalidDataException(
-                    "note material response must use application/octet-stream content type");
+                    "note material response must use a contract-declared content type");
             }
 
             var declaredLength = response.Content.Headers.ContentLength;
@@ -1025,6 +1047,50 @@ public class ApiClient
                 ("versionId", RequireGuid(versionId, nameof(versionId)).ToString("D")),
             ]);
 
+    /// <summary>
+    /// <c>GET /api/v1/search?q=&amp;scope=note&amp;match=&amp;sort=&amp;page=&amp;pageSize=</c>。
+    /// Matching, grouping, ordering and paging remain server-owned.
+    /// </summary>
+    public Task<GlobalSearchResultApiResponse?> SearchAsync(
+        string query,
+        string scope = "note",
+        string? match = null,
+        string? sort = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        if (page < 1)
+            throw new ArgumentOutOfRangeException(nameof(page));
+        if (pageSize is < 1 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(pageSize));
+
+        return SendAsync<GlobalSearchResultApiResponse>(
+            ContractOperation.Search,
+            null,
+            null,
+            ct,
+            queryValues:
+            [
+                ("q", query),
+                ("scope", scope),
+                ("match", match),
+                ("sort", sort),
+                ("page", page.ToString(CultureInfo.InvariantCulture)),
+                ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)),
+            ]);
+    }
+
+    /// <summary><c>GET /api/v1/native-notes/{noteId}/current</c>。</summary>
+    public Task<NoteMaterialVersionDtoApiResponse?> GetNativeNoteCurrentAsync(
+        Guid noteId,
+        CancellationToken ct = default)
+        => SendAsync<NoteMaterialVersionDtoApiResponse>(
+            ContractOperation.GetNativeNoteCurrent,
+            [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
+            null,
+            ct);
+
     /// <summary><c>GET /api/v1/native-notes/derived-artifacts?noteId=</c>。</summary>
     public Task<NoteDerivedArtifactDtoIReadOnlyListApiResponse?> GetNoteDerivedArtifactsAsync(
         Guid noteId,
@@ -1197,11 +1263,15 @@ public class ApiClient
             + operation.ResolveQuery(queryValues ?? []);
 
         var clientLease = CaptureClientLease();
+        var captureNoteError = operation == ContractOperation.Search
+            || operation == ContractOperation.BeginNoteMaterialUpload
+            || operation == ContractOperation.CompleteNoteMaterialUpload;
         return await SendWithAuthRetryAsync<TResponse>(
             () => SendHttpAsync(clientLease.Client, operation, relativePath, body, ct),
             ct,
             allowTokenRenewal,
-            clientLease);
+            clientLease,
+            captureNoteError);
     }
 
     private Task<HttpResponseMessage> SendHttpAsync(
@@ -1241,13 +1311,23 @@ public class ApiClient
         Func<Task<HttpResponseMessage>> request,
         CancellationToken ct,
         bool allowTokenRenewal,
-        ClientLease clientLease)
+        ClientLease clientLease,
+        bool captureNoteError)
     {
         using var response = await SendResponseWithAuthRetryAsync(
             request,
             ct,
             allowTokenRenewal,
             clientLease).ConfigureAwait(false);
+
+        if (captureNoteError && !response.IsSuccessStatusCode)
+        {
+            var failure = await NoteApiResponseException.ReadAsync(response, ct).ConfigureAwait(false);
+            if (failure is not null)
+            {
+                throw failure;
+            }
+        }
 
         response.EnsureSuccessStatusCode();
 
@@ -1798,6 +1878,56 @@ public class ApiClient
         HttpClient Client,
         long Generation,
         long ExternalCredentialGeneration);
+}
+
+public sealed class NoteApiResponseException(
+    HttpStatusCode status, int? code, string? correlationId, string? reason)
+    : HttpRequestException($"HTTP {(int)status} {status}", null, status)
+{
+    public int? Code { get; } = code;
+    public string? CorrelationId { get; } = correlationId;
+    public string? Reason { get; } = reason;
+
+    internal static async Task<NoteApiResponseException?> ReadAsync(
+        HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        string? correlationId = null;
+        if (response.Headers.TryGetValues("X-Correlation-Id", out var values)
+            && values.FirstOrDefault() is { Length: > 0 and <= 128 } id
+            && id.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' or ':'))
+        {
+            correlationId = id;
+        }
+
+        int? code = null;
+        string? reason = null;
+        if (response.Content.Headers.ContentType?.MediaType == "application/json")
+        {
+            try
+            {
+                using var payload = await response.Content.ReadFromJsonAsync<JsonDocument>(
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (payload?.RootElement is { ValueKind: JsonValueKind.Object } body
+                    && body.TryGetProperty("code", out var value)
+                    && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var apiCode))
+                {
+                    code = apiCode;
+                    if (body.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
+                    {
+                        reason = message.GetString();
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or IOException)
+            {
+                // Preserve the HTTP status and header even when the error payload cannot be decoded.
+            }
+        }
+
+        return correlationId is null && code is null
+            ? null
+            : new NoteApiResponseException(response.StatusCode, code, correlationId, reason);
+    }
 }
 
 internal sealed class LeaveOpenReadStream : Stream

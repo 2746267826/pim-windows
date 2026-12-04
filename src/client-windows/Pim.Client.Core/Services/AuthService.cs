@@ -109,29 +109,6 @@ public class AuthService
         return true;
     }
 
-    public async Task<string?> RegisterAsync(
-        string username, string email, string password, string? displayName)
-    {
-        EnsureCredentialTransportIsSecure();
-        var result = await _apiClient.RegisterAsync(new RegisterRequest
-        {
-            Username = username,
-            Email = email,
-            Password = password,
-            DisplayName = displayName,
-        });
-
-        if (result is { Code: 0, Data: not null })
-        {
-            ApplyTokensAndSave(result.Data);
-            return null;
-        }
-
-        return result is null
-            ? "服务器无响应"
-            : $"错误码 {result.Code}: {result.Message}";
-    }
-
     public async Task<TokenRestoreResult> TryRestoreTokenDetailedAsync()
     {
         try
@@ -382,7 +359,7 @@ public class AuthService
     }
 
     /// <summary>
-    /// 密码、注册信息和 refresh token 都只能发往安全地址。ApiClient 已经在
+    /// 密码和 refresh token 都只能发往安全地址。ApiClient 已经在
     /// SetBaseUrl/构造时拦截远程 HTTP；这里再守一次，避免未来新增调用方绕开边界。
     /// </summary>
     private void EnsureCredentialTransportIsSecure()

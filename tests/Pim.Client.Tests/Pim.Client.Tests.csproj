@@ -20,6 +20,7 @@
   <ItemGroup>
     <!-- 显式列出用例文件：清单即范围，新增文件时必须显式加入（避免"悄悄不被执行"） -->
     <Compile Include="../ClientWindows/ApiClientDefaultsTests.cs" />
+    <Compile Include="../ClientWindows/AppLaunchCommandTests.cs" />
     <Compile Include="../ClientWindows/ApiContentEndpointPolicyTests.cs" />
     <Compile Include="../ClientWindows/ApiContentIntegrityValidatorTests.cs" />
     <Compile Include="../ClientWindows/ArtifactDownloaderSecurityTests.cs" />
@@ -29,8 +30,11 @@
     <Compile Include="../ClientWindows/BrowserBridgeServiceTests.cs" />
     <Compile Include="../ClientWindows/CloudNoteMaterialServiceTests.cs" />
     <Compile Include="../ClientWindows/NoteTaskSuggestionServiceTests.cs" />
+    <Compile Include="../ClientWindows/NoteTaskSuggestionEventTests.cs" />
+    <Compile Include="../ClientWindows/NoteTaskSuggestionCalendarPolicyTests.cs" />
     <Compile Include="../ClientWindows/AppKnowledgeServiceTests.cs" />
     <Compile Include="../ClientWindows/NoteMaterialRestoreTests.cs" />
+    <Compile Include="../ClientWindows/NotePayloadCleanupTests.cs" />
     <Compile Include="../ClientWindows/NoteProcessingStatusTests.cs" />
     <Compile Include="../ClientWindows/ContractBoundaryTests.cs" />
     <Compile Include="../ClientWindows/EndpointHeartbeatReporterTests.cs" />
@@ -45,6 +49,7 @@
     <Compile Include="../ClientWindows/ControlledProcessRunnerCoreTests.cs" />
     <Compile Include="../ClientWindows/CpuLoadSamplerTests.cs" />
     <Compile Include="../ClientWindows/CalendarTaskServiceTests.cs" />
+    <Compile Include="../ClientWindows/CalendarEventDraftKeyTests.cs" />
     <Compile Include="../ClientWindows/DeviceCenterServiceTests.cs" />
     <Compile Include="../ClientWindows/RemoteComputerHistoryServiceTests.cs" />
     <Compile Include="../ClientWindows/ServerUrlSecurityTests.cs" />
@@ -54,13 +59,24 @@
     <Compile Include="../ClientWindows/LocalAsrApiTransportTests.cs" />
     <Compile Include="../ClientWindows/LocalRuntimeResourceBackoffTests.cs" />
     <Compile Include="../ClientWindows/LocalNoteStoreTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteListTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteClockEvidenceTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteFrozenBundleClockTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteLegacyEditTimeTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteFlowDocumentTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteFailureTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteReviewGapTests.cs" />
+    <Compile Include="../ClientWindows/NativeNotePresentationTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteInteractionStateTests.cs" />
     <Compile Include="../ClientWindows/LocalInkEditorTests.cs" />
     <Compile Include="../ClientWindows/LocalInkDocumentCodecTests.cs" />
+    <Compile Include="../ClientWindows/LocalInkPreferenceStoreTests.cs" />
     <Compile Include="../ClientWindows/ModelInstallStoreTests.cs" />
     <Compile Include="../ClientWindows/RuntimeInstallStoreTests.cs" />
     <Compile Include="../ClientWindows/NativeTrackerTimelineTests.cs" />
     <Compile Include="../ClientWindows/NativePlannerTrayEntryTests.cs" />
     <Compile Include="../ClientWindows/NoteMaterialFileDownloadTests.cs" />
+    <Compile Include="../ClientWindows/NoteSearchServiceTests.cs" />
     <Compile Include="../ClientWindows/SiteChannelEndToEndTests.cs" />
     <Compile Include="../ClientWindows/SiteChannelTests.cs" />
     <Compile Include="../ClientWindows/SiteChannelStatusTests.cs" />

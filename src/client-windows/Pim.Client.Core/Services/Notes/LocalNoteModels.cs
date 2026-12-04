@@ -18,6 +18,7 @@ public enum LocalNoteCheckpointReason
 {
     Initial,
     ManualSave,
+    Finished,
     MaterialAdded,
     RecordingAdded,
     ImportedPackage,
@@ -47,16 +48,47 @@ public sealed record LocalNoteDocument
     public int SchemaVersion { get; init; } = 1;
     public required Guid NoteId { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
-    public required DateTimeOffset UpdatedAt { get; init; }
+    /// <summary>
+    /// Last content edit. <c>null</c> keeps a readable legacy note whose
+    /// <c>note.json</c> has a trustworthy <c>createdAt</c> but no edit time;
+    /// it is absent (not zero) so the unknown state survives reopen and is
+    /// never replaced by a file mtime or a task/upload clock.
+    /// </summary>
+    public DateTimeOffset? UpdatedAt { get; init; }
     public required Guid CurrentVersionId { get; init; }
     public required string Title { get; init; }
     public required string Markdown { get; init; }
     public required List<LocalNoteMaterial> Materials { get; init; }
+    public LocalNoteInterruptedRecording? InterruptedRecording { get; init; }
+    public List<LocalNoteInterruptedRecording> InterruptedRecordings { get; init; } = [];
     public LocalNoteServerSource? ServerSource { get; init; }
+    public LocalNotePayloadState PayloadState { get; init; } = LocalNotePayloadState.Present;
+    public LocalNotePayloadCleanupReceipt? LastCleanup { get; init; }
 
     [JsonIgnore]
     public bool IsServerSourceReadOnly => ServerSource is not null;
+
+    [JsonIgnore]
+    public bool IsLocalPayloadCleaned =>
+        PayloadState is LocalNotePayloadState.Cleaned or LocalNotePayloadState.PartlyCleaned;
+
+    [JsonIgnore]
+    public IReadOnlyList<LocalNoteInterruptedRecording> EffectiveInterruptedRecordings
+        => InterruptedRecordings.Count > 0
+            ? InterruptedRecordings
+            : InterruptedRecording is { } legacy
+                ? [legacy]
+                : [];
 }
+
+public sealed record LocalNoteInterruptedRecording(
+    Guid RecordingId,
+    int RecordingNumber,
+    int NextRecordingSegment,
+    DateTimeOffset InterruptedAt,
+    string Reason,
+    int? RecoveredSegmentCount = null,
+    int? PendingSegmentCount = null);
 
 public sealed record LocalNoteVersion
 {
@@ -64,6 +96,14 @@ public sealed record LocalNoteVersion
     public required Guid NoteId { get; init; }
     public required Guid VersionId { get; init; }
     public Guid? ParentVersionId { get; init; }
+    /// <summary>
+    /// Content edit time captured when this version was frozen. <c>null</c> for
+    /// historical frozen versions and for a legacy note whose edit time is
+    /// unknown; it is omitted from the server bundle rather than replaced by
+    /// the version or creation clock.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ContentUpdatedAt { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
     public required LocalNoteCheckpointReason Reason { get; init; }
     public required string Title { get; init; }
@@ -72,6 +112,8 @@ public sealed record LocalNoteVersion
     public required List<Guid> MaterialIds { get; init; }
     public IReadOnlyList<LocalNoteMaterial> Materials { get; init; } = [];
     public LocalNoteServerSource? ServerSource { get; init; }
+    public LocalNotePayloadState PayloadState { get; init; } = LocalNotePayloadState.Present;
+    public LocalNotePayloadCleanupReceipt? LastCleanup { get; init; }
 }
 
 public sealed record LocalNoteServerSource(
@@ -82,7 +124,14 @@ public sealed record LocalNoteServerSource(
     string NoteJson,
     string DocumentMarkdown,
     IReadOnlyList<LocalNoteServerSourceBlock> Blocks,
-    IReadOnlyList<LocalNoteServerSourceFile> Files);
+    IReadOnlyList<LocalNoteServerSourceFile> Files)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ServerUrl { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AccountId { get; init; }
+}
 
 public sealed record LocalNoteServerSourceBlock(
     string Id,
@@ -108,10 +157,40 @@ public sealed record LocalNoteSummary(
     string Title,
     string Preview,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt,
+    DateTimeOffset? UpdatedAt,
     int MaterialCount,
     int RecordingCount,
-    Guid CurrentVersionId);
+    Guid CurrentVersionId,
+    long? RecordingDurationMilliseconds = null,
+    bool IsServerSource = false,
+    Guid? ServerSourceNoteId = null,
+    Guid? ServerSourceVersionId = null,
+    string? ReadError = null)
+{
+    public Guid? InterruptedRecordingId { get; init; }
+    public IReadOnlyList<Guid> InterruptedRecordingIds { get; init; } = [];
+
+    [JsonIgnore]
+    public bool HasInterruptedRecording
+        => InterruptedRecordingIds.Count > 0 || InterruptedRecordingId is not null;
+
+    [JsonIgnore]
+    public string ListDisplayTitle => HasInterruptedRecording
+        ? $"{Title} · 录音已中断"
+        : Title;
+}
+
+public enum LocalNoteSort
+{
+    UpdatedAtDescending,
+    CreatedAtDescending,
+}
+
+public sealed record LocalNoteReadFailure(Guid? NoteId, string Message);
+
+public sealed record LocalNoteListResult(
+    IReadOnlyList<LocalNoteSummary> Notes,
+    IReadOnlyList<LocalNoteReadFailure> Failures);
 
 public sealed record LocalNoteMaterialInput(
     Stream Content,
@@ -120,7 +199,11 @@ public sealed record LocalNoteMaterialInput(
     string? MediaType = null,
     int? Width = null,
     int? Height = null,
-    long? DurationMilliseconds = null);
+    long? DurationMilliseconds = null,
+    Guid? RecordingId = null,
+    int? RecordingSegment = null,
+    int? RecordingChunkIndex = null,
+    long? RecordingSamples = null);
 
 public sealed record LocalNoteBundleExport(
     Guid NoteId,
@@ -161,7 +244,11 @@ public sealed record LocalNoteServerRestorePackage(
     string Title,
     string Markdown,
     IReadOnlyList<LocalNoteServerMaterialInput> Materials,
-    LocalNoteServerSource ServerSource);
+    LocalNoteServerSource ServerSource)
+{
+    public DateTimeOffset? CreatedAt { get; init; }
+    public DateTimeOffset? ContentUpdatedAt { get; init; }
+}
 
 public sealed record LocalNoteServerImport(
     Guid NoteId,
@@ -187,6 +274,9 @@ public sealed record LocalNoteCloudBinding
     public required string Phase { get; init; }
     public bool HasConflict { get; init; }
     public required DateTimeOffset UpdatedAt { get; init; }
+    public Guid? UploadAttemptId { get; init; }
+    public string? UploadError { get; init; }
+    public string? UploadCorrelationId { get; init; }
 }
 
 public sealed record LocalNoteImportLimits

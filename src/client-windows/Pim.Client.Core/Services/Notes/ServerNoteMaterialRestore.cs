@@ -33,7 +33,11 @@ public sealed record ServerNoteMaterialRestorePackage(
     string Title,
     string Markdown,
     IReadOnlyList<ServerNoteMaterialRestoreBlock> Blocks,
-    IReadOnlyList<ServerNoteMaterialRestoreFile> Files);
+    IReadOnlyList<ServerNoteMaterialRestoreFile> Files)
+{
+    public DateTimeOffset? CreatedAt { get; init; }
+    public DateTimeOffset? ContentUpdatedAt { get; init; }
+}
 
 /// <summary>
 /// Reads the server's schema-v1 input.json/manifest.json pair and checks the
@@ -98,13 +102,19 @@ public static class ServerNoteMaterialRestoreParser
             var blocks = ParseBlocks(note);
             var files = ParseFiles(manifestRoot);
             ValidateReferences(blocks, files, markdown);
+            var createdAt = ReadContentClock(note, "createdAtMillis", "CreatedAtMillis");
+            var updatedAt = ReadContentClock(note, "updatedAtMillis", "UpdatedAtMillis");
             return new ServerNoteMaterialRestorePackage(
                 noteId,
                 versionId,
                 title,
                 ProjectMarkdown(blocks, files),
                 blocks,
-                files);
+                files)
+            {
+                CreatedAt = createdAt,
+                ContentUpdatedAt = createdAt is { } created && updatedAt >= created ? updatedAt : null,
+            };
         }
         catch (LocalNoteStoreException)
         {
@@ -115,6 +125,16 @@ public static class ServerNoteMaterialRestoreParser
         {
             throw new LocalNoteStoreException("服务器材料 schema-v1 元数据无效。", ex);
         }
+    }
+
+    private static DateTimeOffset? ReadContentClock(JsonElement note, params string[] names)
+    {
+        var property = PropertyOrNull(note, names);
+        return property is { ValueKind: JsonValueKind.Number } value
+            && value.TryGetInt64(out var millis)
+            && millis >= 0 && millis <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()
+            ? DateTimeOffset.FromUnixTimeMilliseconds(millis)
+            : null;
     }
 
     private static IReadOnlyList<ServerNoteMaterialRestoreBlock> ParseBlocks(JsonElement note)
@@ -154,7 +174,7 @@ public static class ServerNoteMaterialRestoreParser
                     null,
                     null,
                     null,
-                    RequiredString(raw, null, "text", "Text"),
+                    RequiredMarkdownText(raw),
                     null,
                     null,
                     null,
@@ -356,10 +376,7 @@ public static class ServerNoteMaterialRestoreParser
             if (file.Kind == "AudioChunk"
                 && (file.Segment is not > 0
                     || file.ChunkIndex is not > 0
-                    || !string.Equals(
-                        file.Path,
-                        $"recordings/{file.RecordingId}/s{file.Segment:D4}-c{file.ChunkIndex:D6}.wav",
-                        StringComparison.Ordinal)))
+                    || !IsRecordingChunkPath(file)))
             {
                 throw new LocalNoteStoreException($"服务器录音分片路径与索引不一致：{file.Path}");
             }
@@ -376,6 +393,14 @@ public static class ServerNoteMaterialRestoreParser
                 throw new LocalNoteStoreException("服务器 note.json、manifest 与 document.md 正文不一致。");
             }
         }
+    }
+
+    private static bool IsRecordingChunkPath(ServerNoteMaterialRestoreFile file)
+    {
+        var prefix = $"recordings/{file.RecordingId}/s{file.Segment:D4}-c{file.ChunkIndex:D6}";
+        return file.Path is var path
+            && (string.Equals(path, prefix + ".wav", StringComparison.Ordinal)
+                || string.Equals(path, prefix + ".opus", StringComparison.Ordinal));
     }
 
     private static string ProjectMarkdown(
@@ -518,6 +543,17 @@ public static class ServerNoteMaterialRestoreParser
         }
 
         return value.GetString()!;
+    }
+
+    private static string RequiredMarkdownText(JsonElement root)
+    {
+        var value = Property(root, "text", "Text");
+        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } text)
+        {
+            throw new LocalNoteStoreException("服务器 Markdown 块 text 字段无效。");
+        }
+
+        return text;
     }
 
     private static string? OptionalString(JsonElement root, params string[] names)

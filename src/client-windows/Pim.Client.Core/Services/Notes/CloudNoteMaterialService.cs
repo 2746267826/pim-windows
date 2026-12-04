@@ -8,7 +8,8 @@ namespace Pim.Client.Core.Services.Notes;
 public sealed record CloudNoteMaterialSyncResult(
     NoteMaterialUploadDto Upload,
     LocalNoteCloudBinding Binding,
-    IReadOnlyList<NoteMaterialUploadDto> Versions);
+    IReadOnlyList<NoteMaterialUploadDto> Versions,
+    LocalNotePayloadCleanupResult? Cleanup = null);
 
 public sealed record CloudNoteMaterialRestoreResult(
     NoteMaterialVersionDto ServerVersion,
@@ -16,17 +17,53 @@ public sealed record CloudNoteMaterialRestoreResult(
 
 public sealed record CloudNoteAccountScope(string ServerUrl, string AccountId);
 
+public sealed record CloudNoteSearchFailure(
+    string Code,
+    string Message,
+    string CorrelationId,
+    bool Retryable);
+
+public sealed record CloudNoteSearchPage(
+    string Query,
+    string Match,
+    string Sort,
+    int Page,
+    int PageSize,
+    int TotalCount,
+    int TotalPages,
+    DateTimeOffset GeneratedAt,
+    IReadOnlyList<SearchResult> Items,
+    CloudNoteSearchFailure? Failure,
+    CloudNoteAccountScope Account,
+    long AccountGeneration);
+
+public sealed record CloudNoteCurrentSearchTarget(
+    Guid NoteId,
+    Guid VersionId,
+    CloudNoteAccountScope Account,
+    long AccountGeneration);
+
 /// <summary>Uploads immutable local versions and reads owner-bound server versions and results.</summary>
-public sealed class CloudNoteMaterialService
+public sealed partial class CloudNoteMaterialService
 {
     private readonly ApiClient _api;
     private readonly LocalNoteStore _store;
     private readonly ServerNoteMaterialBundleBuilder _builder;
     private readonly Func<CloudNoteAccountScope?> _accountProvider;
     private readonly LocalNoteImportLimits _restoreLimits;
+    private readonly Func<Guid, bool>? _isNoteRecording;
     private long _accountGeneration;
 
     public CloudNoteMaterialService(ApiClient api, AuthService auth, LocalNoteStore store)
+        : this(api, auth, store, null)
+    {
+    }
+
+    public CloudNoteMaterialService(
+        ApiClient api,
+        AuthService auth,
+        LocalNoteStore store,
+        Func<Guid, bool>? isNoteRecording)
         : this(api, store, () =>
         {
             if (!auth.IsAuthenticated || string.IsNullOrWhiteSpace(auth.CurrentUserId))
@@ -39,7 +76,8 @@ public sealed class CloudNoteMaterialService
                 Guid.TryParse(auth.CurrentUserId, out var accountId)
                     ? accountId.ToString("D")
                     : throw new InvalidDataException("当前登录账号标识无效。"));
-        })
+        },
+        isNoteRecording: isNoteRecording)
     {
     }
 
@@ -47,7 +85,8 @@ public sealed class CloudNoteMaterialService
         ApiClient api,
         LocalNoteStore store,
         Func<CloudNoteAccountScope?> accountProvider,
-        LocalNoteImportLimits? restoreLimits = null)
+        LocalNoteImportLimits? restoreLimits = null,
+        Func<Guid, bool>? isNoteRecording = null)
     {
         _api = api ?? throw new ArgumentNullException(nameof(api));
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -55,6 +94,7 @@ public sealed class CloudNoteMaterialService
         _builder = new ServerNoteMaterialBundleBuilder(store);
         _restoreLimits = restoreLimits ?? LocalNoteImportLimits.Default;
         _restoreLimits.Validate();
+        _isNoteRecording = isNoteRecording;
         _api.ExternalScopeChanged += OnExternalScopeChanged;
     }
 
@@ -73,6 +113,13 @@ public sealed class CloudNoteMaterialService
         }
     }
 
+    /// <summary>
+    /// Raised after a binding write that belongs to the current local store.
+    /// The event never changes the operation result; the persisted file is the
+    /// source of truth.
+    /// </summary>
+    public event Action<LocalNoteCloudBinding>? UploadStateChanged;
+
     public async Task<CloudNoteMaterialSyncResult> UploadVersionAsync(
         Guid noteId,
         Guid versionId,
@@ -86,6 +133,7 @@ public sealed class CloudNoteMaterialService
 
         using var operation = BeginOperation();
         var account = operation.Account;
+        var attemptId = Guid.NewGuid();
         var bundle = await _builder.BuildAsync(noteId, versionId, cancellationToken);
         RequireOperationCurrent(operation);
         var binding = await _store.LoadCloudBindingAsync(
@@ -94,7 +142,52 @@ public sealed class CloudNoteMaterialService
             account.AccountId,
             cancellationToken);
         RequireOperationCurrent(operation);
+        if (binding is not null
+            && binding.LastVersionId == bundle.VersionId
+            && !binding.HasConflict)
+        {
+            var existingVersions = await LoadVersionsAsync(noteId, operation, cancellationToken)
+                .ConfigureAwait(false);
+            var completed = existingVersions.FirstOrDefault(item =>
+                string.Equals(item.VersionId, versionId.ToString("D"), StringComparison.Ordinal)
+                && !string.Equals(item.Phase, "Uploading", StringComparison.OrdinalIgnoreCase));
+            if (completed is not null)
+            {
+                var completedBinding = binding with
+                {
+                    BaseVersionId = ParseOptionalGuid(completed.BaseVersionId),
+                    CurrentVersionId = ParseOptionalGuid(completed.CurrentVersionId),
+                    Phase = completed.Phase,
+                    HasConflict = completed.HasConflict,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    UploadAttemptId = null,
+                    UploadError = null,
+                    UploadCorrelationId = null,
+                };
+                if (binding.UploadAttemptId is { } uploadAttemptId
+                    && uploadAttemptId != Guid.Empty)
+                {
+                    if (await _store.SaveCloudBindingIfAttemptAsync(
+                            completedBinding,
+                            uploadAttemptId,
+                            cancellationToken).ConfigureAwait(false))
+                    {
+                        NotifyUploadState(completedBinding);
+                    }
+                }
+                else if (!string.Equals(binding.Phase, "Uploaded", StringComparison.OrdinalIgnoreCase)
+                    || binding.CurrentVersionId != completedBinding.CurrentVersionId)
+                {
+                    await _store.SaveCloudBindingAsync(completedBinding, cancellationToken);
+                    NotifyUploadState(completedBinding);
+                }
+
+                return new CloudNoteMaterialSyncResult(completed, completedBinding, existingVersions);
+            }
+        }
+
         Guid? baseVersionId;
+        Guid? currentVersionId = binding?.CurrentVersionId;
         if (binding?.LastVersionId == versionId)
         {
             baseVersionId = binding.BaseVersionId;
@@ -113,6 +206,8 @@ public sealed class CloudNoteMaterialService
             baseVersionId = sameVersion is not null
                 ? ParseOptionalGuid(sameVersion.BaseVersionId)
                 : ParseOptionalGuid(existing.SingleOrDefault(item => item.IsCurrent)?.VersionId);
+            currentVersionId = ParseOptionalGuid(
+                existing.SingleOrDefault(item => item.IsCurrent)?.VersionId);
         }
         var request = new BeginNoteMaterialUploadRequest
         {
@@ -123,137 +218,207 @@ public sealed class CloudNoteMaterialService
             StorageConsent = true,
             VersionId = bundle.VersionId.ToString("D"),
         };
-        RequireOperationCurrent(operation);
-        var response = await _api.BeginNoteMaterialUploadAsync(request, cancellationToken)
-            .ConfigureAwait(false)
-            ?? throw new InvalidDataException("服务器没有返回材料上传状态。");
-        RequireOperationCurrent(operation);
-        var upload = RequireResponse(response.Code, response.Message, response.Data);
-        RequireUploadIdentity(upload, bundle.NoteId, bundle.VersionId);
-
-        var partSize = upload.Limits.PartSizeBytes;
-        if (partSize is < 1 or > 1_048_576)
-        {
-            throw new InvalidDataException("服务器返回了不受支持的材料分片大小；本机固定版本保持不变。");
-        }
-
-        if (upload.Files.Count != bundle.Files.Count
-            || upload.Files.Select(file => file.Index).Distinct().Count() != bundle.Files.Count)
-        {
-            throw new InvalidDataException("服务器材料文件数量或索引与本机固定清单不一致。");
-        }
-
-        foreach (var serverFile in upload.Files.OrderBy(file => file.Index))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (serverFile.Index < 0 || serverFile.Index >= bundle.Files.Count)
-            {
-                throw new InvalidDataException("服务器材料文件索引与固定清单不匹配。");
-            }
-
-            var localFile = bundle.Files[serverFile.Index];
-            if (!string.Equals(localFile.Path, serverFile.Path, StringComparison.Ordinal)
-                || !string.Equals(localFile.Kind, serverFile.Kind, StringComparison.Ordinal)
-                || !string.Equals(localFile.Sha256, serverFile.Sha256, StringComparison.Ordinal)
-                || localFile.SizeBytes != serverFile.SizeBytes)
-            {
-                throw new InvalidDataException("服务器材料索引与本机固定清单不一致；没有覆盖服务器内容。");
-            }
-
-            var expectedParts = localFile.SizeBytes == 0
-                ? 0
-                : checked((int)((localFile.SizeBytes + partSize - 1) / partSize));
-            if (expectedParts != serverFile.PartCount)
-            {
-                throw new InvalidDataException("服务器材料分片数量与本机固定清单不一致。");
-            }
-
-            var uploaded = serverFile.UploadedParts.ToHashSet();
-            if (uploaded.Any(part => part < 0 || part >= expectedParts)
-                || uploaded.Count != serverFile.UploadedParts.Count)
-            {
-                throw new InvalidDataException("服务器返回了无效或重复的已完成分片索引。");
-            }
-
-            for (var partIndex = 0; partIndex < expectedParts; partIndex++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (uploaded.Contains(partIndex))
-                {
-                    continue;
-                }
-
-                var offset = checked((long)partIndex * partSize);
-                var length = checked((int)Math.Min(partSize, localFile.SizeBytes - offset));
-                await using var source = localFile.OpenRead();
-                source.Position = offset;
-                var bytes = new byte[length];
-                await source.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
-                RequireOperationCurrent(operation);
-                var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-                await using var part = new MemoryStream(bytes, writable: false);
-                var partResponse = await _api.UploadNoteMaterialPartAsync(
-                        bundle.VersionId,
-                        serverFile.Index,
-                        partIndex,
-                        digest,
-                        part,
-                        cancellationToken)
-                    .ConfigureAwait(false)
-                    ?? throw new InvalidDataException("服务器没有返回材料分片状态。");
-                RequireOperationCurrent(operation);
-                RequireSuccess(partResponse.Code, partResponse.Message);
-            }
-        }
-
-        var completeResponse = await _api.CompleteNoteMaterialUploadAsync(
-                bundle.VersionId,
-                cancellationToken)
-            .ConfigureAwait(false)
-            ?? throw new InvalidDataException("服务器没有返回材料完成状态。");
-        RequireOperationCurrent(operation);
-        upload = RequireResponse(completeResponse.Code, completeResponse.Message, completeResponse.Data);
-        RequireUploadIdentity(upload, bundle.NoteId, bundle.VersionId);
-        if (string.Equals(upload.Phase, "Uploading", StringComparison.Ordinal))
-        {
-            throw new InvalidDataException("服务器仍将材料版本标记为上传中；本机未生成完成绑定。");
-        }
-
-        var versions = await LoadVersionsAsync(noteId, operation, cancellationToken)
-            .ConfigureAwait(false);
-        var updatedBinding = new LocalNoteCloudBinding
+        var uploadingBinding = new LocalNoteCloudBinding
         {
             NoteId = noteId,
             ServerUrl = account.ServerUrl,
             AccountId = account.AccountId,
             BaseVersionId = baseVersionId,
-            CurrentVersionId = ParseOptionalGuid(upload.CurrentVersionId),
+            CurrentVersionId = currentVersionId,
             LastVersionId = bundle.VersionId,
-            Phase = upload.Phase,
-            HasConflict = upload.HasConflict,
+            Phase = "Uploading",
+            HasConflict = false,
             UpdatedAt = DateTimeOffset.UtcNow,
+            UploadAttemptId = attemptId,
+            UploadError = null,
         };
-        RequireOperationCurrent(operation);
-        await _store.SaveCloudBindingAsync(updatedBinding, cancellationToken);
+        await SaveUploadStateAsync(
+            uploadingBinding,
+            cancellationToken);
         try
         {
             RequireOperationCurrent(operation);
-        }
-        catch
-        {
+            var response = await _api.BeginNoteMaterialUploadAsync(request, cancellationToken)
+                .ConfigureAwait(false)
+                ?? throw new InvalidDataException("服务器没有返回材料上传状态。");
+            RequireOperationCurrent(operation);
+            var upload = RequireResponse(response.Code, response.Message, response.Data);
+            RequireUploadIdentity(upload, bundle.NoteId, bundle.VersionId);
+
+            var partSize = upload.Limits.PartSizeBytes;
+            if (partSize is < 1 or > 1_048_576)
+            {
+                throw new InvalidDataException("服务器返回了不受支持的材料分片大小；本机固定版本保持不变。");
+            }
+
+            if (upload.Files.Count != bundle.Files.Count
+                || upload.Files.Select(file => file.Index).Distinct().Count() != bundle.Files.Count)
+            {
+                throw new InvalidDataException("服务器材料文件数量或索引与本机固定清单不一致。");
+            }
+
+            foreach (var serverFile in upload.Files.OrderBy(file => file.Index))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (serverFile.Index < 0 || serverFile.Index >= bundle.Files.Count)
+                {
+                    throw new InvalidDataException("服务器材料文件索引与固定清单不匹配。");
+                }
+
+                var localFile = bundle.Files[serverFile.Index];
+                if (!string.Equals(localFile.Path, serverFile.Path, StringComparison.Ordinal)
+                    || !string.Equals(localFile.Kind, serverFile.Kind, StringComparison.Ordinal)
+                    || !string.Equals(localFile.Sha256, serverFile.Sha256, StringComparison.Ordinal)
+                    || localFile.SizeBytes != serverFile.SizeBytes)
+                {
+                    throw new InvalidDataException("服务器材料索引与本机固定清单不一致；没有覆盖服务器内容。");
+                }
+
+                var expectedParts = localFile.SizeBytes == 0
+                    ? 0
+                    : checked((int)((localFile.SizeBytes + partSize - 1) / partSize));
+                if (expectedParts != serverFile.PartCount)
+                {
+                    throw new InvalidDataException("服务器材料分片数量与本机固定清单不一致。");
+                }
+
+                var uploaded = serverFile.UploadedParts.ToHashSet();
+                if (uploaded.Any(part => part < 0 || part >= expectedParts)
+                    || uploaded.Count != serverFile.UploadedParts.Count)
+                {
+                    throw new InvalidDataException("服务器返回了无效或重复的已完成分片索引。");
+                }
+
+                for (var partIndex = 0; partIndex < expectedParts; partIndex++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (uploaded.Contains(partIndex))
+                    {
+                        continue;
+                    }
+
+                    var offset = checked((long)partIndex * partSize);
+                    var length = checked((int)Math.Min(partSize, localFile.SizeBytes - offset));
+                    await using var source = localFile.OpenRead();
+                    source.Position = offset;
+                    var bytes = new byte[length];
+                    await source.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+                    RequireOperationCurrent(operation);
+                    var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                    await using var part = new MemoryStream(bytes, writable: false);
+                    var partResponse = await _api.UploadNoteMaterialPartAsync(
+                            bundle.VersionId,
+                            serverFile.Index,
+                            partIndex,
+                            digest,
+                            part,
+                            cancellationToken)
+                        .ConfigureAwait(false)
+                        ?? throw new InvalidDataException("服务器没有返回材料分片状态。");
+                    RequireOperationCurrent(operation);
+                    RequireSuccess(partResponse.Code, partResponse.Message);
+                }
+            }
+
+            var completeResponse = await _api.CompleteNoteMaterialUploadAsync(
+                    bundle.VersionId,
+                    cancellationToken)
+                .ConfigureAwait(false)
+                ?? throw new InvalidDataException("服务器没有返回材料完成状态。");
+            RequireOperationCurrent(operation);
+            upload = RequireResponse(completeResponse.Code, completeResponse.Message, completeResponse.Data);
+            RequireUploadIdentity(upload, bundle.NoteId, bundle.VersionId);
+            if (string.Equals(upload.Phase, "Uploading", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("服务器仍将材料版本标记为上传中；本机未生成完成绑定。");
+            }
+
+            var updatedBinding = new LocalNoteCloudBinding
+            {
+                NoteId = noteId,
+                ServerUrl = account.ServerUrl,
+                AccountId = account.AccountId,
+                BaseVersionId = baseVersionId,
+                CurrentVersionId = ParseOptionalGuid(upload.CurrentVersionId),
+                LastVersionId = bundle.VersionId,
+                Phase = upload.Phase,
+                HasConflict = upload.HasConflict,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                UploadAttemptId = null,
+                UploadError = null,
+            };
+            if (!await _store.SaveCloudBindingIfAttemptAsync(
+                    updatedBinding,
+                    attemptId,
+                    cancellationToken).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException(
+                    "上传期间已有新的上传任务；本次旧任务结果没有覆盖新的本机状态。");
+            }
+            NotifyUploadState(updatedBinding);
             try
             {
-                await _store.RemoveCloudBindingAsync(updatedBinding, CancellationToken.None);
+                RequireOperationCurrent(operation);
             }
             catch
             {
-                // The binding is still scoped to the original owner/server, never the new session.
+                try
+                {
+                    await _store.RemoveCloudBindingAsync(updatedBinding, CancellationToken.None);
+                }
+                catch
+                {
+                    // The binding is still scoped to the original owner/server, never the new session.
+                }
+
+                throw;
             }
 
+            IReadOnlyList<NoteMaterialUploadDto> versions;
+            try
+            {
+                versions = await LoadVersionsAsync(noteId, operation, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                versions = [];
+            }
+            catch (HttpRequestException)
+            {
+                versions = [];
+            }
+
+            var cleanup = await CleanupAfterCompleteAsync(
+                    operation,
+                    account,
+                    bundle,
+                    upload,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return new CloudNoteMaterialSyncResult(upload, updatedBinding, versions, cleanup);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await SaveUploadFailureAsync(
+                uploadingBinding,
+                attemptId,
+                "Cancelled",
+                "上传已取消；服务器可能保留已上传分片，可在同一固定版本上重试。",
+                CancellationToken.None);
             throw;
         }
-
-        return new CloudNoteMaterialSyncResult(upload, updatedBinding, versions);
+        catch (Exception ex)
+        {
+            await SaveUploadFailureAsync(
+                uploadingBinding,
+                attemptId,
+                "Failed",
+                CloudNoteErrorMessage.Describe(ex),
+                CancellationToken.None,
+                (ex as NoteApiResponseException)?.CorrelationId);
+            throw;
+        }
     }
 
     public async Task<IReadOnlyList<NoteMaterialUploadDto>> GetVersionsAsync(
@@ -263,6 +428,221 @@ public sealed class CloudNoteMaterialService
         using var operation = BeginOperation();
         return await LoadVersionsAsync(noteId, operation, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Re-reads one exact server version after another device explicitly
+    /// selects or merges it. Cleanup is authorized only by the whole-version
+    /// Uploaded receipt and a byte-identical fixed manifest; a changed current
+    /// version or a vanished hasConflict flag is not sufficient on its own.
+    /// </summary>
+    public async Task<LocalNotePayloadCleanupResult> ReconfirmResolvedVersionAsync(
+        Guid noteId,
+        Guid versionId,
+        CancellationToken cancellationToken = default)
+    {
+        if (noteId == Guid.Empty || versionId == Guid.Empty)
+        {
+            throw new ArgumentException("笔记或固定版本标识不能为空。");
+        }
+
+        LocalNoteVersion localVersion;
+        try
+        {
+            localVersion = await _store.LoadVersionAsync(noteId, versionId, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (LocalNoteStoreException)
+        {
+            return new LocalNotePayloadCleanupResult(
+                LocalNotePayloadCleanupOutcome.NotApplicable,
+                "本机没有该固定版本；无需清理本机副本。",
+                null,
+                [],
+                0);
+        }
+
+        if (localVersion.PayloadState == LocalNotePayloadState.Cleaned
+            && !await _store.HasPresentCleanupReceiptFilesAsync(
+                noteId,
+                versionId,
+                cancellationToken).ConfigureAwait(false))
+        {
+            return new LocalNotePayloadCleanupResult(
+                LocalNotePayloadCleanupOutcome.AlreadyCleaned,
+                "该固定版本的本机材料副本此前已清理。",
+                localVersion.LastCleanup,
+                localVersion.LastCleanup?.Materials ?? [],
+                0);
+        }
+
+        using var operation = BeginOperation();
+        var account = operation.Account;
+        RequireOperationCurrent(operation);
+        var response = await _api.GetNoteMaterialVersionAsync(versionId, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidDataException("服务器没有返回固定版本详情。");
+        RequireOperationCurrent(operation);
+        var serverVersion = RequireResponse(response.Code, response.Message, response.Data);
+        try
+        {
+            ValidateServerVersion(serverVersion, versionId);
+            if (!Guid.TryParse(serverVersion.Upload.NoteId, out var serverNoteId)
+                || serverNoteId != noteId)
+            {
+                throw new InvalidDataException("服务器固定版本不属于当前笔记。");
+            }
+
+            if (!string.Equals(
+                    serverVersion.Upload.Phase,
+                    "Uploaded",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return new LocalNotePayloadCleanupResult(
+                    LocalNotePayloadCleanupOutcome.Retained,
+                    string.Equals(
+                        serverVersion.Upload.Phase,
+                        "Conflict",
+                        StringComparison.OrdinalIgnoreCase)
+                        ? "服务器仍将所选版本标为冲突候选；本机原件保留到冲突明确解决后再核对清理。"
+                        : "服务器固定版本尚未完成；本机原件保留。",
+                    null,
+                    [],
+                    0);
+            }
+
+            var parsed = ServerNoteMaterialRestoreParser.Parse(
+                serverVersion.InputJson,
+                serverVersion.ManifestJson);
+            if (parsed.NoteId != noteId || parsed.VersionId != versionId)
+            {
+                throw new InvalidDataException("服务器固定版本详情与笔记或版本身份不一致。");
+            }
+
+            LocalNotePayloadCleanupAuthorization authorization;
+            try
+            {
+                var localBundle = await _builder.BuildAsync(noteId, versionId, cancellationToken)
+                    .ConfigureAwait(false);
+                ValidateServerVersionManifest(serverVersion, localBundle, parsed);
+                authorization = LocalNotePayloadCleanupAuthorization.FromBundle(
+                    noteId,
+                    versionId,
+                    account.ServerUrl,
+                    account.AccountId,
+                    serverVersion.Upload.Phase,
+                    serverVersion.Upload.IsCurrent,
+                    serverVersion.Upload.HasConflict,
+                    ParseOptionalGuid(serverVersion.Upload.CurrentVersionId),
+                    localBundle);
+            }
+            catch (Exception ex) when (
+                ex is LocalNoteStoreException or IOException or UnauthorizedAccessException)
+            {
+                if (localVersion.LastCleanup is not { } previousReceipt
+                    || previousReceipt.Files.Count == 0
+                    || previousReceipt.NoteId != noteId
+                    || previousReceipt.VersionId != versionId
+                    || !string.Equals(
+                        previousReceipt.AccountScopeHash,
+                        LocalNotePayloadCleanupAuthorization.ComputeScopeHash(
+                            account.ServerUrl,
+                            account.AccountId),
+                        StringComparison.Ordinal))
+                {
+                    throw;
+                }
+
+                ValidateServerManifestAgainstReceipt(serverVersion, previousReceipt, parsed);
+                authorization = new LocalNotePayloadCleanupAuthorization
+                {
+                    NoteId = noteId,
+                    VersionId = versionId,
+                    ServerUrl = account.ServerUrl,
+                    AccountId = account.AccountId,
+                    Phase = serverVersion.Upload.Phase,
+                    IsCurrent = serverVersion.Upload.IsCurrent,
+                    HasConflict = serverVersion.Upload.HasConflict,
+                    CurrentVersionId = ParseOptionalGuid(serverVersion.Upload.CurrentVersionId),
+                    ManifestSha256 = previousReceipt.ManifestSha256,
+                    Files = previousReceipt.Files,
+                };
+            }
+
+            var cleanup = await _store.CleanupUploadedVersionAsync(
+                    authorization,
+                    _isNoteRecording,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            RequireOperationCurrent(operation);
+            return cleanup;
+        }
+        catch (Exception ex) when (
+            ex is InvalidDataException
+                or LocalNoteStoreException
+                or IOException
+                or UnauthorizedAccessException)
+        {
+            return new LocalNotePayloadCleanupResult(
+                LocalNotePayloadCleanupOutcome.Retained,
+                "无法用该版本的完整回执核对本机原件，未删除任何材料：" + ex.Message,
+                null,
+                [],
+                0);
+        }
+    }
+
+    /// <summary>
+    /// After a refresh, looks again at the last conflicted local version and
+    /// any retained/partly cleaned version. It never treats the visible current
+    /// head as authorization; every candidate must pass the exact version
+    /// receipt and manifest check in <see cref="ReconfirmResolvedVersionAsync"/>.
+    /// </summary>
+    public async Task<LocalNotePayloadCleanupResult?> ReconcileResolvedCleanupAsync(
+        Guid noteId,
+        CancellationToken cancellationToken = default)
+    {
+        using var operation = BeginOperation();
+        var account = operation.Account;
+        var binding = await _store.LoadCloudBindingAsync(
+                noteId,
+                account.ServerUrl,
+                account.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (binding is null)
+        {
+            return null;
+        }
+
+        var versions = await _store.ListVersionsAsync(noteId, cancellationToken)
+            .ConfigureAwait(false);
+        var candidates = new List<Guid>();
+        if (binding.HasConflict
+            && versions.Any(version => version.VersionId == binding.LastVersionId))
+        {
+            candidates.Add(binding.LastVersionId);
+        }
+        candidates.AddRange(versions
+            .Where(version => version.PayloadState is LocalNotePayloadState.Retained
+                or LocalNotePayloadState.PartlyCleaned
+                or LocalNotePayloadState.Cleaned)
+            .Select(version => version.VersionId));
+
+        LocalNotePayloadCleanupResult? latest = null;
+        foreach (var versionId in candidates.Distinct())
+        {
+            RequireOperationCurrent(operation);
+            latest = await ReconfirmResolvedVersionAsync(noteId, versionId, cancellationToken)
+                .ConfigureAwait(false);
+            if (latest.Outcome is LocalNotePayloadCleanupOutcome.Cleaned
+                or LocalNotePayloadCleanupOutcome.PartlyCleaned)
+            {
+                break;
+            }
+        }
+
+        return latest;
     }
 
     /// <summary>
@@ -441,6 +821,7 @@ public sealed class CloudNoteMaterialService
                 markdown);
             var restorePackage = await BuildRestorePackageAsync(
                     parsed,
+                    serverVersion.Upload.CreatedAt,
                     noteJson,
                     serverVersion.InputJson,
                     serverVersion.ManifestJson,
@@ -450,6 +831,14 @@ public sealed class CloudNoteMaterialService
                     linkedCancellation.Token)
                 .ConfigureAwait(false);
             RequireOperationCurrent(operation);
+            restorePackage = restorePackage with
+            {
+                ServerSource = restorePackage.ServerSource with
+                {
+                    ServerUrl = operation.Account.ServerUrl,
+                    AccountId = operation.Account.AccountId,
+                },
+            };
             var import = await _store.ImportServerRestoreAsync(
                     restorePackage,
                     beforeCommit: () =>
@@ -483,6 +872,198 @@ public sealed class CloudNoteMaterialService
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Reads one page of the server-owned note search. The service validates the
+    /// response identity and carries the account/generation snapshot so callers
+    /// cannot open an old account's hit after a switch.
+    /// </summary>
+    public async Task<CloudNoteSearchPage> SearchNotesAsync(
+        string query,
+        string match = "all",
+        string sort = "relevance",
+        int page = 1,
+        int pageSize = 20,
+        IReadOnlyList<string>? noteFields = null,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedQuery = query?.Trim() ?? string.Empty;
+        if (normalizedQuery.Length == 0)
+        {
+            throw new ArgumentException("搜索关键词不能为空。", nameof(query));
+        }
+        if (normalizedQuery.Length > 200)
+        {
+            throw new ArgumentException("搜索关键词最多 200 个字符。", nameof(query));
+        }
+        if (match is not ("all" or "any"))
+        {
+            throw new ArgumentOutOfRangeException(nameof(match));
+        }
+        if (sort is not ("relevance" or "recent_edited" or "recent_created"))
+        {
+            throw new ArgumentOutOfRangeException(nameof(sort));
+        }
+        if (page < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(page));
+        }
+        if (pageSize is < 1 or > 100)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pageSize));
+        }
+        if (noteFields is not null)
+        {
+            if (noteFields.Count == 0
+                || noteFields.Distinct(StringComparer.Ordinal).Count() != noteFields.Count
+                || noteFields.Any(field => !NoteSearchFields.All.Contains(field, StringComparer.Ordinal)))
+            {
+                throw new ArgumentException("内容范围必须是非空的六类已知字段。", nameof(noteFields));
+            }
+            if (!NoteSearchFields.IsAll(noteFields))
+            {
+                throw new NotSupportedException(
+                    "当前生成的搜索契约没有 noteFields；不能把部分内容范围静默当成全量发送。");
+            }
+        }
+
+        using var operation = BeginOperation();
+        var response = await _api.SearchAsync(
+                normalizedQuery,
+                "note",
+                match,
+                sort,
+                page,
+                pageSize,
+                cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidDataException("服务器没有返回笔记搜索响应。");
+        RequireOperationCurrent(operation);
+        var data = RequireResponse(response.Code, response.Message, response.Data);
+        var expectedTotalPages = data.TotalCount <= 0
+            ? 0
+            : (int)Math.Ceiling(data.TotalCount / (double)pageSize);
+        if (data.Page != page
+            || data.PageSize != pageSize
+            || !string.Equals(data.Query, normalizedQuery, StringComparison.Ordinal)
+            || !string.Equals(data.Match, match, StringComparison.Ordinal)
+            || !string.Equals(data.Sort, sort, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("服务器返回的搜索条件与请求不一致。");
+        }
+        if (!string.Equals(data.Scope, "note", StringComparison.Ordinal)
+            || data.TotalCount < 0
+            || data.TotalPages < 0
+            || data.TotalPages != expectedTotalPages
+            || data.Items is null
+            || data.Groups is null)
+        {
+            throw new InvalidDataException("服务器返回的笔记搜索元数据无效。");
+        }
+
+        var noteGroup = data.Groups.SingleOrDefault(group =>
+            string.Equals(group.Domain, "note", StringComparison.Ordinal));
+        if (noteGroup is null)
+        {
+            throw new InvalidDataException("服务器搜索响应缺少笔记领域。");
+        }
+        if (noteGroup.TotalCount != data.TotalCount
+            || !noteGroup.Items.Select(item => item.Id)
+                .SequenceEqual(data.Items.Select(item => item.Id), StringComparer.Ordinal))
+        {
+            throw new InvalidDataException("服务器返回的笔记分页信息不一致。");
+        }
+        CloudNoteSearchFailure? failure = null;
+        if (noteGroup.Failure is { } groupFailure)
+        {
+            if (string.IsNullOrWhiteSpace(groupFailure.Code)
+                || string.IsNullOrWhiteSpace(groupFailure.Message)
+                || string.IsNullOrWhiteSpace(groupFailure.CorrelationId))
+            {
+                throw new InvalidDataException("服务器返回的搜索失败信息不完整。");
+            }
+            if (data.Items.Count > 0
+                || noteGroup.Items.Count > 0
+                || noteGroup.TotalCount != 0)
+            {
+                throw new InvalidDataException("服务器返回的搜索失败与命中互相矛盾。");
+            }
+
+            failure = new CloudNoteSearchFailure(
+                groupFailure.Code,
+                groupFailure.Message,
+                groupFailure.CorrelationId,
+                groupFailure.Retryable);
+        }
+
+        var items = new List<SearchResult>(data.Items.Count);
+        foreach (var item in data.Items)
+        {
+            if (!string.Equals(item.Domain, "note", StringComparison.Ordinal)
+                || !Guid.TryParse(item.Id, out var noteId)
+                || noteId == Guid.Empty)
+            {
+                throw new InvalidDataException("服务器返回了无效的笔记搜索命中。");
+            }
+
+            items.Add(item);
+        }
+
+        return new CloudNoteSearchPage(
+            data.Query,
+            data.Match,
+            data.Sort,
+            data.Page,
+            data.PageSize,
+            data.TotalCount,
+            data.TotalPages,
+            data.GeneratedAt,
+            items,
+            failure,
+            operation.Account,
+            operation.Generation);
+    }
+
+    /// <summary>
+    /// Resolves the current immutable version of a search hit without writing a
+    /// local copy. The caller must obtain explicit confirmation before passing
+    /// this version to <see cref="RestoreVersionAsync"/>.
+    /// </summary>
+    public async Task<CloudNoteCurrentSearchTarget> GetCurrentSearchTargetAsync(
+        Guid noteId,
+        CancellationToken cancellationToken = default,
+        CloudNoteAccountScope? expectedAccountScope = null,
+        long? expectedAccountGeneration = null)
+    {
+        if (noteId == Guid.Empty)
+        {
+            throw new ArgumentException("笔记身份不能为空。", nameof(noteId));
+        }
+
+        using var operation = BeginOperation();
+        RequireExpectedScope(operation, expectedAccountScope, expectedAccountGeneration);
+        var response = await _api.GetNativeNoteCurrentAsync(noteId, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidDataException("服务器没有返回当前笔记版本。");
+        RequireOperationCurrent(operation);
+        var version = RequireResponse(response.Code, response.Message, response.Data);
+        if (version.Upload is null
+            || !Guid.TryParse(version.Upload.NoteId, out var returnedNoteId)
+            || returnedNoteId != noteId
+            || !Guid.TryParse(version.Upload.VersionId, out var versionId)
+            || versionId == Guid.Empty
+            || !version.Upload.IsCurrent
+            || string.Equals(version.Upload.Phase, "Uploading", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("服务器返回的当前笔记版本身份无效。");
+        }
+
+        return new CloudNoteCurrentSearchTarget(
+            noteId,
+            versionId,
+            operation.Account,
+            operation.Generation);
     }
 
     public async Task<NoteMaterialUploadDto> PromoteVersionAsync(
@@ -727,6 +1308,59 @@ public sealed class CloudNoteMaterialService
         return RequireResponse(response.Code, response.Message, response.Data);
     }
 
+    private async Task SaveUploadStateAsync(
+        LocalNoteCloudBinding binding,
+        CancellationToken cancellationToken)
+    {
+        await _store.SaveCloudBindingAsync(binding, cancellationToken);
+        NotifyUploadState(binding);
+    }
+
+    private async Task SaveUploadFailureAsync(
+        LocalNoteCloudBinding uploading,
+        Guid attemptId,
+        string phase,
+        string error,
+        CancellationToken cancellationToken,
+        string? correlationId = null)
+    {
+        var failed = uploading with
+        {
+            Phase = phase,
+            UploadAttemptId = attemptId,
+            UploadError = NoteProcessingStatusView.SanitizeUserVisibleText(error),
+            UploadCorrelationId = correlationId,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        };
+        try
+        {
+            if (await _store.SaveCloudBindingIfAttemptAsync(
+                    failed,
+                    attemptId,
+                    cancellationToken).ConfigureAwait(false))
+            {
+                NotifyUploadState(failed);
+            }
+        }
+        catch
+        {
+            // The upload error must reach the caller even if writing the local
+            // failure state is itself interrupted.
+        }
+    }
+
+    private void NotifyUploadState(LocalNoteCloudBinding binding)
+    {
+        try
+        {
+            UploadStateChanged?.Invoke(binding);
+        }
+        catch
+        {
+            // UI observers cannot turn a durable local write into an upload failure.
+        }
+    }
+
     private static void ValidateServerVersion(NoteMaterialVersionDto version, Guid versionId)
     {
         if (version.Upload is null
@@ -739,6 +1373,176 @@ public sealed class CloudNoteMaterialService
             || version.Upload.Files.Count == 0)
         {
             throw new InvalidDataException("服务器固定版本尚未完成或身份无效。");
+        }
+    }
+
+    private static void ValidateServerVersionManifest(
+        NoteMaterialVersionDto serverVersion,
+        ServerNoteMaterialBundle localBundle,
+        ServerNoteMaterialRestorePackage parsed)
+    {
+        var serverFiles = ValidateUploadFiles(serverVersion.Upload, parsed.Files);
+        if (localBundle.Files.Count != parsed.Files.Count
+            || localBundle.Files.Count != serverFiles.Count)
+        {
+            throw new InvalidDataException(
+                "服务器固定版本清单与本机固定版本文件数量不一致；本机原件保留。");
+        }
+
+        for (var index = 0; index < localBundle.Files.Count; index++)
+        {
+            var local = localBundle.Files[index];
+            var manifest = parsed.Files[index];
+            var upload = serverFiles[index];
+            if (!string.Equals(local.Path, manifest.Path, StringComparison.Ordinal)
+                || !string.Equals(local.Kind, manifest.Kind, StringComparison.Ordinal)
+                || !string.Equals(local.Sha256, manifest.Sha256, StringComparison.Ordinal)
+                || local.SizeBytes != manifest.SizeBytes
+                || !string.Equals(upload.Path, local.Path, StringComparison.Ordinal)
+                || !string.Equals(upload.Kind, local.Kind, StringComparison.Ordinal)
+                || !string.Equals(upload.Sha256, local.Sha256, StringComparison.Ordinal)
+                || upload.SizeBytes != local.SizeBytes)
+            {
+                throw new InvalidDataException(
+                    $"服务器固定版本清单与本机指纹不一致：{local.Path}；本机原件保留。");
+            }
+        }
+    }
+
+    private static void ValidateServerManifestAgainstReceipt(
+        NoteMaterialVersionDto serverVersion,
+        LocalNotePayloadCleanupReceipt receipt,
+        ServerNoteMaterialRestorePackage parsed)
+    {
+        _ = ValidateUploadFiles(serverVersion.Upload, parsed.Files);
+        var manifestSha = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(serverVersion.ManifestJson)))
+            .ToLowerInvariant();
+        if (!string.Equals(manifestSha, receipt.ManifestSha256, StringComparison.OrdinalIgnoreCase)
+            || receipt.Files.Count != parsed.Files.Count)
+        {
+            throw new InvalidDataException(
+                "服务器固定版本 manifest 与此前整版回执不一致；本机原件保留。");
+        }
+
+        var files = receipt.Files.OrderBy(file => file.Index).ToArray();
+        for (var index = 0; index < files.Length; index++)
+        {
+            var receiptFile = files[index];
+            var manifestFile = parsed.Files[index];
+            if (receiptFile.Index != index
+                || !string.Equals(
+                    receiptFile.Path,
+                    manifestFile.Path,
+                    StringComparison.Ordinal)
+                || !string.Equals(
+                    receiptFile.Kind,
+                    manifestFile.Kind,
+                    StringComparison.Ordinal)
+                || !string.Equals(
+                    receiptFile.Sha256,
+                    manifestFile.Sha256,
+                    StringComparison.Ordinal)
+                || receiptFile.SizeBytes != manifestFile.SizeBytes)
+            {
+                throw new InvalidDataException(
+                    $"服务器固定版本 manifest 与此前整版回执不一致：{manifestFile.Path}；本机原件保留。");
+            }
+        }
+    }
+
+    private static void ValidateUploadMatchesBundle(
+        NoteMaterialUploadDto upload,
+        ServerNoteMaterialBundle bundle)
+    {
+        if (upload.Files.Count != bundle.Files.Count
+            || upload.Files.Select(file => file.Index).Distinct().Count()
+                != bundle.Files.Count)
+        {
+            throw new InvalidDataException("服务器完成回执的文件数量与本机固定清单不一致。");
+        }
+
+        var files = upload.Files.OrderBy(file => file.Index).ToArray();
+        for (var index = 0; index < files.Length; index++)
+        {
+            var serverFile = files[index];
+            var localFile = bundle.Files[index];
+            if (serverFile.Index != index
+                || !string.Equals(serverFile.Path, localFile.Path, StringComparison.Ordinal)
+                || !string.Equals(serverFile.Kind, localFile.Kind, StringComparison.Ordinal)
+                || !string.Equals(serverFile.Sha256, localFile.Sha256, StringComparison.Ordinal)
+                || serverFile.SizeBytes != localFile.SizeBytes)
+            {
+                throw new InvalidDataException(
+                    $"服务器完成回执的固定清单与本机不一致：{localFile.Path}；本机原件保留。");
+            }
+        }
+    }
+
+    private async Task<LocalNotePayloadCleanupResult> CleanupAfterCompleteAsync(
+        CloudOperation operation,
+        CloudNoteAccountScope account,
+        ServerNoteMaterialBundle bundle,
+        NoteMaterialUploadDto upload,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            RequireOperationCurrent(operation);
+            ValidateUploadMatchesBundle(upload, bundle);
+            if (!string.Equals(upload.Phase, "Uploaded", StringComparison.OrdinalIgnoreCase))
+            {
+                return new LocalNotePayloadCleanupResult(
+                    LocalNotePayloadCleanupOutcome.Retained,
+                    string.Equals(
+                        upload.Phase,
+                        "Conflict",
+                        StringComparison.OrdinalIgnoreCase)
+                        ? "服务器已完整保存冲突候选；按 e377 本机原件保留，待任一设备明确选边或合并后重新核对固定版本回执再清理。"
+                        : "服务器上传回执尚未完成；本机原件保留。",
+                    null,
+                    [],
+                    0);
+            }
+
+            var authorization = LocalNotePayloadCleanupAuthorization.FromBundle(
+                bundle.NoteId,
+                bundle.VersionId,
+                account.ServerUrl,
+                account.AccountId,
+                upload.Phase,
+                upload.IsCurrent,
+                upload.HasConflict,
+                ParseOptionalGuid(upload.CurrentVersionId),
+                bundle);
+            return await _store.CleanupUploadedVersionAsync(
+                    authorization,
+                    _isNoteRecording,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new LocalNotePayloadCleanupResult(
+                LocalNotePayloadCleanupOutcome.Retained,
+                "本机清理在完成前被取消；本机原件保留，可重试。",
+                null,
+                [],
+                0);
+        }
+        catch (Exception ex) when (
+            ex is InvalidDataException
+                or LocalNoteStoreException
+                or IOException
+                or UnauthorizedAccessException
+                or InvalidOperationException)
+        {
+            return new LocalNotePayloadCleanupResult(
+                LocalNotePayloadCleanupOutcome.Retained,
+                "服务器已完整保存本次版本，但本机清理未完成；原件保留：" + ex.Message,
+                null,
+                [],
+                0);
         }
     }
 
@@ -862,6 +1666,7 @@ public sealed class CloudNoteMaterialService
 
     private static async Task<LocalNoteServerRestorePackage> BuildRestorePackageAsync(
         ServerNoteMaterialRestorePackage parsed,
+        DateTimeOffset acceptedAt,
         string noteJson,
         string inputJson,
         string manifestJson,
@@ -955,8 +1760,8 @@ public sealed class CloudNoteMaterialService
                 .ConfigureAwait(false);
             var inkBytes = Encoding.UTF8.GetBytes(localInk);
             var inkSha = Convert.ToHexString(SHA256.HashData(inkBytes)).ToLowerInvariant();
-            var sourceMaterialId = Guid.NewGuid();
-            var previewMaterialId = Guid.NewGuid();
+            var sourceMaterialId = ServerNoteMaterialStableId.Create("server-ink-source", block.Id);
+            var previewMaterialId = ServerNoteMaterialStableId.Create("server-ink-preview", block.Id);
             materials.Add(new LocalNoteServerMaterialInput(
                 sourceMaterialId,
                 LocalNoteMaterialKind.HandwritingSource,
@@ -1067,19 +1872,30 @@ public sealed class CloudNoteMaterialService
                 }
 
                 var materialFile = matches[0];
-                var materialId = Guid.NewGuid();
+                var materialId = ServerNoteMaterialStableId.ForRecordingChunk(
+                    recordingId,
+                    segment,
+                    chunkIndex,
+                    samples);
                 if (!ids.Add(materialId))
                 {
                     throw new InvalidDataException("服务器录音分片材料标识重复。");
                 }
 
+                var extension = Path.GetExtension(materialFile.Path).ToLowerInvariant();
+                var mediaType = extension switch
+                {
+                    ".wav" => "audio/wav",
+                    ".opus" => "audio/ogg",
+                    _ => throw new InvalidDataException("服务器录音分片格式不受支持。"),
+                };
                 chunkNumber++;
                 materials.Add(new LocalNoteServerMaterialInput(
                     materialId,
                     LocalNoteMaterialKind.RecordingSegment,
-                    $"录音-{materials.Count + 1:D3}-s{segment:D4}-c{chunkIndex:D6}.wav",
+                    $"录音-{materials.Count + 1:D3}-s{segment:D4}-c{chunkIndex:D6}{extension}",
                     materialFile.Sha256,
-                    "audio/wav",
+                    mediaType,
                     materialFile.SizeBytes,
                     stagedFiles[materialFile.Path],
                     ExpectedSamples: samples,
@@ -1170,7 +1986,15 @@ public sealed class CloudNoteMaterialService
             parsed.Title,
             parsed.Markdown,
             materials,
-            serverSource);
+            serverSource)
+        {
+            CreatedAt = parsed.CreatedAt,
+            // The server accepts a client save time up to one day after upload acceptance.
+            ContentUpdatedAt = parsed.ContentUpdatedAt is { } savedAt
+                && savedAt.ToUnixTimeMilliseconds() <= acceptedAt.ToUnixTimeMilliseconds() + 86_400_000
+                ? savedAt
+                : null,
+        };
     }
 
     internal static string ConvertServerInkToLocalSource(
@@ -1178,54 +2002,29 @@ public sealed class CloudNoteMaterialService
         double? blockWidth,
         double? blockHeight)
     {
-        using var document = System.Text.Json.JsonDocument.Parse(inkJson);
-        var root = document.RootElement;
-        var width = root.GetProperty("width").GetDouble();
-        var height = root.GetProperty("height").GetDouble();
-        if (blockWidth is { } expectedWidth && Math.Abs(width - expectedWidth) > 1
-            || blockHeight is { } expectedHeight && Math.Abs(height - expectedHeight) > 1
-            || !root.TryGetProperty("strokes", out var strokes)
-            || strokes.ValueKind != System.Text.Json.JsonValueKind.Array
-            || strokes.GetArrayLength() == 0)
+        LocalInkDocument ink;
+        try
         {
-            throw new InvalidDataException("服务器手写块尺寸或笔迹无效。");
+            ink = LocalInkDocumentCodec.Parse(inkJson);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidDataException("服务器手写块尺寸、样式或笔迹无效。", ex);
         }
 
-        var localStrokes = new List<List<object>>();
-        foreach (var stroke in strokes.EnumerateArray())
+        if (ink.Strokes.Any(stroke => stroke.Points.Any(point =>
+                point.X < 0 || point.X > ink.Width || point.Y < 0 || point.Y > ink.Height)))
         {
-            if (!stroke.TryGetProperty("points", out var points)
-                || points.ValueKind != System.Text.Json.JsonValueKind.Array
-                || points.GetArrayLength() == 0)
-            {
-                throw new InvalidDataException("服务器手写块包含空笔画。");
-            }
-
-            var localPoints = new List<object>();
-            foreach (var point in points.EnumerateArray())
-            {
-                var x = point.GetProperty("x").GetDouble();
-                var y = point.GetProperty("y").GetDouble();
-                var pressure = point.GetProperty("pressure").GetDouble();
-                if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(pressure)
-                    || x < 0 || x > width || y < 0 || y > height || pressure is < 0 or > 1)
-                {
-                    throw new InvalidDataException("服务器手写笔迹点超出画布或压力范围。");
-                }
-
-                localPoints.Add(new { x, y, pressure });
-            }
-
-            localStrokes.Add(localPoints);
+            throw new InvalidDataException("服务器手写笔迹点超出画布范围。");
         }
 
-        return System.Text.Json.JsonSerializer.Serialize(new
+        if (blockWidth is { } expectedWidth && Math.Abs(ink.Width - expectedWidth) > 1
+            || blockHeight is { } expectedHeight && Math.Abs(ink.Height - expectedHeight) > 1)
         {
-            schemaVersion = 1,
-            width,
-            height,
-            strokes = localStrokes,
-        }, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+            throw new InvalidDataException("服务器手写块尺寸与材料清单不一致。");
+        }
+
+        return LocalInkDocumentCodec.Serialize(ink);
     }
 
     private static int? ToPixel(double? value)
@@ -1236,7 +2035,7 @@ public sealed class CloudNoteMaterialService
     private CloudOperation BeginOperation()
     {
         var account = RequireAccount();
-        return new CloudOperation(account, _api.BeginOperationScope());
+        return new CloudOperation(account, AccountGeneration, _api.BeginOperationScope());
     }
 
     private void OnExternalScopeChanged()
@@ -1271,6 +2070,30 @@ public sealed class CloudNoteMaterialService
             throw new InvalidOperationException(
                 "云端笔记账号或服务器在操作期间已切换；本次操作已中止，未写入旧账号回执。",
                 ex);
+        }
+    }
+
+    private void RequireExpectedScope(
+        CloudOperation operation,
+        CloudNoteAccountScope? expectedAccountScope,
+        long? expectedAccountGeneration)
+    {
+        var scopeMismatch = expectedAccountScope is not null
+            && (!string.Equals(
+                    expectedAccountScope.ServerUrl,
+                    operation.Account.ServerUrl,
+                    StringComparison.Ordinal)
+                || !string.Equals(
+                    expectedAccountScope.AccountId,
+                    operation.Account.AccountId,
+                    StringComparison.Ordinal));
+        var generationMismatch = expectedAccountGeneration is { } generation
+            && (generation != operation.Generation
+                || generation != AccountGeneration);
+        if (scopeMismatch || generationMismatch)
+        {
+            throw new InvalidOperationException(
+                "所选服务器笔记来自已切换的账号或服务器；请刷新搜索结果后重试。");
         }
     }
 
@@ -1316,9 +2139,11 @@ public sealed class CloudNoteMaterialService
 
     private sealed class CloudOperation(
         CloudNoteAccountScope account,
+        long generation,
         ApiClient.ApiOperationScope apiScope) : IDisposable
     {
         public CloudNoteAccountScope Account { get; } = account;
+        public long Generation { get; } = generation;
         public void Dispose() => apiScope.Dispose();
     }
 }

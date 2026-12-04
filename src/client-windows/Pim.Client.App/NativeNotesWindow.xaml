@@ -1,203 +1,868 @@
 <Window x:Class="Pim.Client.App.NativeNotesWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="笔记库" Height="920" Width="1440" MinHeight="840" MinWidth="1120"
+        Title="{Binding WindowTitle}" Height="840" Width="1480" MinHeight="640" MinWidth="720"
         WindowStartupLocation="CenterOwner" Background="{StaticResource PimMutedSurfaceBrush}"
-        Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed">
-    <Grid Margin="18">
+        Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed"
+        SizeChanged="OnWindowSizeChanged">
+    <Grid x:Name="RootLayoutGrid" Margin="18">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="300" />
-            <ColumnDefinition Width="16" />
-            <ColumnDefinition Width="*" />
+            <ColumnDefinition x:Name="LibraryColumn" Width="296" />
+            <ColumnDefinition x:Name="LibraryGapColumn" Width="16" />
+            <ColumnDefinition x:Name="MainColumn" Width="*" />
         </Grid.ColumnDefinitions>
-        <Border Grid.Column="0" Background="{StaticResource PimSurfaceBrush}" BorderBrush="{StaticResource PimBorderBrush}"
-                BorderThickness="1" CornerRadius="12" Padding="14">
+
+        <Border x:Name="NoteLibraryPanel" Grid.Column="0" Background="{StaticResource PimSurfaceBrush}"
+                BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                CornerRadius="12" Padding="14" Width="296" HorizontalAlignment="Left">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top">
-                    <TextBlock Text="我的笔记" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource PimTextBrush}" />
-                    <TextBlock Text="内容优先 · 离线保存 · 固定材料版本" Margin="0,4,0,12" FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
-                    <TextBox x:Name="SearchBox" Height="34" Padding="9,5" VerticalContentAlignment="Center"
-                             TextChanged="OnSearchChanged" ToolTip="搜索标题和正文" />
-                    <Button Content="＋ 新建笔记" Style="{StaticResource PimPrimaryButton}" Margin="0,10,0,12" Height="38" Click="OnNewNote" />
+                    <DockPanel>
+                        <Button x:Name="NoteLibraryMoreButton" DockPanel.Dock="Right" Content="更多"
+                                Style="{StaticResource PimSecondaryButton}" Padding="8,2"
+                                VerticalAlignment="Center" Click="OnOpenNoteLibraryMenu">
+                            <Button.ContextMenu>
+                                <ContextMenu Placement="Bottom">
+                                    <MenuItem Header="上传记录" Click="OnOpenNoteUploadHistory" />
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                        </Button>
+                        <TextBlock Text="我的笔记" FontSize="22" FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}" />
+                    </DockPanel>
+                    <TextBlock Text="内容优先 · 离线保存 · 固定材料版本" Margin="0,4,0,12"
+                               FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
+                    <TextBox x:Name="SearchBox" Height="34" Padding="9,5"
+                             VerticalContentAlignment="Center" TextChanged="OnSearchChanged"
+                             ToolTip="筛选本机标题和正文" />
+                    <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="排序" VerticalAlignment="Center" FontSize="12"
+                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                        <ComboBox x:Name="NotesSortBox" Grid.Column="1" Height="32" Margin="8,0,0,0"
+                                  SelectedIndex="0" SelectionChanged="OnNotesSortChanged">
+                            <ComboBoxItem Content="最近编辑在前" />
+                            <ComboBoxItem Content="最近创建在前" />
+                        </ComboBox>
+                    </Grid>
+                    <Button x:Name="NewNoteButton" Content="＋ 新建笔记" Style="{StaticResource PimPrimaryButton}"
+                            Margin="0,10,0,10" Height="38" Click="OnNewNote" />
+                    <Expander x:Name="ServerSearchExpander" Header="服务器全文搜索" Margin="0,0,0,10">
+                        <StackPanel x:Name="ServerSearchPanel" Margin="0,8,0,0">
+                            <Grid>
+                                <TextBox x:Name="ServerSearchBox" Height="34" Padding="9,5"
+                                         VerticalContentAlignment="Center"
+                                         KeyDown="OnServerSearchKeyDown"
+                                         AutomationProperties.Name="全文搜索关键词"
+                                         AutomationProperties.HelpText="用空格分隔多个关键词" />
+                                <TextBlock x:Name="ServerSearchPrompt" Text="用空格分隔多个关键词"
+                                           Margin="11,0,0,0" VerticalAlignment="Center"
+                                           IsHitTestVisible="False"
+                                           Foreground="{StaticResource PimMutedTextBrush}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=ServerSearchBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                            <WrapPanel x:Name="ServerSearchFieldScopePanel" Margin="0,6,0,0">
+                                <TextBlock Text="内容范围" VerticalAlignment="Center" FontSize="11"
+                                           Margin="0,0,8,6"
+                                           Foreground="{StaticResource PimMutedTextBrush}" />
+                                <CheckBox x:Name="ServerSearchFieldTitle" Content="标题" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldBody" Content="正文" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          ToolTip="服务器按正文中的 Markdown 文本检索；图片与手写识别文字不在当前正文范围内"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldTranscript" Content="转写" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldSummary" Content="总结" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldOverview" Content="概览" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                                <CheckBox x:Name="ServerSearchFieldTags" Content="标签" IsChecked="True"
+                                          Margin="0,0,10,6" VerticalAlignment="Center"
+                                          Checked="OnServerSearchFieldScopeChanged"
+                                          Unchecked="OnServerSearchFieldScopeChanged" />
+                            </WrapPanel>
+                            <WrapPanel x:Name="ServerSearchControls" Margin="0,6,0,0">
+                                <WrapPanel.Resources>
+                                    <Style TargetType="ComboBox">
+                                        <Setter Property="MinHeight" Value="32" />
+                                        <Setter Property="Margin" Value="0,0,6,6" />
+                                        <Setter Property="VerticalContentAlignment" Value="Center" />
+                                    </Style>
+                                </WrapPanel.Resources>
+                                <ComboBox x:Name="ServerSearchMatchBox" MinWidth="88" SelectedIndex="0"
+                                          AutomationProperties.Name="关键词匹配">
+                                    <ComboBoxItem Content="全部包含" Tag="all" />
+                                    <ComboBoxItem Content="任一包含" Tag="any" />
+                                </ComboBox>
+                                <ComboBox x:Name="ServerSearchSortBox" MinWidth="104" SelectedIndex="0"
+                                          AutomationProperties.Name="搜索结果排序">
+                                    <ComboBoxItem Content="相关程度" Tag="relevance" />
+                                    <ComboBoxItem Content="最近编辑" Tag="recent_edited" />
+                                    <ComboBoxItem Content="最近创建" Tag="recent_created" />
+                                </ComboBox>
+                                <Button x:Name="ServerSearchButton" Content="搜索" MinHeight="32" MinWidth="56"
+                                        Style="{StaticResource PimPrimaryButton}"
+                                        Margin="0,0,0,6" Click="OnServerSearchClick" />
+                            </WrapPanel>
+                            <TextBlock x:Name="ServerSearchStatusText" TextWrapping="Wrap"
+                                       FontSize="11" Foreground="{StaticResource PimMutedTextBrush}"
+                                       Text="检索服务器上的六类内容：标题、正文（Markdown 文本）、转写、总结、概览、标签。默认全选。图片与手写识别文字不由当前搜索服务单独索引。" />
+                            <Button x:Name="ServerSearchRetryButton" Content="重试搜索"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" Visibility="Collapsed"
+                                    Click="OnServerSearchRetryClick" />
+                            <Expander x:Name="ServerSearchErrorDetails" Header="错误详情"
+                                      Margin="0,6,0,0" FontSize="11" Visibility="Collapsed">
+                                <TextBox x:Name="ServerSearchErrorDetailsText" IsReadOnly="True"
+                                         TextWrapping="Wrap" MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                            </Expander>
+                            <ListBox x:Name="ServerSearchResultsList" Height="200"
+                                     Margin="0,6,0,0"
+                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                     DisplayMemberPath="Label"
+                                     SelectionChanged="OnServerSearchResultSelectionChanged"
+                                     MouseDoubleClick="OnServerSearchResultDoubleClick" />
+                            <DockPanel Margin="0,6,0,0">
+                                <TextBlock DockPanel.Dock="Left" Text="命中来源"
+                                           VerticalAlignment="Center" FontSize="11"
+                                           Foreground="{StaticResource PimMutedTextBrush}" />
+                                <ComboBox x:Name="ServerSearchSourceBox" MinWidth="140"
+                                          Margin="8,0,0,0" IsEnabled="False"
+                                          AutomationProperties.Name="搜索结果命中来源" />
+                            </DockPanel>
+                            <Button x:Name="ServerSearchOpenButton" Content="打开所选结果"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" IsEnabled="False"
+                                    Click="OnOpenServerSearchResultClick" />
+                            <Button x:Name="ServerSearchMoreButton" Content="加载更多搜索结果"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" Visibility="Collapsed"
+                                    Click="OnServerSearchMoreClick" />
+                            <TextBlock x:Name="ServerSearchMoreFailureText" TextWrapping="Wrap"
+                                       Margin="0,6,0,0" FontSize="11" Visibility="Collapsed"
+                                       Foreground="{StaticResource PimDangerBrush}" />
+                            <Button x:Name="ServerSearchMoreRetryButton" Content="重试加载"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="0,6,0,0" Visibility="Collapsed"
+                                    Click="OnServerSearchRetryClick" />
+                            <Expander x:Name="ServerSearchMoreErrorDetails" Header="错误详情"
+                                      Margin="0,6,0,0" FontSize="11" Visibility="Collapsed">
+                                <TextBox x:Name="ServerSearchMoreErrorDetailsText" IsReadOnly="True"
+                                         TextWrapping="Wrap" MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                            </Expander>
+                        </StackPanel>
+                    </Expander>
+                    <Border x:Name="NotesListStatePanel" Margin="0,0,0,6" Padding="9,6"
+                            Background="{StaticResource PimMutedSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                            CornerRadius="8" Visibility="Collapsed">
+                        <DockPanel>
+                            <Button x:Name="RetryNotesButton" DockPanel.Dock="Right"
+                                    Content="重试" Style="{StaticResource PimSecondaryButton}"
+                                    Padding="9,3" Margin="8,0,0,0" Visibility="Collapsed"
+                                    Click="OnRetryNotes" />
+                            <TextBlock x:Name="NotesListStateText" TextWrapping="Wrap" FontSize="11"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                        </DockPanel>
+                    </Border>
                 </StackPanel>
-                <ListBox x:Name="NotesList" BorderThickness="0" Background="Transparent"
-                         SelectionChanged="OnNoteSelected" DisplayMemberPath="Title" />
+
+                <Border x:Name="NotesInlineErrorPanel" DockPanel.Dock="Bottom"
+                        Margin="0,8,0,0" Padding="10,8" CornerRadius="8"
+                        Background="{StaticResource PimMutedSurfaceBrush}"
+                        BorderBrush="{StaticResource PimDangerBrush}"
+                        BorderThickness="1" Visibility="Collapsed">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button x:Name="NotesInlineRetryButton" DockPanel.Dock="Right"
+                                    Content="重试" Style="{StaticResource PimSecondaryButton}"
+                                    Padding="9,4" Margin="8,0,0,0" Click="OnRetryNotes" />
+                            <TextBlock x:Name="NotesInlineErrorText" Text="" FontSize="12"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                       Foreground="{StaticResource PimDangerBrush}" />
+                        </DockPanel>
+                        <Expander x:Name="NotesInlineErrorDetails" Header="错误详情" FontSize="11">
+                            <TextBox x:Name="NotesInlineErrorDetailsText" IsReadOnly="True" TextWrapping="Wrap"
+                                     MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                        </Expander>
+                    </StackPanel>
+                </Border>
+
+                <Grid>
+                    <ListBox x:Name="NotesList" BorderThickness="0" Background="Transparent"
+                             SelectionChanged="OnNoteSelected" HorizontalContentAlignment="Stretch"
+                             ScrollViewer.CanContentScroll="True"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             VirtualizingPanel.ScrollUnit="Pixel">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Padding="4,7" BorderBrush="{StaticResource PimBorderBrush}"
+                                        BorderThickness="0,0,0,1">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="118" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,8,0">
+                                            <TextBlock Text="{Binding Title}" FontSize="14"
+                                                       FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{StaticResource PimTextBrush}" />
+                                            <TextBlock Text="{Binding CreatedText}" FontSize="11"
+                                                       Margin="0,3,0,0"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <TextBlock Text="{Binding UpdatedText}" FontSize="11"
+                                                       Margin="0,1,0,0"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <TextBlock Text="{Binding RecordingText}" FontSize="11"
+                                                       Margin="0,2,0,0" TextWrapping="Wrap"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <TextBlock Text="{Binding ReadErrorText}" FontSize="11"
+                                                       Margin="0,2,0,0" TextWrapping="Wrap"
+                                                       Foreground="{StaticResource PimDangerBrush}" />
+                                            <Button Content="重试读取"
+                                                    Visibility="{Binding ReadRetryVisibility}"
+                                                    HorizontalAlignment="Left"
+                                                    Style="{StaticResource PimSecondaryButton}"
+                                                    Padding="8,2" Margin="0,4,0,0"
+                                                    Click="OnRetryNoteRead" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="{Binding SyncStatusText}" FontSize="11"
+                                                       TextWrapping="Wrap" TextAlignment="Right"
+                                                       Foreground="{Binding SyncStatusBrush}" />
+                                            <Button Margin="0,4,0,0" Padding="0" BorderThickness="0"
+                                                    Background="Transparent" Cursor="Hand"
+                                                    HorizontalContentAlignment="Stretch"
+                                                    ToolTip="展开或收起本篇上传、转写与整理状态"
+                                                    Click="OnToggleNoteStatusDetails">
+                                                <Border Background="{Binding StatusSummaryBackgroundBrush}"
+                                                        BorderBrush="{Binding StatusSummaryBorderBrush}"
+                                                        BorderThickness="1" CornerRadius="9"
+                                                        Padding="7,3">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right"
+                                                                   Text="{Binding StatusChevronText}"
+                                                                   Margin="4,0,0,0" FontSize="10"
+                                                                   Foreground="{Binding StatusSummaryForegroundBrush}" />
+                                                        <TextBlock Text="{Binding StatusSummaryText}"
+                                                                   FontSize="11" TextAlignment="Right"
+                                                                   HorizontalAlignment="Stretch"
+                                                                   Foreground="{Binding StatusSummaryForegroundBrush}" />
+                                                    </DockPanel>
+                                                </Border>
+                                            </Button>
+                                            <Border Visibility="{Binding StatusDetailsVisibility}"
+                                                    Margin="0,4,0,0" Padding="6,4"
+                                                    Background="{StaticResource PimMutedSurfaceBrush}"
+                                                    BorderBrush="{StaticResource PimBorderBrush}"
+                                                    BorderThickness="1" CornerRadius="6">
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding UploadErrorText}" FontSize="10"
+                                                               TextWrapping="Wrap" TextAlignment="Right"
+                                                               Foreground="{StaticResource PimDangerBrush}" />
+                                                    <TextBlock Text="{Binding UploadStatusText}" FontSize="10"
+                                                               TextWrapping="Wrap" TextAlignment="Right"
+                                                               Foreground="{StaticResource PimMutedTextBrush}" />
+                                                    <TextBlock Text="{Binding AsrStatusText}" FontSize="10"
+                                                               Margin="0,1,0,0" TextWrapping="Wrap"
+                                                               TextAlignment="Right"
+                                                               Foreground="{StaticResource PimMutedTextBrush}" />
+                                                    <TextBlock Text="{Binding DerivedStatusText}" FontSize="10"
+                                                               Margin="0,1,0,0" TextWrapping="Wrap"
+                                                               TextAlignment="Right"
+                                                               Foreground="{StaticResource PimMutedTextBrush}" />
+                                                    <Button Content="查看上传记录"
+                                                            Visibility="{Binding UploadHistoryLinkVisibility}"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="0,4,0,0" Padding="4,2" FontSize="11"
+                                                            Click="OnOpenNoteUploadHistoryForRow" />
+                                                </StackPanel>
+                                            </Border>
+                                            <StackPanel Orientation="Horizontal"
+                                                        HorizontalAlignment="Right" Margin="0,4,0,0">
+                                                <Button Content="重试上传"
+                                                        Visibility="{Binding UploadRetryVisibility}"
+                                                        Style="{StaticResource PimSecondaryButton}"
+                                                        Padding="8,2" Margin="0,0,4,0"
+                                                        Click="OnRetryNoteUpload" />
+                                                <Button Content="取消上传"
+                                                        Visibility="{Binding UploadCancelVisibility}"
+                                                        Style="{StaticResource PimSecondaryButton}"
+                                                        Padding="8,2"
+                                                        Click="OnCancelNoteUpload" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <ProgressBar x:Name="NotesRefreshBar" Height="3" IsIndeterminate="True"
+                                 VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed" />
+                    <Border x:Name="NotesStatePanel" Background="{StaticResource PimSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                            CornerRadius="9" Padding="18" Visibility="Visible">
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="NotesStateIconText" Text="✎" FontSize="34"
+                                       HorizontalAlignment="Center"
+                                       Foreground="{StaticResource PimPrimaryBrush}" />
+                            <TextBlock x:Name="NotesStateTitleText" Text="正在读取本机笔记…"
+                                       Margin="0,8,0,0" FontSize="16" FontWeight="SemiBold"
+                                       TextAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{StaticResource PimTextBrush}" />
+                            <TextBlock x:Name="NotesStateDetailText"
+                                       Text="笔记与原始材料只保存在这台电脑上。"
+                                       Margin="0,6,0,0" FontSize="12" TextAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                            <ProgressBar x:Name="NotesLoadingBar" IsIndeterminate="True"
+                                         Height="4" Margin="0,16,0,0" Visibility="Visible" />
+                            <Expander x:Name="NotesStateErrorDetails" Header="错误详情" FontSize="11"
+                                      Margin="0,8,0,0" Visibility="Collapsed">
+                                <TextBox x:Name="NotesStateErrorDetailsText" IsReadOnly="True" TextWrapping="Wrap"
+                                         MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                            </Expander>
+                            <Button x:Name="NotesStateCreateButton" Content="＋ 新建笔记"
+                                    Style="{StaticResource PimPrimaryButton}" Margin="0,16,0,0"
+                                    HorizontalAlignment="Center" Visibility="Collapsed"
+                                    Click="OnNewNote" />
+                            <Button x:Name="NotesStateClearSearchButton" Content="清空搜索"
+                                    Style="{StaticResource PimSecondaryButton}" Margin="0,16,0,0"
+                                    HorizontalAlignment="Center" Visibility="Collapsed"
+                                    Click="OnClearSearch" />
+                            <Button x:Name="NotesStateRetryButton" Content="重试读取"
+                                    Style="{StaticResource PimSecondaryButton}" Margin="0,16,0,0"
+                                    HorizontalAlignment="Center" Visibility="Collapsed"
+                                    Click="OnRetryNotes" />
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="NoteUploadHistoryPanel" Background="{StaticResource PimSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                            CornerRadius="9" Padding="10" Visibility="Collapsed">
+                        <DockPanel>
+                            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                <Button x:Name="NoteUploadHistoryBackButton" DockPanel.Dock="Right"
+                                        Content="返回笔记列表" Padding="5,2"
+                                        Style="{StaticResource PimSecondaryButton}"
+                                        Click="OnCloseNoteUploadHistory" />
+                                <TextBlock Text="上传记录" FontSize="14" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" Foreground="{StaticResource PimTextBrush}" />
+                            </DockPanel>
+                            <TextBlock x:Name="NoteUploadHistoryState" DockPanel.Dock="Top"
+                                       Foreground="{StaticResource PimMutedTextBrush}" TextWrapping="Wrap" />
+                            <ListBox x:Name="NoteUploadHistoryList" BorderThickness="0"
+                                     HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     AutomationProperties.Name="上传记录">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="2,5">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding VersionText}" ToolTip="{Binding VersionId}"
+                                                       FontSize="11" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Status}" FontSize="11" />
+                                            <TextBlock Text="{Binding ErrorText}" FontSize="11" TextWrapping="Wrap"
+                                                       Foreground="{StaticResource PimDangerBrush}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
+                    </Border>
+                </Grid>
             </DockPanel>
         </Border>
-        <Border Grid.Column="2" Background="{StaticResource PimSurfaceBrush}" BorderBrush="{StaticResource PimBorderBrush}"
-                BorderThickness="1" CornerRadius="12" Padding="22">
+
+        <Border Grid.Column="2" Background="{StaticResource PimSurfaceBrush}"
+                BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                CornerRadius="12" Padding="22">
             <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="16" />
-                    <ColumnDefinition Width="340" />
-                </Grid.ColumnDefinitions>
-                <Grid Grid.Column="0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
-                <RowDefinition Height="130" />
-                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <DockPanel Grid.Row="0" LastChildFill="True">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <Button x:Name="RecordButton" Content="● 开始录音" Style="{StaticResource PimPrimaryButton}" Margin="4,0" Click="OnToggleRecording" />
-                        <Button x:Name="AddPhotoButton" Content="添加照片" Style="{StaticResource PimSecondaryButton}" Margin="4,0" Click="OnAddPhoto" />
-                        <Button x:Name="AddHandwritingButton" Content="手写" Style="{StaticResource PimSecondaryButton}" Margin="4,0" Click="OnAddHandwriting" />
-                        <Button x:Name="AddRecordingButton" Content="添加音频" Style="{StaticResource PimSecondaryButton}" Margin="4,0" Click="OnAddRecording" />
-                        <Button Content="导入笔记包" Style="{StaticResource PimSecondaryButton}" Margin="4,0" Click="OnImportPackage" />
-                        <Button Content="导出固定版本" Style="{StaticResource PimSecondaryButton}" Margin="4,0" Click="OnExport" />
+
+                <Grid Grid.Row="0" Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="EditorContextText" Text="{Binding EditorContext}"
+                                   FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
+                        <WrapPanel Margin="0,4,0,0">
+                            <TextBlock x:Name="SaveStateText" Text=""
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                            <TextBlock x:Name="RecordingStatusText" Text="" Margin="14,0,0,0"
+                                       VerticalAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{StaticResource PimActivityBrush}" />
+                        </WrapPanel>
                     </StackPanel>
-                    <TextBox x:Name="TitleBox" FontSize="25" FontWeight="SemiBold" BorderThickness="0"
-                             Padding="0,0,8,8" TextChanged="OnEditorChanged" />
-                </DockPanel>
-                <TextBlock Grid.Row="1" Text="Markdown 正文" FontSize="12" Foreground="{StaticResource PimMutedTextBrush}"
-                           Margin="0,0,0,8" />
-                <TextBox x:Name="MarkdownBox" Grid.Row="2" AcceptsReturn="True" AcceptsTab="True"
-                         TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                         FontFamily="Consolas" FontSize="15" Padding="16" BorderBrush="{StaticResource PimBorderBrush}"
-                         TextChanged="OnEditorChanged" />
-                <DockPanel Grid.Row="3" Margin="0,10,0,0">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Vertical" Margin="6,0,0,4">
-                        <Button Content="编辑所选笔迹"
-                                Style="{StaticResource PimSecondaryButton}" Margin="0,0,0,4"
-                                Click="OnEditHandwriting" />
-                        <Button x:Name="DeleteHandwritingButton" Content="删除所选手写"
-                                Style="{StaticResource PimSecondaryButton}" IsEnabled="False"
-                                ToolTip="选择手写预览（.png）后，删除它和唯一配对的笔迹源；不会删除照片、录音或历史版本"
-                                Click="OnDeleteHandwriting" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                        <Button x:Name="LibraryToggleButton" Content="笔记列表"
+                                Style="{StaticResource PimSecondaryButton}" Height="36"
+                                Margin="0,0,8,0" Click="OnToggleLibrary" />
+                        <Button x:Name="CloudPanelToggleButton" Content="版本与云端"
+                                Style="{StaticResource PimSecondaryButton}" Height="36"
+                                Margin="0,0,8,0" IsEnabled="False"
+                                Click="OnToggleCloudPanel" />
+                        <Button x:Name="FinishButton" Content="结束"
+                                Style="{StaticResource PimPrimaryButton}" MinWidth="82"
+                                Height="36" FontWeight="SemiBold" IsEnabled="False"
+                                Click="OnFinishNote">
+                            <Button.Effect>
+                                <DropShadowEffect Color="#000000" Opacity="0.18"
+                                                  BlurRadius="12" ShadowDepth="2"
+                                                  Direction="270" />
+                            </Button.Effect>
+                        </Button>
                     </StackPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="当前固定版本中的材料（双击照片预览或音频回放）" FontSize="12"
-                               Foreground="{StaticResource PimMutedTextBrush}" Margin="0,0,0,4" />
-                    <ListBox x:Name="MaterialsList" BorderBrush="{StaticResource PimBorderBrush}"
-                             DisplayMemberPath="DisplayName" MouseDoubleClick="OnMaterialDoubleClick" />
-                </DockPanel>
-                <DockPanel Grid.Row="4" Margin="0,10,0,0">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock x:Name="MaterialsText" Text="固定材料版本 · 尚无材料" VerticalAlignment="Center"
-                               Foreground="{StaticResource PimMutedTextBrush}" />
-                        <TextBlock x:Name="RecordingStatusText" Margin="14,0,0,0" Text="" VerticalAlignment="Center"
-                                   Foreground="{StaticResource PimActivityBrush}" />
-                    </StackPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <ComboBox x:Name="VersionsBox" Width="220" Margin="0,0,6,0"
-                                  DisplayMemberPath="Label" ToolTip="选择要查看或恢复的固定版本" />
-                        <Button Content="恢复所选版本" Style="{StaticResource PimSecondaryButton}"
-                                Margin="0,0,8,0" Click="OnRestoreVersion" />
-                        <TextBlock x:Name="SaveStateText" Text="本机保存就绪" VerticalAlignment="Center"
-                                   Foreground="{StaticResource PimMutedTextBrush}" />
-                    </StackPanel>
-                </DockPanel>
                 </Grid>
-                <Border Grid.Column="2" Background="{StaticResource PimMutedSurfaceBrush}"
-                        BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
-                        CornerRadius="10" Padding="14">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="150" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="90" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <TextBlock Text="云端固定版本与结果" FontSize="18" FontWeight="SemiBold"
-                                   Foreground="{StaticResource PimTextBrush}" />
-                        <TextBlock x:Name="CloudStatusText" Grid.Row="1" Margin="0,5,0,10"
-                                   Text="登录后可上传固定版本并读取云端结果。"
-                                   TextWrapping="Wrap" FontSize="12"
-                                   Foreground="{StaticResource PimMutedTextBrush}" />
-                        <WrapPanel Grid.Row="2" Margin="0,0,0,8">
-                            <Button Content="上传当前版本" Style="{StaticResource PimPrimaryButton}"
-                                    Margin="0,0,6,6" Click="OnUploadCloudVersion" />
-                            <Button Content="刷新云端" Style="{StaticResource PimSecondaryButton}"
-                                    Margin="0,0,6,6" Click="OnRefreshCloud" />
-                            <Button Content="服务器目录" Style="{StaticResource PimSecondaryButton}"
-                                    Margin="0,0,6,6" Click="OnOpenCloudSources" />
-                        </WrapPanel>
-                        <DockPanel Grid.Row="3">
-                            <TextBlock DockPanel.Dock="Top" Text="服务器固定材料版本"
-                                       Foreground="{StaticResource PimMutedTextBrush}" FontSize="12"
-                                       Margin="0,0,0,4" />
-                            <ListBox x:Name="CloudVersionsList" BorderBrush="{StaticResource PimBorderBrush}"
-                                     DisplayMemberPath="Label" SelectionChanged="OnCloudVersionSelected" />
-                        </DockPanel>
-                        <Button x:Name="PromoteCloudVersionButton" Grid.Row="4" Content="设为云端当前版本"
-                                Style="{StaticResource PimSecondaryButton}" Margin="0,8,0,10"
-                                Click="OnPromoteCloudVersion" />
-                        <Border Grid.Row="5" Background="{StaticResource PimSurfaceBrush}"
-                                BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
-                                CornerRadius="8" Padding="10" Margin="0,0,0,10">
-                            <StackPanel>
-                                <DockPanel Margin="0,0,0,4">
-                                    <Button x:Name="RefreshProcessingStatusButton" DockPanel.Dock="Right"
-                                            Content="刷新状态" Style="{StaticResource PimSecondaryButton}"
-                                            Padding="9,3" Click="OnRefreshProcessingStatus" />
-                                    <TextBlock Text="服务端处理状态" FontWeight="SemiBold"
-                                               Foreground="{StaticResource PimTextBrush}" />
-                                </DockPanel>
-                                <TextBlock x:Name="ProcessingTargetText" FontSize="11"
-                                           TextWrapping="Wrap" Margin="0,0,0,3"
-                                           Foreground="{StaticResource PimMutedTextBrush}" />
-                                <TextBlock x:Name="ProcessingOverallText" FontSize="12"
-                                           TextWrapping="Wrap" Text="未选择笔记"
-                                           Foreground="{StaticResource PimTextBrush}" />
-                                <TextBlock x:Name="ProcessingAsrText" FontSize="12"
-                                           TextWrapping="Wrap" Margin="0,2,0,0"
-                                           Foreground="{StaticResource PimMutedTextBrush}" />
-                                <TextBlock x:Name="ProcessingDerivedText" FontSize="12"
-                                           TextWrapping="Wrap" Margin="0,2,0,0"
-                                           Foreground="{StaticResource PimMutedTextBrush}" />
-                                <TextBlock x:Name="ProcessingArtifactsText" FontSize="12"
-                                           TextWrapping="Wrap" Margin="0,2,0,0"
-                                           Foreground="{StaticResource PimMutedTextBrush}" />
-                                <TextBlock x:Name="ProcessingHintText" FontSize="11"
-                                           TextWrapping="Wrap" Margin="0,5,0,0"
-                                           Foreground="{StaticResource PimMutedTextBrush}" />
-                                <TextBlock x:Name="ProcessingIssuesText" FontSize="11"
-                                           TextWrapping="Wrap" Margin="0,4,0,0"
-                                           Visibility="Collapsed"
-                                           Foreground="{StaticResource PimActivityBrush}" />
-                                <TextBlock x:Name="ProcessingUpdatedText" FontSize="11"
-                                           TextWrapping="Wrap" Margin="0,4,0,0"
-                                           Foreground="{StaticResource PimMutedTextBrush}" />
+
+                <Border x:Name="EditorNoticePanel" Grid.Row="1" Margin="0,0,0,10"
+                        Padding="12,9" CornerRadius="8"
+                        Background="{StaticResource PimMutedSurfaceBrush}"
+                        BorderBrush="{StaticResource PimDangerBrush}"
+                        BorderThickness="1" Visibility="Collapsed">
+                    <StackPanel>
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button x:Name="RetryNoticeButton" Content="重试"
+                                        Style="{StaticResource PimSecondaryButton}"
+                                        Padding="10,5" Margin="0,0,6,0" Visibility="Collapsed"
+                                        Click="OnRetryNotice" />
+                                <Button x:Name="NoticeDismissButton" Content="关闭"
+                                        Style="{StaticResource PimSecondaryButton}"
+                                        Padding="10,5" Click="OnDismissNotice" />
                             </StackPanel>
-                        </Border>
-                        <DockPanel Grid.Row="6">
-                            <TextBlock DockPanel.Dock="Left" Text="云端记录与分析"
-                                       Foreground="{StaticResource PimTextBrush}" FontWeight="SemiBold" />
-                            <Button DockPanel.Dock="Right" Content="刷新结果"
-                                    Style="{StaticResource PimSecondaryButton}"
-                                    Padding="9,3" Click="OnRefreshCloudResults" />
+                            <TextBlock x:Name="EditorNoticeText" Text="" VerticalAlignment="Center"
+                                       TextWrapping="Wrap" Foreground="{StaticResource PimDangerBrush}" />
                         </DockPanel>
-                        <ListBox x:Name="CloudArtifactsList" Grid.Row="7" Margin="0,6,0,8"
-                                 BorderBrush="{StaticResource PimBorderBrush}"
-                                 DisplayMemberPath="Label" SelectionChanged="OnCloudArtifactSelected" />
-                        <WrapPanel Grid.Row="8" Margin="0,0,0,6">
-                            <Button Content="保存人工修订" Style="{StaticResource PimSecondaryButton}"
-                                    Margin="0,0,6,6" Click="OnSaveCloudRevision" />
-                            <Button Content="设为结果当前版本" Style="{StaticResource PimSecondaryButton}"
-                                    Margin="0,0,6,6" Click="OnSelectCloudResultVersion" />
-                            <Button Content="从此版本提取任务建议" Style="{StaticResource PimPrimaryButton}"
-                                    Margin="0,0,6,6" Click="OnOpenTaskSuggestions" />
-                        </WrapPanel>
-                        <TextBox x:Name="CloudResultBox" Grid.Row="9" AcceptsReturn="True"
-                                 TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                                 FontFamily="Consolas" FontSize="13" Padding="10"
-                                 BorderBrush="{StaticResource PimBorderBrush}"
-                                 TextChanged="OnCloudResultEdited"
-                                 Text="云端结果会显示在这里。只读预览不会启动新的 ASR 或模型任务。" />
-                        <TextBlock x:Name="CloudResultStateText" Grid.Row="10" Margin="0,6,0,0"
-                                   Text="未选择结果版本" TextWrapping="Wrap" FontSize="12"
-                                   Foreground="{StaticResource PimMutedTextBrush}" />
-                    </Grid>
+                        <Expander x:Name="NoticeDetailsExpander" Header="错误详情"
+                                  Margin="0,6,0,0" Visibility="Collapsed">
+                            <TextBox x:Name="NoticeDetailsText" Text="" IsReadOnly="True"
+                                     TextWrapping="Wrap" AcceptsReturn="True"
+                                     MaxHeight="160" VerticalScrollBarVisibility="Auto"
+                                     FontFamily="Consolas, Microsoft YaHei UI"
+                                     FontSize="11" Padding="8"
+                                     BorderBrush="{StaticResource PimBorderBrush}" />
+                        </Expander>
+                    </StackPanel>
                 </Border>
+
+                <Grid x:Name="WorkspaceGrid" Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition x:Name="CloudColumn" Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Grid Grid.Column="0">
+                        <ScrollViewer x:Name="DocumentScroll" Visibility="Collapsed"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      Padding="0,0,10,0">
+                            <StackPanel Margin="26,8,18,44">
+                                <TextBox x:Name="TitleBox" FontFamily="Microsoft YaHei UI, Segoe UI"
+                                         FontSize="30" FontWeight="SemiBold" BorderThickness="0"
+                                         Background="Transparent" Padding="0,0,8,10"
+                                         TextChanged="OnEditorChanged" />
+
+                                <WrapPanel Margin="0,0,0,18">
+                                    <Button x:Name="RecordButton" Content="● 开始录音"
+                                            Style="{StaticResource PimPrimaryButton}"
+                                            Margin="0,0,6,6" Click="OnToggleRecording" />
+                                    <Button x:Name="PauseRecordingButton" Content="暂停录音"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Visibility="Collapsed"
+                                            Click="OnPauseRecording" />
+                                    <Button x:Name="SearchReturnButton" Content="返回搜索"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Visibility="Collapsed"
+                                            Click="OnReturnToSearch" />
+                                    <Button x:Name="ContinueRecordingButton" Content="继续本次录音"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Visibility="Collapsed"
+                                            Click="OnContinueRecording" />
+                                    <ComboBox x:Name="InterruptedRecordingPicker" Width="150" Height="32"
+                                              Margin="0,0,6,6" Visibility="Collapsed"
+                                              DisplayMemberPath="DisplayLabel"
+                                              SelectionChanged="OnInterruptedRecordingSelectionChanged"
+                                              ToolTip="选择要继续的中断录音" />
+                                    <Button x:Name="ReturnToRecordingButton" Content="返回正在录音的笔记"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" MaxWidth="260" Visibility="Collapsed"
+                                            Click="OnReturnToRecordingNote">
+                                        <Button.ContentTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                                            </DataTemplate>
+                                        </Button.ContentTemplate>
+                                    </Button>
+                                    <Button x:Name="AddPhotoButton" Content="添加照片"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Click="OnAddPhoto" />
+                                    <Button x:Name="AddHandwritingButton" Content="手写"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Click="OnAddHandwriting" />
+                                    <Button x:Name="AddRecordingButton" Content="添加音频"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Click="OnAddRecording" />
+                                    <Button x:Name="ImportPackageButton" Content="导入笔记包"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Click="OnImportPackage" />
+                                    <Button x:Name="ExportButton" Content="导出固定版本"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,0,6,6" Click="OnExport" />
+                                </WrapPanel>
+
+                                <Border BorderBrush="{StaticResource PimBorderBrush}"
+                                        BorderThickness="0,1,0,0" Padding="0,16,0,0" />
+                                <Border x:Name="SearchTargetNotice" Margin="0,0,0,10" Padding="10,7"
+                                        CornerRadius="8"
+                                        Background="{StaticResource PimMutedSurfaceBrush}"
+                                        BorderBrush="{StaticResource PimBorderBrush}"
+                                        BorderThickness="1" Visibility="Collapsed">
+                                    <TextBlock x:Name="SearchTargetNoticeText" TextWrapping="Wrap"
+                                               FontSize="12"
+                                               Foreground="{StaticResource PimActivityBrush}" />
+                                </Border>
+                                <TabControl x:Name="NoteContentTabs" Margin="0,0,0,12"
+                                            SelectedIndex="0" BorderThickness="0"
+                                            Background="Transparent"
+                                            SelectionChanged="OnNoteContentTabChanged">
+                                    <TabItem Header="正文">
+                                        <StackPanel Margin="0,8,0,0">
+                                            <TextBlock Text="文字可直接编辑；照片、手写和录音按顺序夹在正文中。插入材料会使用当前文字段落的光标位置。"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,10" />
+                                            <StackPanel x:Name="DocumentFlowPanel" />
+                                        </StackPanel>
+                                    </TabItem>
+                                    <TabItem Header="总结">
+                                        <StackPanel Margin="0,8,0,0">
+                                            <TextBlock x:Name="SummaryHitText"
+                                                       TextWrapping="Wrap"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource PimActivityBrush}"
+                                                       Margin="0,0,0,8"
+                                                       Visibility="Collapsed" />
+                                            <TextBlock Text="总结与标签来自服务器当前固定版本；标题仍在上方可直接编辑。"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,8" />
+                                            <TextBlock Text="总结"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       Margin="0,0,0,4" />
+                                            <TextBox x:Name="SummaryBox" IsReadOnly="True"
+                                                     AcceptsReturn="True" TextWrapping="Wrap"
+                                                     VerticalScrollBarVisibility="Auto"
+                                                     MinHeight="100"
+                                                     Padding="8"
+                                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                                     Background="{StaticResource PimSurfaceBrush}"
+                                                     Foreground="{StaticResource PimTextBrush}" />
+                                            <TextBlock Text="标签"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       Margin="0,10,0,4" />
+                                            <TextBox x:Name="TagsBox" IsReadOnly="True"
+                                                     TextWrapping="Wrap"
+                                                     MinHeight="32"
+                                                     Padding="8"
+                                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                                     Background="{StaticResource PimSurfaceBrush}"
+                                                     Foreground="{StaticResource PimTextBrush}" />
+                                        </StackPanel>
+                                    </TabItem>
+                                    <TabItem Header="概览">
+                                        <StackPanel Margin="0,8,0,0">
+                                            <TextBlock Text="概览来自服务器当前固定版本；本机没有该内容时会明确显示。"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,8" />
+                                            <TextBox x:Name="OverviewBox" IsReadOnly="True"
+                                                     AcceptsReturn="True" TextWrapping="Wrap"
+                                                     VerticalScrollBarVisibility="Auto"
+                                                     MinHeight="120"
+                                                     Padding="8"
+                                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                                     Background="{StaticResource PimSurfaceBrush}"
+                                                     Foreground="{StaticResource PimTextBrush}" />
+                                        </StackPanel>
+                                    </TabItem>
+                                    <TabItem Header="转写">
+                                        <StackPanel Margin="0,8,0,0">
+                                            <TextBlock x:Name="TranscriptStateText"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,8"
+                                                       Text="转写来自服务器当前处理结果。" />
+                                            <TextBox x:Name="TranscriptBox" IsReadOnly="True"
+                                                     AcceptsReturn="True" TextWrapping="Wrap"
+                                                     VerticalScrollBarVisibility="Auto"
+                                                     MinHeight="140"
+                                                     Padding="8"
+                                                     BorderBrush="{StaticResource PimBorderBrush}"
+                                                     Background="{StaticResource PimSurfaceBrush}"
+                                                     Foreground="{StaticResource PimTextBrush}" />
+                                        </StackPanel>
+                                    </TabItem>
+                                </TabControl>
+
+                                <Expander Header="材料索引（独立文件与操作）"
+                                          IsExpanded="False"
+                                          Margin="0,24,0,0">
+                                    <Grid Margin="0,8,0,0">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="MaterialsText"
+                                                       Text="固定材料版本 · 尚无材料"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"
+                                                       TextWrapping="Wrap" VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                                        Margin="8,0,0,0">
+                                                <Button Content="编辑所选笔迹"
+                                                        Style="{StaticResource PimSecondaryButton}"
+                                                        ToolTip="在正文内定位并编辑所选笔迹；不会打开独立窗口"
+                                                        Click="OnEditHandwriting" />
+                                                <Button x:Name="DeleteHandwritingButton"
+                                                        Content="删除所选手写"
+                                                        Style="{StaticResource PimSecondaryButton}"
+                                                        Margin="6,0,0,0" IsEnabled="False"
+                                                        ToolTip="选择手写预览（.png）后，删除它和唯一配对的笔迹源；不会删除照片、录音或历史版本"
+                                                        Click="OnDeleteHandwriting" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <ListBox x:Name="MaterialsList" Grid.Row="1" Height="140"
+                                                 Margin="0,8,0,0"
+                                                 BorderBrush="{StaticResource PimBorderBrush}"
+                                                 DisplayMemberPath="DisplayName"
+                                                 ToolTip="双击照片预览或音频回放"
+                                                 MouseDoubleClick="OnMaterialDoubleClick" />
+                                    </Grid>
+                                </Expander>
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <StackPanel x:Name="EditorStatePanel" VerticalAlignment="Center"
+                                    HorizontalAlignment="Center" MaxWidth="420"
+                                    Visibility="Visible">
+                            <ProgressBar x:Name="EditorStateProgress" IsIndeterminate="True"
+                                         Width="220" Height="4" Margin="0,0,0,18"
+                                         Visibility="Visible" />
+                            <TextBlock x:Name="EditorStateTitleText" Text="正在准备笔记库…"
+                                       FontSize="22" FontWeight="SemiBold"
+                                       TextAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{StaticResource PimTextBrush}" />
+                            <TextBlock x:Name="EditorStateDetailText"
+                                       Text="正文、照片、手写和录音先保存在本机。"
+                                       Margin="0,8,0,0" FontSize="13" TextAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                            <Button x:Name="EditorStateCreateButton" Content="＋ 新建笔记"
+                                    Style="{StaticResource PimPrimaryButton}" Margin="0,18,0,0"
+                                    HorizontalAlignment="Center" Visibility="Collapsed"
+                                    Click="OnNewNote" />
+                            <Button x:Name="EditorStateRetryButton" Content="重试"
+                                    Style="{StaticResource PimSecondaryButton}" Margin="0,18,0,0"
+                                    HorizontalAlignment="Center" Visibility="Collapsed"
+                                    Click="OnRetryEditorState" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Border x:Name="CloudPanel" Grid.Column="1" Width="360" Margin="16,0,0,0"
+                            Background="{StaticResource PimMutedSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                            CornerRadius="10" Padding="14" Visibility="Collapsed">
+                        <DockPanel>
+                            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                                <Button DockPanel.Dock="Right" Content="收起"
+                                        Style="{StaticResource PimSecondaryButton}"
+                                        Padding="9,4" Click="OnToggleCloudPanel" />
+                                <TextBlock Text="版本与云端" FontSize="18" FontWeight="SemiBold"
+                                           VerticalAlignment="Center"
+                                           Foreground="{StaticResource PimTextBrush}" />
+                            </DockPanel>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel>
+                                    <TextBlock Text="本机固定版本" FontWeight="SemiBold"
+                                               Foreground="{StaticResource PimTextBrush}" />
+                                    <ComboBox x:Name="VersionsBox" Margin="0,7,0,7"
+                                              DisplayMemberPath="Label"
+                                              ToolTip="选择要查看或恢复的固定版本" />
+                                    <Button Content="恢复所选版本"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            HorizontalAlignment="Left"
+                                            Click="OnRestoreVersion" />
+
+                                    <Border BorderBrush="{StaticResource PimBorderBrush}"
+                                            BorderThickness="0,1,0,0" Margin="0,14,0,12" />
+
+                                    <TextBlock Text="云端固定版本与结果" FontSize="18"
+                                               FontWeight="SemiBold"
+                                               Foreground="{StaticResource PimTextBrush}" />
+                                    <TextBlock x:Name="CloudStatusText" Margin="0,5,0,10"
+                                               Text="登录后可上传固定版本并读取云端结果。"
+                                               TextWrapping="Wrap" FontSize="12"
+                                               Foreground="{StaticResource PimMutedTextBrush}" />
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <Button Content="上传当前版本"
+                                                Style="{StaticResource PimPrimaryButton}"
+                                                Margin="0,0,6,6" Click="OnUploadCloudVersion" />
+                                        <Button Content="刷新云端"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Margin="0,0,6,6" Click="OnRefreshCloud" />
+                                        <Button Content="服务器目录"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Margin="0,0,6,6" Click="OnOpenCloudSources" />
+                                    </WrapPanel>
+                                    <TextBlock Text="服务器固定材料版本"
+                                               Foreground="{StaticResource PimMutedTextBrush}"
+                                               FontSize="12" Margin="0,0,0,4" />
+                                    <ListBox x:Name="CloudVersionsList" Height="150"
+                                             BorderBrush="{StaticResource PimBorderBrush}"
+                                             DisplayMemberPath="Label"
+                                             SelectionChanged="OnCloudVersionSelected" />
+                                    <Button x:Name="PromoteCloudVersionButton"
+                                            Content="设为云端当前版本"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Margin="0,8,0,6"
+                                            Click="OnPromoteCloudVersion" />
+                                    <Button x:Name="ReconcileCleanupButton"
+                                            Content="核对并重试清理"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            HorizontalAlignment="Left"
+                                            Margin="0,0,0,10"
+                                            Click="OnReconcileCleanup" />
+                                    <Border Background="{StaticResource PimSurfaceBrush}"
+                                            BorderBrush="{StaticResource PimBorderBrush}"
+                                            BorderThickness="1" CornerRadius="8"
+                                            Padding="10" Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,4">
+                                                <Button x:Name="RefreshProcessingStatusButton"
+                                                        DockPanel.Dock="Right" Content="刷新状态"
+                                                        Style="{StaticResource PimSecondaryButton}"
+                                                        Padding="9,3"
+                                                        Click="OnRefreshProcessingStatus" />
+                                                <TextBlock Text="服务端处理状态" FontWeight="SemiBold"
+                                                           Foreground="{StaticResource PimTextBrush}" />
+                                            </DockPanel>
+                                            <TextBlock x:Name="ProcessingTargetText" FontSize="11"
+                                                       TextWrapping="Wrap" Margin="0,0,0,3"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <TextBlock x:Name="ProcessingOverallText" FontSize="12"
+                                                       TextWrapping="Wrap" Text="未选择笔记"
+                                                       Foreground="{StaticResource PimTextBrush}" />
+                                            <TextBlock x:Name="ProcessingAsrText" FontSize="12"
+                                                       TextWrapping="Wrap" Margin="0,2,0,0"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <TextBlock x:Name="ProcessingDerivedText" FontSize="12"
+                                                       TextWrapping="Wrap" Margin="0,2,0,0"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <TextBlock x:Name="ProcessingArtifactsText" FontSize="12"
+                                                       TextWrapping="Wrap" Margin="0,2,0,0"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <TextBlock x:Name="ProcessingHintText" FontSize="11"
+                                                       TextWrapping="Wrap" Margin="0,5,0,0"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <TextBlock x:Name="ProcessingIssuesText" FontSize="11"
+                                                       TextWrapping="Wrap" Margin="0,4,0,0"
+                                                       Visibility="Collapsed"
+                                                       Foreground="{StaticResource PimActivityBrush}" />
+                                            <TextBlock x:Name="ProcessingUpdatedText" FontSize="11"
+                                                       TextWrapping="Wrap" Margin="0,4,0,0"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <DockPanel Margin="0,4,0,0">
+                                        <TextBlock DockPanel.Dock="Left" Text="云端记录与分析"
+                                                   Foreground="{StaticResource PimTextBrush}"
+                                                   FontWeight="SemiBold" />
+                                        <Button DockPanel.Dock="Right" Content="刷新结果"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Padding="9,3"
+                                                Click="OnRefreshCloudResults" />
+                                    </DockPanel>
+                                    <ListBox x:Name="CloudArtifactsList" Height="130"
+                                             Margin="0,6,0,8"
+                                             BorderBrush="{StaticResource PimBorderBrush}"
+                                             DisplayMemberPath="Label"
+                                             SelectionChanged="OnCloudArtifactSelected" />
+                                    <WrapPanel Margin="0,0,0,6">
+                                        <Button Content="保存人工修订"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Margin="0,0,6,6"
+                                                Click="OnSaveCloudRevision" />
+                                        <Button Content="设为结果当前版本"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Margin="0,0,6,6"
+                                                Click="OnSelectCloudResultVersion" />
+                                        <Button Content="从此版本提取任务与日程建议"
+                                                Style="{StaticResource PimPrimaryButton}"
+                                                Margin="0,0,6,6"
+                                                Click="OnOpenTaskSuggestions" />
+                                    </WrapPanel>
+                                    <TextBox x:Name="CloudResultBox" Height="180"
+                                             AcceptsReturn="True" TextWrapping="Wrap"
+                                             VerticalScrollBarVisibility="Auto"
+                                             FontFamily="Microsoft YaHei UI, Segoe UI"
+                                             FontSize="13" Padding="10"
+                                             BorderBrush="{StaticResource PimBorderBrush}"
+                                             TextChanged="OnCloudResultEdited"
+                                             Text="云端结果会显示在这里。只读预览不会启动新的 ASR 或模型任务。" />
+                                    <TextBlock x:Name="CloudResultStateText"
+                                               Margin="0,6,0,0" Text="未选择结果版本"
+                                               TextWrapping="Wrap" FontSize="12"
+                                               Foreground="{StaticResource PimMutedTextBrush}" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
             </Grid>
         </Border>
     </Grid>
