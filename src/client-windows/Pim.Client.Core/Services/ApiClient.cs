@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Pim.Client.Core.Contract;
 
 namespace Pim.Client.Core.Services;
@@ -73,17 +74,23 @@ public class ApiClient
     /// </param>
     public ApiClient(Func<HttpMessageHandler>? messageHandlerFactory)
     {
-        _messageHandlerFactory = messageHandlerFactory ?? (() => new HttpClientHandler { UseProxy = false });
+        _messageHandlerFactory = messageHandlerFactory ?? CreateDefaultHandler;
+        var initialServerUrl = ServerUrlPolicy.TryNormalize(
+            ClientDefaults.DefaultServerUrl,
+            out var normalized,
+            out _)
+            ? normalized
+            : ServerUrlPolicy.LocalDevelopmentUrl;
         _httpClient = new HttpClient(_messageHandlerFactory())
         {
-            BaseAddress = new Uri($"{ClientDefaults.DefaultServerUrl}/api/v1/")
+            BaseAddress = BuildApiBaseAddress(initialServerUrl)
         };
     }
 
     public void SetBaseUrl(string baseUrl)
     {
-        var normalized = NormalizeServerUrl(baseUrl);
-        var uri = new Uri(normalized.TrimEnd('/') + "/api/v1/");
+        var normalized = ServerUrlPolicy.Normalize(baseUrl);
+        var uri = BuildApiBaseAddress(normalized);
         var scopeChanged = false;
         lock (_clientSync)
         {
@@ -136,22 +143,21 @@ public class ApiClient
     }
 
     public static string NormalizeServerUrl(string baseUrl)
+        => ServerUrlPolicy.Normalize(baseUrl);
+
+    /// <summary>
+    /// 生产传输层：不自动跟随重定向（避免把 Authorization 送到另一个 origin），
+    /// 不保存 Cookie（API 只用 Bearer），也不读取系统代理（与原行为一致）。
+    /// </summary>
+    internal static HttpClientHandler CreateDefaultHandler() => new()
     {
-        var trimmed = baseUrl.Trim().TrimEnd('/');
-        if (!trimmed.Contains("://", StringComparison.Ordinal))
-        {
-            trimmed = "http://" + trimmed;
-        }
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
-        {
-            return trimmed;
-        }
-        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
-            return trimmed;
-        return uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            ? new UriBuilder(uri) { Host = "127.0.0.1" }.Uri.ToString().TrimEnd('/')
-            : trimmed;
-    }
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        UseProxy = false,
+    };
+
+    private static Uri BuildApiBaseAddress(string normalizedServerUrl) =>
+        new(normalizedServerUrl.TrimEnd('/') + "/api/v1/");
 
     public void SetAccessToken(string token)
     {
@@ -215,10 +221,6 @@ public class ApiClient
             null,
             ct,
             allowTokenRenewal: false);
-
-    /// <summary><c>POST /api/v1/auth/register</c>（匿名）。</summary>
-    public Task<AuthResponseApiResponse?> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
-        => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Register, request, ct);
 
     /// <summary>
     /// <c>POST /api/v1/auth/refresh</c>（匿名）。
@@ -785,7 +787,8 @@ public class ApiClient
                 ct),
             ct,
             allowTokenRenewal: true,
-            clientLease).ConfigureAwait(false);
+            clientLease,
+            captureNoteError: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1056,6 +1059,50 @@ public class ApiClient
                 ("versionId", RequireGuid(versionId, nameof(versionId)).ToString("D")),
             ]);
 
+    /// <summary>
+    /// <c>GET /api/v1/search?q=&amp;scope=note&amp;match=&amp;sort=&amp;page=&amp;pageSize=</c>。
+    /// Matching, grouping, ordering and paging remain server-owned.
+    /// </summary>
+    public Task<GlobalSearchResultApiResponse?> SearchAsync(
+        string query,
+        string scope = "note",
+        string? match = null,
+        string? sort = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        if (page < 1)
+            throw new ArgumentOutOfRangeException(nameof(page));
+        if (pageSize is < 1 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(pageSize));
+
+        return SendAsync<GlobalSearchResultApiResponse>(
+            ContractOperation.Search,
+            null,
+            null,
+            ct,
+            queryValues:
+            [
+                ("q", query),
+                ("scope", scope),
+                ("match", match),
+                ("sort", sort),
+                ("page", page.ToString(CultureInfo.InvariantCulture)),
+                ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)),
+            ]);
+    }
+
+    /// <summary><c>GET /api/v1/native-notes/{noteId}/current</c>。</summary>
+    public Task<NoteMaterialVersionDtoApiResponse?> GetNativeNoteCurrentAsync(
+        Guid noteId,
+        CancellationToken ct = default)
+        => SendAsync<NoteMaterialVersionDtoApiResponse>(
+            ContractOperation.GetNativeNoteCurrent,
+            [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
+            null,
+            ct);
+
     /// <summary><c>GET /api/v1/native-notes/derived-artifacts?noteId=</c>。</summary>
     public Task<NoteDerivedArtifactDtoIReadOnlyListApiResponse?> GetNoteDerivedArtifactsAsync(
         Guid noteId,
@@ -1228,11 +1275,15 @@ public class ApiClient
             + operation.ResolveQuery(queryValues ?? []);
 
         var clientLease = CaptureClientLease();
+        var captureNoteError = operation == ContractOperation.Search
+            || operation == ContractOperation.BeginNoteMaterialUpload
+            || operation == ContractOperation.CompleteNoteMaterialUpload;
         return await SendWithAuthRetryAsync<TResponse>(
             () => SendHttpAsync(clientLease.Client, operation, relativePath, body, ct),
             ct,
             allowTokenRenewal,
-            clientLease);
+            clientLease,
+            captureNoteError);
     }
 
     private Task<HttpResponseMessage> SendHttpAsync(
@@ -1272,13 +1323,23 @@ public class ApiClient
         Func<Task<HttpResponseMessage>> request,
         CancellationToken ct,
         bool allowTokenRenewal,
-        ClientLease clientLease)
+        ClientLease clientLease,
+        bool captureNoteError)
     {
         using var response = await SendResponseWithAuthRetryAsync(
             request,
             ct,
             allowTokenRenewal,
             clientLease).ConfigureAwait(false);
+
+        if (captureNoteError && !response.IsSuccessStatusCode)
+        {
+            var failure = await NoteApiResponseException.ReadAsync(response, ct).ConfigureAwait(false);
+            if (failure is not null)
+            {
+                throw failure;
+            }
+        }
 
         response.EnsureSuccessStatusCode();
 
@@ -1331,6 +1392,17 @@ public class ApiClient
             else
             {
                 RequestTiming?.Invoke($"{response.RequestMessage?.Method} {response.RequestMessage?.RequestUri}", firstHopMs);
+            }
+
+            if (IsRedirectStatusCode(response.StatusCode))
+            {
+                // 不跟随重定向：登录/续期请求体里是密码或 refresh token，
+                // Authorization 也附着在同一个 HttpClient 上。跟随到另一个 origin
+                // 或从 HTTPS 降级到 HTTP 都会把凭据带出当前部署边界。
+                response.Dispose();
+                throw new HttpRequestException(
+                    "服务器返回了重定向，客户端已中止请求；为避免登录凭据被发送到其他地址，"
+                    + "不会自动跟随重定向。请把服务器地址改为最终的 HTTPS 地址。");
             }
 
             return response;
@@ -1584,6 +1656,9 @@ public class ApiClient
         return path.Length == 0 ? "/" : path;
     }
 
+    private static bool IsRedirectStatusCode(HttpStatusCode statusCode)
+        => (int)statusCode is >= 300 and < 400;
+
     private static NativeAsrSegmentHeaders ParseNativeAsrSegmentHeaders(
         HttpResponseMessage response)
     {
@@ -1815,6 +1890,56 @@ public class ApiClient
         HttpClient Client,
         long Generation,
         long ExternalCredentialGeneration);
+}
+
+public sealed class NoteApiResponseException(
+    HttpStatusCode status, int? code, string? correlationId, string? reason)
+    : HttpRequestException($"HTTP {(int)status} {status}", null, status)
+{
+    public int? Code { get; } = code;
+    public string? CorrelationId { get; } = correlationId;
+    public string? Reason { get; } = reason;
+
+    internal static async Task<NoteApiResponseException?> ReadAsync(
+        HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        string? correlationId = null;
+        if (response.Headers.TryGetValues("X-Correlation-Id", out var values)
+            && values.FirstOrDefault() is { Length: > 0 and <= 128 } id
+            && id.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' or ':'))
+        {
+            correlationId = id;
+        }
+
+        int? code = null;
+        string? reason = null;
+        if (response.Content.Headers.ContentType?.MediaType == "application/json")
+        {
+            try
+            {
+                using var payload = await response.Content.ReadFromJsonAsync<JsonDocument>(
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (payload?.RootElement is { ValueKind: JsonValueKind.Object } body
+                    && body.TryGetProperty("code", out var value)
+                    && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var apiCode))
+                {
+                    code = apiCode;
+                    if (body.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
+                    {
+                        reason = message.GetString();
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or IOException)
+            {
+                // Preserve the HTTP status and header even when the error payload cannot be decoded.
+            }
+        }
+
+        return correlationId is null && code is null
+            ? null
+            : new NoteApiResponseException(response.StatusCode, code, correlationId, reason);
+    }
 }
 
 internal sealed class LeaveOpenReadStream : Stream

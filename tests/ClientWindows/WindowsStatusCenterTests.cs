@@ -48,7 +48,8 @@ public class WindowsStatusCenterTests
         Assert.Contains("修复结果", xaml);
         Assert.Contains("退出登录", xaml);
         Assert.Contains("LogoutButton", xaml);
-        Assert.Contains("ServerTargetUrl.TryNormalize", code);
+        Assert.Contains("ServerUrlPolicy.Validate", code);
+        Assert.DoesNotContain("ServerTargetUrl", code);
         Assert.Contains("SyncLocalAsrBacklogScopeAsync", code);
         Assert.Contains("SessionChanged", code);
         Assert.Contains("KeyStatsOneClickFixButton", xaml);

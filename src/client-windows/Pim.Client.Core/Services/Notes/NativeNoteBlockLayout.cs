@@ -3,19 +3,19 @@ namespace Pim.Client.Core.Services.Notes;
 public readonly record struct NativeNoteBlockSize(int Width, int Height);
 
 /// <summary>
-/// Display-only sizing for handwriting and photo blocks. The persisted size is
-/// stored on the Markdown anchor; a narrow window can clamp the rendered width
-/// without rewriting that saved size.
+/// Persisted card geometry for handwriting and photo blocks. For handwriting
+/// the same dimensions are also the ink document canvas, so growing adds blank
+/// space and shrinking must stop at the full stroke extent plus padding.
 /// </summary>
 public static class NativeNoteBlockLayout
 {
-    public const int MinWidth = 160;
-    public const int MaxWidth = 960;
-    public const int MinHeight = 120;
-    public const int MaxHeight = 2_400;
-    public const int DefaultWidth = 560;
-    public const double ShrinkFactor = 0.8;
-    public const double GrowFactor = 1.25;
+    public const int MinWidth = 80;
+    public const int MaxWidth = 2_048;
+    public const int MinHeight = 80;
+    public const int MaxHeight = 4_096;
+    public const int DefaultWidth = 320;
+    public const int DefaultHeight = 240;
+    public const int ResizePadding = 12;
 
     public static bool TryNormalizeMarkerSize(
         int? width,
@@ -47,57 +47,177 @@ public static class NativeNoteBlockLayout
         }
 
         var source = ResolveSourceSize(sourceWidth, sourceHeight);
-        var width = Math.Clamp(
-            Math.Min(source.Width, DefaultWidth),
-            MinWidth,
-            MaxWidth);
         return new NativeNoteBlockSize(
-            width,
-            ScaleHeight(source.Width, source.Height, width));
+            Math.Clamp(source.Width, MinWidth, MaxWidth),
+            Math.Clamp(source.Height, MinHeight, MaxHeight));
     }
 
     public static NativeNoteBlockSize OriginalSize(int? sourceWidth, int? sourceHeight)
     {
         var source = ResolveSourceSize(sourceWidth, sourceHeight);
-        var width = Math.Clamp(source.Width, MinWidth, MaxWidth);
         return new NativeNoteBlockSize(
-            width,
-            ScaleHeight(source.Width, source.Height, width));
+            Math.Clamp(source.Width, MinWidth, MaxWidth),
+            Math.Clamp(source.Height, MinHeight, MaxHeight));
     }
 
-    public static NativeNoteBlockSize Scale(
-        int persistedWidth,
-        int persistedHeight,
-        double factor)
+    /// <summary>
+    /// Smallest card that still shows every existing point, the complete
+    /// stroke width beyond that point, and a deliberate white margin.
+    /// </summary>
+    public static NativeNoteBlockSize MinimumContentSize(
+        IEnumerable<LocalInkStroke> strokes)
     {
-        if (!double.IsFinite(factor) || factor <= 0)
+        ArgumentNullException.ThrowIfNull(strokes);
+        return MinimumInkSize(strokes, ResizePadding);
+    }
+
+    /// <summary>
+    /// Smallest canvas that still contains every point and its complete stroke
+    /// width, without the drag-only white margin. Restoring a previously
+    /// authored size must pass this stricter data-loss check while a normal
+    /// shrink gesture keeps <see cref="ResizePadding"/>.
+    /// </summary>
+    public static NativeNoteBlockSize MinimumPaintableSize(
+        IEnumerable<LocalInkStroke> strokes)
+    {
+        ArgumentNullException.ThrowIfNull(strokes);
+        return MinimumInkSize(strokes, 0);
+    }
+
+    private static NativeNoteBlockSize MinimumInkSize(
+        IEnumerable<LocalInkStroke> strokes,
+        double padding)
+    {
+        var width = (double)MinWidth;
+        var height = (double)MinHeight;
+        foreach (var stroke in strokes)
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(factor),
-                "缩放比例必须为正数。");
+            var radius = Math.Max(0, stroke.Width) / 2d;
+            foreach (var point in stroke.Points)
+            {
+                width = Math.Max(
+                    width,
+                    point.X + radius + padding);
+                height = Math.Max(
+                    height,
+                    point.Y + radius + padding);
+            }
         }
 
-        var width = Math.Clamp(
+        return new NativeNoteBlockSize(
+            (int)Math.Ceiling(width),
+            (int)Math.Ceiling(height));
+    }
+
+    /// <summary>
+    /// Applies one independent-axis drag delta. The width follows the current
+    /// body column while never exceeding the model's authored width bound
+    /// (2048); the height may go to 4096. Both axes stop at the saved stroke
+    /// extent, so an existing stroke is never clipped by a resize.
+    /// </summary>
+    public static NativeNoteBlockSize ResizeFromDrag(
+        NativeNoteBlockSize start,
+        NativeNoteBlockSize minimum,
+        double horizontalChange,
+        double verticalChange,
+        double availableWidth)
+    {
+        if (!double.IsFinite(horizontalChange)
+            || !double.IsFinite(verticalChange))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(horizontalChange),
+                "拖拽位移必须是有限数值。");
+        }
+
+        // Do not force a dimension to grow just because an existing stroke
+        // already sits inside the requested padding. The other axis must stay
+        // independently adjustable.
+        var minimumWidth = Math.Min(
+            Math.Max(MinWidth, minimum.Width),
+            Math.Max(MinWidth, start.Width));
+        var minimumHeight = Math.Min(
+            Math.Max(MinHeight, minimum.Height),
+            Math.Max(MinHeight, start.Height));
+        var columnWidth = double.IsFinite(availableWidth) && availableWidth > 0
+            ? (int)Math.Floor(availableWidth)
+            : MaxWidth;
+        // A narrow column must not force an already-authored wider card to
+        // rewrite its width, otherwise a vertical-only drag would shrink it.
+        var maximumWidth = Math.Min(
+            MaxWidth,
+            Math.Max(columnWidth, Math.Min(start.Width, MaxWidth)));
+        var width = minimumWidth > maximumWidth
+            ? Math.Clamp(start.Width, MinWidth, MaxWidth)
+            : Math.Clamp(
+                (int)Math.Round(
+                    start.Width + horizontalChange,
+                    MidpointRounding.AwayFromZero),
+                minimumWidth,
+                maximumWidth);
+        var height = Math.Clamp(
             (int)Math.Round(
-                persistedWidth * factor,
+                start.Height + verticalChange,
                 MidpointRounding.AwayFromZero),
-            MinWidth,
-            MaxWidth);
-        var height = persistedWidth > 0
-            ? ScaleHeight(persistedWidth, persistedHeight, width)
-            : Math.Clamp(persistedHeight, MinHeight, MaxHeight);
+            minimumHeight,
+            MaxHeight);
         return new NativeNoteBlockSize(width, height);
+    }
+
+    public static bool CanResizeTo(
+        NativeNoteBlockSize target,
+        NativeNoteBlockSize minimum,
+        double availableWidth)
+    {
+        var columnWidth = double.IsFinite(availableWidth) && availableWidth > 0
+            ? (int)Math.Floor(availableWidth)
+            : MaxWidth;
+        return target.Width >= Math.Max(MinWidth, minimum.Width)
+            && target.Height >= Math.Max(MinHeight, minimum.Height)
+            && target.Width <= Math.Min(MaxWidth, columnWidth)
+            && target.Height <= MaxHeight;
     }
 
     public static int FitWidth(int persistedWidth, double availableWidth)
     {
         var width = Math.Max(1, persistedWidth);
-        if (availableWidth <= 0 || double.IsNaN(availableWidth))
+        if (availableWidth <= 0
+            || double.IsNaN(availableWidth)
+            || double.IsInfinity(availableWidth))
         {
             return width;
         }
 
         return Math.Max(1, Math.Min(width, (int)Math.Floor(availableWidth)));
+    }
+
+    /// <summary>
+    /// The body keeps the authored width/height, but a narrow window scales the
+    /// whole preview proportionally instead of distorting or cropping it.
+    /// </summary>
+    public static NativeNoteBlockSize FitPreviewSize(
+        NativeNoteBlockSize persisted,
+        double availableWidth)
+    {
+        if (availableWidth <= 0 || !double.IsFinite(availableWidth))
+        {
+            return persisted;
+        }
+
+        var authoredWidth = Math.Max(1, persisted.Width);
+        var authoredHeight = Math.Max(1, persisted.Height);
+        var width = Math.Min(
+            authoredWidth,
+            Math.Max(1, (int)Math.Floor(availableWidth)));
+        if (width >= authoredWidth)
+        {
+            return new NativeNoteBlockSize(width, authoredHeight);
+        }
+
+        var height = (int)Math.Round(
+            authoredHeight * (width / (double)authoredWidth),
+            MidpointRounding.AwayFromZero);
+        return new NativeNoteBlockSize(width, Math.Max(1, height));
     }
 
     public static int FitHeight(
@@ -108,10 +228,6 @@ public static class NativeNoteBlockLayout
             ? ScaleHeight(persistedWidth, persistedHeight, Math.Max(1, displayWidth))
             : Math.Max(1, persistedHeight);
 
-    public static bool CanShrink(int width) => width > MinWidth;
-
-    public static bool CanGrow(int width) => width < MaxWidth;
-
     private static NativeNoteBlockSize ResolveSourceSize(
         int? width,
         int? height)
@@ -119,7 +235,7 @@ public static class NativeNoteBlockLayout
         var sourceWidth = width is > 0 ? width.Value : DefaultWidth;
         var sourceHeight = height is > 0
             ? height.Value
-            : (int)Math.Round(sourceWidth * 3d / 4d);
+            : DefaultHeight;
         return new NativeNoteBlockSize(sourceWidth, Math.Max(1, sourceHeight));
     }
 

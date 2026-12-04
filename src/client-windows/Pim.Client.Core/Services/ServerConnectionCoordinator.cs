@@ -84,7 +84,7 @@ public sealed class ServerConnectionCoordinator
                 return null;
             }
 
-            return ServerTargetUrl.TryNormalize(stored, out var normalized, out _)
+            return ServerUrlPolicy.TryNormalize(stored, out var normalized, out _)
                 ? normalized
                 : stored.Trim();
         }
@@ -110,7 +110,7 @@ public sealed class ServerConnectionCoordinator
         string? input,
         CancellationToken cancellationToken = default)
     {
-        if (!ServerTargetUrl.TryNormalize(input, out var normalized, out var formatError))
+        if (!ServerUrlPolicy.TryNormalize(input, out var normalized, out var formatError))
         {
             return ServerConnectResult.Fail(ServerConnectFailure.InvalidAddress, formatError);
         }
@@ -200,7 +200,7 @@ public sealed class ServerConnectionCoordinator
                 "请填写用户名或邮箱和密码");
         }
 
-        if (!ServerTargetUrl.AreSameTarget(_authService.ServerUrl, server))
+        if (!ServerUrlPolicy.AreSameTarget(_authService.ServerUrl, server))
         {
             try
             {

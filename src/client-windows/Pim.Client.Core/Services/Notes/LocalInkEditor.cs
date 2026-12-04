@@ -7,8 +7,8 @@ public sealed class LocalInkEditor
     public const int MaxUndoDepth = 100;
     private const double MinStrokeLength = 0.5;
     private const double MinPointDistance = 0.01;
-    private readonly int _width;
-    private readonly int _height;
+    private int _width;
+    private int _height;
     private readonly List<LocalInkStroke> _strokes = [];
     private readonly List<LocalInkDocument> _undo = [];
     private readonly List<LocalInkDocument> _redo = [];
@@ -269,7 +269,7 @@ public sealed class LocalInkEditor
 
         foreach (var point in eraserPoints)
         {
-            ValidateInputPoint(point, _width, _height);
+            ValidateEraserPoint(point);
         }
 
         var result = LocalInkEraser.Erase(_strokes, eraserPoints, mode, radius);
@@ -294,6 +294,65 @@ public sealed class LocalInkEditor
 
         PushUndoSnapshot();
         _strokes.Clear();
+        _redo.Clear();
+        return true;
+    }
+
+    /// <summary>
+    /// Resizes the authored ink canvas. Growing adds blank space; shrinking is
+    /// rejected when any existing point or its stroke width would be clipped.
+    /// The whole resize is one undoable document change.
+    /// </summary>
+    public bool ResizeCanvas(int width, int height)
+    {
+        ValidateCanvas(width, height);
+        if (width == _width && height == _height)
+        {
+            return false;
+        }
+
+        foreach (var stroke in _strokes)
+        {
+            ValidateLoadedStroke(stroke, width, height);
+        }
+
+        var minimum = NativeNoteBlockLayout.MinimumContentSize(_strokes);
+        if ((width < _width && width < minimum.Width)
+            || (height < _height && height < minimum.Height))
+        {
+            throw new InvalidDataException(
+                "缩小后的画布会裁切既有笔迹、线宽或留白。");
+        }
+
+        PushUndoSnapshot();
+        _width = width;
+        _height = height;
+        _redo.Clear();
+        return true;
+    }
+
+    /// <summary>
+    /// Restores a previously authored canvas size as part of an external
+    /// resize history. The drag-only padding minimum does not apply because
+    /// the target size was already accepted when the ink was authored; every
+    /// point still has to fit the target canvas. No undo snapshot is recorded:
+    /// the caller owns the resize history and rolls the canvas back on failure.
+    /// </summary>
+    public bool RestoreCanvasSize(int width, int height)
+    {
+        ValidateCanvas(width, height);
+        if (width == _width && height == _height)
+        {
+            return false;
+        }
+
+        foreach (var stroke in _strokes)
+        {
+            ValidateLoadedStroke(stroke, width, height);
+        }
+
+        _width = width;
+        _height = height;
         _redo.Clear();
         return true;
     }
@@ -452,13 +511,11 @@ public sealed class LocalInkEditor
 
     private void ApplyDocument(LocalInkDocument document)
     {
-        if (document.Width != _width || document.Height != _height)
-        {
-            throw new InvalidDataException("撤销记录画布尺寸不一致。");
-        }
-
+        ValidateCanvas(document.Width, document.Height);
         _strokes.Clear();
         _strokes.AddRange(document.Strokes.Select(CopyStroke));
+        _width = document.Width;
+        _height = document.Height;
         _unknownProperties = document.UnknownProperties;
     }
 
@@ -489,6 +546,17 @@ public sealed class LocalInkEditor
             || point.Pressure is < 0 or > 1)
         {
             throw new ArgumentOutOfRangeException(nameof(point), "手写坐标或压力无效。");
+        }
+    }
+
+    private static void ValidateEraserPoint(LocalInkPoint point)
+    {
+        if (!double.IsFinite(point.X)
+            || !double.IsFinite(point.Y)
+            || !double.IsFinite(point.Pressure)
+            || point.Pressure is < 0 or > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(point), "橡皮坐标或压力无效。");
         }
     }
 

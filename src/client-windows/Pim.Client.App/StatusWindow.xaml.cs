@@ -51,7 +51,7 @@ public partial class StatusWindow : Window
         Closed += (_, _) => _authService.SessionChanged -= OnAuthSessionChanged;
 
         var config = DaemonConfig.Load();
-        ServerUrlBox.Text = ServerTargetUrl.TryNormalize(config.ServerUrl, out var normalized, out _)
+        ServerUrlBox.Text = ServerUrlPolicy.TryNormalize(config.ServerUrl, out var normalized, out _)
             ? normalized
             : string.IsNullOrWhiteSpace(config.ServerUrl)
                 ? ClientDefaults.DefaultServerUrl
@@ -475,17 +475,17 @@ public partial class StatusWindow : Window
     private async void OnSaveServerUrl(object sender, RoutedEventArgs e)
     {
         var url = ServerUrlBox.Text.Trim();
-        if (string.IsNullOrEmpty(url)) return;
-
-        if (!ServerTargetUrl.TryNormalize(url, out var normalizedUrl, out var formatError))
+        var validation = ServerUrlPolicy.Validate(url);
+        if (!validation.IsValid)
         {
             MessageBox.Show(
-                formatError + "\n例如 http://localhost:5858 或 https://example.com。",
+                validation.MessageZh + "\n例如 http://localhost:5858 或 https://example.com。",
                 "PIM",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
             return;
         }
+        var normalizedUrl = validation.NormalizedUrl;
 
         var config = DaemonConfig.Load();
         var previousUrl = config.ServerUrl;
@@ -501,7 +501,7 @@ public partial class StatusWindow : Window
             return;
         }
 
-        var targetChanged = !ServerTargetUrl.AreSameTarget(previousUrl, normalizedUrl);
+        var targetChanged = !ServerUrlPolicy.AreSameTarget(previousUrl, normalizedUrl);
         try
         {
             if (targetChanged)
@@ -737,9 +737,12 @@ public partial class StatusWindow : Window
         try
         {
             var config = DaemonConfig.Load();
-            var root = string.IsNullOrWhiteSpace(config.ServerUrl)
+            var requested = string.IsNullOrWhiteSpace(config.ServerUrl)
                 ? ClientDefaults.DefaultServerUrl
-                : ApiClient.NormalizeServerUrl(config.ServerUrl);
+                : config.ServerUrl;
+            var root = ServerUrlPolicy.TryNormalize(requested, out var normalized, out _)
+                ? normalized
+                : ServerUrlPolicy.LocalDevelopmentUrl;
             root = root.TrimEnd('/');
             if (root.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase))
             {

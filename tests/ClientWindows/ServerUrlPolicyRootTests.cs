@@ -3,7 +3,7 @@ using Xunit;
 
 namespace Pim.UnitTests.ClientWindows;
 
-public sealed class ServerTargetUrlTests
+public sealed class ServerUrlPolicyRootTests
 {
     [Theory]
     [InlineData("https://pim.example.test/api/v1", "https://pim.example.test")]
@@ -12,12 +12,12 @@ public sealed class ServerTargetUrlTests
     [InlineData("https://pim.example.test/tenant-a/", "https://pim.example.test/tenant-a")]
     [InlineData("http://localhost:5858/api/v1", "http://127.0.0.1:5858")]
     [InlineData("127.0.0.1:5858", "http://127.0.0.1:5858")]
-    [InlineData("pim.example.test:8080", "http://pim.example.test:8080")]
+    [InlineData("pim.example.test:8080", "https://pim.example.test:8080")]
     public void TryNormalize_StripsApiSuffixAndCanonicalizesHost(
         string input,
         string expected)
     {
-        Assert.True(ServerTargetUrl.TryNormalize(input, out var normalized, out var error));
+        Assert.True(ServerUrlPolicy.TryNormalize(input, out var normalized, out var error));
 
         Assert.Empty(error);
         Assert.Equal(expected, normalized);
@@ -32,7 +32,7 @@ public sealed class ServerTargetUrlTests
     [InlineData("https://pim.example.test\\evil")]
     public void TryNormalize_RejectsUnsafeOrIncompleteAddresses(string input)
     {
-        Assert.False(ServerTargetUrl.TryNormalize(input, out var normalized, out var error));
+        Assert.False(ServerUrlPolicy.TryNormalize(input, out var normalized, out var error));
 
         Assert.Empty(normalized);
         Assert.NotEmpty(error);
@@ -50,6 +50,6 @@ public sealed class ServerTargetUrlTests
         string right,
         bool expected)
     {
-        Assert.Equal(expected, ServerTargetUrl.AreSameTarget(left, right));
+        Assert.Equal(expected, ServerUrlPolicy.AreSameTarget(left, right));
     }
 }

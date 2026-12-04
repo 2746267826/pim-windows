@@ -53,38 +53,46 @@ public sealed class NativeNoteReviewGapTests
     }
 
     [Fact]
-    public void InlineHandwritingCapturesBodyPositionAndPersistsSizingActions()
+    public void InlineHandwritingCapturesBodyPositionAndAuthoredCanvasSize()
     {
         var code = Read(
             "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
         var add = MethodBody(code, "OnAddHandwriting");
+        var begin = MethodBody(code, "BeginInsertInlineHandwriting");
         var saveNew = MethodBody(code, "SaveNewInlineHandwritingAsync");
         var saveExisting = MethodBody(code, "SaveInlineHandwritingAsync");
+        var resize = MethodBody(code, "ResizeInlineHandwritingAsync");
+        var persist = MethodBody(code, "PersistInlineHandwritingCanvasAsync");
 
         Assert.True(
             add.IndexOf("CaptureInlineInsertionPoint", StringComparison.Ordinal)
             < add.IndexOf(
-                "InsertInlineHandwritingHostNearActiveBlock",
+                "BeginInsertInlineHandwriting",
                 StringComparison.Ordinal));
+        Assert.Contains(
+            "PrepareInlineHandwritingDraftPlacement",
+            begin);
+        Assert.Contains("InsertInlineHandwritingHost", begin);
         Assert.Contains("insertMarkerAtIndex: insertionOffset", saveNew);
         Assert.Contains("markerWidth: displaySize.Width", saveNew);
         Assert.Contains("markerHeight: displaySize.Height", saveNew);
         Assert.Contains("replaceHandwritingMaterialId", saveExisting);
+        Assert.Contains("markerWidth: capture.Width", saveExisting);
+        Assert.Contains("markerHeight: capture.Height", saveExisting);
         Assert.DoesNotContain("RemoveHandwritingAsync", saveExisting);
         Assert.DoesNotContain("SetMarkdownWithInsertedMarkers", saveExisting);
-        Assert.Contains("缩小", code);
-        Assert.Contains("放大", code);
-        Assert.Contains("原始尺寸", code);
-        Assert.Contains("SetHandwritingDisplaySizeAsync", code);
-        Assert.Contains(
-            "ResizeInlineHandwritingAsync(",
-            code);
-        Assert.Contains(
-            "targetOverride",
-            MethodBody(code, "ResizeInlineHandwritingAsync"));
-        Assert.Contains(
-            "target);",
-            MethodBody(code, "ResizeInlineHandwritingAsync"));
+        Assert.DoesNotContain("缩小", code);
+        Assert.DoesNotContain("放大", code);
+        Assert.DoesNotContain("原始尺寸", code);
+        Assert.DoesNotContain("SetHandwritingDisplaySizeAsync", code);
+        Assert.Contains("PersistInlineHandwritingCanvasAsync(", resize);
+        Assert.Contains("editor.ResizeCanvas(", resize);
+        Assert.Contains("ResizeHandwritingAsync(", persist);
+        Assert.Contains("InlineHandwritingEditor.TryCapture(", persist);
+        Assert.Contains("OnDocumentTextLostFocus", code);
+        Assert.Contains("UpdateActiveFlowCaret", MethodBody(code, "OnDocumentTextLostFocus"));
+        Assert.Contains("HandwritingResizeHandle", code);
+        Assert.Contains("InlineHandwritingCardResizeBinding", code);
         Assert.Contains("重试预览", code);
         Assert.Contains("ApplyInlineHandwritingPreviewSize", code);
     }
@@ -124,6 +132,20 @@ public sealed class NativeNoteReviewGapTests
 
         Assert.Contains("HasOpenInlineHandwritingEditor", finish);
         Assert.Contains("请先保存或取消", finish);
+    }
+
+    [Fact]
+    public void OpenInlineHandwritingDraftBlocksNoteSwitchAndWindowClose()
+    {
+        var code = Read(
+            "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var load = MethodBody(code, "LoadNoteThroughBarrierAsync");
+        var close = MethodBody(code, "OnClosing");
+
+        Assert.Contains("HasOpenInlineHandwritingEditor", load);
+        Assert.Contains("请先保存或取消", load);
+        Assert.Contains("HasOpenInlineHandwritingEditor", close);
+        Assert.Contains("请先保存或取消", close);
     }
 
     [Fact]

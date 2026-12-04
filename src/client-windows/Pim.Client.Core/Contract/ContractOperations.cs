@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // 本文件由工具生成，请勿手工修改 / GENERATED FILE — DO NOT EDIT BY HAND.
 //
-//   契约快照      : contract/openapi.json (sha256 ac6a77a8c343a29ee5df93f197c1ba5f2c4753c361259043cd4c459a8a4b1d27)
+//   契约快照      : contract/openapi.json (sha256 515d0f5ee8bf9ae67300ed33b4dc9f798d1146ae4fd271d1d53e6bb67e8ff325)
 //   operation 清单: scripts/contract/client-operations.json
 //   生成器        : scripts/contract/generate-csharp.py
 //   重新生成      : bash scripts/ci/generate-contract-csharp.sh
@@ -346,14 +346,6 @@ public sealed class ContractOperation
             null,
             new string[] { "application/json" },
             new ContractHeader[] {  });
-    public static readonly ContractOperation Register =
-        new("POST", "/api/v1/auth/register", "auth/register",
-            new ContractHeader[] {  },
-            new ContractQueryParameter[] {  },
-            new ContractHeader[] {  },
-            "application/json",
-            new string[] { "application/json" },
-            new ContractHeader[] {  });
     public static readonly ContractOperation RefreshToken =
         new("POST", "/api/v1/auth/refresh", "auth/refresh",
             new ContractHeader[] {  },
@@ -429,7 +421,7 @@ public sealed class ContractOperation
     public static readonly ContractOperation GetTasks =
         new("GET", "/api/v1/calendar/tasks", "calendar/tasks",
             new ContractHeader[] {  },
-            new ContractQueryParameter[] { new("inbox", "boolean", false), new("search", "plain-string", false), new("calendarId", "uuid", false), new("status", "enum-array", false, new string[] { "NEEDS-ACTION", "IN-PROCESS", "COMPLETED", "CANCELLED" }), new("priority", "int32", false), new("plannedFrom", "date-time", false), new("plannedTo", "date-time", false), new("dueFrom", "date-time", false), new("dueTo", "date-time", false), new("page", "int32", false), new("pageSize", "int32", false) },
+            new ContractQueryParameter[] { new("inbox", "boolean", false), new("search", "plain-string", false), new("calendarId", "uuid", false), new("status", "enum-array", false, new string[] { "NEEDS-ACTION", "IN-PROCESS", "COMPLETED", "CANCELLED" }), new("priority", "int32", false), new("plannedFrom", "date-time", false), new("plannedTo", "date-time", false), new("dueFrom", "date-time", false), new("dueTo", "date-time", false), new("taskBookId", "uuid", false), new("page", "int32", false), new("pageSize", "int32", false) },
             new ContractHeader[] {  },
             null,
             new string[] { "application/json" },
@@ -902,6 +894,22 @@ public sealed class ContractOperation
         new("GET", "/api/v1/native-notes/processing", "native-notes/processing",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("noteId", "uuid", true), new("versionId", "uuid", true) },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation Search =
+        new("GET", "/api/v1/search", "search",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] { new("q", "plain-string", false), new("type", "plain-string", false), new("limit", "int32", false), new("scope", "plain-string", false), new("match", "plain-string", false), new("sort", "plain-string", false), new("page", "int32", false), new("pageSize", "int32", false), new("noteFields", "plain-string", false), new("resultSetRevision", "plain-string", false) },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteCurrent =
+        new("GET", "/api/v1/native-notes/{noteId}/current", "native-notes/{noteId}/current",
+            new ContractHeader[] { new("noteId", "uuid") },
+            new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
             null,
             new string[] { "application/json" },

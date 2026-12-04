@@ -168,7 +168,7 @@ public sealed class WindowsLoginFlowTests : IDisposable
         }
 
         public string? ReadLastUsername(string serverUrl)
-            => ServerTargetUrl.AreSameTarget(LastUsernameServerUrl, serverUrl)
+            => ServerUrlPolicy.AreSameTarget(LastUsernameServerUrl, serverUrl)
                 ? LastUsername
                 : null;
 

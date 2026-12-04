@@ -5,6 +5,7 @@ using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
 using Pim.Client.App.Services;
+using Pim.Client.Core;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
@@ -97,6 +98,17 @@ public partial class App : Application
             Services = Pim.Client.App.Startup.ConfigureServices();
             Logger.Info("DI configured");
             BootstrapLog.Write("DI configured");
+            try
+            {
+                await Services.GetRequiredService<WindowsRecordingService>()
+                    .RecoverInterruptedRecordingsAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Interrupted recording recovery failed at startup: {ex.Message}");
+                BootstrapLog.Write($"Interrupted recording recovery failed at startup: {ex}");
+            }
+
             SingleInstanceCommandChannel.StartServer(
                 () => Dispatcher.Invoke(new Action(ShowNotesWindow)));
 
@@ -201,6 +213,7 @@ public partial class App : Application
                     Logger.Warn($"Local runtime session scope switch failed: {ex.Message}");
                 }
             };
+            string? startupServerUrlWarning = null;
             // 后台续期/迁移的持久化失败也必须可见（不只启动时检查一次）。
             authService.TokenSaveFailed += status =>
             {
@@ -219,7 +232,10 @@ public partial class App : Application
             var serverConfigured = !string.IsNullOrWhiteSpace(config.ServerUrl);
             if (serverConfigured)
             {
-                if (ServerTargetUrl.TryNormalize(config.ServerUrl, out var serverUrl, out var urlError))
+                if (ServerUrlPolicy.TryNormalize(
+                        config.ServerUrl,
+                        out var serverUrl,
+                        out var serverUrlError))
                 {
                     if (!string.Equals(config.ServerUrl, serverUrl, StringComparison.Ordinal))
                     {
@@ -235,10 +251,13 @@ public partial class App : Application
                 }
                 else
                 {
-                    // 无效的旧配置不能继续当作“已配置”，否则会把登录窗口指向一个未知目标。
-                    Logger.Warn($"Saved server URL is invalid: {urlError}; showing server setup");
-                    BootstrapLog.Write($"Saved server URL is invalid: {urlError}");
-                    serverConfigured = false;
+                    // 旧版本可能持久化了远程明文 HTTP。启动不能崩溃，也不能继续用它；
+                    // 回退到本机 API，并保留原配置让用户在状态页修正。
+                    apiClient.SetBaseUrl(ServerUrlPolicy.LocalDevelopmentUrl);
+                    startupServerUrlWarning =
+                        $"{serverUrlError} 已回退到本机 API {ServerUrlPolicy.LocalDevelopmentUrl}。";
+                    Logger.Warn("Stored server URL was rejected at startup: " + serverUrlError);
+                    BootstrapLog.Write(startupServerUrlWarning);
                 }
             }
 
@@ -249,6 +268,10 @@ public partial class App : Application
 
             _trayIcon = Services.GetRequiredService<TrayIcon>();
             _trayIcon.Show();
+            if (startupServerUrlWarning is not null)
+            {
+                _trayIcon.NotifyWarning(startupServerUrlWarning);
+            }
             Logger.Info("Tray icon shown");
             BootstrapLog.Write("Tray icon shown");
             StartGlobalHotKey();
@@ -340,11 +363,18 @@ public partial class App : Application
     }
 
     internal static void ShowNotesWindow()
-    {
-        WindowSummoner.ShowOrActivate(
+        => ShowOrActivateNotesWindow();
+
+    internal static Task CreateNoteAsync()
+        => ShowOrActivateNotesWindow().CreateNewNoteAsync();
+
+    internal static Task OpenNoteAsync(Guid noteId)
+        => ShowOrActivateNotesWindow().OpenNoteAsync(noteId);
+
+    private static NativeNotesWindow ShowOrActivateNotesWindow()
+        => WindowSummoner.ShowOrActivate(
             Current.Windows.OfType<NativeNotesWindow>(),
             () => new NativeNotesWindow());
-    }
 
     internal static void ShowWorkbenchWindow()
     {

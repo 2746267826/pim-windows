@@ -21,7 +21,7 @@ public sealed class DaemonAccountPreferencesStore : IAccountPreferencesStore
     {
         var config = DaemonConfig.Load();
         if (string.IsNullOrWhiteSpace(config.LastUsername)
-            || !ServerTargetUrl.AreSameTarget(config.LastUsernameServerUrl, serverUrl))
+            || !ServerUrlPolicy.AreSameTarget(config.LastUsernameServerUrl, serverUrl))
         {
             return null;
         }

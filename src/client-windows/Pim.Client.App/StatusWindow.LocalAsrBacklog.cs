@@ -78,7 +78,7 @@ public partial class StatusWindow
 
         try
         {
-            if (!ServerTargetUrl.TryNormalize(_authService.ServerUrl, out var serverUrl, out _))
+            if (!ServerUrlPolicy.TryNormalize(_authService.ServerUrl, out var serverUrl, out _))
             {
                 return null;
             }

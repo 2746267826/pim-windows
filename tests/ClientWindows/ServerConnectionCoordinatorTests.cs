@@ -50,7 +50,7 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
         Assert.Null(probe.Authorization);
 
         // 输入不带协议时，远程地址按现有规则补 https；本机地址仍补 http。
-        Assert.True(ServerTargetUrl.TryNormalize("127.0.0.1:5858", out var local, out _));
+        Assert.True(ServerUrlPolicy.TryNormalize("127.0.0.1:5858", out var local, out _));
         Assert.Equal("http://127.0.0.1:5858", local);
     }
 
@@ -344,7 +344,7 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
         }
 
         public string? ReadLastUsername(string serverUrl)
-            => ServerTargetUrl.AreSameTarget(LastUsernameServerUrl, serverUrl)
+            => ServerUrlPolicy.AreSameTarget(LastUsernameServerUrl, serverUrl)
                 ? LastUsername
                 : null;
 

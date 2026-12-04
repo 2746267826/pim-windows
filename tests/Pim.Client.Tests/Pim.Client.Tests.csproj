@@ -27,7 +27,7 @@
     <Compile Include="../ClientWindows/AuthServiceTests.cs" />
     <Compile Include="../ClientWindows/AuthTokenStorageTests.cs" />
     <Compile Include="../ClientWindows/ServerConnectionCoordinatorTests.cs" />
-    <Compile Include="../ClientWindows/ServerTargetUrlTests.cs" />
+    <Compile Include="../ClientWindows/ServerUrlPolicyRootTests.cs" />
     <Compile Include="../ClientWindows/AwBucketSelectionTests.cs" />
     <Compile Include="../ClientWindows/BrowserBridgeServiceTests.cs" />
     <Compile Include="../ClientWindows/CloudNoteMaterialServiceTests.cs" />
@@ -36,6 +36,7 @@
     <Compile Include="../ClientWindows/NoteTaskSuggestionCalendarPolicyTests.cs" />
     <Compile Include="../ClientWindows/AppKnowledgeServiceTests.cs" />
     <Compile Include="../ClientWindows/NoteMaterialRestoreTests.cs" />
+    <Compile Include="../ClientWindows/NotePayloadCleanupTests.cs" />
     <Compile Include="../ClientWindows/NoteProcessingStatusTests.cs" />
     <Compile Include="../ClientWindows/ContractBoundaryTests.cs" />
     <Compile Include="../ClientWindows/EndpointHeartbeatReporterTests.cs" />
@@ -53,12 +54,17 @@
     <Compile Include="../ClientWindows/CalendarEventDraftKeyTests.cs" />
     <Compile Include="../ClientWindows/DeviceCenterServiceTests.cs" />
     <Compile Include="../ClientWindows/RemoteComputerHistoryServiceTests.cs" />
+    <Compile Include="../ClientWindows/ServerUrlSecurityTests.cs" />
     <Compile Include="../ClientWindows/LocalRuntimeCatalogTests.cs" />
     <Compile Include="../ClientWindows/LocalRuntimeAccountGuardTests.cs" />
     <Compile Include="../ClientWindows/LocalAsrWorkerEngineTests.cs" />
     <Compile Include="../ClientWindows/LocalAsrApiTransportTests.cs" />
     <Compile Include="../ClientWindows/LocalRuntimeResourceBackoffTests.cs" />
     <Compile Include="../ClientWindows/LocalNoteStoreTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteListTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteClockEvidenceTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteFrozenBundleClockTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteLegacyEditTimeTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteFlowDocumentTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteFailureTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteReviewGapTests.cs" />
@@ -72,6 +78,7 @@
     <Compile Include="../ClientWindows/NativeTrackerTimelineTests.cs" />
     <Compile Include="../ClientWindows/NativePlannerTrayEntryTests.cs" />
     <Compile Include="../ClientWindows/NoteMaterialFileDownloadTests.cs" />
+    <Compile Include="../ClientWindows/NoteSearchServiceTests.cs" />
     <Compile Include="../ClientWindows/SiteChannelEndToEndTests.cs" />
     <Compile Include="../ClientWindows/SiteChannelTests.cs" />
     <Compile Include="../ClientWindows/SiteChannelStatusTests.cs" />
