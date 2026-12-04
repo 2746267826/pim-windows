@@ -229,6 +229,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     window.Close();
                     observer?.Dispose();
                     CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
                 }
             });
 

@@ -60,10 +60,47 @@ public sealed class WpfApplicationFixture : IDisposable
     public void Dispose()
     {
         var dispatcher = _dispatcherReady.Task.GetAwaiter().GetResult();
-        dispatcher.Invoke(() => WpfApplication.Current.Shutdown());
+        var windows = new List<string>();
+        try
+        {
+            var close = dispatcher.InvokeAsync(
+                () =>
+                {
+                    foreach (Window window in WpfApplication.Current.Windows)
+                    {
+                        windows.Add(
+                            $"{window.GetType().Name}:{window.Title}:visible={window.IsVisible}");
+                        window.Close();
+                    }
+
+                    WpfApplication.Current.Shutdown();
+                },
+                DispatcherPriority.Send);
+            if (!close.Task.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Console.WriteLine(
+                    "[WPF-FIXTURE] dispatcher did not process UI teardown within 10s; "
+                    + $"thread={dispatcher.Thread.ThreadState}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[WPF-FIXTURE] UI teardown failed: {ex.GetType().Name}: {ex.Message}");
+        }
+
         dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
-        _stopped.Task.GetAwaiter().GetResult();
-        _thread.Join();
+        if (!_stopped.Task.Wait(TimeSpan.FromSeconds(20)))
+        {
+            Console.WriteLine(
+                "[WPF-FIXTURE-HANG] dispatcher did not stop within 20s; "
+                + $"thread={dispatcher.Thread.ThreadState} "
+                + $"shutdownStarted={dispatcher.HasShutdownStarted} "
+                + $"shutdownFinished={dispatcher.HasShutdownFinished} "
+                + $"windows=[{string.Join("; ", windows)}]");
+            return;
+        }
+
+        _thread.Join(TimeSpan.FromSeconds(5));
     }
 
     private void RunDispatcher()
