@@ -52,6 +52,7 @@
     <Compile Include="../ClientWindows/CalendarEventDraftKeyTests.cs" />
     <Compile Include="../ClientWindows/DeviceCenterServiceTests.cs" />
     <Compile Include="../ClientWindows/RemoteComputerHistoryServiceTests.cs" />
+    <Compile Include="../ClientWindows/ServerUrlSecurityTests.cs" />
     <Compile Include="../ClientWindows/LocalRuntimeCatalogTests.cs" />
     <Compile Include="../ClientWindows/LocalRuntimeAccountGuardTests.cs" />
     <Compile Include="../ClientWindows/LocalAsrWorkerEngineTests.cs" />
