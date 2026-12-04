@@ -28,14 +28,21 @@ internal sealed class InlineHandwritingEditor : Border
     private readonly Button _redoButton;
     private readonly Button _clearButton;
     private readonly TextBlock _statusText;
+    private readonly Grid _canvasSurface;
+    private readonly HandwritingResizeHandle _resizeHandle;
+    private readonly Func<double> _availableWidthProvider;
     private readonly List<LocalInkPoint> _eraserPoints = [];
     private bool _eraserActive;
     private bool _eraserDrawing;
     private bool _refreshingCanvas;
     private bool _busy;
 
-    public InlineHandwritingEditor(LocalInkDocument? document)
+    public InlineHandwritingEditor(
+        LocalInkDocument? document,
+        Func<double>? availableWidthProvider = null)
     {
+        _availableWidthProvider = availableWidthProvider
+            ?? (() => NativeNoteBlockLayout.MaxWidth);
         var validated = document is null
             ? null
             : LocalInkDocumentCodec.Parse(LocalInkDocumentCodec.Serialize(document));
@@ -98,26 +105,62 @@ internal sealed class InlineHandwritingEditor : Border
         tools.Children.Add(_clearButton);
         root.Children.Add(tools);
 
+        _canvasSurface = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        _canvasSurface.Children.Add(new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = _canvas = new InkCanvas
+            {
+                Width = _editor.Width,
+                Height = _editor.Height,
+                Background = WpfBrushes.White,
+                EditingMode = InkCanvasEditingMode.Ink,
+                DefaultDrawingAttributes =
+                    HandwritingStrokeMapper.ToDrawingAttributes(_editor.Brush),
+            },
+        });
+        var resizeDecor = new Grid
+        {
+            Width = 28,
+            Height = 28,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Background = WpfBrushes.Transparent,
+        };
+        resizeDecor.Children.Add(new TextBlock
+        {
+            Text = "◢",
+            FontSize = 18,
+            Foreground = (WpfBrush)Application.Current.FindResource("PimMutedTextBrush"),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+        });
+        _resizeHandle = new HandwritingResizeHandle
+        {
+            Margin = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsInlineEditorHandle = true,
+            AvailableWidthProvider = _availableWidthProvider,
+        };
+        _resizeHandle.PreviewChanged += OnResizePreviewChanged;
+        _resizeHandle.CommitRequested += OnResizeCommitRequested;
+        _resizeHandle.Canceled += OnResizeCanceled;
+        resizeDecor.Children.Add(_resizeHandle);
+        _canvasSurface.Children.Add(resizeDecor);
+
         var canvasBorder = new Border
         {
             Background = WpfBrushes.White,
             BorderBrush = (WpfBrush)Application.Current.FindResource("PimBorderBrush"),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
-            Child = new ScrollViewer
-            {
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = _canvas = new InkCanvas
-                {
-                    Width = _editor.Width,
-                    Height = _editor.Height,
-                    Background = WpfBrushes.White,
-                    EditingMode = InkCanvasEditingMode.Ink,
-                    DefaultDrawingAttributes =
-                        HandwritingStrokeMapper.ToDrawingAttributes(_editor.Brush),
-                },
-            },
+            Child = _canvasSurface,
         };
         _canvas.StrokeCollected += OnStrokeCollected;
         _canvas.PreviewMouseLeftButtonDown += OnCanvasPreviewMouseLeftButtonDown;
@@ -137,6 +180,7 @@ internal sealed class InlineHandwritingEditor : Border
         root.Children.Add(_statusText);
         Child = root;
         RefreshCanvas();
+        RefreshResizeHandle();
     }
 
     public event EventHandler<HandwritingCapture>? SaveRequested;
@@ -144,6 +188,7 @@ internal sealed class InlineHandwritingEditor : Border
 
     internal LocalInkEditor Editor => _editor;
     internal InkCanvas Canvas => _canvas;
+    internal HandwritingResizeHandle ResizeHandle => _resizeHandle;
 
     public void SetBusy(bool busy, string? status = null)
     {
@@ -183,6 +228,17 @@ internal sealed class InlineHandwritingEditor : Border
         using var png = new MemoryStream();
         encoder.Save(png);
         return new HandwritingCapture(png.ToArray(), _editor.Serialize(), width, height);
+    }
+
+    internal static HandwritingCapture? TryCapture(LocalInkDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        if (document.Strokes.Count == 0)
+        {
+            return null;
+        }
+
+        return new InlineHandwritingEditor(document).TryCapture();
     }
 
     private Button ToolButton(string text, RoutedEventHandler handler)
@@ -364,6 +420,7 @@ internal sealed class InlineHandwritingEditor : Border
             _statusText.Text = $"这笔没有写入：{ex.Message}";
         }
 
+        RefreshResizeHandle();
         UpdateCommandState();
     }
 
@@ -372,6 +429,7 @@ internal sealed class InlineHandwritingEditor : Border
         if (_editor.Undo())
         {
             RefreshCanvas();
+            RefreshResizeHandle();
         }
     }
 
@@ -380,6 +438,7 @@ internal sealed class InlineHandwritingEditor : Border
         if (_editor.Redo())
         {
             RefreshCanvas();
+            RefreshResizeHandle();
         }
     }
 
@@ -388,7 +447,45 @@ internal sealed class InlineHandwritingEditor : Border
         if (_editor.Clear())
         {
             RefreshCanvas();
+            RefreshResizeHandle();
         }
+    }
+
+    private void OnResizePreviewChanged(object? sender, HandwritingResizePreviewEventArgs e)
+    {
+        ApplyCanvasPreviewSize(e.Size);
+        _statusText.Text =
+            $"拖拽中：{e.Size.Width} × {e.Size.Height}；松开后作为手写原稿尺寸保存。";
+    }
+
+    private void OnResizeCommitRequested(
+        object? sender,
+        HandwritingResizeCommitEventArgs e)
+    {
+        try
+        {
+            if (_editor.ResizeCanvas(e.Size.Width, e.Size.Height)
+                || (_editor.Width == e.Size.Width
+                    && _editor.Height == e.Size.Height))
+            {
+                _statusText.Text =
+                    $"手写原稿尺寸：{e.Size.Width} × {e.Size.Height}。保存后写入新固定版本。";
+            }
+        }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentOutOfRangeException)
+        {
+            ApplyCanvasSize();
+            _statusText.Text = $"尺寸未调整：{ex.Message}";
+        }
+
+        RefreshResizeHandle();
+    }
+
+    private void OnResizeCanceled(object? sender, EventArgs e)
+    {
+        ApplyCanvasSize();
+        _statusText.Text = "已取消尺寸调整，手写原稿保持原尺寸。";
+        RefreshResizeHandle();
     }
 
     private void OnSave(object sender, RoutedEventArgs e)
@@ -419,12 +516,41 @@ internal sealed class InlineHandwritingEditor : Border
             _refreshingCanvas = false;
         }
 
+        RefreshResizeHandle();
         UpdateCommandState();
+    }
+
+    private void RefreshResizeHandle()
+    {
+        ApplyCanvasSize();
+        _resizeHandle.Initialize(
+            new NativeNoteBlockSize(
+                _editor.Width,
+                _editor.Height),
+            NativeNoteBlockLayout.MinimumContentSize(_editor.Strokes));
+    }
+
+    private void ApplyCanvasSize()
+    {
+        ApplyCanvasPreviewSize(
+            new NativeNoteBlockSize(_editor.Width, _editor.Height));
+    }
+
+    private void ApplyCanvasPreviewSize(NativeNoteBlockSize size)
+    {
+        _canvas.Width = size.Width;
+        _canvas.Height = size.Height;
+        _canvasSurface.Width = Math.Min(
+            size.Width,
+            Math.Max(
+                NativeNoteBlockLayout.MinWidth,
+                _availableWidthProvider()));
     }
 
     private void UpdateCommandState()
     {
         _canvas.IsEnabled = !_busy;
+        _resizeHandle.IsEnabled = !_busy;
         _saveButton.IsEnabled = !_busy && _editor.HasStrokes;
         _cancelButton.IsEnabled = !_busy;
         _brushButton.IsEnabled = !_busy;
