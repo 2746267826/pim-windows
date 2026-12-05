@@ -1,5 +1,6 @@
 using Microsoft.Win32;
 using Pim.Client.App.Services;
+using Pim.Client.Core.Services;
 
 namespace Pim.Client.App;
 
@@ -24,44 +25,52 @@ public static class AutoStartManager
     /// Whether the current executable is registered for auto-start.
     /// Prefers Task Scheduler when available, falls back to registry.
     /// </summary>
-    public static bool IsRegistered
-    {
-        get
-        {
-            var testIsRegistered = TestIsRegistered;
-            if (testIsRegistered is not null)
-            {
-                return testIsRegistered();
-            }
+    public static bool IsRegistered => GetState() == ScheduledTaskState.Enabled;
 
-            try
+    internal static ScheduledTaskState GetState()
+    {
+        var testIsRegistered = TestIsRegistered;
+        if (testIsRegistered is not null)
+        {
+            return testIsRegistered()
+                ? ScheduledTaskState.Enabled
+                : ScheduledTaskState.Disabled;
+        }
+
+        try
+        {
+            // Prefer scheduled task when schtasks available (or test runner injected)
+            if (TaskSchedulerAutoStartManager.TestRunner != null || OperatingSystem.IsWindows())
             {
-                // Prefer scheduled task when schtasks available (or test runner injected)
-                if (TaskSchedulerAutoStartManager.TestRunner != null || OperatingSystem.IsWindows())
+                try
                 {
-                    try
-                    {
-                        return TaskSchedulerAutoStartManager.IsRegistered;
-                    }
-                    catch
-                    {
-                        // fall through to registry
-                    }
+                    return TaskSchedulerAutoStartManager.GetState();
+                }
+                catch
+                {
+                    // fall through to registry
                 }
             }
-            catch { }
+        }
+        catch { }
 
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(RegistryKeyPath);
-                var value = key?.GetValue(ValueName) as string;
-                return !string.IsNullOrEmpty(value) &&
-                       value.Equals(ExecutablePath, StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
+        return IsRegistryRegistered()
+            ? ScheduledTaskState.Enabled
+            : ScheduledTaskState.Disabled;
+    }
+
+    private static bool IsRegistryRegistered()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RegistryKeyPath);
+            var value = key?.GetValue(ValueName) as string;
+            return !string.IsNullOrEmpty(value) &&
+                   value.Equals(ExecutablePath, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 

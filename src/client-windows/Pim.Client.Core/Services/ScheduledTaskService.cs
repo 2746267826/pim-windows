@@ -174,6 +174,12 @@ public sealed class ScheduledTaskService
         return code == 0;
     }
 
+    public bool TryDisableTask(string taskPath)
+    {
+        var (code, _) = _runner.Exec("/change", "/tn", taskPath, "/disable");
+        return code == 0;
+    }
+
     public bool TryRunTask(string taskPath)
     {
         var (code, _) = _runner.Exec("/run", "/tn", taskPath);

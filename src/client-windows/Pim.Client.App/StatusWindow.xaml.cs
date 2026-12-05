@@ -820,14 +820,25 @@ public partial class StatusWindow : Window
         }
 
         var enabled = AutoStartCheckBox.IsChecked == true;
-        var previousRegistered = AutoStartManager.IsRegistered;
+        var previousState = AutoStartManager.GetState();
+        var previousRegistered = previousState == ScheduledTaskState.Enabled;
         var ok = AutoStartManager.Set(enabled);
         if (!ok)
         {
+            var setFailureState = AutoStartManager.GetState();
+            SetAutoStartCheckBox(
+                setFailureState == ScheduledTaskState.Unknown
+                    ? DaemonConfig.Load().AutoStart
+                    : setFailureState == ScheduledTaskState.Enabled);
+
             if (OperatingSystem.IsWindows())
             {
+                var unknownHint = setFailureState == ScheduledTaskState.Unknown
+                    ? "无法确认系统自启的当前状态，本次修改不会被当作已生效。\n\n"
+                    : string.Empty;
                 var res = MessageBox.Show(
-                    "修改自启需要管理员权限，是否以管理员身份重试？\n\n提示：请右键 PIM 守护程序 - 以管理员身份运行 后再修改，或在任务计划程序中手动启用/禁用 \\PIM\\PIM Daemon。",
+                    unknownHint
+                    + "修改自启需要管理员权限，是否以管理员身份重试？\n\n提示：请右键 PIM 守护程序 - 以管理员身份运行 后再修改，或在任务计划程序中手动启用/禁用 \\PIM\\PIM Daemon。",
                     "PIM",
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Warning);
@@ -850,9 +861,6 @@ public partial class StatusWindow : Window
                     }
                 }
             }
-
-            // Set 未成功时配置未写入，复选框按系统实际状态显示。
-            SetAutoStartCheckBox(AutoStartManager.IsRegistered);
             return;
         }
 
@@ -867,20 +875,33 @@ public partial class StatusWindow : Window
         Pim.Client.App.Services.Logger.Warn(
             $"Failed to persist auto-start={enabled}: {saveError}");
         var rollbackOk = AutoStartManager.Set(previousRegistered);
-        var actualRegistered = AutoStartManager.IsRegistered;
+        var actualState = rollbackOk
+            ? previousRegistered
+                ? ScheduledTaskState.Enabled
+                : ScheduledTaskState.Disabled
+            : AutoStartManager.GetState();
         if (!rollbackOk)
         {
             Pim.Client.App.Services.Logger.Warn(
                 $"Failed to roll back auto-start to {previousRegistered} after a config write failure; "
-                + $"actual={actualRegistered}");
+                + $"actual={actualState}");
         }
 
-        SetAutoStartCheckBox(actualRegistered);
+        SetAutoStartCheckBox(
+            actualState == ScheduledTaskState.Unknown
+                ? enabled
+                : actualState == ScheduledTaskState.Enabled);
 
         var message = $"开机自启设置未保存：{saveError}";
         if (!rollbackOk)
         {
-            message += $"\n\n系统自启回滚失败，当前系统状态：{(actualRegistered ? "已启用" : "已禁用")}。";
+            var actualText = actualState switch
+            {
+                ScheduledTaskState.Enabled => "已启用",
+                ScheduledTaskState.Unknown => "未知",
+                _ => "已禁用",
+            };
+            message += $"\n\n系统自启回滚失败，当前系统状态：{actualText}。";
         }
 
         MessageBox.Show(

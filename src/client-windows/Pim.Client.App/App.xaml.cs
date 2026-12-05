@@ -194,7 +194,11 @@ public partial class App : Application
 
             var config = DaemonConfig.Load();
             // Apply auto-start setting (synchronizes registry with config at every boot)
-            AutoStartManager.Set(config.AutoStart);
+            if (!AutoStartManager.Set(config.AutoStart))
+            {
+                Logger.Warn(
+                    $"Failed to apply auto-start={config.AutoStart} at startup; system state is not confirmed.");
+            }
             var apiClient = Services.GetRequiredService<ApiClient>();
             var authService = Services.GetRequiredService<AuthService>();
             var localRuntimeGuard = Services.GetRequiredService<LocalRuntimeAccountGuard>();

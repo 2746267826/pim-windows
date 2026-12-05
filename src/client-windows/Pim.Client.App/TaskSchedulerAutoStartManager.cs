@@ -54,24 +54,31 @@ public static class TaskSchedulerAutoStartManager
     /// still answers <c>schtasks /query</c> with exit code 0, so this must read
     /// the task's Enabled setting instead of relying on the exit code alone.
     /// </summary>
-    public static bool IsRegistered
+    public static bool IsRegistered => GetState() == ScheduledTaskState.Enabled;
+
+    /// <summary>
+    /// Current daemon-task state. When Task Scheduler is unavailable the
+    /// registry fallback can report only enabled or disabled; query failures
+    /// while schtasks is available remain unknown instead of becoming false.
+    /// </summary>
+    public static ScheduledTaskState GetState()
     {
-        get
+        try
         {
-            try
+            var svc = CreateService();
+            if (IsSchtasksAvailable(svc))
             {
-                var svc = CreateService();
-                // Prefer task; if schtasks unavailable, fallback to registry check
-                if (IsSchtasksAvailable(svc))
-                {
-                    return svc.IsDaemonTaskRegistered();
-                }
-                return IsRegistryRegistered();
+                return svc.GetTaskState(DaemonTaskPath);
             }
-            catch
-            {
-                return IsRegistryRegistered();
-            }
+
+            return IsRegistryRegistered()
+                ? ScheduledTaskState.Enabled
+                : ScheduledTaskState.Disabled;
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Failed to query auto-start task state: {ex.Message}");
+            return ScheduledTaskState.Unknown;
         }
     }
 
@@ -128,9 +135,9 @@ public static class TaskSchedulerAutoStartManager
             {
                 if (schtasksAvailable)
                 {
-                    bool daemonEnabled = false;
-                    try { daemonEnabled = svc.IsDaemonTaskRegistered(); } catch { }
-                    if (!daemonEnabled)
+                    var daemonState = ScheduledTaskState.Unknown;
+                    try { daemonState = svc.GetTaskState(DaemonTaskPath); } catch { }
+                    if (daemonState is ScheduledTaskState.Missing or ScheduledTaskState.Disabled)
                     {
                         try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
                         try { svc.CleanupLegacyTasks(); } catch { }
@@ -139,24 +146,44 @@ public static class TaskSchedulerAutoStartManager
                         return true;
                     }
 
-                    var delDaemon = svc.TryDeleteTask(DaemonTaskPath);
+                    var daemonClosed = false;
+                    if (daemonState == ScheduledTaskState.Enabled)
+                    {
+                        svc.TryDeleteTask(DaemonTaskPath);
+                        var afterDelete = ScheduledTaskState.Unknown;
+                        try { afterDelete = svc.GetTaskState(DaemonTaskPath); } catch { }
+                        daemonClosed = afterDelete is ScheduledTaskState.Missing
+                            or ScheduledTaskState.Disabled;
+
+                        if (!daemonClosed)
+                        {
+                            daemonClosed = svc.TryDisableTask(DaemonTaskPath);
+                        }
+                    }
+                    else
+                    {
+                        // An unreadable XML state still lets schtasks disable an
+                        // existing task explicitly. Its success exit code is the
+                        // confirmation; without it, do not claim the task closed.
+                        daemonClosed = svc.TryDisableTask(DaemonTaskPath);
+                    }
+
                     try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
                     try { svc.CleanupLegacyTasks(); } catch { }
                     CleanLegacyRunEntries();
-                    var stillEnabled = false;
-                    try { stillEnabled = svc.IsDaemonTaskRegistered(); } catch { }
-                    if (!stillEnabled)
+                    if (daemonClosed)
                     {
                         SetRegistry(false);
                         return true;
                     }
-                    Logger.Warn("Failed to delete scheduled tasks (maybe elevation required), falling back to registry");
+
+                    Logger.Warn(
+                        $"Failed to confirm daemon scheduled task disabled (state={daemonState}, maybe elevation required)");
+                    return false;
                 }
                 SetRegistry(false);
                 CleanLegacyRunEntries();
-                bool stillEnabledFallback = false;
-                try { stillEnabledFallback = svc.IsDaemonTaskRegistered(); } catch { }
-                return !schtasksAvailable || !stillEnabledFallback;
+                return true;
             }
         }
         catch (Exception ex)
