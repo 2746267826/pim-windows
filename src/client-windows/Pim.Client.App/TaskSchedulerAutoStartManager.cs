@@ -20,6 +20,14 @@ public static class TaskSchedulerAutoStartManager
     // Test hook: inject custom runner
     internal static ISchtasksRunner? TestRunner { get; set; }
 
+    // Test seams: WPF tests exercise the real schtasks query/delete/create
+    // state machine through TestRunner, but registry writes and reads must
+    // stay off the real HKCU/HKLM. Null in production; tests install and
+    // restore them in try/finally.
+    internal static Action<bool>? TestSetRegistry { get; set; }
+    internal static Func<bool>? TestIsRegistryRegistered { get; set; }
+    internal static Action? TestCleanLegacyRunEntries { get; set; }
+
     private static ScheduledTaskService CreateService()
         => new ScheduledTaskService(TestRunner);
 
@@ -198,6 +206,12 @@ public static class TaskSchedulerAutoStartManager
 
     private static bool IsRegistryRegistered()
     {
+        var test = TestIsRegistryRegistered;
+        if (test is not null)
+        {
+            return test();
+        }
+
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -215,6 +229,13 @@ public static class TaskSchedulerAutoStartManager
 
     private static void SetRegistry(bool enabled)
     {
+        var test = TestSetRegistry;
+        if (test is not null)
+        {
+            test(enabled);
+            return;
+        }
+
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
@@ -233,6 +254,13 @@ public static class TaskSchedulerAutoStartManager
 
     internal static void CleanLegacyRunEntries()
     {
+        var test = TestCleanLegacyRunEntries;
+        if (test is not null)
+        {
+            test();
+            return;
+        }
+
         try
         {
             // HKCU

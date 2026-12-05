@@ -945,6 +945,291 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task DisabledScheduledTask_IsNotReportedAsEnabledByProductionQuery()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Disabled);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var reported = AutoStartManager.IsRegistered;
+                    Assert.False(
+                        reported,
+                        "disabled scheduled task reported as enabled: "
+                        + $"IsRegistered expected=false actual={reported}; "
+                        + $"systemState={tasks.Runner.DescribeState()}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryReads={tasks.RegistryReads}");
+                    Assert.True(
+                        tasks.Runner.QueryCalls > 0,
+                        $"expected the production task query to run; calls={tasks.Runner.DescribeCalls()}");
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.True(
+                        statusWindow.AutoStartCheckBox.IsChecked == true,
+                        $"checkbox expected=true from persisted config actual={statusWindow.AutoStartCheckBox.IsChecked}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}");
+                    Assert.Equal(0, closer.SeenCount);
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigWriteFailure_AfterDisablingAutoStart_KeepsDisabledTaskDisabled()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Disabled);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialReported = AutoStartManager.IsRegistered;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    Assert.True(
+                        finalState != FakeScheduledTaskState.Enabled
+                            && !checkboxEnabled
+                            && persistedAutoStart,
+                        "disabling auto-start must not re-enable a manually disabled scheduled task "
+                        + "after a config write failure: "
+                        + $"initialReportedIsRegistered={initialReported}; "
+                        + $"systemState={finalState}; checkboxEnabled={checkboxEnabled}; "
+                        + $"persistedAutoStart={persistedAutoStart}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryWrites={tasks.DescribeRegistryWrites()}; "
+                        + $"messages={closer.SeenCount}");
+                    Assert.Equal(0, tasks.Runner.CreateCalls);
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigWriteFailure_AfterDisablingEnabledAutoStart_RestoresEnabledTask()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Enabled);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialReported = AutoStartManager.IsRegistered;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    Assert.True(
+                        initialReported && finalState == FakeScheduledTaskState.Enabled
+                            && checkboxEnabled && persistedAutoStart,
+                        "an enabled task must be restored to enabled after a config write failure: "
+                        + $"initialReportedIsRegistered={initialReported}; "
+                        + $"systemState={finalState}; checkboxEnabled={checkboxEnabled}; "
+                        + $"persistedAutoStart={persistedAutoStart}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryWrites={tasks.DescribeRegistryWrites()}");
+                    Assert.Equal(1, tasks.Runner.DaemonDeleteCalls);
+                    Assert.Equal(1, tasks.Runner.CreateCalls);
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigWriteFailure_AfterDisablingMissingAutoStart_LeavesTaskMissing()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Missing);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialReported = AutoStartManager.IsRegistered;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    Assert.True(
+                        !initialReported && finalState == FakeScheduledTaskState.Missing
+                            && !checkboxEnabled && persistedAutoStart,
+                        "a missing task must stay missing after a config write failure: "
+                        + $"initialReportedIsRegistered={initialReported}; "
+                        + $"systemState={finalState}; checkboxEnabled={checkboxEnabled}; "
+                        + $"persistedAutoStart={persistedAutoStart}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryWrites={tasks.DescribeRegistryWrites()}");
+                    Assert.Equal(0, tasks.Runner.DaemonDeleteCalls);
+                    Assert.Equal(0, tasks.Runner.CreateCalls);
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
     private void BlockConfigWrites()
     {
         Directory.CreateDirectory(_configPath + ".tmp");
@@ -1350,6 +1635,186 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 }
                 : new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
             return response;
+        }
+    }
+
+    private enum FakeScheduledTaskState
+    {
+        Missing,
+        Disabled,
+        Enabled,
+    }
+
+    private sealed class FakeSchtasksRunner : ISchtasksRunner
+    {
+        private readonly object _gate = new();
+        private readonly List<string[]> _calls = [];
+        private FakeScheduledTaskState _state;
+
+        public FakeSchtasksRunner(FakeScheduledTaskState initialState)
+        {
+            _state = initialState;
+        }
+
+        public FakeScheduledTaskState State
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _state;
+                }
+            }
+        }
+
+        public IReadOnlyList<string[]> Calls
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _calls.Select(call => call.ToArray()).ToArray();
+                }
+            }
+        }
+
+        public int QueryCalls => Calls.Count(call => call.Length > 0 && call[0] == "/query");
+
+        public int CreateCalls => Calls.Count(call => call.Length > 0 && call[0] == "/create");
+
+        public int DaemonDeleteCalls => Calls.Count(
+            call => call.Length > 2
+                && call[0] == "/delete"
+                && string.Equals(
+                    call[2],
+                    ScheduledTaskService.DaemonTaskPath,
+                    StringComparison.OrdinalIgnoreCase));
+
+        public string DescribeState() => State.ToString();
+
+        public string DescribeCalls()
+            => string.Join("; ", Calls.Select(call => string.Join(" ", call)));
+
+        public (int ExitCode, string Output) Exec(params string[] args)
+        {
+            lock (_gate)
+            {
+                _calls.Add(args.ToArray());
+                var action = args.Length > 0 ? args[0] : string.Empty;
+                var pathIndex = Array.IndexOf(args, "/tn");
+                var taskPath = pathIndex >= 0 && pathIndex + 1 < args.Length
+                    ? args[pathIndex + 1]
+                    : string.Empty;
+                var isDaemonTask = string.Equals(
+                    taskPath,
+                    ScheduledTaskService.DaemonTaskPath,
+                    StringComparison.OrdinalIgnoreCase);
+                if (!isDaemonTask)
+                {
+                    return (1, "ERROR: The system cannot find the file specified.");
+                }
+
+                return action switch
+                {
+                    "/query" when _state != FakeScheduledTaskState.Missing =>
+                        (0, TaskXml(_state == FakeScheduledTaskState.Enabled)),
+                    "/delete" when _state != FakeScheduledTaskState.Missing =>
+                        DeleteTask(),
+                    "/create" => CreateTask(),
+                    _ => (1, "ERROR: The system cannot find the file specified."),
+                };
+            }
+        }
+
+        private (int ExitCode, string Output) DeleteTask()
+        {
+            _state = FakeScheduledTaskState.Missing;
+            return (0, "SUCCESS: The scheduled task was successfully deleted.");
+        }
+
+        private (int ExitCode, string Output) CreateTask()
+        {
+            _state = FakeScheduledTaskState.Enabled;
+            return (0, "SUCCESS: The scheduled task was successfully created.");
+        }
+
+        private static string TaskXml(bool enabled)
+            => "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+               + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings></Task>";
+    }
+
+    private sealed class FakeTaskSchedulerScope : IDisposable
+    {
+        private readonly ISchtasksRunner? _previousRunner;
+        private readonly Action<bool>? _previousSetRegistry;
+        private readonly Func<bool>? _previousIsRegistryRegistered;
+        private readonly Action? _previousCleanLegacyRunEntries;
+        private readonly object _registryGate = new();
+        private readonly List<bool> _registryWrites = [];
+        private int _registryReads;
+        private int _legacyCleanupCalls;
+
+        public FakeTaskSchedulerScope(FakeScheduledTaskState initialState)
+        {
+            _previousRunner = TaskSchedulerAutoStartManager.TestRunner;
+            _previousSetRegistry = TaskSchedulerAutoStartManager.TestSetRegistry;
+            _previousIsRegistryRegistered =
+                TaskSchedulerAutoStartManager.TestIsRegistryRegistered;
+            _previousCleanLegacyRunEntries =
+                TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries;
+
+            Runner = new FakeSchtasksRunner(initialState);
+            TaskSchedulerAutoStartManager.TestRunner = Runner;
+            TaskSchedulerAutoStartManager.TestSetRegistry = enabled =>
+            {
+                lock (_registryGate)
+                {
+                    _registryWrites.Add(enabled);
+                }
+            };
+            TaskSchedulerAutoStartManager.TestIsRegistryRegistered = () =>
+            {
+                Interlocked.Increment(ref _registryReads);
+                return false;
+            };
+            TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries = () =>
+            {
+                Interlocked.Increment(ref _legacyCleanupCalls);
+            };
+        }
+
+        public FakeSchtasksRunner Runner { get; }
+
+        public int RegistryReads => Volatile.Read(ref _registryReads);
+
+        public int LegacyCleanupCalls => Volatile.Read(ref _legacyCleanupCalls);
+
+        public IReadOnlyList<bool> RegistryWrites
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryWrites.ToArray();
+                }
+            }
+        }
+
+        public string DescribeRegistryWrites()
+            => "[" + string.Join(",", RegistryWrites.Select(value => value ? "true" : "false")) + "]";
+
+        public void Dispose()
+        {
+            TaskSchedulerAutoStartManager.TestRunner = _previousRunner;
+            TaskSchedulerAutoStartManager.TestSetRegistry = _previousSetRegistry;
+            TaskSchedulerAutoStartManager.TestIsRegistryRegistered =
+                _previousIsRegistryRegistered;
+            TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries =
+                _previousCleanLegacyRunEntries;
+            Assert.Null(TaskSchedulerAutoStartManager.TestRunner);
+            Assert.Null(TaskSchedulerAutoStartManager.TestSetRegistry);
+            Assert.Null(TaskSchedulerAutoStartManager.TestIsRegistryRegistered);
+            Assert.Null(TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries);
         }
     }
 
