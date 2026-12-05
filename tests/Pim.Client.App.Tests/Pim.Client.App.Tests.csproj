@@ -43,6 +43,7 @@
     <Compile Include="../ClientWindows/WindowsDaemonPrimaryPathTests.cs" />
     <Compile Include="../ClientWindows/WindowsPlannedOfflineWiringTests.cs" />
     <Compile Include="../ClientWindows/WindowsStatusCenterTests.cs" />
+    <Compile Include="../ClientWindows/WindowsLoginFlowTests.cs" />
     <Compile Include="../ClientWindows/LocalModelSectionViewTests.cs" />
     <Compile Include="../ClientWindows/LocalAsrBacklogViewModelTests.cs" />
     <Compile Include="../ClientWindows/LocalAsrCompositionTests.cs" />

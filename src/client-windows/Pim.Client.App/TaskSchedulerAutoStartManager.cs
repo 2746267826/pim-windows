@@ -20,6 +20,14 @@ public static class TaskSchedulerAutoStartManager
     // Test hook: inject custom runner
     internal static ISchtasksRunner? TestRunner { get; set; }
 
+    // Test seams: WPF tests exercise the real schtasks query/delete/create
+    // state machine through TestRunner, but registry writes and reads must
+    // stay off the real HKCU/HKLM. Null in production; tests install and
+    // restore them in try/finally.
+    internal static Action<bool>? TestSetRegistry { get; set; }
+    internal static Func<bool>? TestIsRegistryRegistered { get; set; }
+    internal static Action? TestCleanLegacyRunEntries { get; set; }
+
     private static ScheduledTaskService CreateService()
         => new ScheduledTaskService(TestRunner);
 
@@ -42,7 +50,9 @@ public static class TaskSchedulerAutoStartManager
     }
 
     /// <summary>
-    /// Whether daemon task is registered (exists). Disabled state is treated as not registered; deletion is used for disable.
+    /// Whether the daemon task exists and is enabled. A manually disabled task
+    /// still answers <c>schtasks /query</c> with exit code 0, so this must read
+    /// the task's Enabled setting instead of relying on the exit code alone.
     /// </summary>
     public static bool IsRegistered
     {
@@ -69,7 +79,8 @@ public static class TaskSchedulerAutoStartManager
     /// Set or clear auto-start. Returns true if operation succeeded via tasks or registry fallback.
     /// New design: only \PIM\PIM Daemon (HIGHEST), KeyStats runs as child process inheriting privilege.
     /// When enabled, ensures daemon exists and cleans legacy KeyStats task/registry entries.
-    /// When disabled, deletes daemon task and cleans all.
+    /// When disabled, deletes an enabled daemon task (an already-disabled task is
+    /// left as disabled) and cleans all.
     /// </summary>
     public static bool Set(bool enabled)
     {
@@ -82,10 +93,10 @@ public static class TaskSchedulerAutoStartManager
             {
                 if (schtasksAvailable)
                 {
-                    bool daemonExists = false;
-                    try { daemonExists = svc.IsDaemonTaskRegistered(); } catch { }
+                    bool daemonEnabled = false;
+                    try { daemonEnabled = svc.IsDaemonTaskRegistered(); } catch { }
 
-                    if (daemonExists)
+                    if (daemonEnabled)
                     {
                         // Already registered, clean legacy KeyStats artifacts
                         try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
@@ -117,9 +128,9 @@ public static class TaskSchedulerAutoStartManager
             {
                 if (schtasksAvailable)
                 {
-                    bool daemonExists = false;
-                    try { daemonExists = svc.IsDaemonTaskRegistered(); } catch { }
-                    if (!daemonExists)
+                    bool daemonEnabled = false;
+                    try { daemonEnabled = svc.IsDaemonTaskRegistered(); } catch { }
+                    if (!daemonEnabled)
                     {
                         try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
                         try { svc.CleanupLegacyTasks(); } catch { }
@@ -132,9 +143,9 @@ public static class TaskSchedulerAutoStartManager
                     try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
                     try { svc.CleanupLegacyTasks(); } catch { }
                     CleanLegacyRunEntries();
-                    var stillExists = false;
-                    try { stillExists = svc.IsDaemonTaskRegistered(); } catch { }
-                    if (!stillExists)
+                    var stillEnabled = false;
+                    try { stillEnabled = svc.IsDaemonTaskRegistered(); } catch { }
+                    if (!stillEnabled)
                     {
                         SetRegistry(false);
                         return true;
@@ -143,9 +154,9 @@ public static class TaskSchedulerAutoStartManager
                 }
                 SetRegistry(false);
                 CleanLegacyRunEntries();
-                bool still = false;
-                try { still = svc.IsDaemonTaskRegistered(); } catch { }
-                return !schtasksAvailable || !still ? true : false;
+                bool stillEnabledFallback = false;
+                try { stillEnabledFallback = svc.IsDaemonTaskRegistered(); } catch { }
+                return !schtasksAvailable || !stillEnabledFallback;
             }
         }
         catch (Exception ex)
@@ -198,6 +209,12 @@ public static class TaskSchedulerAutoStartManager
 
     private static bool IsRegistryRegistered()
     {
+        var test = TestIsRegistryRegistered;
+        if (test is not null)
+        {
+            return test();
+        }
+
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -215,6 +232,13 @@ public static class TaskSchedulerAutoStartManager
 
     private static void SetRegistry(bool enabled)
     {
+        var test = TestSetRegistry;
+        if (test is not null)
+        {
+            test(enabled);
+            return;
+        }
+
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
@@ -233,6 +257,13 @@ public static class TaskSchedulerAutoStartManager
 
     internal static void CleanLegacyRunEntries()
     {
+        var test = TestCleanLegacyRunEntries;
+        if (test is not null)
+        {
+            test();
+            return;
+        }
+
         try
         {
             // HKCU

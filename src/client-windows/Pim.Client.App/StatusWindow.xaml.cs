@@ -30,6 +30,7 @@ public partial class StatusWindow : Window
     private string _ksState = "Unknown";
     private string? _ksSkipReason;
     private bool _apiOk;
+    private bool _suppressAutoStartToggle;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     public StatusWindow()
@@ -47,12 +48,48 @@ public partial class StatusWindow : Window
         _modelInstallStore = App.Services.GetRequiredService<ModelInstallStore>();
         _runtimeInstallStore = App.Services.GetRequiredService<RuntimeInstallStore>();
         InitializeLocalAsrBacklog();
+        _authService.SessionChanged += OnAuthSessionChanged;
+        Closed += (_, _) => _authService.SessionChanged -= OnAuthSessionChanged;
 
         var config = DaemonConfig.Load();
-        ServerUrlBox.Text = config.ServerUrl;
-        AutoStartCheckBox.IsChecked = config.AutoStart;
+        ServerUrlBox.Text = ServerUrlPolicy.TryNormalize(config.ServerUrl, out var normalized, out _)
+            ? normalized
+            : string.IsNullOrWhiteSpace(config.ServerUrl)
+                ? ClientDefaults.DefaultServerUrl
+                : config.ServerUrl;
+        _suppressAutoStartToggle = true;
+        try
+        {
+            AutoStartCheckBox.IsChecked = config.AutoStart;
+        }
+        finally
+        {
+            _suppressAutoStartToggle = false;
+        }
         OnLocalModelsRefresh(this, new RoutedEventArgs());
         RefreshAll();
+    }
+
+    private void OnAuthSessionChanged()
+    {
+        Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            if (!IsLoaded)
+            {
+                return;
+            }
+
+            try
+            {
+                await SyncLocalAsrBacklogScopeAsync();
+                RefreshAll();
+            }
+            catch (Exception ex)
+            {
+                Pim.Client.App.Services.Logger.Warn(
+                    $"Status window session refresh failed: {ex.GetType().Name}");
+            }
+        }));
     }
 
     private void RefreshAll()
@@ -74,11 +111,20 @@ public partial class StatusWindow : Window
         {
             AccountSummaryText.Text = $"{_authService.CurrentUsername} 已登录 · {_authService.ServerUrl}";
             LoginButton.Visibility = Visibility.Collapsed;
+            LogoutButton.Visibility = Visibility.Visible;
+        }
+        else if (_authService.HasSavedToken)
+        {
+            AccountSummaryText.Text =
+                $"暂时离线：保留上次登录 · {_authService.ServerUrl}（网络恢复后自动续期）";
+            LoginButton.Visibility = Visibility.Visible;
+            LogoutButton.Visibility = Visibility.Visible;
         }
         else
         {
             AccountSummaryText.Text = "未登录 · 上传到 PIM API 需要账户";
             LoginButton.Visibility = Visibility.Visible;
+            LogoutButton.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -435,24 +481,45 @@ public partial class StatusWindow : Window
 
     private void OnRefresh(object sender, RoutedEventArgs e) => RefreshAll();
 
-    private void OnSaveServerUrl(object sender, RoutedEventArgs e)
+    private async void OnSaveServerUrl(object sender, RoutedEventArgs e)
     {
         var url = ServerUrlBox.Text.Trim();
         var validation = ServerUrlPolicy.Validate(url);
         if (!validation.IsValid)
         {
-            MessageBox.Show(validation.MessageZh, "PIM", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(
+                validation.MessageZh + "\n例如 http://localhost:5858 或 https://example.com。",
+                "PIM",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
             return;
         }
         var normalizedUrl = validation.NormalizedUrl;
 
+        // 状态窗口保存与登录窗口的探测提交共用同一配置边界：目标、验证记录
+        // 和探测票据一次落盘；任何在途探测的迟到结果都不得覆盖这次保存。
+        var preferences = new DaemonAccountPreferencesStore();
+        if (!preferences.TrySaveServerTarget(
+                normalizedUrl,
+                out var targetChanged,
+                out var saveError))
+        {
+            // 保存失败必须保留已提交目标与旧会话，且不再继续登录。
+            MessageBox.Show(
+                $"服务器地址未保存：{saveError}",
+                "PIM",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            return;
+        }
+
         try
         {
-            _authService.ServerUrl = normalizedUrl;
+            if (targetChanged)
+            {
+                _authService.ServerUrl = normalizedUrl;
+            }
 
-            var config = DaemonConfig.Load();
-            config.ServerUrl = normalizedUrl;
-            config.Save();
             ServerUrlBox.Text = normalizedUrl;
         }
         catch (Exception ex)
@@ -461,18 +528,57 @@ public partial class StatusWindow : Window
             return;
         }
 
-        MessageBox.Show($"服务器地址已更新为：\n{normalizedUrl}", "PIM", MessageBoxButton.OK, MessageBoxImage.Information);
-        RefreshAll();
+        if (targetChanged)
+        {
+            await SyncLocalAsrBacklogScopeAsync();
+            RefreshAll();
+            MessageBox.Show(
+                $"服务器地址已更新为：\n{normalizedUrl}\n旧会话已清除，请先连接并验证新服务器，再登录。",
+                "PIM",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            // 地址已保存不等于 API 可用；这里只打开连接/重试入口，
+            // 只有“连接并继续”的匿名版本探测成功后才允许进入登录页。
+            var loginWindow = new LoginWindow(startAtServerPage: true);
+            if (loginWindow.ShowDialog() == true)
+            {
+                await SyncLocalAsrBacklogScopeAsync();
+                RefreshAll();
+            }
+        }
+        else
+        {
+            MessageBox.Show($"服务器地址已更新为：\n{normalizedUrl}", "PIM", MessageBoxButton.OK, MessageBoxImage.Information);
+            RefreshAll();
+        }
     }
 
-    private void OnLogin(object sender, RoutedEventArgs e)
+    private async void OnLogin(object sender, RoutedEventArgs e)
     {
         var loginWindow = new LoginWindow();
         var result = loginWindow.ShowDialog();
         if (result == true)
         {
+            await SyncLocalAsrBacklogScopeAsync();
             RefreshAll();
         }
+    }
+
+    private async void OnLogout(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(
+            "退出登录会清除本机保存的令牌，但保留服务器地址与未上传的本地内容。继续？",
+            "PIM",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        _authService.Logout();
+        await SyncLocalAsrBacklogScopeAsync();
+        RefreshAll();
     }
 
     private async void OnManualSync(object sender, RoutedEventArgs e)
@@ -708,40 +814,92 @@ public partial class StatusWindow : Window
 
     private void OnAutoStartToggled(object sender, RoutedEventArgs e)
     {
-        var enabled = AutoStartCheckBox.IsChecked == true;
-        var ok = AutoStartManager.Set(enabled);
-        if (!ok && OperatingSystem.IsWindows())
+        if (_suppressAutoStartToggle)
         {
-            var res = MessageBox.Show(
-                "修改自启需要管理员权限，是否以管理员身份重试？\n\n提示：请右键 PIM 守护程序 - 以管理员身份运行 后再修改，或在任务计划程序中手动启用/禁用 \\PIM\\PIM Daemon。",
-                "PIM",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-            if (res == MessageBoxResult.Yes)
-            {
-                try
-                {
-                    var exe = Environment.ProcessPath ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Pim.Client.App.exe");
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = exe,
-                        UseShellExecute = true,
-                        Verb = "runas",
-                    };
-                    Process.Start(psi);
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show($"提权启动失败：{ex.Message}", "PIM", MessageBoxButton.OK, MessageBoxImage.Error);
-                }
-            }
-            // 回滚 UI 到实际状态
-            AutoStartCheckBox.IsChecked = AutoStartManager.IsRegistered;
             return;
         }
 
-        var config = DaemonConfig.Load();
-        config.AutoStart = enabled;
-        config.Save();
+        var enabled = AutoStartCheckBox.IsChecked == true;
+        var previousRegistered = AutoStartManager.IsRegistered;
+        var ok = AutoStartManager.Set(enabled);
+        if (!ok)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var res = MessageBox.Show(
+                    "修改自启需要管理员权限，是否以管理员身份重试？\n\n提示：请右键 PIM 守护程序 - 以管理员身份运行 后再修改，或在任务计划程序中手动启用/禁用 \\PIM\\PIM Daemon。",
+                    "PIM",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (res == MessageBoxResult.Yes)
+                {
+                    try
+                    {
+                        var exe = Environment.ProcessPath ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Pim.Client.App.exe");
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = exe,
+                            UseShellExecute = true,
+                            Verb = "runas",
+                        };
+                        Process.Start(psi);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show($"提权启动失败：{ex.Message}", "PIM", MessageBoxButton.OK, MessageBoxImage.Error);
+                    }
+                }
+            }
+
+            // Set 未成功时配置未写入，复选框按系统实际状态显示。
+            SetAutoStartCheckBox(AutoStartManager.IsRegistered);
+            return;
+        }
+
+        // 自启开关与服务器目标/验证清除/探测票据共用同一配置提交边界：
+        // 在途探测的旧整文件快照不得覆盖用户刚保存的自启值。
+        var preferences = new DaemonAccountPreferencesStore();
+        if (preferences.TrySaveAutoStart(enabled, out var saveError))
+        {
+            return;
+        }
+
+        Pim.Client.App.Services.Logger.Warn(
+            $"Failed to persist auto-start={enabled}: {saveError}");
+        var rollbackOk = AutoStartManager.Set(previousRegistered);
+        var actualRegistered = AutoStartManager.IsRegistered;
+        if (!rollbackOk)
+        {
+            Pim.Client.App.Services.Logger.Warn(
+                $"Failed to roll back auto-start to {previousRegistered} after a config write failure; "
+                + $"actual={actualRegistered}");
+        }
+
+        SetAutoStartCheckBox(actualRegistered);
+
+        var message = $"开机自启设置未保存：{saveError}";
+        if (!rollbackOk)
+        {
+            message += $"\n\n系统自启回滚失败，当前系统状态：{(actualRegistered ? "已启用" : "已禁用")}。";
+        }
+
+        MessageBox.Show(
+            message,
+            "PIM",
+            MessageBoxButton.OK,
+            MessageBoxImage.Error);
+    }
+
+    private void SetAutoStartCheckBox(bool value)
+    {
+        _suppressAutoStartToggle = true;
+        try
+        {
+            AutoStartCheckBox.IsChecked = value;
+        }
+        finally
+        {
+            _suppressAutoStartToggle = false;
+        }
     }
 }

@@ -1,6 +1,21 @@
-using Xunit;
-using Pim.Client.Core.Services;
 using System.IO;
+using System.Net.Http;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Extensions.DependencyInjection;
+using Pim.Client.App;
+using Pim.Client.App.Services;
+using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.LocalRuntime;
+using Xunit;
+using Application = System.Windows.Application;
+using Button = System.Windows.Controls.Button;
+using TabControl = System.Windows.Controls.TabControl;
 
 namespace Pim.UnitTests.ClientWindows;
 
@@ -46,6 +61,12 @@ public class WindowsStatusCenterTests
         Assert.Contains("一键修复", xaml);
         Assert.Contains("修复建议", xaml);
         Assert.Contains("修复结果", xaml);
+        Assert.Contains("退出登录", xaml);
+        Assert.Contains("LogoutButton", xaml);
+        Assert.Contains("ServerUrlPolicy.Validate", code);
+        Assert.DoesNotContain("ServerTargetUrl", code);
+        Assert.Contains("SyncLocalAsrBacklogScopeAsync", code);
+        Assert.Contains("SessionChanged", code);
         Assert.Contains("KeyStatsOneClickFixButton", xaml);
         Assert.Contains("KeyStatsRestartButton", xaml);
         Assert.Contains("KeyStatsFixSuggestionText", xaml);
@@ -87,5 +108,2005 @@ public class WindowsStatusCenterTests
             current = Directory.GetParent(current)?.FullName;
         }
         throw new FileNotFoundException(Path.Combine(parts));
+    }
+}
+
+[Collection(Pim.Client.App.Tests.WpfApplicationCollection.Name)]
+public sealed class WindowsStatusWindowServerTargetTests : IDisposable
+{
+    private const string OldUrl = "https://pim.example.test/Tenant-A";
+    private const string NewUrl = "https://pim.example.test/tenant-a";
+
+    private readonly Pim.Client.App.Tests.WpfApplicationFixture _wpf;
+    private readonly string _dir;
+    private readonly string _tokenPath;
+    private readonly string _configDir;
+    private readonly string _configPath;
+    private readonly string _defaultConfigPath;
+    private readonly byte[]? _defaultConfigBytes;
+    private readonly string? _previousConfigDir;
+
+    public WindowsStatusWindowServerTargetTests(Pim.Client.App.Tests.WpfApplicationFixture wpf)
+    {
+        _wpf = wpf;
+        _dir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-wpf-status-target-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
+        _tokenPath = Path.Combine(_dir, "token.json");
+        _configDir = Path.Combine(_dir, "config");
+        Directory.CreateDirectory(_configDir);
+        _configPath = Path.Combine(_configDir, "config.json");
+        File.WriteAllText(
+            _configPath,
+            """{"ServerUrl":"","VerifiedServerUrl":"","AutoStart":false,"LastUsername":"","LastUsernameServerUrl":""}""");
+        _defaultConfigPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "PIM",
+            "config.json");
+        _defaultConfigBytes = File.Exists(_defaultConfigPath)
+            ? File.ReadAllBytes(_defaultConfigPath)
+            : null;
+        _previousConfigDir = Environment.GetEnvironmentVariable("PIM_CONFIG_DIR");
+        Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _configDir);
+    }
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _previousConfigDir);
+        try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public async Task SavingPathCaseVariant_SwitchesTargetAndClearsSession()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = OldUrl;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var handler = new StatusHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(OldUrl);
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync(
+            "old@example.test",
+            "synthetic-password"));
+        Assert.True(auth.IsAuthenticated);
+        Assert.True(File.Exists(_tokenPath));
+        var requestsAtSave = handler.Requests.Count;
+        var normalizedApiTarget = NewUrl + "/api/v1";
+
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        TaskCompletionSource<(bool ServerPage, bool LoginPage)>? loginSeen = null;
+        LoginWindowObserver? observer = null;
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+
+                    var saveButton = FindButtonByContent(window, "保存");
+                    window.ServerUrlBox.Text = NewUrl;
+
+                    loginSeen = new TaskCompletionSource<(bool ServerPage, bool LoginPage)>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    observer = new LoginWindowObserver(window.Dispatcher, loginSeen);
+                    using var closer = new MessageBoxCloser();
+                    if (saveButton is not null)
+                    {
+                        saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    else
+                    {
+                        typeof(StatusWindow)
+                            .GetMethod(
+                                "OnSaveServerUrl",
+                                BindingFlags.Instance | BindingFlags.NonPublic)!
+                            .Invoke(window, new object[] { window, new RoutedEventArgs() });
+                    }
+
+                    // 修复后目标切换在第一个 await 之前同步完成；旧行为未切换时不等待登录窗。
+                    if (string.Equals(auth.ServerUrl, normalizedApiTarget, StringComparison.Ordinal))
+                    {
+                        await loginSeen.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    }
+                }
+                finally
+                {
+                    window.Close();
+                    observer?.Dispose();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            AssertDefaultConfigUnchanged();
+            var persisted = DaemonConfig.Load();
+            Assert.Equal(NewUrl, persisted.ServerUrl);
+            Assert.False(persisted.AutoStart);
+            using var tempConfig = JsonDocument.Parse(File.ReadAllText(_configPath));
+            Assert.Equal(
+                NewUrl,
+                tempConfig.RootElement.GetProperty("ServerUrl").GetString());
+            Assert.Equal(normalizedApiTarget, auth.ServerUrl);
+            Assert.False(auth.IsAuthenticated);
+            Assert.Null(auth.CurrentUserId);
+            Assert.Null(auth.CurrentUsername);
+            Assert.False(File.Exists(_tokenPath));
+            Assert.Equal(requestsAtSave, handler.Requests.Count);
+            Assert.NotNull(loginSeen);
+            var observed = await loginSeen!.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(observed.ServerPage);
+            Assert.False(observed.LoginPage);
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task SavingDifferentTargetAfterProbeCompleted_ClearsVerifiedStateAndKeepsNewTarget()
+    {
+        const string oldTarget = "https://a.example.test";
+        const string newTarget = "https://b.example.test";
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = oldTarget;
+        config.VerifiedServerUrl = oldTarget;
+        config.ProbeTicket = string.Empty;
+        config.ProbeTicketServerUrl = string.Empty;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var handler = new StatusHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(oldTarget);
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync(
+            "old@example.test",
+            "synthetic-password"));
+        Assert.True(auth.IsAuthenticated);
+        Assert.True(File.Exists(_tokenPath));
+        var requestsAtSave = handler.Requests.Count;
+        var normalizedNewTarget = newTarget + "/api/v1";
+
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        TaskCompletionSource<(bool ServerPage, bool LoginPage)>? loginSeen = null;
+        LoginWindowObserver? observer = null;
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+
+                    var saveButton = FindButtonByContent(window, "保存");
+                    Assert.NotNull(saveButton);
+                    window.ServerUrlBox.Text = newTarget;
+
+                    loginSeen = new TaskCompletionSource<(bool ServerPage, bool LoginPage)>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    observer = new LoginWindowObserver(window.Dispatcher, loginSeen);
+                    using var closer = new MessageBoxCloser();
+                    saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await loginSeen.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                }
+                finally
+                {
+                    window.Close();
+                    observer?.Dispose();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            AssertDefaultConfigUnchanged();
+            var persisted = DaemonConfig.Load();
+            Assert.Equal(newTarget, persisted.ServerUrl);
+            Assert.Equal(string.Empty, persisted.VerifiedServerUrl);
+            Assert.False(persisted.AutoStart);
+            Assert.Equal(normalizedNewTarget, auth.ServerUrl);
+            Assert.False(auth.IsAuthenticated);
+            Assert.False(File.Exists(_tokenPath));
+            Assert.Equal(requestsAtSave, handler.Requests.Count);
+            Assert.NotNull(loginSeen);
+            var observed = await loginSeen!.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(observed.ServerPage);
+            Assert.False(observed.LoginPage);
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task SavingDifferentTargetWhileOldProbeCommitPaused_DoesNotRestoreOldSnapshot()
+    {
+        const string probeTarget = "https://a.example.test";
+        const string savedTarget = "https://b.example.test";
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = probeTarget;
+        config.VerifiedServerUrl = probeTarget;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var handler = new StatusHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(probeTarget);
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync(
+            "old@example.test",
+            "synthetic-password"));
+        using var probeStore = new GatedProductionPreferencesStore();
+        var probeHandler = new VersionOnlyHandler();
+        var probeCoordinator = new ServerConnectionCoordinator(
+            auth,
+            probeStore,
+            () => new ApiClient(() => probeHandler));
+
+        // 旧探测通过票据检查后停在写盘前；状态窗口随后保存 B。
+        var oldProbe = probeCoordinator.ConnectAndContinueAsync(probeTarget);
+        await probeStore.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        TaskCompletionSource<(bool ServerPage, bool LoginPage)>? loginSeen = null;
+        LoginWindowObserver? observer = null;
+        using var autoRelease = new CancellationTokenSource();
+        var saveStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var autoReleaseTask = Task.Run(async () =>
+        {
+            // 旧实现绕过配置提交边界，会先把 B 写盘；修复后的保存入口会阻塞在
+            // 同一 ConfigGate 上。观察到 B 立即释放旧探测以复现旧行为；修复后
+            // 没有 B 可观察，则在有界等待后释放，验证旧快照不会覆盖新保存。
+            await saveStarted.Task.WaitAsync(autoRelease.Token);
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (string.Equals(
+                        DaemonConfig.Load().ServerUrl,
+                        savedTarget,
+                        StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(25), autoRelease.Token);
+            }
+
+            probeStore.Release.TrySetResult();
+        });
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+
+                    var saveButton = FindButtonByContent(window, "保存");
+                    Assert.NotNull(saveButton);
+                    window.ServerUrlBox.Text = savedTarget;
+
+                    loginSeen = new TaskCompletionSource<(bool ServerPage, bool LoginPage)>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    observer = new LoginWindowObserver(window.Dispatcher, loginSeen);
+                    using var closer = new MessageBoxCloser();
+                    saveStarted.TrySetResult();
+                    saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await loginSeen.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                }
+                finally
+                {
+                    window.Close();
+                    observer?.Dispose();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            probeStore.Release.TrySetResult();
+            await oldProbe.WaitAsync(TimeSpan.FromSeconds(15));
+
+            AssertDefaultConfigUnchanged();
+            var persisted = DaemonConfig.Load();
+            Assert.Equal(savedTarget, persisted.ServerUrl);
+            Assert.Equal(string.Empty, persisted.VerifiedServerUrl);
+            using var tempConfig = JsonDocument.Parse(File.ReadAllText(_configPath));
+            Assert.Equal(
+                savedTarget,
+                tempConfig.RootElement.GetProperty("ServerUrl").GetString());
+            Assert.Equal(savedTarget + "/api/v1", auth.ServerUrl);
+            Assert.False(auth.IsAuthenticated);
+            Assert.False(File.Exists(_tokenPath));
+            Assert.Single(probeHandler.Requests);
+            var reopenedStore = new DaemonAccountPreferencesStore();
+            Assert.Equal(savedTarget, reopenedStore.ReadServerUrl());
+            Assert.True(string.IsNullOrEmpty(reopenedStore.ReadVerifiedServerUrl()));
+            Assert.NotNull(loginSeen);
+            var observed = await loginSeen!.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(observed.ServerPage);
+            Assert.False(observed.LoginPage);
+        }
+        finally
+        {
+            autoRelease.Cancel();
+            try
+            {
+                await autoReleaseTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task AutoStartOffWhileProbeSnapshotPaused_IsNotRestoredByLateProbeCommit()
+    {
+        const string target = "https://pim.example.test";
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = target;
+        config.VerifiedServerUrl = target;
+        config.ProbeTicket = string.Empty;
+        config.ProbeTicketServerUrl = string.Empty;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var statusHandler = new StatusHandler();
+        var api = new ApiClient(() => statusHandler);
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope();
+        using var probeStore = new GatedProductionPreferencesStore();
+        var probeHandler = new VersionOnlyHandler();
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                LoginWindow? probeWindow = null;
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+                    Assert.False(statusWindow.AutoStartCheckBox.IsChecked == true);
+
+                    // 先把旧快照变成 AutoStart=true；探测提交随后会读取并暂停。
+                    statusWindow.AutoStartCheckBox.IsChecked = true;
+                    Assert.True(DaemonConfig.Load().AutoStart);
+
+                    probeWindow = new LoginWindow(
+                        auth,
+                        probeStore,
+                        () => new ApiClient(() => probeHandler),
+                        startAtServerPage: true,
+                        dialogMode: false);
+                    probeWindow.Show();
+                    probeWindow.UpdateLayout();
+                    Assert.Equal(target, probeWindow.ServerUrlBox.Text);
+                    probeWindow.ConnectButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+                    await probeStore.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    Assert.Single(probeHandler.Requests);
+
+                    var probeOperation = probeWindow.ActiveOperation;
+                    probeWindow.Close();
+
+                    var releaseTask = Task.Run(async () =>
+                    {
+                        await autoStart.FalseCalled.Task.WaitAsync(
+                            TimeSpan.FromSeconds(10));
+                        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+                        while (DateTime.UtcNow < deadline)
+                        {
+                            if (!DaemonConfig.Load().AutoStart)
+                            {
+                                break;
+                            }
+
+                            await Task.Delay(TimeSpan.FromMilliseconds(25));
+                        }
+
+                        probeStore.Release.TrySetResult();
+                    });
+
+                    // 旧实现绕过 ConfigGate，会立刻把 false 写盘；修复后的保存入口
+                    // 会阻塞到旧探测提交释放，再由它读到最新配置。
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    await releaseTask.WaitAsync(TimeSpan.FromSeconds(15));
+                    await probeOperation.WaitAsync(TimeSpan.FromSeconds(15));
+
+                    var autoStartAfterRelease = DaemonConfig.Load().AutoStart;
+                    Assert.False(
+                        autoStartAfterRelease,
+                        $"AutoStart expected=false actual={autoStartAfterRelease}; "
+                        + $"setters={autoStart.DescribeCalls()}; "
+                        + $"probe requests={probeHandler.Requests.Count}");
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    probeWindow?.Close();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            AssertDefaultConfigUnchanged();
+            var persisted = DaemonConfig.Load();
+            Assert.False(
+                persisted.AutoStart,
+                $"AutoStart expected=false actual={persisted.AutoStart}; "
+                + $"setters={autoStart.DescribeCalls()}");
+            Assert.Equal(target, persisted.ServerUrl);
+            Assert.Equal(target, persisted.VerifiedServerUrl);
+            Assert.Equal(string.Empty, persisted.ProbeTicket);
+            Assert.Equal(string.Empty, persisted.ProbeTicketServerUrl);
+            var reopenedStore = new DaemonAccountPreferencesStore();
+            Assert.Equal(target, reopenedStore.ReadServerUrl());
+            Assert.Equal(target, reopenedStore.ReadVerifiedServerUrl());
+            Assert.Equal(new[] { true, false }, autoStart.Calls);
+        }
+        finally
+        {
+            probeStore.Release.TrySetResult();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task StatusWindowSavesAutoStartAndNewTargetBeforeProbeCommit_KeepsLatestState()
+    {
+        const string oldTarget = "https://a.example.test";
+        const string newTarget = "https://b.example.test";
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = oldTarget;
+        config.VerifiedServerUrl = oldTarget;
+        config.ProbeTicket = string.Empty;
+        config.ProbeTicketServerUrl = string.Empty;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var statusHandler = new StatusHandler();
+        var api = new ApiClient(() => statusHandler);
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope();
+        using var probeStore = new GatedProductionPreferencesStore();
+        var probeHandler = new VersionOnlyHandler();
+        try
+        {
+            TaskCompletionSource<(bool ServerPage, bool LoginPage)>? loginSeen = null;
+            LoginWindowObserver? observer = null;
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    // 状态窗口先完成自启关闭与目标切换，探测随后只能提交当前票据。
+                    statusWindow.AutoStartCheckBox.IsChecked = true;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    Assert.False(DaemonConfig.Load().AutoStart);
+
+                    var saveButton = FindButtonByContent(statusWindow, "保存");
+                    Assert.NotNull(saveButton);
+                    statusWindow.ServerUrlBox.Text = newTarget;
+
+                    loginSeen = new TaskCompletionSource<(bool ServerPage, bool LoginPage)>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    observer = new LoginWindowObserver(statusWindow.Dispatcher, loginSeen);
+                    using var closer = new MessageBoxCloser();
+                    saveButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await loginSeen.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+                    var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+                    while (DateTime.UtcNow < deadline
+                        && (!statusWindow.IsEnabled
+                            || Application.Current.Windows.OfType<LoginWindow>().Any()))
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(20));
+                    }
+
+                    Assert.True(
+                        statusWindow.IsEnabled,
+                        "status window did not return from the modal connection entry");
+                    var saved = DaemonConfig.Load();
+                    Assert.Equal(newTarget, saved.ServerUrl);
+                    Assert.Equal(string.Empty, saved.VerifiedServerUrl);
+                    Assert.False(saved.AutoStart);
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    observer?.Dispose();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            await _wpf.RunAsync(async () =>
+            {
+                var probeWindow = new LoginWindow(
+                    auth,
+                    probeStore,
+                    () => new ApiClient(() => probeHandler),
+                    startAtServerPage: true,
+                    dialogMode: false);
+                try
+                {
+                    probeWindow.Show();
+                    probeWindow.UpdateLayout();
+                    Assert.Equal(newTarget, probeWindow.ServerUrlBox.Text);
+                    probeWindow.ConnectButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+                    await probeStore.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    var probeOperation = probeWindow.ActiveOperation;
+                    probeStore.Release.TrySetResult();
+                    await probeOperation.WaitAsync(TimeSpan.FromSeconds(15));
+                }
+                finally
+                {
+                    probeWindow.Close();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            AssertDefaultConfigUnchanged();
+            var persisted = DaemonConfig.Load();
+            Assert.False(persisted.AutoStart);
+            Assert.Equal(newTarget, persisted.ServerUrl);
+            Assert.Equal(newTarget, persisted.VerifiedServerUrl);
+            Assert.Equal(string.Empty, persisted.ProbeTicket);
+            Assert.Equal(string.Empty, persisted.ProbeTicketServerUrl);
+            var reopenedStore = new DaemonAccountPreferencesStore();
+            Assert.Equal(newTarget, reopenedStore.ReadServerUrl());
+            Assert.Equal(newTarget, reopenedStore.ReadVerifiedServerUrl());
+            Assert.Equal(new[] { true, false }, autoStart.Calls);
+            Assert.Single(probeHandler.Requests);
+            Assert.NotNull(loginSeen);
+            var observed = await loginSeen!.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(observed.ServerPage);
+            Assert.False(observed.LoginPage);
+        }
+        finally
+        {
+            probeStore.Release.TrySetResult();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task OpeningStatusWindow_WithAutoStartEnabled_DoesNotCallSystemSetterOrSave()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope(initialState: true);
+        using var closer = new MessageBoxCloser();
+        BlockConfigWrites();
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+
+                    Assert.True(
+                        autoStart.SetterCalls == 0,
+                        $"initialization setters={autoStart.DescribeCalls()}; "
+                        + $"getters={autoStart.GetterCalls}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.Equal(0, autoStart.GetterCalls);
+                    Assert.True(
+                        statusWindow.AutoStartCheckBox.IsChecked == true,
+                        $"checkbox expected=true actual={statusWindow.AutoStartCheckBox.IsChecked}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.Equal(0, closer.SeenCount);
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            Assert.True(
+                autoStart.SystemState,
+                $"system auto-start expected=true actual={autoStart.SystemState}; "
+                + $"events={autoStart.DescribeEvents()}");
+            var persisted = DaemonConfig.Load();
+            Assert.True(
+                persisted.AutoStart,
+                $"persisted AutoStart expected=true actual={persisted.AutoStart}; "
+                + $"events={autoStart.DescribeEvents()}");
+            Assert.Equal(0, autoStart.SetterCalls);
+            Assert.Empty(closer.Texts);
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task UserToggleSaveFailure_RollsBackToPreviousSystemState(
+        bool initialEnabled,
+        bool toggledEnabled)
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = initialEnabled;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope(initialState: initialEnabled);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    BlockConfigWrites();
+                    autoStart.ResetCalls();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = toggledEnabled;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(
+                        new[] { toggledEnabled, initialEnabled },
+                        autoStart.Calls);
+                    Assert.Equal(new[] { true, true }, autoStart.Results);
+                    Assert.True(
+                        autoStart.GetterCallsBeforeFirstSetter >= 1,
+                        $"expected a system-state read before Set; events={autoStart.DescribeEvents()}");
+                    Assert.True(
+                        autoStart.SystemState == initialEnabled,
+                        $"system auto-start expected={initialEnabled} actual={autoStart.SystemState}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.True(
+                        statusWindow.AutoStartCheckBox.IsChecked == initialEnabled,
+                        $"checkbox expected={initialEnabled} actual={statusWindow.AutoStartCheckBox.IsChecked}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    var persisted = DaemonConfig.Load();
+                    Assert.True(
+                        persisted.AutoStart == initialEnabled,
+                        $"persisted AutoStart expected={initialEnabled} actual={persisted.AutoStart}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task UserToggleRollbackFailure_SyncsCheckBoxToActualSystemState()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope(initialState: true);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    BlockConfigWrites();
+                    autoStart.ResetCalls();
+                    autoStart.QueueResult(true);
+                    autoStart.QueueResult(false);
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(new[] { false, true }, autoStart.Calls);
+                    Assert.Equal(new[] { true, false }, autoStart.Results);
+                    Assert.False(
+                        autoStart.SystemState,
+                        $"system auto-start expected=false actual={autoStart.SystemState}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.False(
+                        statusWindow.AutoStartCheckBox.IsChecked == true,
+                        $"checkbox expected=false actual={statusWindow.AutoStartCheckBox.IsChecked}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    var persisted = DaemonConfig.Load();
+                    Assert.True(
+                        persisted.AutoStart,
+                        $"persisted AutoStart expected=true actual={persisted.AutoStart}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.True(
+                        autoStart.GetterCalls >= 2,
+                        $"expected at least two system-state reads; events={autoStart.DescribeEvents()}");
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task DisabledScheduledTask_IsNotReportedAsEnabledByProductionQuery()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Disabled);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var reported = AutoStartManager.IsRegistered;
+                    Assert.False(
+                        reported,
+                        "disabled scheduled task reported as enabled: "
+                        + $"IsRegistered expected=false actual={reported}; "
+                        + $"systemState={tasks.Runner.DescribeState()}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryReads={tasks.RegistryReads}");
+                    Assert.True(
+                        tasks.Runner.QueryCalls > 0,
+                        $"expected the production task query to run; calls={tasks.Runner.DescribeCalls()}");
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.True(
+                        statusWindow.AutoStartCheckBox.IsChecked == true,
+                        $"checkbox expected=true from persisted config actual={statusWindow.AutoStartCheckBox.IsChecked}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}");
+                    Assert.Equal(0, closer.SeenCount);
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigWriteFailure_AfterDisablingAutoStart_KeepsDisabledTaskDisabled()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Disabled);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialReported = AutoStartManager.IsRegistered;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    Assert.True(
+                        finalState != FakeScheduledTaskState.Enabled
+                            && !checkboxEnabled
+                            && persistedAutoStart,
+                        "disabling auto-start must not re-enable a manually disabled scheduled task "
+                        + "after a config write failure: "
+                        + $"initialReportedIsRegistered={initialReported}; "
+                        + $"systemState={finalState}; checkboxEnabled={checkboxEnabled}; "
+                        + $"persistedAutoStart={persistedAutoStart}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryWrites={tasks.DescribeRegistryWrites()}; "
+                        + $"messages={closer.SeenCount}");
+                    Assert.Equal(0, tasks.Runner.CreateCalls);
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigWriteFailure_AfterDisablingEnabledAutoStart_RestoresEnabledTask()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Enabled);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialReported = AutoStartManager.IsRegistered;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    Assert.True(
+                        initialReported && finalState == FakeScheduledTaskState.Enabled
+                            && checkboxEnabled && persistedAutoStart,
+                        "an enabled task must be restored to enabled after a config write failure: "
+                        + $"initialReportedIsRegistered={initialReported}; "
+                        + $"systemState={finalState}; checkboxEnabled={checkboxEnabled}; "
+                        + $"persistedAutoStart={persistedAutoStart}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryWrites={tasks.DescribeRegistryWrites()}");
+                    Assert.Equal(1, tasks.Runner.DaemonDeleteCalls);
+                    Assert.Equal(1, tasks.Runner.CreateCalls);
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigWriteFailure_AfterDisablingMissingAutoStart_LeavesTaskMissing()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Missing);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialReported = AutoStartManager.IsRegistered;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    Assert.True(
+                        !initialReported && finalState == FakeScheduledTaskState.Missing
+                            && !checkboxEnabled && persistedAutoStart,
+                        "a missing task must stay missing after a config write failure: "
+                        + $"initialReportedIsRegistered={initialReported}; "
+                        + $"systemState={finalState}; checkboxEnabled={checkboxEnabled}; "
+                        + $"persistedAutoStart={persistedAutoStart}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryWrites={tasks.DescribeRegistryWrites()}");
+                    Assert.Equal(0, tasks.Runner.DaemonDeleteCalls);
+                    Assert.Equal(0, tasks.Runner.CreateCalls);
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    private void BlockConfigWrites()
+    {
+        Directory.CreateDirectory(_configPath + ".tmp");
+    }
+
+    private void UnblockConfigWrites()
+    {
+        try
+        {
+            Directory.Delete(_configPath + ".tmp");
+        }
+        catch
+        {
+        }
+    }
+
+    private void AssertDefaultConfigUnchanged()
+    {
+        if (_defaultConfigBytes is null)
+        {
+            Assert.False(File.Exists(_defaultConfigPath));
+            return;
+        }
+
+        Assert.Equal(_defaultConfigBytes, File.ReadAllBytes(_defaultConfigPath));
+    }
+
+    private ServiceProvider BuildServices(ApiClient api, AuthService auth)
+    {
+        var root = Path.Combine(_dir, "services");
+        var downloader = new NoopArtifactDownloader();
+        var disk = new FixedDiskSpaceProbe();
+        var services = new ServiceCollection();
+        services.AddSingleton(api);
+        services.AddSingleton(auth);
+        services.AddSingleton(new KeyStatsCollectorService(api));
+        services.AddSingleton(new KeyStatsProcessManager());
+        services.AddSingleton(new ModelInstallStore(
+            Path.Combine(root, "models"),
+            downloader,
+            disk));
+        services.AddSingleton(new RuntimeInstallStore(
+            Path.Combine(root, "runtimes"),
+            downloader,
+            disk));
+        services.AddSingleton(new LocalAsrBacklogViewModel(
+            null,
+            new LocalAsrSchedulerSettingsStore(Path.Combine(root, "scheduler.json"))));
+        services.AddSingleton(new LocalRuntimeCatalogProvider(
+            operatorPath: Path.Combine(root, "catalog.json"),
+            shippedDirectory: Path.Combine(root, "shipped")));
+        return services.BuildServiceProvider();
+    }
+
+    private static IServiceProvider? SwapServices(IServiceProvider? provider)
+    {
+        var property = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)property.GetValue(null);
+        property.SetValue(null, provider);
+        return previous;
+    }
+
+    private static void SelectSettingsTab(DependencyObject root)
+    {
+        foreach (var tabControl in FindVisualChildren<TabControl>(root))
+        {
+            var settings = tabControl.Items
+                .OfType<TabItem>()
+                .FirstOrDefault(tab => string.Equals(
+                    tab.Header as string,
+                    "设置",
+                    StringComparison.Ordinal));
+            if (settings is not null)
+            {
+                settings.IsSelected = true;
+                return;
+            }
+        }
+    }
+
+    private static Button? FindButtonByContent(DependencyObject root, string content)
+    {
+        if (root is Button button
+            && string.Equals(button.Content as string, content, StringComparison.Ordinal))
+        {
+            return button;
+        }
+
+        foreach (var child in FindVisualChildren<DependencyObject>(root))
+        {
+            if (child is Button candidate
+                && string.Equals(candidate.Content as string, content, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject root)
+        where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var index = 0; index < count; index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is T match)
+            {
+                yield return match;
+            }
+
+            foreach (var descendant in FindVisualChildren<T>(child))
+            {
+                yield return descendant;
+            }
+        }
+    }
+
+    private static void CloseLoginWindows()
+    {
+        foreach (var window in Application.Current.Windows.OfType<LoginWindow>().ToArray())
+        {
+            window.Close();
+        }
+    }
+
+    private sealed class LoginWindowObserver : IDisposable
+    {
+        private readonly DispatcherTimer _timer;
+
+        public LoginWindowObserver(
+            Dispatcher dispatcher,
+            TaskCompletionSource<(bool ServerPage, bool LoginPage)> seen)
+        {
+            _timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(50),
+            };
+            _timer.Tick += (_, _) =>
+            {
+                var window = Application.Current.Windows.OfType<LoginWindow>().FirstOrDefault();
+                if (window is null)
+                {
+                    return;
+                }
+
+                seen.TrySetResult((window.ServerPageVisible, window.LoginPageVisible));
+                window.Close();
+                _timer.Stop();
+            };
+            _timer.Start();
+        }
+
+        public void Dispose()
+        {
+            _timer.Stop();
+        }
+    }
+
+    private sealed class MessageBoxCloser : IDisposable
+    {
+        private const uint WmCommand = 0x0111;
+        private const uint WmClose = 0x0010;
+        private const int IdOk = 1;
+
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Thread _thread;
+        private readonly List<string> _texts = [];
+
+        public MessageBoxCloser()
+        {
+            _thread = new Thread(Run)
+            {
+                IsBackground = true,
+                Name = "PIM test message box closer",
+            };
+            _thread.Start();
+        }
+
+        public int SeenCount
+        {
+            get
+            {
+                lock (_texts)
+                {
+                    return _texts.Count;
+                }
+            }
+        }
+
+        public IReadOnlyList<string> Texts
+        {
+            get
+            {
+                lock (_texts)
+                {
+                    return _texts.ToArray();
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _thread.Join(TimeSpan.FromSeconds(2));
+            _stop.Dispose();
+        }
+
+        private void Run()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                var hwnd = FindWindow("#32770", "PIM");
+                if (hwnd != IntPtr.Zero)
+                {
+                    GetWindowThreadProcessId(hwnd, out var processId);
+                    if (processId == (uint)Environment.ProcessId)
+                    {
+                        var text = ReadDialogText(hwnd);
+                        var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(250);
+                        while (string.IsNullOrWhiteSpace(text)
+                            && IsWindow(hwnd)
+                            && DateTime.UtcNow < deadline)
+                        {
+                            Thread.Sleep(20);
+                            text = ReadDialogText(hwnd);
+                        }
+
+                        lock (_texts)
+                        {
+                            _texts.Add(text);
+                        }
+
+                        PostMessage(hwnd, WmCommand, (IntPtr)IdOk, IntPtr.Zero);
+                        Thread.Sleep(50);
+                        if (IsWindow(hwnd))
+                        {
+                            PostMessage(hwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+                        }
+                    }
+                }
+
+                Thread.Sleep(20);
+            }
+        }
+
+        private static string ReadDialogText(IntPtr hwnd)
+        {
+            var parts = new List<string>();
+            EnumChildWindows(hwnd, (child, _) =>
+            {
+                var buffer = new System.Text.StringBuilder(512);
+                var length = GetWindowText(child, buffer, buffer.Capacity);
+                if (length > 0)
+                {
+                    var value = buffer.ToString();
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        parts.Add(value);
+                    }
+                }
+
+                return true;
+            }, IntPtr.Zero);
+            return string.Join(" | ", parts);
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string? className, string? windowName);
+
+        private delegate bool EnumChildWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumChildWindows(
+            IntPtr hWndParent,
+            EnumChildWindowsProc lpEnumFunc,
+            IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(
+            IntPtr hWnd,
+            System.Text.StringBuilder text,
+            int count);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(
+            IntPtr hwnd,
+            uint message,
+            IntPtr wParam,
+            IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hwnd);
+    }
+
+    private sealed class NoopArtifactDownloader : IArtifactDownloader
+    {
+        public Task DownloadAsync(
+            Uri source,
+            string destinationPath,
+            long maxBytes,
+            IProgress<long>? progress,
+            CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+    }
+
+    private sealed class FixedDiskSpaceProbe : IDiskSpaceProbe
+    {
+        public long GetAvailableFreeBytes(string directoryPath) => long.MaxValue;
+    }
+
+    private sealed class StatusHandler : HttpMessageHandler
+    {
+        public List<Uri> Requests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            Requests.Add(uri);
+            if (request.Content is not null)
+            {
+                await request.Content.ReadAsStringAsync(cancellationToken);
+            }
+
+            if (uri.AbsolutePath.EndsWith("/api/v1/auth/login", StringComparison.Ordinal))
+            {
+                return Json(
+                    $$"""
+                    {
+                      "code": 0,
+                      "message": "ok",
+                      "timestamp": "2026-12-01T00:00:00Z",
+                      "data": {
+                        "accessToken": "old-access-token",
+                        "refreshToken": "old-refresh-token",
+                        "expiresAt": "{{DateTimeOffset.UtcNow.AddHours(2):O}}",
+                        "user": {
+                          "id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+                          "username": "old@example.test",
+                          "displayName": "Old User",
+                          "role": "user"
+                        }
+                      }
+                    }
+                    """);
+            }
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        }
+
+        private static HttpResponseMessage Json(string json)
+            => new(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    json,
+                    System.Text.Encoding.UTF8,
+                    "application/json"),
+            };
+    }
+
+    private sealed class VersionOnlyHandler : HttpMessageHandler
+    {
+        private readonly List<Uri> _requests = [];
+
+        public IReadOnlyList<Uri> Requests
+        {
+            get
+            {
+                lock (_requests)
+                {
+                    return _requests.ToArray();
+                }
+            }
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            await Task.Delay(1, cancellationToken).ConfigureAwait(false);
+            lock (_requests)
+            {
+                _requests.Add(request.RequestUri!);
+            }
+
+            var response = request.RequestUri!.AbsolutePath.EndsWith(
+                    "/api/version",
+                    StringComparison.Ordinal)
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"version\":\"26.11.1073\",\"capabilities\":[\"androidEmbedV1\"]}",
+                        System.Text.Encoding.UTF8,
+                        "application/json"),
+                }
+                : new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            return response;
+        }
+    }
+
+    private enum FakeScheduledTaskState
+    {
+        Missing,
+        Disabled,
+        Enabled,
+    }
+
+    private sealed class FakeSchtasksRunner : ISchtasksRunner
+    {
+        private readonly object _gate = new();
+        private readonly List<string[]> _calls = [];
+        private FakeScheduledTaskState _state;
+
+        public FakeSchtasksRunner(FakeScheduledTaskState initialState)
+        {
+            _state = initialState;
+        }
+
+        public FakeScheduledTaskState State
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _state;
+                }
+            }
+        }
+
+        public IReadOnlyList<string[]> Calls
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _calls.Select(call => call.ToArray()).ToArray();
+                }
+            }
+        }
+
+        public int QueryCalls => Calls.Count(call => call.Length > 0 && call[0] == "/query");
+
+        public int CreateCalls => Calls.Count(call => call.Length > 0 && call[0] == "/create");
+
+        public int DaemonDeleteCalls => Calls.Count(
+            call => call.Length > 2
+                && call[0] == "/delete"
+                && string.Equals(
+                    call[2],
+                    ScheduledTaskService.DaemonTaskPath,
+                    StringComparison.OrdinalIgnoreCase));
+
+        public string DescribeState() => State.ToString();
+
+        public string DescribeCalls()
+            => string.Join("; ", Calls.Select(call => string.Join(" ", call)));
+
+        public (int ExitCode, string Output) Exec(params string[] args)
+        {
+            lock (_gate)
+            {
+                _calls.Add(args.ToArray());
+                var action = args.Length > 0 ? args[0] : string.Empty;
+                var pathIndex = Array.IndexOf(args, "/tn");
+                var taskPath = pathIndex >= 0 && pathIndex + 1 < args.Length
+                    ? args[pathIndex + 1]
+                    : string.Empty;
+                var isDaemonTask = string.Equals(
+                    taskPath,
+                    ScheduledTaskService.DaemonTaskPath,
+                    StringComparison.OrdinalIgnoreCase);
+                if (!isDaemonTask)
+                {
+                    return (1, "ERROR: The system cannot find the file specified.");
+                }
+
+                return action switch
+                {
+                    "/query" when _state != FakeScheduledTaskState.Missing =>
+                        (0, TaskXml(_state == FakeScheduledTaskState.Enabled)),
+                    "/delete" when _state != FakeScheduledTaskState.Missing =>
+                        DeleteTask(),
+                    "/create" => CreateTask(),
+                    _ => (1, "ERROR: The system cannot find the file specified."),
+                };
+            }
+        }
+
+        private (int ExitCode, string Output) DeleteTask()
+        {
+            _state = FakeScheduledTaskState.Missing;
+            return (0, "SUCCESS: The scheduled task was successfully deleted.");
+        }
+
+        private (int ExitCode, string Output) CreateTask()
+        {
+            _state = FakeScheduledTaskState.Enabled;
+            return (0, "SUCCESS: The scheduled task was successfully created.");
+        }
+
+        private static string TaskXml(bool enabled)
+            => "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+               + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings></Task>";
+    }
+
+    private sealed class FakeTaskSchedulerScope : IDisposable
+    {
+        private readonly ISchtasksRunner? _previousRunner;
+        private readonly Action<bool>? _previousSetRegistry;
+        private readonly Func<bool>? _previousIsRegistryRegistered;
+        private readonly Action? _previousCleanLegacyRunEntries;
+        private readonly object _registryGate = new();
+        private readonly List<bool> _registryWrites = [];
+        private int _registryReads;
+        private int _legacyCleanupCalls;
+
+        public FakeTaskSchedulerScope(FakeScheduledTaskState initialState)
+        {
+            _previousRunner = TaskSchedulerAutoStartManager.TestRunner;
+            _previousSetRegistry = TaskSchedulerAutoStartManager.TestSetRegistry;
+            _previousIsRegistryRegistered =
+                TaskSchedulerAutoStartManager.TestIsRegistryRegistered;
+            _previousCleanLegacyRunEntries =
+                TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries;
+
+            Runner = new FakeSchtasksRunner(initialState);
+            TaskSchedulerAutoStartManager.TestRunner = Runner;
+            TaskSchedulerAutoStartManager.TestSetRegistry = enabled =>
+            {
+                lock (_registryGate)
+                {
+                    _registryWrites.Add(enabled);
+                }
+            };
+            TaskSchedulerAutoStartManager.TestIsRegistryRegistered = () =>
+            {
+                Interlocked.Increment(ref _registryReads);
+                return false;
+            };
+            TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries = () =>
+            {
+                Interlocked.Increment(ref _legacyCleanupCalls);
+            };
+        }
+
+        public FakeSchtasksRunner Runner { get; }
+
+        public int RegistryReads => Volatile.Read(ref _registryReads);
+
+        public int LegacyCleanupCalls => Volatile.Read(ref _legacyCleanupCalls);
+
+        public IReadOnlyList<bool> RegistryWrites
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryWrites.ToArray();
+                }
+            }
+        }
+
+        public string DescribeRegistryWrites()
+            => "[" + string.Join(",", RegistryWrites.Select(value => value ? "true" : "false")) + "]";
+
+        public void Dispose()
+        {
+            TaskSchedulerAutoStartManager.TestRunner = _previousRunner;
+            TaskSchedulerAutoStartManager.TestSetRegistry = _previousSetRegistry;
+            TaskSchedulerAutoStartManager.TestIsRegistryRegistered =
+                _previousIsRegistryRegistered;
+            TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries =
+                _previousCleanLegacyRunEntries;
+            Assert.Null(TaskSchedulerAutoStartManager.TestRunner);
+            Assert.Null(TaskSchedulerAutoStartManager.TestSetRegistry);
+            Assert.Null(TaskSchedulerAutoStartManager.TestIsRegistryRegistered);
+            Assert.Null(TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries);
+        }
+    }
+
+    private sealed class AutoStartTestScope : IDisposable
+    {
+        private readonly Func<bool, bool>? _previousSetter;
+        private readonly Func<bool>? _previousGetter;
+        private readonly List<bool> _calls = [];
+        private readonly List<bool> _results = [];
+        private readonly List<string> _events = [];
+        private readonly Queue<bool> _queuedResults = new();
+        private bool _systemState;
+        private int _setterCalls;
+        private int _getterCalls;
+        private int _getterCallsBeforeFirstSetter;
+
+        public AutoStartTestScope(bool initialState = false)
+        {
+            _previousSetter = AutoStartManager.TestSetter;
+            _previousGetter = AutoStartManager.TestIsRegistered;
+            _systemState = initialState;
+            AutoStartManager.TestSetter = enabled =>
+            {
+                bool result;
+                lock (_calls)
+                {
+                    _calls.Add(enabled);
+                    _setterCalls++;
+                    result = _queuedResults.Count > 0
+                        ? _queuedResults.Dequeue()
+                        : true;
+                    _results.Add(result);
+                    _events.Add($"Set({enabled})={(result ? "ok" : "fail")}");
+                }
+
+                if (result)
+                {
+                    lock (_calls)
+                    {
+                        _systemState = enabled;
+                    }
+                }
+
+                if (!enabled)
+                {
+                    FalseCalled.TrySetResult();
+                }
+
+                return result;
+            };
+            AutoStartManager.TestIsRegistered = () =>
+            {
+                lock (_calls)
+                {
+                    _getterCalls++;
+                    if (_setterCalls == 0)
+                    {
+                        _getterCallsBeforeFirstSetter++;
+                    }
+
+                    _events.Add($"Get={_systemState}");
+                    return _systemState;
+                }
+            };
+        }
+
+        public TaskCompletionSource FalseCalled { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int SetterCalls
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _setterCalls;
+                }
+            }
+        }
+
+        public int GetterCalls
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _getterCalls;
+                }
+            }
+        }
+
+        public int GetterCallsBeforeFirstSetter
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _getterCallsBeforeFirstSetter;
+                }
+            }
+        }
+
+        public bool SystemState
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _systemState;
+                }
+            }
+        }
+
+        public void QueueResult(bool result)
+        {
+            lock (_calls)
+            {
+                _queuedResults.Enqueue(result);
+            }
+        }
+
+        public void ResetCalls()
+        {
+            lock (_calls)
+            {
+                _calls.Clear();
+                _results.Clear();
+                _events.Clear();
+                _queuedResults.Clear();
+                _setterCalls = 0;
+                _getterCalls = 0;
+                _getterCallsBeforeFirstSetter = 0;
+            }
+        }
+
+        public IReadOnlyList<bool> Calls
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _calls.ToArray();
+                }
+            }
+        }
+
+        public IReadOnlyList<bool> Results
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _results.ToArray();
+                }
+            }
+        }
+
+        public IReadOnlyList<string> Events
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _events.ToArray();
+                }
+            }
+        }
+
+        public string DescribeCalls()
+            => string.Join(",", Calls.Select(call => call ? "true" : "false"));
+
+        public string DescribeEvents() => string.Join(";", Events);
+
+        public void Dispose()
+        {
+            AutoStartManager.TestSetter = _previousSetter;
+            AutoStartManager.TestIsRegistered = _previousGetter;
+            Assert.Null(AutoStartManager.TestSetter);
+            Assert.Null(AutoStartManager.TestIsRegistered);
+        }
+    }
+
+    private sealed class GatedProductionPreferencesStore
+        : IAccountPreferencesStore, IDisposable
+    {
+        private static readonly object ProductionGate =
+            typeof(DaemonAccountPreferencesStore)
+                .GetField("ConfigGate", BindingFlags.NonPublic | BindingFlags.Static)!
+                .GetValue(null)!;
+
+        private readonly DaemonAccountPreferencesStore _inner = new();
+
+        public TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string? ReadServerUrl() => _inner.ReadServerUrl();
+
+        public string? ReadVerifiedServerUrl() => _inner.ReadVerifiedServerUrl();
+
+        public string? ReadLastUsername(string serverUrl)
+            => _inner.ReadLastUsername(serverUrl);
+
+        public bool TryWriteLastUsername(
+            string serverUrl,
+            string username,
+            out string? error)
+            => _inner.TryWriteLastUsername(serverUrl, username, out error);
+
+        public bool TryCommitServerTargetAndBeginProbe(
+            string serverUrl,
+            out string probeTicket,
+            out string? error)
+            => _inner.TryCommitServerTargetAndBeginProbe(
+                serverUrl,
+                out probeTicket,
+                out error);
+
+        public ProbeCommitOutcome TryCommitProbeResult(
+            string serverUrl,
+            string probeTicket,
+            bool verified,
+            out string? error)
+        {
+            // 与生产存储共用 ConfigGate，并在「票据匹配后、写盘前」插入确定性门闩。
+            lock (ProductionGate)
+            {
+                var config = DaemonConfig.Load();
+                var ticketIsCurrent =
+                    ServerUrlPolicy.AreSameTarget(config.ServerUrl, serverUrl)
+                    && string.Equals(
+                        config.ProbeTicket,
+                        probeTicket,
+                        StringComparison.Ordinal)
+                    && ServerUrlPolicy.AreSameTarget(
+                        config.ProbeTicketServerUrl,
+                        serverUrl);
+                if (!ticketIsCurrent)
+                {
+                    error = null;
+                    return ProbeCommitOutcome.Stale;
+                }
+
+                Entered.TrySetResult();
+                if (!Release.Task.Wait(TimeSpan.FromSeconds(30)))
+                {
+                    throw new TimeoutException(
+                        "[WPF-GATE] production probe commit gate timed out");
+                }
+
+                config.VerifiedServerUrl = verified ? serverUrl : string.Empty;
+                config.ProbeTicket = string.Empty;
+                config.ProbeTicketServerUrl = string.Empty;
+                return config.TrySave(out error)
+                    ? ProbeCommitOutcome.Committed
+                    : ProbeCommitOutcome.Failed;
+            }
+        }
+
+        public bool TryRestoreServerTarget(
+            string serverUrl,
+            string verifiedServerUrl,
+            out string? error)
+            => _inner.TryRestoreServerTarget(
+                serverUrl,
+                verifiedServerUrl,
+                out error);
+
+        public bool TrySaveServerTarget(
+            string serverUrl,
+            out bool targetChanged,
+            out string? error)
+        {
+            lock (ProductionGate)
+            {
+                var config = DaemonConfig.Load();
+                targetChanged = string.IsNullOrWhiteSpace(config.ServerUrl)
+                    || !ServerUrlPolicy.AreSameTarget(config.ServerUrl, serverUrl);
+                config.ServerUrl = serverUrl;
+                if (targetChanged)
+                {
+                    config.VerifiedServerUrl = string.Empty;
+                }
+
+                config.ProbeTicket = string.Empty;
+                config.ProbeTicketServerUrl = string.Empty;
+                return config.TrySave(out error);
+            }
+        }
+
+        public void Dispose() => Release.TrySetResult();
     }
 }

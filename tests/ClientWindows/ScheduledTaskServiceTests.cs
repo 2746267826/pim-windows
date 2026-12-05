@@ -5,6 +5,14 @@ namespace Pim.UnitTests.ClientWindows;
 
 public class ScheduledTaskServiceTests
 {
+    private const string EnabledTaskXml =
+        "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+        + "<Settings><Enabled>true</Enabled></Settings></Task>";
+
+    private const string DisabledTaskXml =
+        "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+        + "<Settings><Enabled>false</Enabled></Settings></Task>";
+
     private sealed class FakeRunner : ISchtasksRunner
     {
         public List<string[]> Calls { get; } = new();
@@ -35,6 +43,39 @@ public class ScheduledTaskServiceTests
         var fake = new FakeRunner { DefaultResponse = (1, "ERROR: The system cannot find the file specified.") };
         var svc = new ScheduledTaskService(fake);
         Assert.False(svc.TaskExists(ScheduledTaskService.DaemonTaskPath));
+    }
+
+    [Fact]
+    public void IsDaemonTaskRegistered_ReturnsTrue_WhenTaskExistsAndEnabled()
+    {
+        var fake = new FakeRunner { DefaultResponse = (0, EnabledTaskXml) };
+        var svc = new ScheduledTaskService(fake);
+        Assert.True(
+            svc.IsDaemonTaskRegistered(),
+            $"enabled task expected registered=true; calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Fact]
+    public void IsDaemonTaskRegistered_ReturnsFalse_WhenTaskExistsButDisabled()
+    {
+        var fake = new FakeRunner { DefaultResponse = (0, DisabledTaskXml) };
+        var svc = new ScheduledTaskService(fake);
+        var registered = svc.IsDaemonTaskRegistered();
+        Assert.False(
+            registered,
+            "disabled scheduled task reported as enabled: "
+            + $"IsDaemonTaskRegistered expected=false actual={registered}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Fact]
+    public void IsDaemonTaskRegistered_ReturnsFalse_WhenTaskIsMissing()
+    {
+        var fake = new FakeRunner { DefaultResponse = (1, "ERROR: The system cannot find the file specified.") };
+        var svc = new ScheduledTaskService(fake);
+        Assert.False(
+            svc.IsDaemonTaskRegistered(),
+            $"missing task expected registered=false; calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
     }
 
     [Fact]

@@ -9,6 +9,7 @@ using Pim.Client.Core;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.LocalRuntime;
 
 namespace Pim.Client.App;
 
@@ -196,6 +197,22 @@ public partial class App : Application
             AutoStartManager.Set(config.AutoStart);
             var apiClient = Services.GetRequiredService<ApiClient>();
             var authService = Services.GetRequiredService<AuthService>();
+            var localRuntimeGuard = Services.GetRequiredService<LocalRuntimeAccountGuard>();
+            // L09：登录/退出/更换服务器后，本机运行作用域必须立刻跟随会话，
+            // 旧账号已开始的本地运行会被取消并撤回能力，不能继续服务新目标。
+            authService.SessionChanged += () =>
+            {
+                try
+                {
+                    var scope = Pim.Client.App.Startup.CurrentLocalAsrScope(authService);
+                    _ = ObserveLocalRuntimeScopeSwitchAsync(
+                        localRuntimeGuard.SwitchScopeAsync(scope));
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"Local runtime session scope switch failed: {ex.Message}");
+                }
+            };
             string? startupServerUrlWarning = null;
             // 后台续期/迁移的持久化失败也必须可见（不只启动时检查一次）。
             authService.TokenSaveFailed += status =>
@@ -212,7 +229,8 @@ public partial class App : Application
                     // 通知失败不影响主流程；日志已落。
                 }
             };
-            if (!string.IsNullOrEmpty(config.ServerUrl))
+            var serverConfigured = !string.IsNullOrWhiteSpace(config.ServerUrl);
+            if (serverConfigured)
             {
                 if (ServerUrlPolicy.TryNormalize(
                         config.ServerUrl,
@@ -222,7 +240,10 @@ public partial class App : Application
                     if (!string.Equals(config.ServerUrl, serverUrl, StringComparison.Ordinal))
                     {
                         config.ServerUrl = serverUrl;
-                        config.Save();
+                        if (!config.TrySave(out var saveError))
+                        {
+                            Logger.Warn($"Server URL normalization was not persisted: {saveError}");
+                        }
                     }
 
                     apiClient.SetBaseUrl(serverUrl);
@@ -255,7 +276,9 @@ public partial class App : Application
             BootstrapLog.Write("Tray icon shown");
             StartGlobalHotKey();
 
-            var restoreResult = await authService.TryRestoreTokenDetailedAsync();
+            TokenRestoreResult? restoreResult = serverConfigured
+                ? await authService.TryRestoreTokenDetailedAsync()
+                : null;
             if (restoreResult == TokenRestoreResult.Success)
             {
                 Logger.Info($"Authenticated as {authService.CurrentUsername} (token restored)");
@@ -270,9 +293,19 @@ public partial class App : Application
             }
             else
             {
-                Logger.Info("No saved token; showing login window");
-                BootstrapLog.Write("No saved token; showing login window");
-                var loginWindow = new LoginWindow();
+                // 保存过地址不等于首启完成：只有同一目标通过过匿名版本探测，
+                // 才允许直接进入登录页；否则仍从连接/重试入口开始。
+                var firstRun = !serverConfigured
+                    || !ServerUrlPolicy.AreSameTarget(
+                        config.VerifiedServerUrl,
+                        config.ServerUrl);
+                Logger.Info(firstRun
+                    ? "No server configured; showing first-run server setup"
+                    : "No valid saved session; showing login window");
+                BootstrapLog.Write(firstRun
+                    ? "No server configured; showing first-run server setup"
+                    : "No valid saved session; showing login window");
+                var loginWindow = new LoginWindow(startAtServerPage: firstRun);
                 var result = loginWindow.ShowDialog();
                 if (result == true)
                 {
@@ -318,6 +351,19 @@ public partial class App : Application
             Logger.Error("Fatal daemon startup error", ex);
             BootstrapLog.Write($"Fatal daemon startup error: {ex}");
             Shutdown();
+        }
+    }
+
+    private static async Task ObserveLocalRuntimeScopeSwitchAsync(
+        Task<AccountSwitchResult> switchTask)
+    {
+        try
+        {
+            await switchTask.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Local runtime session scope switch failed: {ex.GetType().Name}");
         }
     }
 

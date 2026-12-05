@@ -211,6 +211,18 @@ public class ApiClient
         => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Login, request, ct);
 
     /// <summary>
+    /// <c>GET /api/version</c>（匿名）。L09 首启“连接并继续”用它验证目标确实是可用的 PIM API；
+    /// 路径来自生成物，不手写接口地址。
+    /// </summary>
+    public Task<ApiVersionResponse?> GetApiVersionAsync(CancellationToken ct = default)
+        => SendAsync<ApiVersionResponse>(
+            ContractOperation.GetApiVersion,
+            null,
+            null,
+            ct,
+            allowTokenRenewal: false);
+
+    /// <summary>
     /// <c>POST /api/v1/auth/refresh</c>（匿名）。
     /// 与其它方法一样不触发任何令牌续期：否则会出现
     /// 「续期 → 发 /auth/refresh → 令牌仍临期 → 触发续期 → 单飞复用自己 → 自等待」的死锁
