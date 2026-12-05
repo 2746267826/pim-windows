@@ -1525,7 +1525,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     }
 
     [Fact]
-    public async Task XmlQueryUnavailable_DisabledTask_EnableThenConfigWriteFailure_RollsBackToDisabled()
+    public async Task XmlQueryUnavailable_DisabledTask_EnableConfigWriteFailure_DoesNotTouchSystemTask()
     {
         var config = DaemonConfig.Load();
         config.ServerUrl = "https://pim.example.test";
@@ -1681,7 +1681,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     }
 
     [Fact]
-    public async Task XmlQueryUnavailable_DisabledTask_EnableThenRollbackFailure_ReportsUnknown()
+    public async Task XmlQueryUnavailable_DisabledTask_EnableCreateFailure_RestoresConfigAndReportsFailure()
     {
         var config = DaemonConfig.Load();
         config.ServerUrl = "https://pim.example.test";
@@ -1968,6 +1968,82 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                             && checkboxEnabled
                             && tasks.Runner.DaemonChangeCalls > 0,
                         "a service 1060 error must not be classified as a missing task: "
+                        + $"initialState={initialState}; finalState={finalState}; "
+                        + $"persistedAutoStart={persistedAutoStart}; "
+                        + $"checkboxEnabled={checkboxEnabled}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}; "
+                        + $"texts={string.Join(" | ", closer.Texts)}");
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("无法确认", StringComparison.Ordinal)
+                            && text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task LogonSessionMissingQueryError_EnabledTask_DisableAutoStart_KeepsTaskAndSettingAndReportsFailure()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Enabled);
+        tasks.Runner.XmlQueryUnavailable = true;
+        tasks.Runner.PlainQueryFailureOutput = "A specified logon session does not exist.";
+        tasks.Runner.FailDisable = true;
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialState = AutoStartManager.GetState();
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        initialState == ScheduledTaskState.Unknown
+                            && finalState == FakeScheduledTaskState.Enabled
+                            && persistedAutoStart
+                            && checkboxEnabled
+                            && tasks.Runner.DaemonChangeCalls > 0,
+                        "a logon-session 1312 error must not be classified as a missing task: "
                         + $"initialState={initialState}; finalState={finalState}; "
                         + $"persistedAutoStart={persistedAutoStart}; "
                         + $"checkboxEnabled={checkboxEnabled}; "

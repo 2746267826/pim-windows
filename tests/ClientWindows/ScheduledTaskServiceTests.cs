@@ -134,6 +134,23 @@ public class ScheduledTaskServiceTests
         Assert.False(svc.IsDaemonTaskRegistered());
     }
 
+    [Fact]
+    public void LogonSessionMissingPlainQuery_ReportsUnknownNotMissing()
+    {
+        const string logonSessionError = "A specified logon session does not exist.";
+        var fake = new FakeRunner { DefaultResponse = (1, logonSessionError) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "logon-session error 1312 must not be treated as a missing task: "
+            + $"state={state}; IsDaemonTaskRegistered={svc.IsDaemonTaskRegistered()}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+        Assert.False(svc.IsDaemonTaskRegistered());
+    }
+
     [Theory]
     [InlineData("ERROR: The system cannot find the file specified.")]
     [InlineData("ERROR: The task \"\\PIM\\PIM Daemon\" does not exist.")]
@@ -159,6 +176,7 @@ public class ScheduledTaskServiceTests
     [InlineData("ERROR: The specified service is not installed.")]
     [InlineData("ERROR: The RPC server is unavailable.")]
     [InlineData("ERROR: Access is denied.")]
+    [InlineData("A specified logon session does not exist.")]
     public void NonTaskPlainQueryFailure_ReportsUnknown(string output)
     {
         var fake = new FakeRunner { DefaultResponse = (1, output) };
