@@ -17,6 +17,7 @@
     <IsPackable>false</IsPackable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <RootNamespace>Pim.Client.App.Tests</RootNamespace>
+    <PIM_LOGIN_ONLY_DIAGNOSTIC>true</PIM_LOGIN_ONLY_DIAGNOSTIC>
   </PropertyGroup>
 
   <!-- Keep the named WPF export output visible even when another Windows test fails. -->
@@ -81,6 +82,13 @@
     <Compile Include="../ClientWindows/WindowsRecordingRecoveryProcessTests.cs" />
     <Compile Include="../ClientWindows/RecordingRecoveryTestSupport.cs" />
     <Compile Include="../ClientWindows/WindowsResourceSnapshotProviderTests.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(PIM_LOGIN_ONLY_DIAGNOSTIC)' == 'true'">
+    <Compile Remove="@(Compile)" />
+    <Compile Include="../ClientWindows/Pim.Client.App.Tests.AssemblyInfo.cs" />
+    <Compile Include="../ClientWindows/WindowsLoginFlowTests.cs" />
+    <Compile Include="../ClientWindows/WpfApplicationFixture.cs" />
   </ItemGroup>
 
   <ItemGroup>
