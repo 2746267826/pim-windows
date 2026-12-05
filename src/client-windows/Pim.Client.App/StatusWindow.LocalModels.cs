@@ -25,9 +25,17 @@ public partial class StatusWindow
 
     private async void OnLocalModelsRefresh(object sender, RoutedEventArgs e)
     {
-        await RefreshLocalModelsAsync().ContinueWith(
-            task => Debug.WriteLine(task.Exception),
-            TaskContinuationOptions.OnlyOnFaulted);
+        try
+        {
+            await RefreshLocalModelsAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+        }
     }
 
     private async Task RefreshLocalModelsAsync()
