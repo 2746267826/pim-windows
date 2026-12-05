@@ -1336,9 +1336,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     Assert.True(
                         !initialReported
                             && finalState == FakeScheduledTaskState.Disabled
-                            && !checkboxEnabled
+                            && checkboxEnabled
                             && persistedAutoStart,
-                        "xml query failure must not let a config-write failure re-enable a disabled task: "
+                        "an unknown original task state must keep the persisted AutoStart value on a "
+                        + "config-write failure without re-enabling a disabled task: "
                         + $"initialReportedIsRegistered={initialReported}; "
                         + $"systemState={finalState}; xmlQueryUnavailable={tasks.Runner.XmlQueryUnavailable}; "
                         + $"checkboxEnabled={checkboxEnabled}; persistedAutoStart={persistedAutoStart}; "
@@ -1350,6 +1351,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     Assert.Equal(0, tasks.Runner.DaemonDeleteCalls);
                     Assert.Equal(0, tasks.Runner.CreateCalls);
                     Assert.Equal(0, tasks.RegistryReads);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("无法确认", StringComparison.Ordinal));
                     Assert.Contains(
                         closer.Texts,
                         text => text.Contains("未保存", StringComparison.Ordinal));
