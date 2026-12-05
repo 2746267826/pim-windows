@@ -1673,6 +1673,208 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task XmlQueryUnavailable_EnabledTask_ConfigWriteFailure_PreservesEnabledTaskAndExplainsUnknownOriginalState()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Enabled,
+            xmlQueryUnavailable: true);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialReported = AutoStartManager.IsRegistered;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        finalState == FakeScheduledTaskState.Enabled
+                            && persistedAutoStart
+                            && checkboxEnabled,
+                        "an unknown original task state must not let a config-write failure leave the enabled task disabled: "
+                        + $"initialReportedIsRegistered={initialReported}; "
+                        + $"systemState={finalState}; "
+                        + $"persistedAutoStart={persistedAutoStart}; "
+                        + $"checkboxEnabled={checkboxEnabled}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"xmlQueryUnavailable={tasks.Runner.XmlQueryUnavailable}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}");
+                    Assert.Equal(0, tasks.Runner.DaemonDeleteCalls);
+                    Assert.Equal(0, tasks.Runner.DaemonChangeCalls);
+                    Assert.Equal(0, tasks.Runner.CreateCalls);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("无法确认", StringComparison.Ordinal));
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task AllQueriesAccessDenied_EnabledTask_DisableAutoStart_KeepsSettingAndReportsFailure()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Enabled);
+        tasks.Runner.FailAllQueriesWithAccessDenied = true;
+        tasks.Runner.FailDisable = true;
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialReported = AutoStartManager.IsRegistered;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        finalState == FakeScheduledTaskState.Enabled
+                            && persistedAutoStart
+                            && checkboxEnabled,
+                        "access-denied queries must not be treated as a missing task and must not persist AutoStart=false: "
+                        + $"initialReportedIsRegistered={initialReported}; "
+                        + $"systemState={finalState}; "
+                        + $"persistedAutoStart={persistedAutoStart}; "
+                        + $"checkboxEnabled={checkboxEnabled}; "
+                        + $"xmlQueryCalls={tasks.Runner.XmlQueryCalls}; "
+                        + $"plainQueryCalls={tasks.Runner.PlainQueryCalls}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}");
+                    Assert.True(
+                        tasks.Runner.XmlQueryCalls > 0 && tasks.Runner.PlainQueryCalls > 0,
+                        "expected both production query forms to run: "
+                        + $"calls={tasks.Runner.DescribeCalls()}");
+                    Assert.True(
+                        tasks.Runner.DaemonChangeCalls > 0,
+                        "expected the production disable path to attempt closing the daemon task: "
+                        + $"calls={tasks.Runner.DescribeCalls()}");
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("无法确认", StringComparison.Ordinal));
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public void AccessDeniedTaskQueries_ReportUnknownNotMissing()
+    {
+        var runner = new FakeSchtasksRunner(FakeScheduledTaskState.Enabled)
+        {
+            FailAllQueriesWithAccessDenied = true,
+        };
+        var service = new ScheduledTaskService(runner);
+
+        var state = service.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "access-denied query failures must propagate Unknown instead of Missing: "
+            + $"state={state}; IsDaemonTaskRegistered={service.IsDaemonTaskRegistered()}; "
+            + $"calls={runner.DescribeCalls()}");
+        Assert.False(service.IsDaemonTaskRegistered());
+    }
+
+    [Fact]
+    public void MissingTaskWithXmlUnavailable_RemainsMissing()
+    {
+        var runner = new FakeSchtasksRunner(FakeScheduledTaskState.Missing)
+        {
+            XmlQueryUnavailable = true,
+        };
+        var service = new ScheduledTaskService(runner);
+
+        var state = service.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Missing,
+            "a plain query that explicitly reports a missing task must remain Missing: "
+            + $"state={state}; calls={runner.DescribeCalls()}");
+    }
+
     private void BlockConfigWrites()
     {
         Directory.CreateDirectory(_configPath + ".tmp");
@@ -2114,6 +2316,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public bool XmlQueryUnavailable { get; set; }
 
+        public bool FailAllQueriesWithAccessDenied { get; set; }
+
         public bool FailDisable { get; set; }
 
         public FakeScheduledTaskState State
@@ -2190,6 +2394,11 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 if (!isDaemonTask)
                 {
                     return (1, "ERROR: The system cannot find the file specified.");
+                }
+
+                if (FailAllQueriesWithAccessDenied && action == "/query")
+                {
+                    return (1, "ERROR: Access is denied.");
                 }
 
                 return action switch
