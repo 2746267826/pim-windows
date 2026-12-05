@@ -798,6 +798,36 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             }
         }
 
+        public bool TrySaveServerTarget(
+            string serverUrl,
+            out bool targetChanged,
+            out string? error)
+        {
+            lock (_gate)
+            {
+                if (_writeRejected)
+                {
+                    targetChanged = false;
+                    error = "synthetic persistent write rejection";
+                    return false;
+                }
+
+                targetChanged = string.IsNullOrWhiteSpace(ServerUrl)
+                    || !ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl);
+                ServerUrl = serverUrl;
+                if (targetChanged)
+                {
+                    VerifiedServerUrl = string.Empty;
+                }
+
+                _probeTicket = string.Empty;
+                _probeTicketServerUrl = string.Empty;
+                PersistLocked();
+                error = null;
+                return true;
+            }
+        }
+
         public ProbeCommitOutcome TryCommitProbeResult(
             string serverUrl,
             string probeTicket,
@@ -937,6 +967,36 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             }
             error = null;
             return true;
+        }
+
+        public bool TrySaveServerTarget(
+            string serverUrl,
+            out bool targetChanged,
+            out string? error)
+        {
+            lock (_gate)
+            {
+                if (FailSave || FailVerifiedWrite)
+                {
+                    targetChanged = false;
+                    error = "synthetic save failure";
+                    return false;
+                }
+
+                targetChanged = string.IsNullOrWhiteSpace(ServerUrl)
+                    || !ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl);
+                ServerUrl = serverUrl;
+                if (targetChanged)
+                {
+                    VerifiedServerUrl = string.Empty;
+                    VerifiedClearCount++;
+                }
+
+                _probeTicket = string.Empty;
+                _probeTicketServerUrl = string.Empty;
+                error = null;
+                return true;
+            }
         }
 
         public string? ReadVerifiedServerUrl()

@@ -6,7 +6,11 @@ using System.Text;
 using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
+using Pim.Client.App.Services;
 using Pim.Client.Core.Services;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
 using Xunit;
 using Application = System.Windows.Application;
 using WpfButton = System.Windows.Controls.Button;
@@ -19,6 +23,8 @@ public sealed class WindowsLoginFlowTests : IDisposable
     private readonly WpfApplicationFixture _wpf;
     private readonly string _dir;
     private readonly string _tokenPath;
+    private readonly string _configDir;
+    private readonly string? _previousConfigDir;
 
     public WindowsLoginFlowTests(WpfApplicationFixture wpf)
     {
@@ -28,10 +34,15 @@ public sealed class WindowsLoginFlowTests : IDisposable
             "pim-wpf-login-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_dir);
         _tokenPath = Path.Combine(_dir, "token.json");
+        _configDir = Path.Combine(_dir, "config");
+        Directory.CreateDirectory(_configDir);
+        _previousConfigDir = Environment.GetEnvironmentVariable("PIM_CONFIG_DIR");
+        Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _configDir);
     }
 
     public void Dispose()
     {
+        Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _previousConfigDir);
         try { Directory.Delete(_dir, recursive: true); } catch { }
     }
 
@@ -239,6 +250,182 @@ public sealed class WindowsLoginFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task EmptyVersionAfterClose_KeepsExistingVerificationAndSession()
+    {
+        const string target = "https://pim.example.test/tenant-a";
+        var handler = new LoginFlowHandler { EmptyVersion = true };
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(target);
+        var auth = new AuthService(api, _tokenPath);
+        var preferences = new DaemonAccountPreferencesStore();
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = target;
+        config.VerifiedServerUrl = target;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var seed = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+        Assert.True((await seed.LoginAsync(
+            "old@example.test",
+            "synthetic-password")).Success);
+        var tokenBytes = await File.ReadAllBytesAsync(_tokenPath);
+        var sessionChanges = 0;
+        auth.SessionChanged += () => Interlocked.Increment(ref sessionChanges);
+        var changesBefore = Volatile.Read(ref sessionChanges);
+        Assert.Equal("old@example.test", preferences.ReadLastUsername(target));
+
+        using var gate = new InvalidPayloadLogGate();
+        var previousLogger = InstallLogGate(gate);
+        using var services = BuildAppServices(api, auth);
+        var previousServices = SwapServices(services);
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var window = new LoginWindow(
+                    auth,
+                    preferences,
+                    () => new ApiClient(() => handler),
+                    startAtServerPage: true,
+                    dialogMode: false);
+                Task oldOperation = Task.CompletedTask;
+                try
+                {
+                    window.Show();
+                    window.ServerUrlBox.Text = target;
+                    window.ConnectButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                    await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    oldOperation = window.ActiveOperation;
+                    Assert.Equal(1, handler.VersionRequests);
+                    window.Close();
+                }
+                finally
+                {
+                    if (window.IsVisible)
+                    {
+                        window.Close();
+                    }
+                }
+
+                var reopened = new LoginWindow(
+                    auth,
+                    preferences,
+                    () => new ApiClient(() => handler),
+                    startAtServerPage: false,
+                    dialogMode: false);
+                try
+                {
+                    reopened.Show();
+                    Assert.False(reopened.ServerPageVisible);
+                    Assert.True(reopened.LoginPageVisible);
+                    Assert.Equal(1, handler.VersionRequests);
+
+                    gate.Release.TrySetResult();
+                    await oldOperation.WaitAsync(TimeSpan.FromSeconds(10));
+
+                    Assert.Equal(target, DaemonConfig.Load().VerifiedServerUrl);
+                    Assert.Equal(tokenBytes, await File.ReadAllBytesAsync(_tokenPath));
+                    Assert.True(auth.IsAuthenticated);
+                    Assert.Equal("old@example.test", preferences.ReadLastUsername(target));
+                    Assert.Equal(changesBefore, Volatile.Read(ref sessionChanges));
+
+                    var loginsBefore = handler.LoginRequests;
+                    reopened.UsernameBox.Text = "old@example.test";
+                    reopened.PasswordBox.Password = "synthetic-password";
+                    reopened.LoginButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                    await reopened.ActiveOperation.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Equal(loginsBefore + 1, handler.LoginRequests);
+                }
+                finally
+                {
+                    reopened.Close();
+                    CloseTodayWindows();
+                }
+            });
+        }
+        finally
+        {
+            gate.Release.TrySetResult();
+            RestoreLogGate(previousLogger);
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task ValidVersionCommitPausedAfterClose_DoesNotWriteVerification()
+    {
+        const string target = "https://pim.example.test/tenant-a";
+        var handler = new LoginFlowHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(target);
+        var auth = new AuthService(api, _tokenPath);
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = target;
+        config.VerifiedServerUrl = string.Empty;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        using var preferences = new GatedCommitPreferencesStore();
+        await _wpf.RunAsync(async () =>
+        {
+            var window = new LoginWindow(
+                auth,
+                preferences,
+                () => new ApiClient(() => handler),
+                startAtServerPage: true,
+                dialogMode: false);
+            try
+            {
+                window.Show();
+                window.ServerUrlBox.Text = target;
+                window.ConnectButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                await preferences.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.Equal(1, handler.VersionRequests);
+                var operation = window.ActiveOperation;
+                window.Close();
+                preferences.Release.TrySetResult();
+                await operation.WaitAsync(TimeSpan.FromSeconds(10));
+
+                var persisted = DaemonConfig.Load();
+                Assert.Equal(target, persisted.ServerUrl);
+                Assert.Equal(string.Empty, persisted.VerifiedServerUrl);
+                Assert.False(string.IsNullOrEmpty(persisted.ProbeTicket));
+
+                var reopened = new LoginWindow(
+                    auth,
+                    preferences,
+                    () => new ApiClient(() => handler),
+                    startAtServerPage: false,
+                    dialogMode: false);
+                try
+                {
+                    reopened.Show();
+                    Assert.True(reopened.ServerPageVisible);
+                    Assert.False(reopened.LoginPageVisible);
+                }
+                finally
+                {
+                    reopened.Close();
+                }
+            }
+            finally
+            {
+                if (window.IsVisible)
+                {
+                    window.Close();
+                }
+
+                CloseTodayWindows();
+            }
+        });
+    }
+
+    [Fact]
     public async Task FirstRunSuccessfulLogin_ShowsNativeTodayWindow()
     {
         var handler = new LoginFlowHandler();
@@ -354,6 +541,207 @@ public sealed class WindowsLoginFlowTests : IDisposable
             api.CurrentBaseUrl);
     }
 
+    private static readonly System.Reflection.FieldInfo SerilogField =
+        typeof(Pim.Client.App.Services.Logger).GetField(
+            "_serilog",
+            System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.Static)!;
+
+    private static ILogger? InstallLogGate(ILogEventSink sink)
+    {
+        var previous = (ILogger?)SerilogField.GetValue(null);
+        var logger = new LoggerConfiguration()
+            .MinimumLevel.Verbose()
+            .WriteTo.Sink(sink)
+            .CreateLogger();
+        SerilogField.SetValue(null, logger);
+        return previous;
+    }
+
+    private static void RestoreLogGate(ILogger? previous)
+    {
+        var current = (ILogger?)SerilogField.GetValue(null);
+        SerilogField.SetValue(null, previous);
+        (current as IDisposable)?.Dispose();
+    }
+
+    private sealed class InvalidPayloadLogGate : ILogEventSink, IDisposable
+    {
+        public TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Emit(LogEvent logEvent)
+        {
+            var message = logEvent.RenderMessage();
+            if (!message.Contains("stage=probe", StringComparison.Ordinal)
+                || !message.Contains("result=invalid-payload", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Entered.TrySetResult();
+            if (!Release.Task.Wait(TimeSpan.FromSeconds(20)))
+            {
+                throw new TimeoutException(
+                    "[WPF-GATE] invalid-payload log gate timed out");
+            }
+        }
+
+        public void Dispose() => Release.TrySetResult();
+    }
+
+    private sealed class GatedCommitPreferencesStore
+        : IAccountPreferencesStore, IDisposable
+    {
+        private readonly DaemonAccountPreferencesStore _inner = new();
+
+        public TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string? ReadServerUrl() => _inner.ReadServerUrl();
+
+        public string? ReadVerifiedServerUrl() => _inner.ReadVerifiedServerUrl();
+
+        public string? ReadLastUsername(string serverUrl)
+            => _inner.ReadLastUsername(serverUrl);
+
+        public bool TryWriteLastUsername(
+            string serverUrl,
+            string username,
+            out string? error)
+            => _inner.TryWriteLastUsername(serverUrl, username, out error);
+
+        public bool TryCommitServerTargetAndBeginProbe(
+            string serverUrl,
+            out string probeTicket,
+            out string? error)
+            => _inner.TryCommitServerTargetAndBeginProbe(
+                serverUrl,
+                out probeTicket,
+                out error);
+
+        public ProbeCommitOutcome TryCommitProbeResult(
+            string serverUrl,
+            string probeTicket,
+            bool verified,
+            out string? error)
+        {
+            Entered.TrySetResult();
+            if (!Release.Task.Wait(TimeSpan.FromSeconds(30)))
+            {
+                throw new TimeoutException(
+                    "[WPF-GATE] valid-version commit gate timed out");
+            }
+
+            return _inner.TryCommitProbeResult(
+                serverUrl,
+                probeTicket,
+                verified,
+                out error);
+        }
+
+        public ProbeCommitOutcome TryCommitProbeResult(
+            string serverUrl,
+            string probeTicket,
+            bool verified,
+            CancellationToken cancellationToken,
+            out string? error)
+        {
+            Entered.TrySetResult();
+            if (!Release.Task.Wait(TimeSpan.FromSeconds(30)))
+            {
+                throw new TimeoutException(
+                    "[WPF-GATE] valid-version commit gate timed out");
+            }
+
+            // 生产修复后接口新增取消令牌重载；测试宿主直接委托该重载，
+            // 由生产存储在同一提交边界内复查取消。
+            var method = typeof(DaemonAccountPreferencesStore).GetMethod(
+                "TryCommitProbeResult",
+                System.Reflection.BindingFlags.Instance
+                    | System.Reflection.BindingFlags.Public,
+                binder: null,
+                new[]
+                {
+                    typeof(string),
+                    typeof(string),
+                    typeof(bool),
+                    typeof(CancellationToken),
+                    typeof(string).MakeByRefType(),
+                },
+                modifiers: null);
+            if (method is null)
+            {
+                return _inner.TryCommitProbeResult(
+                    serverUrl,
+                    probeTicket,
+                    verified,
+                    out error);
+            }
+
+            object?[] arguments =
+            {
+                serverUrl,
+                probeTicket,
+                verified,
+                cancellationToken,
+                null,
+            };
+            ProbeCommitOutcome outcome;
+            try
+            {
+                outcome = (ProbeCommitOutcome)method.Invoke(_inner, arguments)!;
+            }
+            catch (System.Reflection.TargetInvocationException ex)
+                when (ex.InnerException is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo
+                    .Capture(ex.InnerException)
+                    .Throw();
+                throw;
+            }
+
+            error = (string?)arguments[4];
+            return outcome;
+        }
+
+        public bool TryRestoreServerTarget(
+            string serverUrl,
+            string verifiedServerUrl,
+            out string? error)
+            => _inner.TryRestoreServerTarget(
+                serverUrl,
+                verifiedServerUrl,
+                out error);
+
+        public bool TrySaveServerTarget(
+            string serverUrl,
+            out bool targetChanged,
+            out string? error)
+        {
+            var config = DaemonConfig.Load();
+            targetChanged = string.IsNullOrWhiteSpace(config.ServerUrl)
+                || !ServerUrlPolicy.AreSameTarget(config.ServerUrl, serverUrl);
+            config.ServerUrl = serverUrl;
+            if (targetChanged)
+            {
+                config.VerifiedServerUrl = string.Empty;
+            }
+
+            config.ProbeTicket = string.Empty;
+            config.ProbeTicketServerUrl = string.Empty;
+            return config.TrySave(out error);
+        }
+
+        public void Dispose() => Release.TrySetResult();
+    }
+
     private sealed class InMemoryPreferencesStore : IAccountPreferencesStore
     {
         private string _probeTicket = string.Empty;
@@ -397,6 +785,25 @@ public sealed class WindowsLoginFlowTests : IDisposable
             _probeTicket = Guid.NewGuid().ToString("N");
             _probeTicketServerUrl = serverUrl;
             probeTicket = _probeTicket;
+            error = null;
+            return true;
+        }
+
+        public bool TrySaveServerTarget(
+            string serverUrl,
+            out bool targetChanged,
+            out string? error)
+        {
+            targetChanged = string.IsNullOrWhiteSpace(ServerUrl)
+                || !ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl);
+            ServerUrl = serverUrl;
+            if (targetChanged)
+            {
+                VerifiedServerUrl = string.Empty;
+            }
+
+            _probeTicket = string.Empty;
+            _probeTicketServerUrl = string.Empty;
             error = null;
             return true;
         }
@@ -456,6 +863,12 @@ public sealed class WindowsLoginFlowTests : IDisposable
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool DelayLogin { get; init; }
         public bool FailVersion { get; set; }
+        public bool EmptyVersion { get; init; }
+
+        public int VersionRequests => Volatile.Read(ref _versionRequests);
+        public int LoginRequests => Volatile.Read(ref _loginRequests);
+        private int _versionRequests;
+        private int _loginRequests;
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -475,9 +888,15 @@ public sealed class WindowsLoginFlowTests : IDisposable
 
             if (request.RequestUri.AbsolutePath == "/api/version")
             {
+                Interlocked.Increment(ref _versionRequests);
                 if (FailVersion)
                 {
                     return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+                }
+
+                if (EmptyVersion)
+                {
+                    return Json("{\"version\":\"\",\"capabilities\":[]}");
                 }
 
                 return Json(
@@ -488,6 +907,7 @@ public sealed class WindowsLoginFlowTests : IDisposable
                     "/api/v1/auth/login",
                     StringComparison.Ordinal))
             {
+                Interlocked.Increment(ref _loginRequests);
                 LoginReceived.TrySetResult();
                 if (DelayLogin)
                 {

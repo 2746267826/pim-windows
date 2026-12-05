@@ -255,6 +255,125 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task SavingDifferentTargetWhileOldProbeCommitPaused_DoesNotRestoreOldSnapshot()
+    {
+        const string probeTarget = "https://pim.example.test/Tenant-A";
+        const string savedTarget = "https://pim.example.test/Tenant-B";
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = probeTarget;
+        config.VerifiedServerUrl = probeTarget;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var handler = new StatusHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(probeTarget);
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync(
+            "old@example.test",
+            "synthetic-password"));
+        using var probeStore = new GatedProductionPreferencesStore();
+        var probeHandler = new VersionOnlyHandler();
+        var probeCoordinator = new ServerConnectionCoordinator(
+            auth,
+            probeStore,
+            () => new ApiClient(() => probeHandler));
+
+        // 旧探测通过票据检查后停在写盘前；状态窗口随后保存 B。
+        var oldProbe = probeCoordinator.ConnectAndContinueAsync(probeTarget);
+        await probeStore.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        TaskCompletionSource<(bool ServerPage, bool LoginPage)>? loginSeen = null;
+        LoginWindowObserver? observer = null;
+        using var autoRelease = new CancellationTokenSource();
+        var saveStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var autoReleaseTask = Task.Run(async () =>
+        {
+            // 保存入口已在 UI 线程执行后再释放旧探测：旧行为此时已把 B 写盘，
+            // 修复后则阻塞在同一提交边界上并等待这里放行。
+            await saveStarted.Task.WaitAsync(autoRelease.Token);
+            await Task.Delay(TimeSpan.FromMilliseconds(500), autoRelease.Token);
+            probeStore.Release.TrySetResult();
+        });
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+
+                    var saveButton = FindButtonByContent(window, "保存");
+                    Assert.NotNull(saveButton);
+                    window.ServerUrlBox.Text = savedTarget;
+
+                    loginSeen = new TaskCompletionSource<(bool ServerPage, bool LoginPage)>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    observer = new LoginWindowObserver(window.Dispatcher, loginSeen);
+                    using var closer = new MessageBoxCloser();
+                    saveStarted.TrySetResult();
+                    saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await loginSeen.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                }
+                finally
+                {
+                    window.Close();
+                    observer?.Dispose();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            probeStore.Release.TrySetResult();
+            await oldProbe.WaitAsync(TimeSpan.FromSeconds(15));
+
+            AssertDefaultConfigUnchanged();
+            var persisted = DaemonConfig.Load();
+            Assert.Equal(savedTarget, persisted.ServerUrl);
+            Assert.Equal(string.Empty, persisted.VerifiedServerUrl);
+            using var tempConfig = JsonDocument.Parse(File.ReadAllText(_configPath));
+            Assert.Equal(
+                savedTarget,
+                tempConfig.RootElement.GetProperty("ServerUrl").GetString());
+            Assert.Equal(savedTarget + "/api/v1", auth.ServerUrl);
+            Assert.False(auth.IsAuthenticated);
+            Assert.False(File.Exists(_tokenPath));
+            Assert.Single(probeHandler.Requests);
+            var reopenedStore = new DaemonAccountPreferencesStore();
+            Assert.Equal(savedTarget, reopenedStore.ReadServerUrl());
+            Assert.True(string.IsNullOrEmpty(reopenedStore.ReadVerifiedServerUrl()));
+            Assert.NotNull(loginSeen);
+            var observed = await loginSeen!.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(observed.ServerPage);
+            Assert.False(observed.LoginPage);
+        }
+        finally
+        {
+            autoRelease.Cancel();
+            try
+            {
+                await autoReleaseTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            SwapServices(previousServices);
+        }
+    }
+
     private void AssertDefaultConfigUnchanged()
     {
         if (_defaultConfigBytes is null)
@@ -532,5 +651,155 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     System.Text.Encoding.UTF8,
                     "application/json"),
             };
+    }
+
+    private sealed class VersionOnlyHandler : HttpMessageHandler
+    {
+        private readonly List<Uri> _requests = [];
+
+        public IReadOnlyList<Uri> Requests
+        {
+            get
+            {
+                lock (_requests)
+                {
+                    return _requests.ToArray();
+                }
+            }
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            lock (_requests)
+            {
+                _requests.Add(request.RequestUri!);
+            }
+
+            var response = request.RequestUri!.AbsolutePath == "/api/version"
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"version\":\"26.11.1073\",\"capabilities\":[\"androidEmbedV1\"]}",
+                        System.Text.Encoding.UTF8,
+                        "application/json"),
+                }
+                : new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class GatedProductionPreferencesStore
+        : IAccountPreferencesStore, IDisposable
+    {
+        private static readonly object ProductionGate =
+            typeof(DaemonAccountPreferencesStore)
+                .GetField("ConfigGate", BindingFlags.NonPublic | BindingFlags.Static)!
+                .GetValue(null)!;
+
+        private readonly DaemonAccountPreferencesStore _inner = new();
+
+        public TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string? ReadServerUrl() => _inner.ReadServerUrl();
+
+        public string? ReadVerifiedServerUrl() => _inner.ReadVerifiedServerUrl();
+
+        public string? ReadLastUsername(string serverUrl)
+            => _inner.ReadLastUsername(serverUrl);
+
+        public bool TryWriteLastUsername(
+            string serverUrl,
+            string username,
+            out string? error)
+            => _inner.TryWriteLastUsername(serverUrl, username, out error);
+
+        public bool TryCommitServerTargetAndBeginProbe(
+            string serverUrl,
+            out string probeTicket,
+            out string? error)
+            => _inner.TryCommitServerTargetAndBeginProbe(
+                serverUrl,
+                out probeTicket,
+                out error);
+
+        public ProbeCommitOutcome TryCommitProbeResult(
+            string serverUrl,
+            string probeTicket,
+            bool verified,
+            out string? error)
+        {
+            // 与生产存储共用 ConfigGate，并在「票据匹配后、写盘前」插入确定性门闩。
+            lock (ProductionGate)
+            {
+                var config = DaemonConfig.Load();
+                var ticketIsCurrent =
+                    ServerUrlPolicy.AreSameTarget(config.ServerUrl, serverUrl)
+                    && string.Equals(
+                        config.ProbeTicket,
+                        probeTicket,
+                        StringComparison.Ordinal)
+                    && ServerUrlPolicy.AreSameTarget(
+                        config.ProbeTicketServerUrl,
+                        serverUrl);
+                if (!ticketIsCurrent)
+                {
+                    error = null;
+                    return ProbeCommitOutcome.Stale;
+                }
+
+                Entered.TrySetResult();
+                if (!Release.Task.Wait(TimeSpan.FromSeconds(30)))
+                {
+                    throw new TimeoutException(
+                        "[WPF-GATE] production probe commit gate timed out");
+                }
+
+                config.VerifiedServerUrl = verified ? serverUrl : string.Empty;
+                config.ProbeTicket = string.Empty;
+                config.ProbeTicketServerUrl = string.Empty;
+                return config.TrySave(out error)
+                    ? ProbeCommitOutcome.Committed
+                    : ProbeCommitOutcome.Failed;
+            }
+        }
+
+        public bool TryRestoreServerTarget(
+            string serverUrl,
+            string verifiedServerUrl,
+            out string? error)
+            => _inner.TryRestoreServerTarget(
+                serverUrl,
+                verifiedServerUrl,
+                out error);
+
+        public bool TrySaveServerTarget(
+            string serverUrl,
+            out bool targetChanged,
+            out string? error)
+        {
+            lock (ProductionGate)
+            {
+                var config = DaemonConfig.Load();
+                targetChanged = string.IsNullOrWhiteSpace(config.ServerUrl)
+                    || !ServerUrlPolicy.AreSameTarget(config.ServerUrl, serverUrl);
+                config.ServerUrl = serverUrl;
+                if (targetChanged)
+                {
+                    config.VerifiedServerUrl = string.Empty;
+                }
+
+                config.ProbeTicket = string.Empty;
+                config.ProbeTicketServerUrl = string.Empty;
+                return config.TrySave(out error);
+            }
+        }
+
+        public void Dispose() => Release.TrySetResult();
     }
 }
