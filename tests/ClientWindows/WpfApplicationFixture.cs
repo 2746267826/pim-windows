@@ -17,6 +17,8 @@ public sealed class WpfApplicationFixture : IDisposable
     private readonly Thread _thread;
     private readonly TaskCompletionSource<Dispatcher> _dispatcherReady =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<Exception> _dispatcherUnhandled =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _stopped =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool _dispatcherBlocked;
@@ -39,19 +41,7 @@ public sealed class WpfApplicationFixture : IDisposable
         ArgumentNullException.ThrowIfNull(action);
         var dispatcher = _dispatcherReady.Task.GetAwaiter().GetResult();
         var operation = dispatcher.InvokeAsync(action, DispatcherPriority.Send).Task;
-        try
-        {
-            operation.WaitAsync(OperationTimeout).GetAwaiter().GetResult();
-        }
-        catch (TimeoutException)
-        {
-            _dispatcherBlocked = true;
-            throw new TimeoutException(
-                $"[WPF-FIXTURE-HANG] dispatcher Run action did not complete within "
-                + $"{OperationTimeout.TotalSeconds:F0}s; "
-                + $"thread={dispatcher.Thread.ThreadState} "
-                + $"shutdownStarted={dispatcher.HasShutdownStarted}");
-        }
+        AwaitBoundedAsync(operation, dispatcher, "Run action").GetAwaiter().GetResult();
     }
 
     public Task RunAsync(Func<Task> action)
@@ -73,24 +63,38 @@ public sealed class WpfApplicationFixture : IDisposable
                 completion.TrySetException(exception);
             }
         });
-        return AwaitBoundedAsync(completion.Task, dispatcher);
+        return AwaitBoundedAsync(completion.Task, dispatcher, "RunAsync action");
     }
 
-    private async Task AwaitBoundedAsync(Task operation, Dispatcher dispatcher)
+    private async Task AwaitBoundedAsync(
+        Task operation,
+        Dispatcher dispatcher,
+        string operationName)
     {
-        try
+        var timeout = Task.Delay(OperationTimeout);
+        await Task.WhenAny(operation, _dispatcherUnhandled.Task, timeout)
+            .ConfigureAwait(false);
+        if (_dispatcherUnhandled.Task.IsCompleted)
         {
-            await operation.WaitAsync(OperationTimeout).ConfigureAwait(false);
+            var exception = await _dispatcherUnhandled.Task.ConfigureAwait(false);
+            _dispatcherBlocked = true;
+            throw new InvalidOperationException(
+                $"[WPF-FIXTURE-UNHANDLED] dispatcher reported an unhandled exception "
+                + $"during {operationName}; "
+                + $"thread={dispatcher.Thread.ThreadState} "
+                + $"shutdownStarted={dispatcher.HasShutdownStarted}: {exception}",
+                exception);
         }
-        catch (TimeoutException)
+        if (!operation.IsCompleted)
         {
             _dispatcherBlocked = true;
             throw new TimeoutException(
-                $"[WPF-FIXTURE-HANG] dispatcher RunAsync action did not complete within "
+                $"[WPF-FIXTURE-HANG] dispatcher {operationName} did not complete within "
                 + $"{OperationTimeout.TotalSeconds:F0}s; "
                 + $"thread={dispatcher.Thread.ThreadState} "
                 + $"shutdownStarted={dispatcher.HasShutdownStarted}");
         }
+        await operation.ConfigureAwait(false);
     }
 
     private void ThrowIfDispatcherBlocked()
@@ -165,6 +169,18 @@ public sealed class WpfApplicationFixture : IDisposable
             {
                 ShutdownMode = ShutdownMode.OnExplicitShutdown,
             };
+            application.DispatcherUnhandledException += (_, args) =>
+            {
+                Console.WriteLine(
+                    $"[WPF-FIXTURE-UNHANDLED] {args.Exception}");
+                _dispatcherUnhandled.TrySetResult(args.Exception);
+            };
+            application.Exit += (_, args) =>
+            {
+                Console.WriteLine(
+                    $"[WPF-FIXTURE-EXIT] application exit requested "
+                    + $"(code={args.ApplicationExitCode})");
+            };
             application.Resources.MergedDictionaries.Add(new ResourceDictionary
             {
                 Source = new Uri("pack://application:,,,/Pim.Client.App;component/Styles/Theme.xaml"),
@@ -174,10 +190,16 @@ public sealed class WpfApplicationFixture : IDisposable
         }
         catch (Exception exception)
         {
+            Console.WriteLine(
+                $"[WPF-FIXTURE-DISPATCHER-EXCEPTION] {exception}");
             _dispatcherReady.TrySetException(exception);
         }
         finally
         {
+            Console.WriteLine(
+                "[WPF-FIXTURE] Dispatcher.Run returned "
+                + $"shutdownStarted={Dispatcher.CurrentDispatcher.HasShutdownStarted} "
+                + $"shutdownFinished={Dispatcher.CurrentDispatcher.HasShutdownFinished}");
             _stopped.TrySetResult();
         }
     }
