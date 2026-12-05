@@ -57,7 +57,15 @@ public partial class StatusWindow : Window
             : string.IsNullOrWhiteSpace(config.ServerUrl)
                 ? ClientDefaults.DefaultServerUrl
                 : config.ServerUrl;
-        AutoStartCheckBox.IsChecked = config.AutoStart;
+        _suppressAutoStartToggle = true;
+        try
+        {
+            AutoStartCheckBox.IsChecked = config.AutoStart;
+        }
+        finally
+        {
+            _suppressAutoStartToggle = false;
+        }
         OnLocalModelsRefresh(this, new RoutedEventArgs());
         RefreshAll();
     }
@@ -812,34 +820,39 @@ public partial class StatusWindow : Window
         }
 
         var enabled = AutoStartCheckBox.IsChecked == true;
+        var previousRegistered = AutoStartManager.IsRegistered;
         var ok = AutoStartManager.Set(enabled);
-        if (!ok && OperatingSystem.IsWindows())
+        if (!ok)
         {
-            var res = MessageBox.Show(
-                "修改自启需要管理员权限，是否以管理员身份重试？\n\n提示：请右键 PIM 守护程序 - 以管理员身份运行 后再修改，或在任务计划程序中手动启用/禁用 \\PIM\\PIM Daemon。",
-                "PIM",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-            if (res == MessageBoxResult.Yes)
+            if (OperatingSystem.IsWindows())
             {
-                try
+                var res = MessageBox.Show(
+                    "修改自启需要管理员权限，是否以管理员身份重试？\n\n提示：请右键 PIM 守护程序 - 以管理员身份运行 后再修改，或在任务计划程序中手动启用/禁用 \\PIM\\PIM Daemon。",
+                    "PIM",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (res == MessageBoxResult.Yes)
                 {
-                    var exe = Environment.ProcessPath ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Pim.Client.App.exe");
-                    var psi = new ProcessStartInfo
+                    try
                     {
-                        FileName = exe,
-                        UseShellExecute = true,
-                        Verb = "runas",
-                    };
-                    Process.Start(psi);
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show($"提权启动失败：{ex.Message}", "PIM", MessageBoxButton.OK, MessageBoxImage.Error);
+                        var exe = Environment.ProcessPath ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Pim.Client.App.exe");
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = exe,
+                            UseShellExecute = true,
+                            Verb = "runas",
+                        };
+                        Process.Start(psi);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show($"提权启动失败：{ex.Message}", "PIM", MessageBoxButton.OK, MessageBoxImage.Error);
+                    }
                 }
             }
-            // 回滚 UI 到实际状态
-            AutoStartCheckBox.IsChecked = AutoStartManager.IsRegistered;
+
+            // Set 未成功时配置未写入，复选框按系统实际状态显示。
+            SetAutoStartCheckBox(AutoStartManager.IsRegistered);
             return;
         }
 
@@ -853,26 +866,40 @@ public partial class StatusWindow : Window
 
         Pim.Client.App.Services.Logger.Warn(
             $"Failed to persist auto-start={enabled}: {saveError}");
-        if (!AutoStartManager.Set(!enabled))
+        var rollbackOk = AutoStartManager.Set(previousRegistered);
+        var actualRegistered = AutoStartManager.IsRegistered;
+        if (!rollbackOk)
         {
             Pim.Client.App.Services.Logger.Warn(
-                $"Failed to roll back auto-start to {!enabled} after a config write failure");
+                $"Failed to roll back auto-start to {previousRegistered} after a config write failure; "
+                + $"actual={actualRegistered}");
         }
 
+        SetAutoStartCheckBox(actualRegistered);
+
+        var message = $"开机自启设置未保存：{saveError}";
+        if (!rollbackOk)
+        {
+            message += $"\n\n系统自启回滚失败，当前系统状态：{(actualRegistered ? "已启用" : "已禁用")}。";
+        }
+
+        MessageBox.Show(
+            message,
+            "PIM",
+            MessageBoxButton.OK,
+            MessageBoxImage.Error);
+    }
+
+    private void SetAutoStartCheckBox(bool value)
+    {
         _suppressAutoStartToggle = true;
         try
         {
-            AutoStartCheckBox.IsChecked = !enabled;
+            AutoStartCheckBox.IsChecked = value;
         }
         finally
         {
             _suppressAutoStartToggle = false;
         }
-
-        MessageBox.Show(
-            $"开机自启设置未保存：{saveError}",
-            "PIM",
-            MessageBoxButton.OK,
-            MessageBoxImage.Error);
     }
 }
