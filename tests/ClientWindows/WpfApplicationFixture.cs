@@ -165,6 +165,21 @@ public sealed class WpfApplicationFixture : IDisposable
             {
                 ShutdownMode = ShutdownMode.OnExplicitShutdown,
             };
+            application.DispatcherUnhandledException += (_, args) =>
+            {
+                Console.WriteLine(
+                    $"[WPF-FIXTURE-UNHANDLED] {args.Exception}");
+                if (args.Exception is not OutOfMemoryException)
+                {
+                    args.Handled = true;
+                }
+            };
+            application.Exit += (_, args) =>
+            {
+                Console.WriteLine(
+                    $"[WPF-FIXTURE-EXIT] application exit requested "
+                    + $"(code={args.ApplicationExitCode})");
+            };
             application.Resources.MergedDictionaries.Add(new ResourceDictionary
             {
                 Source = new Uri("pack://application:,,,/Pim.Client.App;component/Styles/Theme.xaml"),
@@ -174,10 +189,16 @@ public sealed class WpfApplicationFixture : IDisposable
         }
         catch (Exception exception)
         {
+            Console.WriteLine(
+                $"[WPF-FIXTURE-DISPATCHER-EXCEPTION] {exception}");
             _dispatcherReady.TrySetException(exception);
         }
         finally
         {
+            Console.WriteLine(
+                "[WPF-FIXTURE] Dispatcher.Run returned "
+                + $"shutdownStarted={Dispatcher.CurrentDispatcher.HasShutdownStarted} "
+                + $"shutdownFinished={Dispatcher.CurrentDispatcher.HasShutdownFinished}");
             _stopped.TrySetResult();
         }
     }
