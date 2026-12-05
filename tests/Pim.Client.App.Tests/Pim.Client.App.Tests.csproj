@@ -89,6 +89,8 @@
     <Compile Include="../ClientWindows/Pim.Client.App.Tests.AssemblyInfo.cs" />
     <Compile Include="../ClientWindows/WindowsLoginFlowTests.cs" />
     <Compile Include="../ClientWindows/WindowsStatusCenterTests.cs" />
+    <Compile Include="../ClientWindows/IsolatedApiHarness.cs" />
+    <Compile Include="../ClientWindows/NativeNoteQ07IsolatedApiWindowTests.cs" />
     <Compile Include="../ClientWindows/WpfApplicationFixture.cs" />
   </ItemGroup>
 
