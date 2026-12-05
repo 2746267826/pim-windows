@@ -1230,6 +1230,151 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task XmlQueryUnavailable_DisabledTask_IsNotReportedAsEnabledByProductionQuery()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Disabled,
+            xmlQueryUnavailable: true);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var reported = AutoStartManager.IsRegistered;
+                    var finalState = tasks.Runner.State;
+                    Assert.False(
+                        reported,
+                        "xml query failure with a successful plain query must not report the disabled task as enabled: "
+                        + $"IsRegistered expected=false actual={reported}; "
+                        + $"systemState={finalState}; xmlQueryUnavailable={tasks.Runner.XmlQueryUnavailable}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryReads={tasks.RegistryReads}");
+                    Assert.Equal(FakeScheduledTaskState.Disabled, finalState);
+                    Assert.True(
+                        tasks.Runner.XmlQueryCalls > 0,
+                        $"expected the production XML query to run; calls={tasks.Runner.DescribeCalls()}");
+                    Assert.True(
+                        tasks.Runner.PlainQueryCalls > 0,
+                        $"expected the production plain query fallback to run; calls={tasks.Runner.DescribeCalls()}");
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.Equal(0, closer.SeenCount);
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task XmlQueryUnavailable_ConfigWriteFailure_AfterDisablingAutoStart_KeepsDisabledTaskDisabled()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Disabled,
+            xmlQueryUnavailable: true);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialReported = AutoStartManager.IsRegistered;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    Assert.True(
+                        !initialReported
+                            && finalState == FakeScheduledTaskState.Disabled
+                            && !checkboxEnabled
+                            && persistedAutoStart,
+                        "xml query failure must not let a config-write failure re-enable a disabled task: "
+                        + $"initialReportedIsRegistered={initialReported}; "
+                        + $"systemState={finalState}; xmlQueryUnavailable={tasks.Runner.XmlQueryUnavailable}; "
+                        + $"checkboxEnabled={checkboxEnabled}; persistedAutoStart={persistedAutoStart}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; "
+                        + $"registryWrites={tasks.DescribeRegistryWrites()}; "
+                        + $"messages={closer.SeenCount}");
+                    Assert.Equal(0, tasks.Runner.DaemonDeleteCalls);
+                    Assert.Equal(0, tasks.Runner.CreateCalls);
+                    Assert.Equal(0, tasks.RegistryReads);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
     private void BlockConfigWrites()
     {
         Directory.CreateDirectory(_configPath + ".tmp");
@@ -1656,6 +1801,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             _state = initialState;
         }
 
+        public bool XmlQueryUnavailable { get; set; }
+
         public FakeScheduledTaskState State
         {
             get
@@ -1679,6 +1826,16 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
 
         public int QueryCalls => Calls.Count(call => call.Length > 0 && call[0] == "/query");
+
+        public int XmlQueryCalls => Calls.Count(
+            call => call.Length > 0
+                && call[0] == "/query"
+                && call.Contains("/xml"));
+
+        public int PlainQueryCalls => Calls.Count(
+            call => call.Length > 0
+                && call[0] == "/query"
+                && !call.Contains("/xml"));
 
         public int CreateCalls => Calls.Count(call => call.Length > 0 && call[0] == "/create");
 
@@ -1716,6 +1873,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
                 return action switch
                 {
+                    "/query" when _state != FakeScheduledTaskState.Missing
+                        && XmlQueryUnavailable
+                        && args.Contains("/xml") =>
+                        (1, "ERROR: XML query is not supported."),
                     "/query" when _state != FakeScheduledTaskState.Missing =>
                         (0, TaskXml(_state == FakeScheduledTaskState.Enabled)),
                     "/delete" when _state != FakeScheduledTaskState.Missing =>
@@ -1754,7 +1915,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         private int _registryReads;
         private int _legacyCleanupCalls;
 
-        public FakeTaskSchedulerScope(FakeScheduledTaskState initialState)
+        public FakeTaskSchedulerScope(
+            FakeScheduledTaskState initialState,
+            bool xmlQueryUnavailable = false)
         {
             _previousRunner = TaskSchedulerAutoStartManager.TestRunner;
             _previousSetRegistry = TaskSchedulerAutoStartManager.TestSetRegistry;
@@ -1763,7 +1926,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             _previousCleanLegacyRunEntries =
                 TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries;
 
-            Runner = new FakeSchtasksRunner(initialState);
+            Runner = new FakeSchtasksRunner(initialState)
+            {
+                XmlQueryUnavailable = xmlQueryUnavailable,
+            };
             TaskSchedulerAutoStartManager.TestRunner = Runner;
             TaskSchedulerAutoStartManager.TestSetRegistry = enabled =>
             {

@@ -79,6 +79,43 @@ public class ScheduledTaskServiceTests
     }
 
     [Fact]
+    public void GetTaskState_DoesNotReportEnabled_WhenXmlQueryFailsButPlainQuerySucceeds()
+    {
+        var fake = new FakeRunner();
+        fake.Responses.Enqueue((1, "ERROR: XML query is not supported."));
+        fake.Responses.Enqueue((0, "TaskName: \\PIM\\PIM Daemon"));
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.False(
+            state == ScheduledTaskState.Enabled,
+            "xml query failure with a successful plain query must not report enabled: "
+            + $"state expected!=Enabled actual={state}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+        Assert.Equal(2, fake.Calls.Count);
+        Assert.Contains("/xml", fake.Calls[0]);
+        Assert.DoesNotContain("/xml", fake.Calls[1]);
+    }
+
+    [Fact]
+    public void IsDaemonTaskRegistered_ReturnsFalse_WhenXmlQueryFailsButTaskExists()
+    {
+        var fake = new FakeRunner();
+        fake.Responses.Enqueue((1, "ERROR: XML query is not supported."));
+        fake.Responses.Enqueue((0, "TaskName: \\PIM\\PIM Daemon"));
+        var svc = new ScheduledTaskService(fake);
+
+        var registered = svc.IsDaemonTaskRegistered();
+
+        Assert.False(
+            registered,
+            "xml query failure with a successful plain query must not report registered=true: "
+            + $"expected=false actual={registered}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Fact]
     public void TryCreateDaemonTask_RetriesWithoutDelay_WhenFirstFails()
     {
         var fake = new FakeRunner();
