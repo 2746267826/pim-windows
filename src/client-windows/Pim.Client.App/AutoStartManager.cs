@@ -12,6 +12,10 @@ public static class AutoStartManager
     private const string RegistryKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "PIM";
 
+    // Test seam: replaces only the system auto-start side effect so WPF tests
+    // can observe calls without touching HKCU/HKLM. Null in production.
+    internal static Func<bool, bool>? TestSetter { get; set; }
+
     /// <summary>
     /// Whether the current executable is registered for auto-start.
     /// Prefers Task Scheduler when available, falls back to registry.
@@ -58,6 +62,12 @@ public static class AutoStartManager
     /// </summary>
     public static bool Set(bool enabled)
     {
+        var testSetter = TestSetter;
+        if (testSetter is not null)
+        {
+            return testSetter(enabled);
+        }
+
         try
         {
             // Delegate to task scheduler manager which also cleans legacy registry entries.

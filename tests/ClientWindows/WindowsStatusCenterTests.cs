@@ -473,6 +473,259 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task AutoStartOffWhileProbeSnapshotPaused_IsNotRestoredByLateProbeCommit()
+    {
+        const string target = "https://pim.example.test";
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = target;
+        config.VerifiedServerUrl = target;
+        config.ProbeTicket = string.Empty;
+        config.ProbeTicketServerUrl = string.Empty;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var statusHandler = new StatusHandler();
+        var api = new ApiClient(() => statusHandler);
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope();
+        using var probeStore = new GatedProductionPreferencesStore();
+        var probeHandler = new VersionOnlyHandler();
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                LoginWindow? probeWindow = null;
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+                    Assert.False(statusWindow.AutoStartCheckBox.IsChecked == true);
+
+                    // 先把旧快照变成 AutoStart=true；探测提交随后会读取并暂停。
+                    statusWindow.AutoStartCheckBox.IsChecked = true;
+                    Assert.True(DaemonConfig.Load().AutoStart);
+
+                    probeWindow = new LoginWindow(
+                        auth,
+                        probeStore,
+                        () => new ApiClient(() => probeHandler),
+                        startAtServerPage: true,
+                        dialogMode: false);
+                    probeWindow.Show();
+                    probeWindow.UpdateLayout();
+                    Assert.Equal(target, probeWindow.ServerUrlBox.Text);
+                    probeWindow.ConnectButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+                    await probeStore.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    Assert.Single(probeHandler.Requests);
+
+                    var probeOperation = probeWindow.ActiveOperation;
+                    probeWindow.Close();
+
+                    var releaseTask = Task.Run(async () =>
+                    {
+                        await autoStart.FalseCalled.Task.WaitAsync(
+                            TimeSpan.FromSeconds(10));
+                        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+                        while (DateTime.UtcNow < deadline)
+                        {
+                            if (!DaemonConfig.Load().AutoStart)
+                            {
+                                break;
+                            }
+
+                            await Task.Delay(TimeSpan.FromMilliseconds(25));
+                        }
+
+                        probeStore.Release.TrySetResult();
+                    });
+
+                    // 旧实现绕过 ConfigGate，会立刻把 false 写盘；修复后的保存入口
+                    // 会阻塞到旧探测提交释放，再由它读到最新配置。
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    await releaseTask.WaitAsync(TimeSpan.FromSeconds(15));
+                    await probeOperation.WaitAsync(TimeSpan.FromSeconds(15));
+
+                    Assert.False(
+                        DaemonConfig.Load().AutoStart,
+                        $"auto-start setters: {autoStart.DescribeCalls()}; "
+                        + $"probe requests={probeHandler.Requests.Count}");
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    probeWindow?.Close();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            AssertDefaultConfigUnchanged();
+            var persisted = DaemonConfig.Load();
+            Assert.False(
+                persisted.AutoStart,
+                $"auto-start setters: {autoStart.DescribeCalls()}");
+            Assert.Equal(target, persisted.ServerUrl);
+            Assert.Equal(target, persisted.VerifiedServerUrl);
+            Assert.Equal(string.Empty, persisted.ProbeTicket);
+            Assert.Equal(string.Empty, persisted.ProbeTicketServerUrl);
+            var reopenedStore = new DaemonAccountPreferencesStore();
+            Assert.Equal(target, reopenedStore.ReadServerUrl());
+            Assert.Equal(target, reopenedStore.ReadVerifiedServerUrl());
+            Assert.Equal(new[] { true, false }, autoStart.Calls);
+        }
+        finally
+        {
+            probeStore.Release.TrySetResult();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task StatusWindowSavesAutoStartAndNewTargetBeforeProbeCommit_KeepsLatestState()
+    {
+        const string oldTarget = "https://a.example.test";
+        const string newTarget = "https://b.example.test";
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = oldTarget;
+        config.VerifiedServerUrl = oldTarget;
+        config.ProbeTicket = string.Empty;
+        config.ProbeTicketServerUrl = string.Empty;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var statusHandler = new StatusHandler();
+        var api = new ApiClient(() => statusHandler);
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope();
+        using var probeStore = new GatedProductionPreferencesStore();
+        var probeHandler = new VersionOnlyHandler();
+        try
+        {
+            TaskCompletionSource<(bool ServerPage, bool LoginPage)>? loginSeen = null;
+            LoginWindowObserver? observer = null;
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    // 状态窗口先完成自启关闭与目标切换，探测随后只能提交当前票据。
+                    statusWindow.AutoStartCheckBox.IsChecked = true;
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    Assert.False(DaemonConfig.Load().AutoStart);
+
+                    var saveButton = FindButtonByContent(statusWindow, "保存");
+                    Assert.NotNull(saveButton);
+                    statusWindow.ServerUrlBox.Text = newTarget;
+
+                    loginSeen = new TaskCompletionSource<(bool ServerPage, bool LoginPage)>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    observer = new LoginWindowObserver(statusWindow.Dispatcher, loginSeen);
+                    using var closer = new MessageBoxCloser();
+                    saveButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await loginSeen.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+                    var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+                    while (DateTime.UtcNow < deadline
+                        && (!statusWindow.IsEnabled
+                            || Application.Current.Windows.OfType<LoginWindow>().Any()))
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(20));
+                    }
+
+                    Assert.True(
+                        statusWindow.IsEnabled,
+                        "status window did not return from the modal connection entry");
+                    var saved = DaemonConfig.Load();
+                    Assert.Equal(newTarget, saved.ServerUrl);
+                    Assert.Equal(string.Empty, saved.VerifiedServerUrl);
+                    Assert.False(saved.AutoStart);
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    observer?.Dispose();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            await _wpf.RunAsync(async () =>
+            {
+                var probeWindow = new LoginWindow(
+                    auth,
+                    probeStore,
+                    () => new ApiClient(() => probeHandler),
+                    startAtServerPage: true,
+                    dialogMode: false);
+                try
+                {
+                    probeWindow.Show();
+                    probeWindow.UpdateLayout();
+                    Assert.Equal(newTarget, probeWindow.ServerUrlBox.Text);
+                    probeWindow.ConnectButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+                    await probeStore.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    var probeOperation = probeWindow.ActiveOperation;
+                    probeStore.Release.TrySetResult();
+                    await probeOperation.WaitAsync(TimeSpan.FromSeconds(15));
+                }
+                finally
+                {
+                    probeWindow.Close();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            AssertDefaultConfigUnchanged();
+            var persisted = DaemonConfig.Load();
+            Assert.False(persisted.AutoStart);
+            Assert.Equal(newTarget, persisted.ServerUrl);
+            Assert.Equal(newTarget, persisted.VerifiedServerUrl);
+            Assert.Equal(string.Empty, persisted.ProbeTicket);
+            Assert.Equal(string.Empty, persisted.ProbeTicketServerUrl);
+            var reopenedStore = new DaemonAccountPreferencesStore();
+            Assert.Equal(newTarget, reopenedStore.ReadServerUrl());
+            Assert.Equal(newTarget, reopenedStore.ReadVerifiedServerUrl());
+            Assert.Equal(new[] { true, false }, autoStart.Calls);
+            Assert.Single(probeHandler.Requests);
+            Assert.NotNull(loginSeen);
+            var observed = await loginSeen!.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(observed.ServerPage);
+            Assert.False(observed.LoginPage);
+        }
+        finally
+        {
+            probeStore.Release.TrySetResult();
+            SwapServices(previousServices);
+        }
+    }
+
     private void AssertDefaultConfigUnchanged()
     {
         if (_defaultConfigBytes is null)
@@ -789,6 +1042,54 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 }
                 : new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
             return response;
+        }
+    }
+
+    private sealed class AutoStartTestScope : IDisposable
+    {
+        private readonly Func<bool, bool>? _previous;
+        private readonly List<bool> _calls = [];
+
+        public AutoStartTestScope()
+        {
+            _previous = AutoStartManager.TestSetter;
+            AutoStartManager.TestSetter = enabled =>
+            {
+                lock (_calls)
+                {
+                    _calls.Add(enabled);
+                }
+
+                if (!enabled)
+                {
+                    FalseCalled.TrySetResult();
+                }
+
+                return true;
+            };
+        }
+
+        public TaskCompletionSource FalseCalled { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<bool> Calls
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _calls.ToArray();
+                }
+            }
+        }
+
+        public string DescribeCalls()
+            => string.Join(",", Calls.Select(call => call ? "true" : "false"));
+
+        public void Dispose()
+        {
+            AutoStartManager.TestSetter = _previous;
+            Assert.Null(AutoStartManager.TestSetter);
         }
     }
 
