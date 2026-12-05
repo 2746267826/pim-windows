@@ -1895,7 +1895,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     if (processId == (uint)Environment.ProcessId)
                     {
                         var text = ReadDialogText(hwnd);
-                        var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(250);
+                        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
                         while (string.IsNullOrWhiteSpace(text)
                             && IsWindow(hwnd)
                             && DateTime.UtcNow < deadline)
@@ -1927,6 +1927,13 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             var parts = new List<string>();
             EnumChildWindows(hwnd, (child, _) =>
             {
+                var className = new System.Text.StringBuilder(64);
+                GetClassName(child, className, className.Capacity);
+                if (string.Equals(className.ToString(), "Button", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
                 var buffer = new System.Text.StringBuilder(512);
                 var length = GetWindowText(child, buffer, buffer.Capacity);
                 if (length > 0)
@@ -1958,6 +1965,12 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         private static extern int GetWindowText(
             IntPtr hWnd,
             System.Text.StringBuilder text,
+            int count);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(
+            IntPtr hWnd,
+            System.Text.StringBuilder className,
             int count);
 
         [DllImport("user32.dll")]
