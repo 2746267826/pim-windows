@@ -87,6 +87,114 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task ConnectAndContinue_ClearVerificationFailureKeepsOldTargetAndSession()
+    {
+        var handler = new AccountHandler();
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://old.example.test",
+            VerifiedServerUrl = "https://old.example.test",
+        };
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://old.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("old-user", "synthetic-password"));
+        var tokenBytes = await File.ReadAllBytesAsync(_tokenPath);
+        var coordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+        var requestCount = handler.Requests.Count;
+        preferences.FailVerifiedWrite = true;
+
+        var result = await coordinator.ConnectAndContinueAsync("https://new.example.test");
+
+        Assert.False(result.Success);
+        Assert.Equal(ServerConnectFailure.SaveFailed, result.Failure);
+        Assert.Equal("https://old.example.test", preferences.ServerUrl);
+        Assert.Equal("https://old.example.test", preferences.VerifiedServerUrl);
+        Assert.True(coordinator.IsTargetVerified);
+        Assert.True(auth.IsAuthenticated);
+        Assert.Equal("https://old.example.test/api/v1", auth.ServerUrl);
+        Assert.True(File.Exists(_tokenPath));
+        Assert.Equal(tokenBytes, await File.ReadAllBytesAsync(_tokenPath));
+        Assert.Equal(requestCount, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ConnectAndContinue_LateProbeSuccessAfterNewTargetKeepsNewVerification()
+    {
+        var handler = new TargetProbeHandler();
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://a.example.test",
+            VerifiedServerUrl = "https://a.example.test",
+        };
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://a.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("a-user", "synthetic-password"));
+        var coordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+
+        var late = coordinator.ConnectAndContinueAsync("https://a.example.test");
+        await handler.ARequestSeen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var current = await coordinator.ConnectAndContinueAsync("https://b.example.test");
+        Assert.True(current.Success);
+
+        handler.ReleaseA.TrySetResult();
+        var lateResult = await late.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("https://b.example.test", preferences.VerifiedServerUrl);
+        Assert.True(coordinator.IsTargetVerified);
+        Assert.False(lateResult.Success);
+        Assert.Equal("https://b.example.test", coordinator.CommittedServerUrl);
+        Assert.Equal("https://b.example.test", preferences.ServerUrl);
+
+        var login = await coordinator.LoginAsync("b-user", "synthetic-password");
+        Assert.True(login.Success);
+    }
+
+    [Fact]
+    public async Task ConnectAndContinue_LateProbeFailureAfterNewTargetKeepsNewVerification()
+    {
+        var handler = new TargetProbeHandler { FailA = true };
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://a.example.test",
+            VerifiedServerUrl = "https://a.example.test",
+        };
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://a.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("a-user", "synthetic-password"));
+        var coordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+
+        var late = coordinator.ConnectAndContinueAsync("https://a.example.test");
+        await handler.ARequestSeen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var current = await coordinator.ConnectAndContinueAsync("https://b.example.test");
+        Assert.True(current.Success);
+
+        handler.ReleaseA.TrySetResult();
+        var lateResult = await late.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("https://b.example.test", preferences.VerifiedServerUrl);
+        Assert.True(coordinator.IsTargetVerified);
+        Assert.False(lateResult.Success);
+        Assert.Equal("https://b.example.test", coordinator.CommittedServerUrl);
+
+        var login = await coordinator.LoginAsync("b-user", "synthetic-password");
+        Assert.True(login.Success);
+    }
+
+    [Fact]
     public async Task ConnectAndContinue_ProbeFailureStillCommitsTargetAndClearsOldSession()
     {
         var handler = new AccountHandler { FailVersion = true };
@@ -351,6 +459,7 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
         public string? ServerUrl { get; set; }
         public string? VerifiedServerUrl { get; set; }
         public bool FailSave { get; set; }
+        public bool FailVerifiedWrite { get; set; }
         public string? LastUsername { get; private set; }
         public string? LastUsernameServerUrl { get; private set; }
 
@@ -373,7 +482,7 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
 
         public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
         {
-            if (FailSave)
+            if (FailSave || FailVerifiedWrite)
             {
                 error = "synthetic save failure";
                 return false;
@@ -396,6 +505,73 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             error = null;
             return true;
         }
+    }
+
+    private sealed class TargetProbeHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource ARequestSeen { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseA { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool FailA { get; init; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            if (uri.Host == "a.example.test" && uri.AbsolutePath == "/api/version")
+            {
+                ARequestSeen.TrySetResult();
+                await ReleaseA.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+                if (FailA)
+                {
+                    return Json(HttpStatusCode.InternalServerError, "{\"message\":\"a down\"}");
+                }
+            }
+
+            if (uri.AbsolutePath == "/api/version")
+            {
+                return Json(
+                    HttpStatusCode.OK,
+                    "{\"version\":\"26.11.1073\",\"capabilities\":[\"androidEmbedV1\"]}");
+            }
+
+            if (uri.AbsolutePath == "/api/v1/auth/login")
+            {
+                return Json(HttpStatusCode.OK, AuthEnvelope());
+            }
+
+            return Json(HttpStatusCode.NotFound, "{\"message\":\"not found\"}");
+        }
+
+        private static string AuthEnvelope()
+        {
+            return $$"""
+                {
+                  "code": 0,
+                  "message": "ok",
+                  "timestamp": "2026-12-01T00:00:00Z",
+                  "data": {
+                    "accessToken": "target-probe-access",
+                    "refreshToken": "target-probe-refresh",
+                    "expiresAt": "{{DateTimeOffset.UtcNow.AddHours(2):O}}",
+                    "user": {
+                      "id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                      "username": "b-user",
+                      "displayName": "Target Probe User",
+                      "role": "user"
+                    }
+                  }
+                }
+                """;
+        }
+
+        private static HttpResponseMessage Json(HttpStatusCode status, string json)
+            => new(status)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            };
     }
 
     private sealed class AccountHandler : HttpMessageHandler

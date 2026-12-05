@@ -2,6 +2,7 @@ using System.IO;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -119,8 +120,11 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     private readonly Pim.Client.App.Tests.WpfApplicationFixture _wpf;
     private readonly string _dir;
     private readonly string _tokenPath;
+    private readonly string _configDir;
     private readonly string _configPath;
-    private readonly byte[]? _configBackup;
+    private readonly string _defaultConfigPath;
+    private readonly byte[]? _defaultConfigBytes;
+    private readonly string? _previousConfigDir;
 
     public WindowsStatusWindowServerTargetTests(Pim.Client.App.Tests.WpfApplicationFixture wpf)
     {
@@ -130,36 +134,26 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             "pim-wpf-status-target-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_dir);
         _tokenPath = Path.Combine(_dir, "token.json");
-        _configPath = Path.Combine(
+        _configDir = Path.Combine(_dir, "config");
+        Directory.CreateDirectory(_configDir);
+        _configPath = Path.Combine(_configDir, "config.json");
+        File.WriteAllText(
+            _configPath,
+            """{"ServerUrl":"","VerifiedServerUrl":"","AutoStart":false,"LastUsername":"","LastUsernameServerUrl":""}""");
+        _defaultConfigPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "PIM",
             "config.json");
-        _configBackup = File.Exists(_configPath)
-            ? File.ReadAllBytes(_configPath)
+        _defaultConfigBytes = File.Exists(_defaultConfigPath)
+            ? File.ReadAllBytes(_defaultConfigPath)
             : null;
+        _previousConfigDir = Environment.GetEnvironmentVariable("PIM_CONFIG_DIR");
+        Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _configDir);
     }
 
     public void Dispose()
     {
-        try
-        {
-            if (_configBackup is null)
-            {
-                if (File.Exists(_configPath))
-                {
-                    File.Delete(_configPath);
-                }
-            }
-            else
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(_configPath)!);
-                File.WriteAllBytes(_configPath, _configBackup);
-            }
-        }
-        catch
-        {
-        }
-
+        Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _previousConfigDir);
         try { Directory.Delete(_dir, recursive: true); } catch { }
     }
 
@@ -236,8 +230,14 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 }
             });
 
+            AssertDefaultConfigUnchanged();
             var persisted = DaemonConfig.Load();
             Assert.Equal(NewUrl, persisted.ServerUrl);
+            Assert.False(persisted.AutoStart);
+            using var tempConfig = JsonDocument.Parse(File.ReadAllText(_configPath));
+            Assert.Equal(
+                NewUrl,
+                tempConfig.RootElement.GetProperty("ServerUrl").GetString());
             Assert.Equal(normalizedApiTarget, auth.ServerUrl);
             Assert.False(auth.IsAuthenticated);
             Assert.Null(auth.CurrentUserId);
@@ -253,6 +253,17 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         {
             SwapServices(previousServices);
         }
+    }
+
+    private void AssertDefaultConfigUnchanged()
+    {
+        if (_defaultConfigBytes is null)
+        {
+            Assert.False(File.Exists(_defaultConfigPath));
+            return;
+        }
+
+        Assert.Equal(_defaultConfigBytes, File.ReadAllBytes(_defaultConfigPath));
     }
 
     private ServiceProvider BuildServices(ApiClient api, AuthService auth)
