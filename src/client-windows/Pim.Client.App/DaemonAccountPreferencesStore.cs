@@ -55,6 +55,37 @@ public sealed class DaemonAccountPreferencesStore : IAccountPreferencesStore
         }
     }
 
+    public bool TrySaveServerTarget(
+        string serverUrl,
+        out bool targetChanged,
+        out string? error)
+    {
+        lock (ConfigGate)
+        {
+            var config = DaemonConfig.Load();
+            targetChanged = string.IsNullOrWhiteSpace(config.ServerUrl)
+                || !ServerUrlPolicy.AreSameTarget(config.ServerUrl, serverUrl);
+
+            config.ServerUrl = serverUrl;
+            if (targetChanged)
+            {
+                config.VerifiedServerUrl = "";
+            }
+
+            // 用户显式保存目标即撤销所有在途探测：旧窗口的迟到结果不得再写验证记录。
+            config.ProbeTicket = "";
+            config.ProbeTicketServerUrl = "";
+
+            if (!config.TrySave(out error))
+            {
+                targetChanged = false;
+                return false;
+            }
+
+            return true;
+        }
+    }
+
     public bool TryCommitServerTargetAndBeginProbe(
         string serverUrl,
         out string probeTicket,
@@ -92,9 +123,23 @@ public sealed class DaemonAccountPreferencesStore : IAccountPreferencesStore
         string probeTicket,
         bool verified,
         out string? error)
+        => TryCommitProbeResult(
+            serverUrl,
+            probeTicket,
+            verified,
+            CancellationToken.None,
+            out error);
+
+    public ProbeCommitOutcome TryCommitProbeResult(
+        string serverUrl,
+        string probeTicket,
+        bool verified,
+        CancellationToken cancellationToken,
+        out string? error)
     {
         lock (ConfigGate)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var config = DaemonConfig.Load();
             var ticketIsCurrent = ServerUrlPolicy.AreSameTarget(config.ServerUrl, serverUrl)
                 && string.Equals(config.ProbeTicket, probeTicket, StringComparison.Ordinal)
@@ -105,6 +150,7 @@ public sealed class DaemonAccountPreferencesStore : IAccountPreferencesStore
                 return ProbeCommitOutcome.Stale;
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             config.VerifiedServerUrl = verified ? serverUrl : "";
             config.ProbeTicket = "";
             config.ProbeTicketServerUrl = "";

@@ -487,16 +487,13 @@ public partial class StatusWindow : Window
         }
         var normalizedUrl = validation.NormalizedUrl;
 
-        var config = DaemonConfig.Load();
-        var previousUrl = config.ServerUrl;
-        var targetChanged = !ServerUrlPolicy.AreSameTarget(previousUrl, normalizedUrl);
-        config.ServerUrl = normalizedUrl;
-        if (targetChanged)
-        {
-            // 目标变了，旧的“验证通过”不能沿用；与地址同一次写入，避免半新半旧。
-            config.VerifiedServerUrl = string.Empty;
-        }
-        if (!config.TrySave(out var saveError))
+        // 状态窗口保存与登录窗口的探测提交共用同一配置边界：目标、验证记录
+        // 和探测票据一次落盘；任何在途探测的迟到结果都不得覆盖这次保存。
+        var preferences = new DaemonAccountPreferencesStore();
+        if (!preferences.TrySaveServerTarget(
+                normalizedUrl,
+                out var targetChanged,
+                out var saveError))
         {
             // 保存失败必须保留已提交目标与旧会话，且不再继续登录。
             MessageBox.Show(

@@ -184,10 +184,14 @@ public sealed class ServerConnectionCoordinator
             {
                 _log?.Invoke(
                     $"Account connect stage=probe target={normalized} result=invalid-payload");
+                // 日志回调可能被测试/诊断暂停；恢复后必须重新核对取消与窗口代次，
+                // 迟到的空版本响应不得清除已有验证。
+                cancellationToken.ThrowIfCancellationRequested();
                 var invalidCommit = _preferences.TryCommitProbeResult(
                     normalized,
                     probeTicket,
                     verified: false,
+                    cancellationToken,
                     out _);
                 if (invalidCommit == ProbeCommitOutcome.Stale)
                 {
@@ -209,6 +213,7 @@ public sealed class ServerConnectionCoordinator
                 normalized,
                 probeTicket,
                 verified: true,
+                cancellationToken,
                 out var verifyError);
             if (commit == ProbeCommitOutcome.Stale)
             {
@@ -240,6 +245,7 @@ public sealed class ServerConnectionCoordinator
                 normalized,
                 probeTicket,
                 verified: false,
+                cancellationToken,
                 out _);
             if (commit == ProbeCommitOutcome.Stale)
             {
@@ -269,6 +275,7 @@ public sealed class ServerConnectionCoordinator
                 normalized,
                 probeTicket,
                 verified: false,
+                cancellationToken,
                 out _);
             if (commit == ProbeCommitOutcome.Stale)
             {
