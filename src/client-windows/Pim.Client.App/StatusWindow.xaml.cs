@@ -30,6 +30,7 @@ public partial class StatusWindow : Window
     private string _ksState = "Unknown";
     private string? _ksSkipReason;
     private bool _apiOk;
+    private bool _suppressAutoStartToggle;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     public StatusWindow()
@@ -805,6 +806,11 @@ public partial class StatusWindow : Window
 
     private void OnAutoStartToggled(object sender, RoutedEventArgs e)
     {
+        if (_suppressAutoStartToggle)
+        {
+            return;
+        }
+
         var enabled = AutoStartCheckBox.IsChecked == true;
         var ok = AutoStartManager.Set(enabled);
         if (!ok && OperatingSystem.IsWindows())
@@ -837,8 +843,36 @@ public partial class StatusWindow : Window
             return;
         }
 
-        var config = DaemonConfig.Load();
-        config.AutoStart = enabled;
-        config.Save();
+        // 自启开关与服务器目标/验证清除/探测票据共用同一配置提交边界：
+        // 在途探测的旧整文件快照不得覆盖用户刚保存的自启值。
+        var preferences = new DaemonAccountPreferencesStore();
+        if (preferences.TrySaveAutoStart(enabled, out var saveError))
+        {
+            return;
+        }
+
+        Pim.Client.App.Services.Logger.Warn(
+            $"Failed to persist auto-start={enabled}: {saveError}");
+        if (!AutoStartManager.Set(!enabled))
+        {
+            Pim.Client.App.Services.Logger.Warn(
+                $"Failed to roll back auto-start to {!enabled} after a config write failure");
+        }
+
+        _suppressAutoStartToggle = true;
+        try
+        {
+            AutoStartCheckBox.IsChecked = !enabled;
+        }
+        finally
+        {
+            _suppressAutoStartToggle = false;
+        }
+
+        MessageBox.Show(
+            $"开机自启设置未保存：{saveError}",
+            "PIM",
+            MessageBoxButton.OK,
+            MessageBoxImage.Error);
     }
 }

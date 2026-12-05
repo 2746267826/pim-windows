@@ -55,6 +55,20 @@ public sealed class DaemonAccountPreferencesStore : IAccountPreferencesStore
         }
     }
 
+    /// <summary>
+    /// 保存开机自启开关。必须与服务器目标、验证记录和探测票据共用同一配置提交边界，
+    /// 否则在途探测持有的旧整文件快照会在落盘时覆盖用户刚保存的值。
+    /// </summary>
+    public bool TrySaveAutoStart(bool enabled, out string? error)
+    {
+        lock (ConfigGate)
+        {
+            var config = DaemonConfig.Load();
+            config.AutoStart = enabled;
+            return config.TrySave(out error);
+        }
+    }
+
     public bool TrySaveServerTarget(
         string serverUrl,
         out bool targetChanged,
