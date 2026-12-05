@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Xml.Linq;
 
 namespace Pim.Client.Core.Services;
 
@@ -8,6 +9,18 @@ namespace Pim.Client.Core.Services;
 public interface ISchtasksRunner
 {
     (int ExitCode, string Output) Exec(params string[] args);
+}
+
+/// <summary>
+/// Registered Task Scheduler state for a single task path.
+/// A task that exists but is disabled must not be treated as enabled
+/// for auto-start.
+/// </summary>
+public enum ScheduledTaskState
+{
+    Missing,
+    Disabled,
+    Enabled,
 }
 
 /// <summary>
@@ -66,6 +79,28 @@ public sealed class ScheduledTaskService
     {
         var (code, _) = _runner.Exec("/query", "/tn", taskPath);
         return code == 0;
+    }
+
+    /// <summary>
+    /// Distinguishes a missing task from a task that exists but is disabled.
+    /// schtasks returns exit code 0 for both existing-enabled and existing-disabled
+    /// tasks, so the task XML's Settings/Enabled value is authoritative.
+    /// </summary>
+    public ScheduledTaskState GetTaskState(string taskPath)
+    {
+        var (code, output) = _runner.Exec("/query", "/tn", taskPath, "/xml");
+        if (code != 0)
+        {
+            // Some hosts do not support the XML query form. Preserve the legacy
+            // existence semantics rather than treating a live task as missing.
+            return TaskExists(taskPath)
+                ? ScheduledTaskState.Enabled
+                : ScheduledTaskState.Missing;
+        }
+
+        return IsTaskDisabled(output)
+            ? ScheduledTaskState.Disabled
+            : ScheduledTaskState.Enabled;
     }
 
     public bool IsAvailable()
@@ -166,11 +201,39 @@ public sealed class ScheduledTaskService
 
     public bool IsDaemonTaskRegistered()
     {
-        return TaskExists(DaemonTaskPath);
+        return GetTaskState(DaemonTaskPath) == ScheduledTaskState.Enabled;
     }
 
     public bool IsKeyStatsTaskRegistered()
     {
         return TaskExists(KeyStatsTaskPath);
+    }
+
+    private static bool IsTaskDisabled(string xmlOutput)
+    {
+        if (string.IsNullOrWhiteSpace(xmlOutput))
+        {
+            return false;
+        }
+
+        // Redirected schtasks XML can arrive as UTF-16 bytes decoded into a
+        // single-byte string; removing NULs keeps the ASCII tags/values intact.
+        var normalized = xmlOutput.Replace("\0", string.Empty, StringComparison.Ordinal);
+        try
+        {
+            var document = XDocument.Parse(normalized);
+            var enabledValue = document.Descendants()
+                .FirstOrDefault(element =>
+                    element.Name.LocalName == "Enabled"
+                    && element.Parent?.Name.LocalName == "Settings")
+                ?.Value;
+            return bool.TryParse(enabledValue?.Trim(), out var enabled) && !enabled;
+        }
+        catch
+        {
+            return normalized.Contains(
+                "<Enabled>false</Enabled>",
+                StringComparison.OrdinalIgnoreCase);
+        }
     }
 }
