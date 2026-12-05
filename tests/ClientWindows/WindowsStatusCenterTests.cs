@@ -1375,6 +1375,304 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task XmlQueryUnavailable_EnabledTask_DisableAutoStart_ClosesTaskBeforePersistingFalse()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Enabled,
+            xmlQueryUnavailable: true);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        finalState != FakeScheduledTaskState.Enabled
+                            && !persistedAutoStart
+                            && !checkboxEnabled,
+                        "disabling auto-start must not persist false while the task is still enabled: "
+                        + $"finalState={finalState}; persistedAutoStart={persistedAutoStart}; "
+                        + $"checkboxEnabled={checkboxEnabled}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"xmlQueryUnavailable={tasks.Runner.XmlQueryUnavailable}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}");
+                    Assert.True(
+                        tasks.Runner.DaemonDeleteCalls + tasks.Runner.DaemonChangeCalls > 0,
+                        "expected the daemon task to be closed through a production task operation: "
+                        + $"calls={tasks.Runner.DescribeCalls()}");
+                    Assert.Equal(0, tasks.Runner.CreateCalls);
+                    Assert.Equal(0, closer.SeenCount);
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task XmlQueryUnavailable_EnabledTask_DisableFailure_KeepsAutoStartTrueAndReportsUnknown()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Enabled,
+            xmlQueryUnavailable: true);
+        tasks.Runner.FailDisable = true;
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        finalState == FakeScheduledTaskState.Enabled
+                            && persistedAutoStart
+                            && checkboxEnabled,
+                        "an unconfirmed disable must keep AutoStart=true and must not claim the task was closed: "
+                        + $"finalState={finalState}; persistedAutoStart={persistedAutoStart}; "
+                        + $"checkboxEnabled={checkboxEnabled}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}");
+                    Assert.Equal(0, tasks.Runner.CreateCalls);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("无法确认", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task XmlQueryUnavailable_DisabledTask_EnableThenConfigWriteFailure_RollsBackToDisabled()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Disabled,
+            xmlQueryUnavailable: true);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = true;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        finalState != FakeScheduledTaskState.Enabled
+                            && !persistedAutoStart
+                            && !checkboxEnabled,
+                        "a failed config save must roll back the created task instead of leaving it enabled: "
+                        + $"finalState={finalState}; persistedAutoStart={persistedAutoStart}; "
+                        + $"checkboxEnabled={checkboxEnabled}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}");
+                    Assert.Equal(1, tasks.Runner.CreateCalls);
+                    Assert.True(
+                        tasks.Runner.DaemonDeleteCalls + tasks.Runner.DaemonChangeCalls > 0,
+                        "expected the created task to be closed during rollback: "
+                        + $"calls={tasks.Runner.DescribeCalls()}");
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task XmlQueryUnavailable_DisabledTask_EnableThenRollbackFailure_ReportsUnknown()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Disabled,
+            xmlQueryUnavailable: true);
+        tasks.Runner.FailDisable = true;
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = true;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        finalState == FakeScheduledTaskState.Enabled
+                            && !persistedAutoStart
+                            && checkboxEnabled,
+                        "a failed rollback must report the unresolved system state instead of claiming it was closed: "
+                        + $"finalState={finalState}; persistedAutoStart={persistedAutoStart}; "
+                        + $"checkboxEnabled={checkboxEnabled}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}");
+                    Assert.Equal(1, tasks.Runner.CreateCalls);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal)
+                            && text.Contains("回滚失败", StringComparison.Ordinal)
+                            && text.Contains("未知", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
     private void BlockConfigWrites()
     {
         Directory.CreateDirectory(_configPath + ".tmp");
@@ -1803,6 +2101,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public bool XmlQueryUnavailable { get; set; }
 
+        public bool FailDisable { get; set; }
+
         public FakeScheduledTaskState State
         {
             get
@@ -1847,6 +2147,14 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     ScheduledTaskService.DaemonTaskPath,
                     StringComparison.OrdinalIgnoreCase));
 
+        public int DaemonChangeCalls => Calls.Count(
+            call => call.Length > 2
+                && call[0] == "/change"
+                && string.Equals(
+                    call[2],
+                    ScheduledTaskService.DaemonTaskPath,
+                    StringComparison.OrdinalIgnoreCase));
+
         public string DescribeState() => State.ToString();
 
         public string DescribeCalls()
@@ -1881,6 +2189,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                         (0, TaskXml(_state == FakeScheduledTaskState.Enabled)),
                     "/delete" when _state != FakeScheduledTaskState.Missing =>
                         DeleteTask(),
+                    "/change" when _state != FakeScheduledTaskState.Missing && !FailDisable =>
+                        DisableTask(),
+                    "/change" when _state != FakeScheduledTaskState.Missing =>
+                        (1, "ERROR: Access is denied."),
                     "/create" => CreateTask(),
                     _ => (1, "ERROR: The system cannot find the file specified."),
                 };
@@ -1891,6 +2203,12 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         {
             _state = FakeScheduledTaskState.Missing;
             return (0, "SUCCESS: The scheduled task was successfully deleted.");
+        }
+
+        private (int ExitCode, string Output) DisableTask()
+        {
+            _state = FakeScheduledTaskState.Disabled;
+            return (0, "SUCCESS: The scheduled task was successfully changed.");
         }
 
         private (int ExitCode, string Output) CreateTask()
