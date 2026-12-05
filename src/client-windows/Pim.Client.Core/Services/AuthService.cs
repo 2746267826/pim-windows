@@ -163,6 +163,16 @@ public class AuthService
 
     public async Task<TokenRestoreResult> TryRestoreTokenDetailedAsync()
     {
+        // 读盘前固定会话代次与目标：读取期间可能发生 Logout/新登录/换目标，
+        // 迟到的旧凭据不得登记为这些动作之后的新会话。
+        int requestEpoch;
+        string requestServer;
+        lock (_saveLock)
+        {
+            requestEpoch = Volatile.Read(ref _sessionEpoch);
+            requestServer = _apiClient.CurrentBaseUrl;
+        }
+
         try
         {
             if (!File.Exists(_tokenPath)) return TokenRestoreResult.NoSavedToken;
@@ -180,22 +190,28 @@ public class AuthService
             {
                 System.Diagnostics.Debug.WriteLine(
                     "[AuthService] Persisted token has no matching server target; discarding it");
-                TryDeleteTokenFile();
+                lock (_saveLock)
+                {
+                    // 删除前再确认仍是同一代次/目标：期间新登录写入的凭据绝不能被旧恢复删掉。
+                    if (!IsRestoreSessionCurrentLocked(requestEpoch, requestServer))
+                    {
+                        return TokenRestoreResult.NoSavedToken;
+                    }
+
+                    TryDeleteTokenFile();
+                }
                 return TokenRestoreResult.NoSavedToken;
             }
 
             int loadEpoch;
             lock (_saveLock)
             {
-                if (!string.Equals(
-                        _apiClient.CurrentBaseUrl,
-                        currentServer,
-                        StringComparison.Ordinal))
+                if (!IsRestoreSessionCurrentLocked(requestEpoch, requestServer))
                 {
                     return TokenRestoreResult.NoSavedToken;
                 }
 
-                loadEpoch = Volatile.Read(ref _sessionEpoch);
+                loadEpoch = requestEpoch;
                 _accessToken = data.AccessToken;
                 _refreshToken = data.RefreshToken;
                 _accessTokenExpiry = data.ExpiresAt;
@@ -221,7 +237,7 @@ public class AuthService
                 TokenSaveStatus? migrationFailure;
                 lock (_saveLock)
                 {
-                    if (Volatile.Read(ref _sessionEpoch) != loadEpoch)
+                    if (!IsRestoreSessionCurrentLocked(loadEpoch, requestServer))
                     {
                         migrationFailure = null;
                     }
@@ -243,6 +259,18 @@ public class AuthService
                 try
                 {
                     var refreshed = await RefreshAsync();
+                    if (!IsRestoreSessionCurrent(requestEpoch, requestServer))
+                    {
+                        // 代次已变：若已有新会话，旧恢复不得报告/改写它；若是本次续期
+                        // 因 401 自行清空，则保持原有的“凭据失效”结果。
+                        lock (_saveLock)
+                        {
+                            return string.IsNullOrEmpty(_accessToken)
+                                   && string.IsNullOrEmpty(_refreshToken)
+                                ? TokenRestoreResult.InvalidCredentials
+                                : TokenRestoreResult.NoSavedToken;
+                        }
+                    }
                     if (refreshed)
                     {
                         return TokenRestoreResult.Success;
@@ -255,7 +283,16 @@ public class AuthService
                 }
                 catch (System.Net.Http.HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
                 {
-                    Logout();
+                    var cleared = false;
+                    lock (_saveLock)
+                    {
+                        if (IsRestoreSessionCurrentLocked(requestEpoch, requestServer))
+                        {
+                            ClearSessionLocked();
+                            cleared = true;
+                        }
+                    }
+                    if (cleared) SessionChanged?.Invoke();
                     return TokenRestoreResult.InvalidCredentials;
                 }
                 catch
@@ -278,6 +315,18 @@ public class AuthService
         var result = await TryRestoreTokenDetailedAsync();
         return result == TokenRestoreResult.Success;
     }
+
+    private bool IsRestoreSessionCurrent(int epoch, string server)
+    {
+        lock (_saveLock)
+        {
+            return IsRestoreSessionCurrentLocked(epoch, server);
+        }
+    }
+
+    private bool IsRestoreSessionCurrentLocked(int epoch, string server)
+        => Volatile.Read(ref _sessionEpoch) == epoch
+           && string.Equals(_apiClient.CurrentBaseUrl, server, StringComparison.Ordinal);
 
     /// <summary>
     /// 在已持有 <see cref="_saveLock"/> 的前提下落盘；epoch 不匹配直接放弃（旧会话迟到写）。

@@ -26,17 +26,31 @@ public class DaemonConfig
 
     public string LastUsernameServerUrl { get; set; } = "";
 
-    private static readonly string Dir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM");
-    private static readonly string FilePath = Path.Combine(Dir, "config.json");
+    /// <summary>
+    /// 配置目录：测试/便携场景可用 <c>PIM_CONFIG_DIR</c> 指向一次性目录；
+    /// 未设置时仍使用运行用户的 <c>%LOCALAPPDATA%\PIM</c>。
+    /// </summary>
+    private static string ResolveConfigDir()
+    {
+        var overridden = Environment.GetEnvironmentVariable("PIM_CONFIG_DIR");
+        if (!string.IsNullOrWhiteSpace(overridden))
+        {
+            return overridden;
+        }
+
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "PIM");
+    }
 
     public static DaemonConfig Load()
     {
         try
         {
-            if (File.Exists(FilePath))
+            var filePath = Path.Combine(ResolveConfigDir(), "config.json");
+            if (File.Exists(filePath))
             {
-                var json = File.ReadAllText(FilePath);
+                var json = File.ReadAllText(filePath);
                 return JsonSerializer.Deserialize<DaemonConfig>(json) ?? new();
             }
         }
@@ -48,12 +62,14 @@ public class DaemonConfig
     {
         try
         {
-            Directory.CreateDirectory(Dir);
+            var dir = ResolveConfigDir();
+            var filePath = Path.Combine(dir, "config.json");
+            Directory.CreateDirectory(dir);
             var json = JsonSerializer.Serialize(this);
-            var tmp = FilePath + ".tmp";
+            var tmp = filePath + ".tmp";
             File.WriteAllText(tmp, json);
             // Atomic replace: move temp over target
-            File.Move(tmp, FilePath, overwrite: true);
+            File.Move(tmp, filePath, overwrite: true);
             error = null;
             return true;
         }
