@@ -256,6 +256,91 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     }
 
     [Fact]
+    public async Task SavingDifferentTargetAfterProbeCompleted_ClearsVerifiedStateAndKeepsNewTarget()
+    {
+        const string oldTarget = "https://a.example.test";
+        const string newTarget = "https://b.example.test";
+
+        var config = DaemonConfig.Load();
+        config.ServerUrl = oldTarget;
+        config.VerifiedServerUrl = oldTarget;
+        config.ProbeTicket = string.Empty;
+        config.ProbeTicketServerUrl = string.Empty;
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var handler = new StatusHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(oldTarget);
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync(
+            "old@example.test",
+            "synthetic-password"));
+        Assert.True(auth.IsAuthenticated);
+        Assert.True(File.Exists(_tokenPath));
+        var requestsAtSave = handler.Requests.Count;
+        var normalizedNewTarget = newTarget + "/api/v1";
+
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        TaskCompletionSource<(bool ServerPage, bool LoginPage)>? loginSeen = null;
+        LoginWindowObserver? observer = null;
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+
+                    var saveButton = FindButtonByContent(window, "保存");
+                    Assert.NotNull(saveButton);
+                    window.ServerUrlBox.Text = newTarget;
+
+                    loginSeen = new TaskCompletionSource<(bool ServerPage, bool LoginPage)>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    observer = new LoginWindowObserver(window.Dispatcher, loginSeen);
+                    using var closer = new MessageBoxCloser();
+                    saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await loginSeen.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                }
+                finally
+                {
+                    window.Close();
+                    observer?.Dispose();
+                    CloseLoginWindows();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            AssertDefaultConfigUnchanged();
+            var persisted = DaemonConfig.Load();
+            Assert.Equal(newTarget, persisted.ServerUrl);
+            Assert.Equal(string.Empty, persisted.VerifiedServerUrl);
+            Assert.False(persisted.AutoStart);
+            Assert.Equal(normalizedNewTarget, auth.ServerUrl);
+            Assert.False(auth.IsAuthenticated);
+            Assert.False(File.Exists(_tokenPath));
+            Assert.Equal(requestsAtSave, handler.Requests.Count);
+            Assert.NotNull(loginSeen);
+            var observed = await loginSeen!.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(observed.ServerPage);
+            Assert.False(observed.LoginPage);
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
     public async Task SavingDifferentTargetWhileOldProbeCommitPaused_DoesNotRestoreOldSnapshot()
     {
         const string probeTarget = "https://a.example.test";
