@@ -13,11 +13,13 @@ public sealed class WpfApplicationCollection : ICollectionFixture<WpfApplication
 
 public sealed class WpfApplicationFixture : IDisposable
 {
+    private static readonly TimeSpan OperationTimeout = TimeSpan.FromSeconds(180);
     private readonly Thread _thread;
     private readonly TaskCompletionSource<Dispatcher> _dispatcherReady =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _stopped =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool _dispatcherBlocked;
 
     public WpfApplicationFixture()
     {
@@ -33,16 +35,33 @@ public sealed class WpfApplicationFixture : IDisposable
 
     public void Run(Action action)
     {
+        ThrowIfDispatcherBlocked();
         ArgumentNullException.ThrowIfNull(action);
-        _dispatcherReady.Task.GetAwaiter().GetResult().Invoke(action);
+        var dispatcher = _dispatcherReady.Task.GetAwaiter().GetResult();
+        var operation = dispatcher.InvokeAsync(action, DispatcherPriority.Send).Task;
+        try
+        {
+            operation.WaitAsync(OperationTimeout).GetAwaiter().GetResult();
+        }
+        catch (TimeoutException)
+        {
+            _dispatcherBlocked = true;
+            throw new TimeoutException(
+                $"[WPF-FIXTURE-HANG] dispatcher Run action did not complete within "
+                + $"{OperationTimeout.TotalSeconds:F0}s; "
+                + $"thread={dispatcher.Thread.ThreadState} "
+                + $"shutdownStarted={dispatcher.HasShutdownStarted}");
+        }
     }
 
     public Task RunAsync(Func<Task> action)
     {
+        ThrowIfDispatcherBlocked();
         ArgumentNullException.ThrowIfNull(action);
+        var dispatcher = _dispatcherReady.Task.GetAwaiter().GetResult();
         var completion = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        _dispatcherReady.Task.GetAwaiter().GetResult().InvokeAsync(async () =>
+        dispatcher.InvokeAsync(async () =>
         {
             try
             {
@@ -54,7 +73,34 @@ public sealed class WpfApplicationFixture : IDisposable
                 completion.TrySetException(exception);
             }
         });
-        return completion.Task;
+        return AwaitBoundedAsync(completion.Task, dispatcher);
+    }
+
+    private async Task AwaitBoundedAsync(Task operation, Dispatcher dispatcher)
+    {
+        try
+        {
+            await operation.WaitAsync(OperationTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _dispatcherBlocked = true;
+            throw new TimeoutException(
+                $"[WPF-FIXTURE-HANG] dispatcher RunAsync action did not complete within "
+                + $"{OperationTimeout.TotalSeconds:F0}s; "
+                + $"thread={dispatcher.Thread.ThreadState} "
+                + $"shutdownStarted={dispatcher.HasShutdownStarted}");
+        }
+    }
+
+    private void ThrowIfDispatcherBlocked()
+    {
+        if (_dispatcherBlocked)
+        {
+            throw new TimeoutException(
+                "[WPF-FIXTURE-HANG] a previous dispatcher operation timed out; "
+                + "failing fast instead of queueing behind a blocked STA thread");
+        }
     }
 
     public void Dispose()

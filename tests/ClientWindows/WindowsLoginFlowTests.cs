@@ -42,9 +42,7 @@ public sealed class WindowsLoginFlowTests : IDisposable
         var preferences = new InMemoryPreferencesStore();
         var api = new ApiClient(() => handler);
         var auth = new AuthService(api, _tokenPath);
-        using var services = BuildAppServices(
-            new ApiClient(() => new NotFoundHandler()),
-            auth);
+        using var services = BuildAppServices(api, auth);
         var previousServices = SwapServices(services);
 
         try
@@ -92,11 +90,16 @@ public sealed class WindowsLoginFlowTests : IDisposable
 
                     Assert.True(auth.IsAuthenticated);
                     Assert.Equal("alice@example.test", auth.CurrentUsername);
-                    Assert.Equal(2, handler.Requests.Count);
-                    Assert.Equal(HttpMethod.Post, handler.Requests[1].Method);
-                    Assert.Equal("/api/v1/auth/login", handler.Requests[1].Path);
-                    Assert.Contains("\"username\":\"alice@example.test\"", handler.Requests[1].Body);
-                    Assert.Contains("\"password\":\"synthetic-password\"", handler.Requests[1].Body);
+                    Assert.Single(handler.Requests, request => request.Path == "/api/version");
+                    var login = Assert.Single(
+                        handler.Requests,
+                        request => request.Path == "/api/v1/auth/login");
+                    Assert.Equal(2, handler.Requests.Count(
+                        request => request.Path == "/api/version"
+                            || request.Path == "/api/v1/auth/login"));
+                    Assert.Equal(HttpMethod.Post, login.Method);
+                    Assert.Contains("\"username\":\"alice@example.test\"", login.Body);
+                    Assert.Contains("\"password\":\"synthetic-password\"", login.Body);
                     Assert.True(File.Exists(_tokenPath));
                 }
                 finally
@@ -242,9 +245,7 @@ public sealed class WindowsLoginFlowTests : IDisposable
         var preferences = new InMemoryPreferencesStore();
         var api = new ApiClient(() => handler);
         var auth = new AuthService(api, _tokenPath);
-        using var services = BuildAppServices(
-            new ApiClient(() => new NotFoundHandler()),
-            auth);
+        using var services = BuildAppServices(api, auth);
         var previousServices = SwapServices(services);
 
         try
@@ -274,6 +275,14 @@ public sealed class WindowsLoginFlowTests : IDisposable
                     var today = Assert.Single(
                         Application.Current.Windows.OfType<NativeTodayWindow>());
                     Assert.True(today.IsVisible);
+                    var deadline = DateTime.UtcNow.AddSeconds(15);
+                    while (DateTime.UtcNow < deadline
+                        && today.TodayStateText.Text != "今日数据已刷新。")
+                    {
+                        await Task.Delay(20);
+                    }
+
+                    Assert.Equal("今日数据已刷新。", today.TodayStateText.Text);
                 }
                 finally
                 {
@@ -386,7 +395,18 @@ public sealed class WindowsLoginFlowTests : IDisposable
 
     private sealed class LoginFlowHandler : HttpMessageHandler
     {
-        public List<RecordedRequest> Requests { get; } = [];
+        private readonly List<RecordedRequest> _requests = [];
+        public IReadOnlyList<RecordedRequest> Requests
+        {
+            get
+            {
+                lock (_requests)
+                {
+                    return _requests.ToArray();
+                }
+            }
+        }
+
         public TaskCompletionSource LoginReceived { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseLogin { get; } =
@@ -401,11 +421,14 @@ public sealed class WindowsLoginFlowTests : IDisposable
             var body = request.Content is null
                 ? null
                 : await request.Content.ReadAsStringAsync(cancellationToken);
-            Requests.Add(new RecordedRequest(
-                request.Method,
-                request.RequestUri!.AbsolutePath,
-                body,
-                request.Headers.Authorization?.Parameter));
+            lock (_requests)
+            {
+                _requests.Add(new RecordedRequest(
+                    request.Method,
+                    request.RequestUri!.AbsolutePath,
+                    body,
+                    request.Headers.Authorization?.Parameter));
+            }
 
             if (request.RequestUri.AbsolutePath == "/api/version")
             {
@@ -449,6 +472,45 @@ public sealed class WindowsLoginFlowTests : IDisposable
                     """);
             }
 
+            var payload = request.RequestUri.AbsolutePath switch
+            {
+                "/api/v1/calendar/calendars" => "[]",
+                "/api/v1/calendar/task-books" => "[]",
+                "/api/v1/calendar/events" =>
+                    """
+                    {
+                      "items": [],
+                      "page": 1,
+                      "pageSize": 200,
+                      "totalCount": 0,
+                      "totalPages": 0
+                    }
+                    """,
+                "/api/v1/calendar/tasks" =>
+                    """
+                    {
+                      "items": [],
+                      "page": 1,
+                      "pageSize": 200,
+                      "totalCount": 0,
+                      "totalPages": 0
+                    }
+                    """,
+                _ => null,
+            };
+            if (payload is not null)
+            {
+                return Json(
+                    $$"""
+                    {
+                      "code": 0,
+                      "message": "ok",
+                      "timestamp": "2026-12-01T00:00:00Z",
+                      "data": {{payload}}
+                    }
+                    """);
+            }
+
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
 
@@ -457,14 +519,6 @@ public sealed class WindowsLoginFlowTests : IDisposable
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
             };
-    }
-
-    private sealed class NotFoundHandler : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
     }
 
     private static ServiceProvider BuildAppServices(ApiClient api, AuthService auth)
