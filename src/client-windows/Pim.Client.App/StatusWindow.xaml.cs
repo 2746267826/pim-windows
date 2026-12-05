@@ -822,6 +822,15 @@ public partial class StatusWindow : Window
         var enabled = AutoStartCheckBox.IsChecked == true;
         var previousState = AutoStartManager.GetState();
         var previousRegistered = previousState == ScheduledTaskState.Enabled;
+
+        // 关闭一个状态未知的任务无法回滚：失败后既无法证明原来启用，也无法
+        // 证明原来禁用。先把选择写入配置，只有配置已持久化才修改系统。
+        if (previousState == ScheduledTaskState.Unknown && !enabled)
+        {
+            HandleUnknownDisableAutoStart();
+            return;
+        }
+
         var ok = AutoStartManager.Set(enabled);
         if (!ok)
         {
@@ -917,6 +926,58 @@ public partial class StatusWindow : Window
             "PIM",
             MessageBoxButton.OK,
             MessageBoxImage.Error);
+    }
+
+    private void HandleUnknownDisableAutoStart()
+    {
+        var preferences = new DaemonAccountPreferencesStore();
+        var persistedAutoStart = DaemonConfig.Load().AutoStart;
+        if (!preferences.TrySaveAutoStart(false, out var saveError))
+        {
+            Pim.Client.App.Services.Logger.Warn(
+                $"Failed to persist auto-start=false: {saveError}");
+            SetAutoStartCheckBox(DaemonConfig.Load().AutoStart);
+            MessageBox.Show(
+                "无法确认修改前的系统自启状态；为避免先修改系统却无法回滚，本次未执行系统修改。\n\n"
+                + $"开机自启设置未保存：{saveError}",
+                "PIM",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        if (AutoStartManager.Set(false))
+        {
+            return;
+        }
+
+        var restoreOk = preferences.TrySaveAutoStart(persistedAutoStart, out var restoreError);
+        var actualState = AutoStartManager.GetState();
+        var persistedAfterRestore = DaemonConfig.Load().AutoStart;
+        SetAutoStartCheckBox(
+            actualState == ScheduledTaskState.Enabled
+            || (actualState == ScheduledTaskState.Unknown && persistedAfterRestore));
+
+        Pim.Client.App.Services.Logger.Warn(
+            $"Failed to disable auto-start after persisting the setting: "
+            + $"restoreOk={restoreOk}; actual={actualState}; restoreError={restoreError}");
+
+        var message = "无法确认系统自启是否已关闭，本次修改不会被当作已生效。";
+        if (restoreOk)
+        {
+            message += $"\n\n开机自启设置未保存，配置已恢复为{(persistedAutoStart ? "开启" : "关闭")}。";
+        }
+        else
+        {
+            message += $"\n\n开机自启设置恢复失败，配置当前为"
+                + $"{(persistedAfterRestore ? "开启" : "关闭")}：{restoreError}";
+        }
+
+        MessageBox.Show(
+            message,
+            "PIM",
+            MessageBoxButton.OK,
+            MessageBoxImage.Warning);
     }
 
     private void SetAutoStartCheckBox(bool value)

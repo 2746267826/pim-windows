@@ -78,8 +78,7 @@ public sealed class ScheduledTaskService
 
     public bool TaskExists(string taskPath)
     {
-        var (code, _) = _runner.Exec("/query", "/tn", taskPath);
-        return code == 0;
+        return ProbeTaskExistence(taskPath) == TaskExistence.Exists;
     }
 
     /// <summary>
@@ -96,14 +95,51 @@ public sealed class ScheduledTaskService
         {
             // Some hosts do not support the XML query form. Existence alone
             // cannot distinguish enabled from disabled, so do not claim enabled.
-            return TaskExists(taskPath)
-                ? ScheduledTaskState.Unknown
-                : ScheduledTaskState.Missing;
+            // Only an explicit "task not found" response proves the task is
+            // missing; access-denied and other query failures stay Unknown.
+            return ProbeTaskExistence(taskPath) == TaskExistence.Missing
+                ? ScheduledTaskState.Missing
+                : ScheduledTaskState.Unknown;
         }
 
         return IsTaskDisabled(output)
             ? ScheduledTaskState.Disabled
             : ScheduledTaskState.Enabled;
+    }
+
+    private enum TaskExistence
+    {
+        Missing,
+        Unknown,
+        Exists,
+    }
+
+    private TaskExistence ProbeTaskExistence(string taskPath)
+    {
+        var (code, output) = _runner.Exec("/query", "/tn", taskPath);
+        if (code == 0)
+        {
+            return TaskExistence.Exists;
+        }
+
+        return LooksLikeTaskNotFound(output)
+            ? TaskExistence.Missing
+            : TaskExistence.Unknown;
+    }
+
+    private static bool LooksLikeTaskNotFound(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return false;
+        }
+
+        return output.Contains("cannot find", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("does not exist", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("no such", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("not exist", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("找不到", StringComparison.Ordinal)
+            || output.Contains("不存在", StringComparison.Ordinal);
     }
 
     public bool IsAvailable()
