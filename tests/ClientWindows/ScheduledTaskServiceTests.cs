@@ -117,6 +117,63 @@ public class ScheduledTaskServiceTests
     }
 
     [Fact]
+    public void ServiceNotFoundPlainQuery_ReportsUnknownNotMissing()
+    {
+        const string serviceError =
+            "ERROR: The specified service does not exist as an installed service.";
+        var fake = new FakeRunner { DefaultResponse = (1, serviceError) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "service error 1060 must not be treated as a missing task: "
+            + $"state={state}; IsDaemonTaskRegistered={svc.IsDaemonTaskRegistered()}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+        Assert.False(svc.IsDaemonTaskRegistered());
+    }
+
+    [Theory]
+    [InlineData("ERROR: The system cannot find the file specified.")]
+    [InlineData("ERROR: The task \"\\PIM\\PIM Daemon\" does not exist.")]
+    [InlineData("ERROR: No such task.")]
+    [InlineData("错误: 系统找不到指定的文件。")]
+    [InlineData("错误: 任务不存在。")]
+    public void ExplicitTaskNotFoundPlainQuery_RemainsMissing(string output)
+    {
+        var fake = new FakeRunner { DefaultResponse = (1, output) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Missing,
+            "an explicit task-not-found output must remain Missing: "
+            + $"state={state}; output={output}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Theory]
+    [InlineData("ERROR: The specified service does not exist as an installed service.")]
+    [InlineData("ERROR: The specified service is not installed.")]
+    [InlineData("ERROR: The RPC server is unavailable.")]
+    [InlineData("ERROR: Access is denied.")]
+    public void NonTaskPlainQueryFailure_ReportsUnknown(string output)
+    {
+        var fake = new FakeRunner { DefaultResponse = (1, output) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "non-task query failures must not be classified as Missing: "
+            + $"state={state}; output={output}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Fact]
     public void TryCreateDaemonTask_RetriesWithoutDelay_WhenFirstFails()
     {
         var fake = new FakeRunner();
