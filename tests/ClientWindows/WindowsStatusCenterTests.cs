@@ -553,9 +553,11 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     await releaseTask.WaitAsync(TimeSpan.FromSeconds(15));
                     await probeOperation.WaitAsync(TimeSpan.FromSeconds(15));
 
+                    var autoStartAfterRelease = DaemonConfig.Load().AutoStart;
                     Assert.False(
-                        DaemonConfig.Load().AutoStart,
-                        $"auto-start setters: {autoStart.DescribeCalls()}; "
+                        autoStartAfterRelease,
+                        $"AutoStart expected=false actual={autoStartAfterRelease}; "
+                        + $"setters={autoStart.DescribeCalls()}; "
                         + $"probe requests={probeHandler.Requests.Count}");
                 }
                 finally
@@ -574,7 +576,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             var persisted = DaemonConfig.Load();
             Assert.False(
                 persisted.AutoStart,
-                $"auto-start setters: {autoStart.DescribeCalls()}");
+                $"AutoStart expected=false actual={persisted.AutoStart}; "
+                + $"setters={autoStart.DescribeCalls()}");
             Assert.Equal(target, persisted.ServerUrl);
             Assert.Equal(target, persisted.VerifiedServerUrl);
             Assert.Equal(string.Empty, persisted.ProbeTicket);
