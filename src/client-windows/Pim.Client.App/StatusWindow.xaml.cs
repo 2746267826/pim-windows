@@ -833,12 +833,20 @@ public partial class StatusWindow : Window
 
             if (OperatingSystem.IsWindows())
             {
-                var unknownHint = setFailureState == ScheduledTaskState.Unknown
-                    ? "无法确认系统自启的当前状态，本次修改不会被当作已生效。\n\n"
-                    : string.Empty;
+                if (setFailureState == ScheduledTaskState.Unknown)
+                {
+                    Pim.Client.App.Services.Logger.Warn(
+                        $"Unable to confirm the system auto-start change to {enabled}; configuration remains unchanged.");
+                    MessageBox.Show(
+                        "无法确认系统自启的当前状态，本次修改不会被当作已生效。请先在任务计划程序中检查 \\PIM\\PIM Daemon，再重试。",
+                        "PIM",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
                 var res = MessageBox.Show(
-                    unknownHint
-                    + "修改自启需要管理员权限，是否以管理员身份重试？\n\n提示：请右键 PIM 守护程序 - 以管理员身份运行 后再修改，或在任务计划程序中手动启用/禁用 \\PIM\\PIM Daemon。",
+                    "修改自启需要管理员权限，是否以管理员身份重试？\n\n提示：请右键 PIM 守护程序 - 以管理员身份运行 后再修改，或在任务计划程序中手动启用/禁用 \\PIM\\PIM Daemon。",
                     "PIM",
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Warning);
