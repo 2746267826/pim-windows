@@ -5,44 +5,128 @@ namespace Pim.Client.App;
 /// <summary>
 /// <see cref="IAccountPreferencesStore"/> 的生产实现：服务器目标与最近账号写入 daemon config，
 /// 保存失败会如实返回给 L09 的连接流程，而不是被静默吞掉。
+///
+/// 所有读-改-写都在同一进程锁内完成：目标与验证记录一次落盘，探测票据的发布与校验
+/// 也以磁盘配置为准，因此同进程内不同登录窗口建立的协调器共享同一套 CAS 语义。
 /// </summary>
 public sealed class DaemonAccountPreferencesStore : IAccountPreferencesStore
 {
-    public string? ReadServerUrl() => DaemonConfig.Load().ServerUrl;
+    private static readonly object ConfigGate = new();
 
-    public bool TryWriteServerUrl(string serverUrl, out string? error)
+    public string? ReadServerUrl()
     {
-        var config = DaemonConfig.Load();
-        config.ServerUrl = serverUrl;
-        return config.TrySave(out error);
+        lock (ConfigGate)
+        {
+            return DaemonConfig.Load().ServerUrl;
+        }
     }
 
-    public string? ReadVerifiedServerUrl() => DaemonConfig.Load().VerifiedServerUrl;
-
-    public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
+    public string? ReadVerifiedServerUrl()
     {
-        var config = DaemonConfig.Load();
-        config.VerifiedServerUrl = serverUrl;
-        return config.TrySave(out error);
+        lock (ConfigGate)
+        {
+            return DaemonConfig.Load().VerifiedServerUrl;
+        }
     }
 
     public string? ReadLastUsername(string serverUrl)
     {
-        var config = DaemonConfig.Load();
-        if (string.IsNullOrWhiteSpace(config.LastUsername)
-            || !ServerUrlPolicy.AreSameTarget(config.LastUsernameServerUrl, serverUrl))
+        lock (ConfigGate)
         {
-            return null;
-        }
+            var config = DaemonConfig.Load();
+            if (string.IsNullOrWhiteSpace(config.LastUsername)
+                || !ServerUrlPolicy.AreSameTarget(config.LastUsernameServerUrl, serverUrl))
+            {
+                return null;
+            }
 
-        return config.LastUsername;
+            return config.LastUsername;
+        }
     }
 
     public bool TryWriteLastUsername(string serverUrl, string username, out string? error)
     {
-        var config = DaemonConfig.Load();
-        config.LastUsername = username;
-        config.LastUsernameServerUrl = serverUrl;
-        return config.TrySave(out error);
+        lock (ConfigGate)
+        {
+            var config = DaemonConfig.Load();
+            config.LastUsername = username;
+            config.LastUsernameServerUrl = serverUrl;
+            return config.TrySave(out error);
+        }
+    }
+
+    public bool TryCommitServerTargetAndBeginProbe(
+        string serverUrl,
+        out string probeTicket,
+        out string? error)
+    {
+        lock (ConfigGate)
+        {
+            var config = DaemonConfig.Load();
+            var targetChanged = string.IsNullOrWhiteSpace(config.ServerUrl)
+                || !ServerUrlPolicy.AreSameTarget(config.ServerUrl, serverUrl);
+            var ticket = Guid.NewGuid().ToString("N");
+
+            config.ServerUrl = serverUrl;
+            if (targetChanged)
+            {
+                config.VerifiedServerUrl = "";
+            }
+
+            config.ProbeTicket = ticket;
+            config.ProbeTicketServerUrl = serverUrl;
+
+            if (!config.TrySave(out error))
+            {
+                probeTicket = "";
+                return false;
+            }
+
+            probeTicket = ticket;
+            return true;
+        }
+    }
+
+    public ProbeCommitOutcome TryCommitProbeResult(
+        string serverUrl,
+        string probeTicket,
+        bool verified,
+        out string? error)
+    {
+        lock (ConfigGate)
+        {
+            var config = DaemonConfig.Load();
+            var ticketIsCurrent = ServerUrlPolicy.AreSameTarget(config.ServerUrl, serverUrl)
+                && string.Equals(config.ProbeTicket, probeTicket, StringComparison.Ordinal)
+                && ServerUrlPolicy.AreSameTarget(config.ProbeTicketServerUrl, serverUrl);
+            if (!ticketIsCurrent)
+            {
+                error = null;
+                return ProbeCommitOutcome.Stale;
+            }
+
+            config.VerifiedServerUrl = verified ? serverUrl : "";
+            config.ProbeTicket = "";
+            config.ProbeTicketServerUrl = "";
+            return config.TrySave(out error)
+                ? ProbeCommitOutcome.Committed
+                : ProbeCommitOutcome.Failed;
+        }
+    }
+
+    public bool TryRestoreServerTarget(
+        string serverUrl,
+        string verifiedServerUrl,
+        out string? error)
+    {
+        lock (ConfigGate)
+        {
+            var config = DaemonConfig.Load();
+            config.ServerUrl = serverUrl;
+            config.VerifiedServerUrl = verifiedServerUrl;
+            config.ProbeTicket = "";
+            config.ProbeTicketServerUrl = "";
+            return config.TrySave(out error);
+        }
     }
 }

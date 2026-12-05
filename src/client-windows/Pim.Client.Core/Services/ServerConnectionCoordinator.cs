@@ -63,10 +63,9 @@ public sealed class ServerConnectionCoordinator
     private readonly Action<string>? _log;
 
     /// <summary>
-    /// 串行化「目标 + 验证状态 + 授权目标」的提交，并用代次丢弃换目标后的迟到探测结果。
+    /// 串行化本实例内的「目标 + 授权目标」提交；跨窗口的迟到探测由持久化票据校验兜底。
     /// </summary>
     private readonly object _commitLock = new();
-    private int _connectionEpoch;
 
     public ServerConnectionCoordinator(
         AuthService authService,
@@ -118,8 +117,9 @@ public sealed class ServerConnectionCoordinator
     public string SuggestedServerUrl => CommittedServerUrl ?? ClientDefaults.DefaultServerUrl;
 
     /// <summary>
-    /// 首启“连接并继续”和设置页保存共用：先保存目标，再用候选目标做匿名 API 探测。
-    /// 保存失败时不发探测、不切换当前会话；保存成功后若目标变化，旧令牌会立刻清除。
+    /// 首启“连接并继续”和设置页保存共用：先原子提交目标并发布探测票据，再用候选目标
+    /// 做匿名 API 探测。保存失败时不发探测、不切换当前会话；目标变化时旧令牌会立刻清除。
+    /// 旧窗口的迟到结果只有票据仍匹配时才能写入或清除验证记录。
     /// </summary>
     public async Task<ServerConnectResult> ConnectAndContinueAsync(
         string? input,
@@ -130,35 +130,19 @@ public sealed class ServerConnectionCoordinator
             return ServerConnectResult.Fail(ServerConnectFailure.InvalidAddress, formatError);
         }
 
-        int requestEpoch;
+        string probeTicket;
         lock (_commitLock)
         {
             var previousServer = CommittedServerUrl;
             var previousVerified = _preferences.ReadVerifiedServerUrl();
-            var targetChanged = previousServer is null
-                || !ServerUrlPolicy.AreSameTarget(previousServer, normalized);
 
-            // 所有可能失败的写入都必须在不可逆切换之前完成：先清旧验证，再保存新目标，
-            // 最后才切换 AuthService 并清旧会话。旧验证清除失败时磁盘目标、验证记录、
-            // 令牌与授权目标都保持原样，也不发起新探测。
-            if (targetChanged
-                && !_preferences.TryWriteVerifiedServerUrl(string.Empty, out var clearError))
+            // 目标与旧验证记录的清除必须一次落盘：任何一次写入失败都不能留下
+            // 「磁盘已是 B、验证记录却仍属于 A」或「目标仍是 A、验证记录已被清空」的状态。
+            if (!_preferences.TryCommitServerTargetAndBeginProbe(
+                    normalized,
+                    out probeTicket,
+                    out var saveError))
             {
-                _log?.Invoke(
-                    $"Account connect stage=clear-verification target={normalized} result=failed");
-                return ServerConnectResult.Fail(
-                    ServerConnectFailure.SaveFailed,
-                    string.IsNullOrWhiteSpace(clearError)
-                        ? "无法清除旧服务器的连接验证状态，请检查本机配置目录权限"
-                        : $"无法清除旧服务器的连接验证状态：{clearError}");
-            }
-
-            if (!_preferences.TryWriteServerUrl(normalized, out var saveError))
-            {
-                if (targetChanged)
-                {
-                    _preferences.TryWriteVerifiedServerUrl(previousVerified ?? string.Empty, out _);
-                }
                 _log?.Invoke(
                     $"Account connect stage=save target={normalized} result=failed");
                 return ServerConnectResult.Fail(
@@ -174,20 +158,17 @@ public sealed class ServerConnectionCoordinator
             }
             catch (Exception ex)
             {
-                if (targetChanged)
-                {
-                    // 目标已落盘但授权目标切换失败：回滚磁盘目标，避免配置与运行目标分叉。
-                    _preferences.TryWriteServerUrl(previousServer ?? string.Empty, out _);
-                    _preferences.TryWriteVerifiedServerUrl(previousVerified ?? string.Empty, out _);
-                }
+                // 授权目标无法应用时，用一次持久化恢复旧目标与旧验证，撤销候选票据。
+                _preferences.TryRestoreServerTarget(
+                    previousServer ?? string.Empty,
+                    previousVerified ?? string.Empty,
+                    out _);
                 _log?.Invoke(
                     $"Account connect stage=apply-target target={normalized} result=failed error={ex.GetType().Name}");
                 return ServerConnectResult.Fail(
                     ServerConnectFailure.Unexpected,
                     "服务器地址无法应用，请检查地址格式");
             }
-
-            requestEpoch = ++_connectionEpoch;
         }
 
         try
@@ -195,52 +176,82 @@ public sealed class ServerConnectionCoordinator
             var probe = _probeClientFactory();
             probe.SetBaseUrl(normalized);
             var version = await probe.GetApiVersionAsync(cancellationToken).ConfigureAwait(false);
+
+            // 窗口关闭/请求取消后，迟到成功响应不得写验证状态或通知 UI。
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (version is null || string.IsNullOrWhiteSpace(version.Version))
             {
-                if (!IsCurrentTarget(requestEpoch, normalized))
+                _log?.Invoke(
+                    $"Account connect stage=probe target={normalized} result=invalid-payload");
+                var invalidCommit = _preferences.TryCommitProbeResult(
+                    normalized,
+                    probeTicket,
+                    verified: false,
+                    out _);
+                if (invalidCommit == ProbeCommitOutcome.Stale)
                 {
                     return StaleProbeResult(normalized);
                 }
-                _log?.Invoke(
-                    $"Account connect stage=probe target={normalized} result=invalid-payload");
-                ClearVerifiedTarget(requestEpoch, normalized, "invalid-payload");
+
+                if (invalidCommit == ProbeCommitOutcome.Failed)
+                {
+                    _log?.Invoke(
+                        $"Account connect stage=clear-verification target={normalized} result=failed reason=invalid-payload");
+                }
+
                 return ServerConnectResult.Fail(
                     ServerConnectFailure.NotPimService,
                     "该地址返回的不是可用的 PIM API（版本信息缺失）");
             }
 
-            lock (_commitLock)
-            {
-                if (!IsCurrentTargetLocked(requestEpoch, normalized))
-                {
-                    return StaleProbeResult(normalized);
-                }
-
-                if (!_preferences.TryWriteVerifiedServerUrl(normalized, out var verifyError))
-                {
-                    _log?.Invoke(
-                        $"Account connect stage=mark-verified target={normalized} result=failed");
-                    return ServerConnectResult.Fail(
-                        ServerConnectFailure.SaveFailed,
-                        string.IsNullOrWhiteSpace(verifyError)
-                            ? "服务器已验证，但无法保存连接状态，请检查本机配置目录权限"
-                            : $"服务器已验证，但无法保存连接状态：{verifyError}");
-                }
-
-                _log?.Invoke(
-                    $"Account connect stage=probe target={normalized} result=ok version={version.Version}");
-                return ServerConnectResult.Ok(normalized, version.Version);
-            }
-        }
-        catch (HttpRequestException ex)
-        {
-            if (!IsCurrentTarget(requestEpoch, normalized))
+            var commit = _preferences.TryCommitProbeResult(
+                normalized,
+                probeTicket,
+                verified: true,
+                out var verifyError);
+            if (commit == ProbeCommitOutcome.Stale)
             {
                 return StaleProbeResult(normalized);
             }
+
+            if (commit == ProbeCommitOutcome.Failed)
+            {
+                _log?.Invoke(
+                    $"Account connect stage=mark-verified target={normalized} result=failed");
+                return ServerConnectResult.Fail(
+                    ServerConnectFailure.SaveFailed,
+                    string.IsNullOrWhiteSpace(verifyError)
+                        ? "服务器已验证，但无法保存连接状态，请检查本机配置目录权限"
+                        : $"服务器已验证，但无法保存连接状态：{verifyError}");
+            }
+
+            _log?.Invoke(
+                $"Account connect stage=probe target={normalized} result=ok version={version.Version}");
+            return ServerConnectResult.Ok(normalized, version.Version);
+        }
+        catch (HttpRequestException ex)
+        {
+            // 先记录失败（测试与诊断需要在清理前观察），但取消后的失败不得清验证状态。
             _log?.Invoke(
                 $"Account connect stage=probe target={normalized} result=failed status={(int?)ex.StatusCode}");
-            ClearVerifiedTarget(requestEpoch, normalized, "probe-failed");
+            cancellationToken.ThrowIfCancellationRequested();
+            var commit = _preferences.TryCommitProbeResult(
+                normalized,
+                probeTicket,
+                verified: false,
+                out _);
+            if (commit == ProbeCommitOutcome.Stale)
+            {
+                return StaleProbeResult(normalized);
+            }
+
+            if (commit == ProbeCommitOutcome.Failed)
+            {
+                _log?.Invoke(
+                    $"Account connect stage=clear-verification target={normalized} result=failed reason=probe-failed");
+            }
+
             return ServerConnectResult.Fail(
                 ServerConnectFailure.Unreachable,
                 DescribeProbeFailure(ex));
@@ -251,13 +262,25 @@ public sealed class ServerConnectionCoordinator
         }
         catch (Exception ex)
         {
-            if (!IsCurrentTarget(requestEpoch, normalized))
+            _log?.Invoke(
+                $"Account connect stage=probe target={normalized} result=failed error={ex.GetType().Name}");
+            cancellationToken.ThrowIfCancellationRequested();
+            var commit = _preferences.TryCommitProbeResult(
+                normalized,
+                probeTicket,
+                verified: false,
+                out _);
+            if (commit == ProbeCommitOutcome.Stale)
             {
                 return StaleProbeResult(normalized);
             }
-            _log?.Invoke(
-                $"Account connect stage=probe target={normalized} result=failed error={ex.GetType().Name}");
-            ClearVerifiedTarget(requestEpoch, normalized, "probe-failed");
+
+            if (commit == ProbeCommitOutcome.Failed)
+            {
+                _log?.Invoke(
+                    $"Account connect stage=clear-verification target={normalized} result=failed reason=probe-failed");
+            }
+
             return ServerConnectResult.Fail(
                 ServerConnectFailure.Unreachable,
                 "无法连接服务器，请检查地址和网络");
@@ -369,18 +392,6 @@ public sealed class ServerConnectionCoordinator
         _log?.Invoke("Account login stage=logout result=ok");
     }
 
-    private bool IsCurrentTarget(int epoch, string target)
-    {
-        lock (_commitLock)
-        {
-            return IsCurrentTargetLocked(epoch, target);
-        }
-    }
-
-    private bool IsCurrentTargetLocked(int epoch, string target)
-        => epoch == _connectionEpoch
-           && ServerUrlPolicy.AreSameTarget(CommittedServerUrl, target);
-
     private ServerConnectResult StaleProbeResult(string target)
     {
         _log?.Invoke(
@@ -388,27 +399,6 @@ public sealed class ServerConnectionCoordinator
         return ServerConnectResult.Fail(
             ServerConnectFailure.Unexpected,
             "服务器目标已更改，本次探测结果已丢弃");
-    }
-
-    private void ClearVerifiedTarget(int epoch, string target, string stage)
-    {
-        lock (_commitLock)
-        {
-            if (!IsCurrentTargetLocked(epoch, target))
-            {
-                _log?.Invoke(
-                    $"Account connect stage=clear-verification target={target} result=stale-discarded reason={stage}");
-                return;
-            }
-
-            if (_preferences.TryWriteVerifiedServerUrl(string.Empty, out _))
-            {
-                return;
-            }
-        }
-
-        _log?.Invoke(
-            $"Account connect stage=clear-verification target={target} result=failed reason={stage}");
     }
 
     private static string DescribeProbeFailure(HttpRequestException ex)

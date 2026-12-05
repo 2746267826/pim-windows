@@ -356,6 +356,9 @@ public sealed class WindowsLoginFlowTests : IDisposable
 
     private sealed class InMemoryPreferencesStore : IAccountPreferencesStore
     {
+        private string _probeTicket = string.Empty;
+        private string _probeTicketServerUrl = string.Empty;
+
         public string? ServerUrl { get; set; }
         public string? VerifiedServerUrl { get; set; }
         public string? LastUsername { get; set; }
@@ -363,21 +366,7 @@ public sealed class WindowsLoginFlowTests : IDisposable
 
         public string? ReadServerUrl() => ServerUrl;
 
-        public bool TryWriteServerUrl(string serverUrl, out string? error)
-        {
-            ServerUrl = serverUrl;
-            error = null;
-            return true;
-        }
-
         public string? ReadVerifiedServerUrl() => VerifiedServerUrl;
-
-        public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
-        {
-            VerifiedServerUrl = serverUrl;
-            error = null;
-            return true;
-        }
 
         public string? ReadLastUsername(string serverUrl)
             => ServerUrlPolicy.AreSameTarget(LastUsernameServerUrl, serverUrl)
@@ -388,6 +377,60 @@ public sealed class WindowsLoginFlowTests : IDisposable
         {
             LastUsername = username;
             LastUsernameServerUrl = serverUrl;
+            error = null;
+            return true;
+        }
+
+        public bool TryCommitServerTargetAndBeginProbe(
+            string serverUrl,
+            out string probeTicket,
+            out string? error)
+        {
+            var targetChanged = string.IsNullOrWhiteSpace(ServerUrl)
+                || !ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl);
+            ServerUrl = serverUrl;
+            if (targetChanged)
+            {
+                VerifiedServerUrl = string.Empty;
+            }
+
+            _probeTicket = Guid.NewGuid().ToString("N");
+            _probeTicketServerUrl = serverUrl;
+            probeTicket = _probeTicket;
+            error = null;
+            return true;
+        }
+
+        public ProbeCommitOutcome TryCommitProbeResult(
+            string serverUrl,
+            string probeTicket,
+            bool verified,
+            out string? error)
+        {
+            if (!ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl)
+                || !string.Equals(_probeTicket, probeTicket, StringComparison.Ordinal)
+                || !ServerUrlPolicy.AreSameTarget(_probeTicketServerUrl, serverUrl))
+            {
+                error = null;
+                return ProbeCommitOutcome.Stale;
+            }
+
+            VerifiedServerUrl = verified ? serverUrl : string.Empty;
+            _probeTicket = string.Empty;
+            _probeTicketServerUrl = string.Empty;
+            error = null;
+            return ProbeCommitOutcome.Committed;
+        }
+
+        public bool TryRestoreServerTarget(
+            string serverUrl,
+            string verifiedServerUrl,
+            out string? error)
+        {
+            ServerUrl = serverUrl;
+            VerifiedServerUrl = verifiedServerUrl;
+            _probeTicket = string.Empty;
+            _probeTicketServerUrl = string.Empty;
             error = null;
             return true;
         }

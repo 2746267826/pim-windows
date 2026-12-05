@@ -728,6 +728,8 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
                 {
                     ServerUrl = persisted.ServerUrl;
                     VerifiedServerUrl = persisted.VerifiedServerUrl;
+                    _probeTicket = persisted.ProbeTicket;
+                    _probeTicketServerUrl = persisted.ProbeTicketServerUrl;
                 }
             }
             catch
@@ -738,6 +740,8 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
         public string? ServerUrl { get; private set; }
         public string? VerifiedServerUrl { get; private set; }
         public bool RejectServerTargetChange { get; set; }
+        private string _probeTicket = string.Empty;
+        private string _probeTicketServerUrl = string.Empty;
 
         public void Seed(string serverUrl, string verifiedServerUrl)
         {
@@ -755,32 +759,79 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             lock (_gate) return ServerUrl;
         }
 
-        public bool TryWriteServerUrl(string serverUrl, out string? error)
-        {
-            lock (_gate)
-            {
-                if (_writeRejected
-                    || (RejectServerTargetChange
-                        && !ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl)))
-                {
-                    _writeRejected = true;
-                    error = "synthetic persistent write rejection";
-                    return false;
-                }
-
-                ServerUrl = serverUrl;
-                PersistLocked();
-                error = null;
-                return true;
-            }
-        }
-
         public string? ReadVerifiedServerUrl()
         {
             lock (_gate) return VerifiedServerUrl;
         }
 
-        public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
+        public bool TryCommitServerTargetAndBeginProbe(
+            string serverUrl,
+            out string probeTicket,
+            out string? error)
+        {
+            lock (_gate)
+            {
+                var targetChanged = string.IsNullOrWhiteSpace(ServerUrl)
+                    || !ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl);
+                if (_writeRejected
+                    || (RejectServerTargetChange
+                        && targetChanged))
+                {
+                    _writeRejected = true;
+                    probeTicket = string.Empty;
+                    error = "synthetic persistent write rejection";
+                    return false;
+                }
+
+                if (targetChanged)
+                {
+                    VerifiedServerUrl = string.Empty;
+                }
+
+                ServerUrl = serverUrl;
+                _probeTicket = Guid.NewGuid().ToString("N");
+                _probeTicketServerUrl = serverUrl;
+                PersistLocked();
+                probeTicket = _probeTicket;
+                error = null;
+                return true;
+            }
+        }
+
+        public ProbeCommitOutcome TryCommitProbeResult(
+            string serverUrl,
+            string probeTicket,
+            bool verified,
+            out string? error)
+        {
+            lock (_gate)
+            {
+                if (_writeRejected
+                    || !ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl)
+                    || !string.Equals(_probeTicket, probeTicket, StringComparison.Ordinal)
+                    || !ServerUrlPolicy.AreSameTarget(_probeTicketServerUrl, serverUrl))
+                {
+                    error = _writeRejected
+                        ? "synthetic persistent write rejection"
+                        : null;
+                    return _writeRejected
+                        ? ProbeCommitOutcome.Failed
+                        : ProbeCommitOutcome.Stale;
+                }
+
+                VerifiedServerUrl = verified ? serverUrl : string.Empty;
+                _probeTicket = string.Empty;
+                _probeTicketServerUrl = string.Empty;
+                PersistLocked();
+                error = null;
+                return ProbeCommitOutcome.Committed;
+            }
+        }
+
+        public bool TryRestoreServerTarget(
+            string serverUrl,
+            string verifiedServerUrl,
+            out string? error)
         {
             lock (_gate)
             {
@@ -790,7 +841,10 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
                     return false;
                 }
 
-                VerifiedServerUrl = serverUrl;
+                ServerUrl = serverUrl;
+                VerifiedServerUrl = verifiedServerUrl;
+                _probeTicket = string.Empty;
+                _probeTicketServerUrl = string.Empty;
                 PersistLocked();
                 error = null;
                 return true;
@@ -811,6 +865,8 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             {
                 ServerUrl = ServerUrl ?? string.Empty,
                 VerifiedServerUrl = VerifiedServerUrl ?? string.Empty,
+                ProbeTicket = _probeTicket,
+                ProbeTicketServerUrl = _probeTicketServerUrl,
             });
             var tmp = _path + ".tmp";
             File.WriteAllText(tmp, json);
@@ -821,6 +877,8 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
         {
             public string ServerUrl { get; set; } = string.Empty;
             public string VerifiedServerUrl { get; set; } = string.Empty;
+            public string ProbeTicket { get; set; } = string.Empty;
+            public string ProbeTicketServerUrl { get; set; } = string.Empty;
         }
     }
 
@@ -828,6 +886,8 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
     {
         private readonly object _gate = new();
         private int _verifiedReadGate;
+        private string _probeTicket = string.Empty;
+        private string _probeTicketServerUrl = string.Empty;
 
         public string? ServerUrl { get; set; }
         public string? VerifiedServerUrl { get; set; }
@@ -848,17 +908,32 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             lock (_gate) return ServerUrl;
         }
 
-        public bool TryWriteServerUrl(string serverUrl, out string? error)
+        public bool TryCommitServerTargetAndBeginProbe(
+            string serverUrl,
+            out string probeTicket,
+            out string? error)
         {
-            if (FailSave)
+            if (FailSave || FailVerifiedWrite)
             {
+                probeTicket = string.Empty;
                 error = "synthetic save failure";
                 return false;
             }
 
             lock (_gate)
             {
+                var targetChanged = string.IsNullOrWhiteSpace(ServerUrl)
+                    || !ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl);
                 ServerUrl = serverUrl;
+                if (targetChanged)
+                {
+                    VerifiedServerUrl = string.Empty;
+                    VerifiedClearCount++;
+                }
+
+                _probeTicket = Guid.NewGuid().ToString("N");
+                _probeTicketServerUrl = serverUrl;
+                probeTicket = _probeTicket;
             }
             error = null;
             return true;
@@ -879,25 +954,56 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             lock (_gate) return VerifiedServerUrl;
         }
 
-        public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
+        public ProbeCommitOutcome TryCommitProbeResult(
+            string serverUrl,
+            string probeTicket,
+            bool verified,
+            out string? error)
         {
-            if (FailSave || FailVerifiedWrite)
-            {
-                error = "synthetic save failure";
-                return false;
-            }
-
             lock (_gate)
             {
-                VerifiedServerUrl = serverUrl;
-                if (string.IsNullOrEmpty(serverUrl))
+                if (!ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl)
+                    || !string.Equals(_probeTicket, probeTicket, StringComparison.Ordinal)
+                    || !ServerUrlPolicy.AreSameTarget(_probeTicketServerUrl, serverUrl))
                 {
-                    VerifiedClearCount++;
+                    error = null;
+                    return ProbeCommitOutcome.Stale;
                 }
-                else
+
+                if (FailSave || FailVerifiedWrite)
+                {
+                    error = "synthetic save failure";
+                    return ProbeCommitOutcome.Failed;
+                }
+
+                VerifiedServerUrl = verified ? serverUrl : string.Empty;
+                if (verified)
                 {
                     VerifiedWriteCount++;
                 }
+                else
+                {
+                    VerifiedClearCount++;
+                }
+
+                _probeTicket = string.Empty;
+                _probeTicketServerUrl = string.Empty;
+                error = null;
+                return ProbeCommitOutcome.Committed;
+            }
+        }
+
+        public bool TryRestoreServerTarget(
+            string serverUrl,
+            string verifiedServerUrl,
+            out string? error)
+        {
+            lock (_gate)
+            {
+                ServerUrl = serverUrl;
+                VerifiedServerUrl = verifiedServerUrl;
+                _probeTicket = string.Empty;
+                _probeTicketServerUrl = string.Empty;
             }
             error = null;
             return true;
@@ -916,7 +1022,6 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             return true;
         }
 
-        // 该实现会在产品修复提交中补上原子目标提交与探测票据方法。
     }
 
     private sealed class GatedProbeHandler : HttpMessageHandler

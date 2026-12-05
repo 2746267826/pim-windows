@@ -18,6 +18,15 @@ public class DaemonConfig
     /// </summary>
     public string VerifiedServerUrl { get; set; } = "";
 
+    /// <summary>
+    /// 当前匿名版本探测票据。每次目标提交都会发布新票据，旧窗口的迟到结果
+    /// 只有票据仍匹配时才能写入或清除验证记录。
+    /// </summary>
+    public string ProbeTicket { get; set; } = "";
+
+    /// <summary>发布 <see cref="ProbeTicket"/> 时绑定的服务器目标。</summary>
+    public string ProbeTicketServerUrl { get; set; } = "";
+
     public bool AutoStart { get; set; } = true;
     public TrackerConfig Tracker { get; set; } = new();
 
