@@ -134,6 +134,20 @@ public sealed class ScheduledTaskService
             return false;
         }
 
+        // Non-task failures can contain "does not exist" (for example Windows
+        // service error 1060). Exclude them before matching task-not-found text.
+        if (output.Contains("as an installed service", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("service does not exist", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("service is not installed", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("RPC server is unavailable", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("access is denied", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("拒绝访问", StringComparison.Ordinal)
+            || output.Contains("服务不存在", StringComparison.Ordinal)
+            || output.Contains("服务未安装", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         return output.Contains("cannot find", StringComparison.OrdinalIgnoreCase)
             || output.Contains("does not exist", StringComparison.OrdinalIgnoreCase)
             || output.Contains("no such", StringComparison.OrdinalIgnoreCase)
