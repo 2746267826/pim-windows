@@ -19,6 +19,7 @@ public interface ISchtasksRunner
 public enum ScheduledTaskState
 {
     Missing,
+    Unknown,
     Disabled,
     Enabled,
 }
@@ -82,19 +83,21 @@ public sealed class ScheduledTaskService
     }
 
     /// <summary>
-    /// Distinguishes a missing task from a task that exists but is disabled.
+    /// Distinguishes missing, unknown, disabled and enabled task states.
     /// schtasks returns exit code 0 for both existing-enabled and existing-disabled
-    /// tasks, so the task XML's Settings/Enabled value is authoritative.
+    /// tasks, so the task XML's Settings/Enabled value is authoritative. If the
+    /// XML query is unavailable, a successful plain query only proves existence,
+    /// which is reported as Unknown and must never be treated as enabled.
     /// </summary>
     public ScheduledTaskState GetTaskState(string taskPath)
     {
         var (code, output) = _runner.Exec("/query", "/tn", taskPath, "/xml");
         if (code != 0)
         {
-            // Some hosts do not support the XML query form. Preserve the legacy
-            // existence semantics rather than treating a live task as missing.
+            // Some hosts do not support the XML query form. Existence alone
+            // cannot distinguish enabled from disabled, so do not claim enabled.
             return TaskExists(taskPath)
-                ? ScheduledTaskState.Enabled
+                ? ScheduledTaskState.Unknown
                 : ScheduledTaskState.Missing;
         }
 

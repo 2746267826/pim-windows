@@ -93,6 +93,7 @@ public class ScheduledTaskServiceTests
             "xml query failure with a successful plain query must not report enabled: "
             + $"state expected!=Enabled actual={state}; "
             + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+        Assert.Equal(ScheduledTaskState.Unknown, state);
         Assert.Equal(2, fake.Calls.Count);
         Assert.Contains("/xml", fake.Calls[0]);
         Assert.DoesNotContain("/xml", fake.Calls[1]);
