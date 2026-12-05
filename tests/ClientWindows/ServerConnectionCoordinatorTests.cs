@@ -122,6 +122,210 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task ConnectAndContinue_NewTargetWriteRejectionReopensOldVerifiedTargetAndSession()
+    {
+        var storePath = Path.Combine(_dir, "preferences.json");
+        var preferences = new FileBackedPreferencesStore(storePath);
+        preferences.Seed(
+            "https://old.example.test",
+            "https://old.example.test");
+
+        var handler = new AccountHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://old.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("old-user", "synthetic-password"));
+        var tokenBytes = await File.ReadAllBytesAsync(_tokenPath);
+        var probeRequests = handler.Requests.Count;
+
+        var coordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => handler));
+        preferences.RejectServerTargetChange = true;
+
+        var result = await coordinator.ConnectAndContinueAsync("https://new.example.test");
+
+        Assert.False(result.Success);
+        Assert.Equal(ServerConnectFailure.SaveFailed, result.Failure);
+        Assert.Equal(tokenBytes, await File.ReadAllBytesAsync(_tokenPath));
+        Assert.True(auth.IsAuthenticated);
+        Assert.Equal("https://old.example.test/api/v1", auth.ServerUrl);
+        Assert.Equal(probeRequests, handler.Requests.Count);
+
+        // 必须从原文件重新打开读取，而不是相信失败路径留下的内存状态。
+        var reopened = new FileBackedPreferencesStore(storePath);
+        Assert.Equal("https://old.example.test", reopened.ReadServerUrl());
+        Assert.Equal("https://old.example.test", reopened.ReadVerifiedServerUrl());
+    }
+
+    [Fact]
+    public async Task LateProbeFailureAfterNewWindowVerification_KeepsNewVerifiedTarget()
+    {
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://a.example.test",
+            VerifiedServerUrl = "https://a.example.test",
+        };
+        var auth = await LoggedInAtAsync("https://a.example.test");
+        var oldHandler = new GatedProbeHandler(fail: true);
+        using var failureLog = new FailureLogGate();
+        using var closed = new CancellationTokenSource();
+        var oldCoordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => oldHandler),
+            failureLog.Log);
+
+        var oldConnect = oldCoordinator.ConnectAndContinueAsync(
+            "https://a.example.test",
+            closed.Token);
+        await oldHandler.RequestSeen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        oldHandler.Release.TrySetResult();
+        await failureLog.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        closed.Cancel();
+
+        var newHandler = new AccountHandler();
+        var newCoordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => newHandler));
+        var reopened = await newCoordinator.ConnectAndContinueAsync(
+            "https://a.example.test");
+        Assert.True(reopened.Success);
+
+        failureLog.Release.Set();
+        await IgnoreCancellationAsync(oldConnect);
+
+        Assert.Equal("https://a.example.test", preferences.ReadVerifiedServerUrl());
+        Assert.True(newCoordinator.IsTargetVerified);
+        Assert.True((await newCoordinator.LoginAsync(
+            "a-user",
+            "synthetic-password")).Success);
+    }
+
+    [Fact]
+    public async Task LateProbeFailureBeforeNewProbe_DoesNotBlockNewVerification()
+    {
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://a.example.test",
+            VerifiedServerUrl = "https://a.example.test",
+        };
+        var auth = await LoggedInAtAsync("https://a.example.test");
+        var oldHandler = new GatedProbeHandler(fail: true);
+        using var failureLog = new FailureLogGate();
+        using var closed = new CancellationTokenSource();
+        var oldCoordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => oldHandler),
+            failureLog.Log);
+
+        var oldConnect = oldCoordinator.ConnectAndContinueAsync(
+            "https://a.example.test",
+            closed.Token);
+        await oldHandler.RequestSeen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        oldHandler.Release.TrySetResult();
+        await failureLog.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        closed.Cancel();
+        failureLog.Release.Set();
+        await IgnoreCancellationAsync(oldConnect);
+
+        var newHandler = new AccountHandler();
+        var newCoordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => newHandler));
+        var reopened = await newCoordinator.ConnectAndContinueAsync(
+            "https://a.example.test");
+
+        Assert.True(reopened.Success);
+        Assert.Equal("https://a.example.test", preferences.ReadVerifiedServerUrl());
+        Assert.True(newCoordinator.IsTargetVerified);
+    }
+
+    [Fact]
+    public async Task LateProbeSuccessAfterNewWindowVerification_DoesNotRewriteVerification()
+    {
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://a.example.test",
+            VerifiedServerUrl = "https://a.example.test",
+        };
+        var auth = await LoggedInAtAsync("https://a.example.test");
+        var oldHandler = new GatedProbeHandler(fail: false);
+        var oldCoordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => oldHandler));
+
+        var oldConnect = oldCoordinator.ConnectAndContinueAsync(
+            "https://a.example.test");
+        await oldHandler.RequestSeen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var newHandler = new AccountHandler();
+        var newCoordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => newHandler));
+        Assert.True((await newCoordinator.ConnectAndContinueAsync(
+            "https://a.example.test")).Success);
+        var writesAfterNewProbe = preferences.VerifiedWriteCount;
+
+        oldHandler.Release.TrySetResult();
+        await oldConnect.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(
+            writesAfterNewProbe,
+            preferences.VerifiedWriteCount);
+        Assert.Equal("https://a.example.test", preferences.ReadVerifiedServerUrl());
+    }
+
+    [Fact]
+    public async Task VerificationReadInterleavedWithLateFailure_KeepsNewVerifiedTarget()
+    {
+        var preferences = new InMemoryPreferencesStore
+        {
+            ServerUrl = "https://a.example.test",
+            VerifiedServerUrl = "https://a.example.test",
+        };
+        var auth = await LoggedInAtAsync("https://a.example.test");
+        var oldHandler = new GatedProbeHandler(fail: true);
+        using var failureLog = new FailureLogGate();
+        using var closed = new CancellationTokenSource();
+        var oldCoordinator = new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => oldHandler),
+            failureLog.Log);
+
+        var oldConnect = oldCoordinator.ConnectAndContinueAsync(
+            "https://a.example.test",
+            closed.Token);
+        await oldHandler.RequestSeen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        oldHandler.Release.TrySetResult();
+        await failureLog.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        closed.Cancel();
+
+        preferences.GateNextVerifiedRead = true;
+        var reopenedRead = Task.Run(() => new ServerConnectionCoordinator(
+            auth,
+            preferences,
+            () => new ApiClient(() => new AccountHandler()))
+            .IsTargetVerified);
+        await preferences.VerifiedReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        failureLog.Release.Set();
+        await IgnoreCancellationAsync(oldConnect);
+        preferences.ReleaseVerifiedRead.TrySetResult();
+
+        Assert.True(await reopenedRead.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal("https://a.example.test", preferences.ReadVerifiedServerUrl());
+    }
+
+    [Fact]
     public async Task ConnectAndContinue_LateProbeSuccessAfterNewTargetKeepsNewVerification()
     {
         var handler = new TargetProbeHandler();
@@ -454,16 +658,195 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             }));
     }
 
+    private async Task<AuthService> LoggedInAtAsync(string serverUrl)
+    {
+        var handler = new AccountHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(serverUrl);
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync(
+            "session-user",
+            "synthetic-password"));
+        return auth;
+    }
+
+    private static async Task IgnoreCancellationAsync(Task task)
+    {
+        try
+        {
+            await task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private sealed class FailureLogGate : IDisposable
+    {
+        public TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ManualResetEventSlim Release { get; } = new(false);
+
+        public void Log(string message)
+        {
+            if (!message.Contains("stage=probe", StringComparison.Ordinal)
+                || !message.Contains("result=failed", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Entered.TrySetResult();
+            if (!Release.Wait(TimeSpan.FromSeconds(15)))
+            {
+                throw new TimeoutException("synthetic probe failure-log gate timed out");
+            }
+        }
+
+        public void Dispose() => Release.Dispose();
+    }
+
+    private sealed class FileBackedPreferencesStore : IAccountPreferencesStore
+    {
+        private readonly string _path;
+        private readonly object _gate = new();
+        private bool _writeRejected;
+
+        public FileBackedPreferencesStore(string path)
+        {
+            _path = path;
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            try
+            {
+                var persisted = JsonSerializer.Deserialize<PersistedPreferences>(
+                    File.ReadAllText(path));
+                if (persisted is not null)
+                {
+                    ServerUrl = persisted.ServerUrl;
+                    VerifiedServerUrl = persisted.VerifiedServerUrl;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public string? ServerUrl { get; private set; }
+        public string? VerifiedServerUrl { get; private set; }
+        public bool RejectServerTargetChange { get; set; }
+
+        public void Seed(string serverUrl, string verifiedServerUrl)
+        {
+            lock (_gate)
+            {
+                _writeRejected = false;
+                ServerUrl = serverUrl;
+                VerifiedServerUrl = verifiedServerUrl;
+                PersistLocked();
+            }
+        }
+
+        public string? ReadServerUrl()
+        {
+            lock (_gate) return ServerUrl;
+        }
+
+        public bool TryWriteServerUrl(string serverUrl, out string? error)
+        {
+            lock (_gate)
+            {
+                if (_writeRejected
+                    || (RejectServerTargetChange
+                        && !ServerUrlPolicy.AreSameTarget(ServerUrl, serverUrl)))
+                {
+                    _writeRejected = true;
+                    error = "synthetic persistent write rejection";
+                    return false;
+                }
+
+                ServerUrl = serverUrl;
+                PersistLocked();
+                error = null;
+                return true;
+            }
+        }
+
+        public string? ReadVerifiedServerUrl()
+        {
+            lock (_gate) return VerifiedServerUrl;
+        }
+
+        public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
+        {
+            lock (_gate)
+            {
+                if (_writeRejected)
+                {
+                    error = "synthetic persistent write rejection";
+                    return false;
+                }
+
+                VerifiedServerUrl = serverUrl;
+                PersistLocked();
+                error = null;
+                return true;
+            }
+        }
+
+        public string? ReadLastUsername(string serverUrl) => null;
+
+        public bool TryWriteLastUsername(string serverUrl, string username, out string? error)
+        {
+            error = null;
+            return true;
+        }
+
+        private void PersistLocked()
+        {
+            var json = JsonSerializer.Serialize(new PersistedPreferences
+            {
+                ServerUrl = ServerUrl ?? string.Empty,
+                VerifiedServerUrl = VerifiedServerUrl ?? string.Empty,
+            });
+            var tmp = _path + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, _path, overwrite: true);
+        }
+
+        private sealed class PersistedPreferences
+        {
+            public string ServerUrl { get; set; } = string.Empty;
+            public string VerifiedServerUrl { get; set; } = string.Empty;
+        }
+    }
+
     private sealed class InMemoryPreferencesStore : IAccountPreferencesStore
     {
+        private readonly object _gate = new();
+        private int _verifiedReadGate;
+
         public string? ServerUrl { get; set; }
         public string? VerifiedServerUrl { get; set; }
         public bool FailSave { get; set; }
         public bool FailVerifiedWrite { get; set; }
+        public int VerifiedWriteCount { get; private set; }
+        public int VerifiedClearCount { get; private set; }
+        public bool GateNextVerifiedRead { get; set; }
+        public TaskCompletionSource VerifiedReadEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseVerifiedRead { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string? LastUsername { get; private set; }
         public string? LastUsernameServerUrl { get; private set; }
 
-        public string? ReadServerUrl() => ServerUrl;
+        public string? ReadServerUrl()
+        {
+            lock (_gate) return ServerUrl;
+        }
 
         public bool TryWriteServerUrl(string serverUrl, out string? error)
         {
@@ -473,12 +856,28 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
                 return false;
             }
 
-            ServerUrl = serverUrl;
+            lock (_gate)
+            {
+                ServerUrl = serverUrl;
+            }
             error = null;
             return true;
         }
 
-        public string? ReadVerifiedServerUrl() => VerifiedServerUrl;
+        public string? ReadVerifiedServerUrl()
+        {
+            if (GateNextVerifiedRead
+                && Interlocked.Exchange(ref _verifiedReadGate, 1) == 0)
+            {
+                VerifiedReadEntered.TrySetResult();
+                if (!ReleaseVerifiedRead.Task.Wait(TimeSpan.FromSeconds(15)))
+                {
+                    throw new TimeoutException("synthetic verified-read gate timed out");
+                }
+            }
+
+            lock (_gate) return VerifiedServerUrl;
+        }
 
         public bool TryWriteVerifiedServerUrl(string serverUrl, out string? error)
         {
@@ -488,7 +887,18 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
                 return false;
             }
 
-            VerifiedServerUrl = serverUrl;
+            lock (_gate)
+            {
+                VerifiedServerUrl = serverUrl;
+                if (string.IsNullOrEmpty(serverUrl))
+                {
+                    VerifiedClearCount++;
+                }
+                else
+                {
+                    VerifiedWriteCount++;
+                }
+            }
             error = null;
             return true;
         }
@@ -505,6 +915,76 @@ public sealed class ServerConnectionCoordinatorTests : IDisposable
             error = null;
             return true;
         }
+
+        // 该实现会在产品修复提交中补上原子目标提交与探测票据方法。
+    }
+
+    private sealed class GatedProbeHandler : HttpMessageHandler
+    {
+        private readonly bool _fail;
+
+        public GatedProbeHandler(bool fail)
+        {
+            _fail = fail;
+        }
+
+        public TaskCompletionSource RequestSeen { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath == "/api/version")
+            {
+                RequestSeen.TrySetResult();
+                await Release.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                return _fail
+                    ? Json(HttpStatusCode.InternalServerError, "{\"message\":\"a down\"}")
+                    : Json(
+                        HttpStatusCode.OK,
+                        "{\"version\":\"26.11.1073\",\"capabilities\":[\"androidEmbedV1\"]}");
+            }
+
+            if (uri.AbsolutePath == "/api/v1/auth/login")
+            {
+                return Json(HttpStatusCode.OK, AuthEnvelope());
+            }
+
+            return Json(HttpStatusCode.NotFound, "{\"message\":\"not found\"}");
+        }
+
+        private static string AuthEnvelope()
+        {
+            return $$"""
+                {
+                  "code": 0,
+                  "message": "ok",
+                  "timestamp": "2026-12-01T00:00:00Z",
+                  "data": {
+                    "accessToken": "gated-probe-access",
+                    "refreshToken": "gated-probe-refresh",
+                    "expiresAt": "{{DateTimeOffset.UtcNow.AddHours(2):O}}",
+                    "user": {
+                      "id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                      "username": "a-user",
+                      "displayName": "Gated Probe User",
+                      "role": "user"
+                    }
+                  }
+                }
+                """;
+        }
+
+        private static HttpResponseMessage Json(HttpStatusCode status, string json)
+            => new(status)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            };
     }
 
     private sealed class TargetProbeHandler : HttpMessageHandler
