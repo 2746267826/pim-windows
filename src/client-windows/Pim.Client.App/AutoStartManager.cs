@@ -16,6 +16,10 @@ public static class AutoStartManager
     // can observe calls without touching HKCU/HKLM. Null in production.
     internal static Func<bool, bool>? TestSetter { get; set; }
 
+    // Test seam: replaces only the system auto-start read so WPF tests can
+    // assert the checkbox against a controlled system state. Null in production.
+    internal static Func<bool>? TestIsRegistered { get; set; }
+
     /// <summary>
     /// Whether the current executable is registered for auto-start.
     /// Prefers Task Scheduler when available, falls back to registry.
@@ -24,6 +28,12 @@ public static class AutoStartManager
     {
         get
         {
+            var testIsRegistered = TestIsRegistered;
+            if (testIsRegistered is not null)
+            {
+                return testIsRegistered();
+            }
+
             try
             {
                 // Prefer scheduled task when schtasks available (or test runner injected)

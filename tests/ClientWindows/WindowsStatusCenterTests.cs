@@ -729,6 +729,238 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task OpeningStatusWindow_WithAutoStartEnabled_DoesNotCallSystemSetterOrSave()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope(initialState: true);
+        using var closer = new MessageBoxCloser();
+        BlockConfigWrites();
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+
+                    Assert.True(
+                        autoStart.SetterCalls == 0,
+                        $"initialization setters={autoStart.DescribeCalls()}; "
+                        + $"getters={autoStart.GetterCalls}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.Equal(0, autoStart.GetterCalls);
+                    Assert.True(
+                        statusWindow.AutoStartCheckBox.IsChecked == true,
+                        $"checkbox expected=true actual={statusWindow.AutoStartCheckBox.IsChecked}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.Equal(0, closer.SeenCount);
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+
+            Assert.True(
+                autoStart.SystemState,
+                $"system auto-start expected=true actual={autoStart.SystemState}; "
+                + $"events={autoStart.DescribeEvents()}");
+            var persisted = DaemonConfig.Load();
+            Assert.True(
+                persisted.AutoStart,
+                $"persisted AutoStart expected=true actual={persisted.AutoStart}; "
+                + $"events={autoStart.DescribeEvents()}");
+            Assert.Equal(0, autoStart.SetterCalls);
+            Assert.Empty(closer.Texts);
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task UserToggleSaveFailure_RollsBackToPreviousSystemState(
+        bool initialEnabled,
+        bool toggledEnabled)
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = initialEnabled;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope(initialState: initialEnabled);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    BlockConfigWrites();
+                    autoStart.ResetCalls();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = toggledEnabled;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(
+                        new[] { toggledEnabled, initialEnabled },
+                        autoStart.Calls);
+                    Assert.Equal(new[] { true, true }, autoStart.Results);
+                    Assert.True(
+                        autoStart.GetterCallsBeforeFirstSetter >= 1,
+                        $"expected a system-state read before Set; events={autoStart.DescribeEvents()}");
+                    Assert.True(
+                        autoStart.SystemState == initialEnabled,
+                        $"system auto-start expected={initialEnabled} actual={autoStart.SystemState}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.True(
+                        statusWindow.AutoStartCheckBox.IsChecked == initialEnabled,
+                        $"checkbox expected={initialEnabled} actual={statusWindow.AutoStartCheckBox.IsChecked}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    var persisted = DaemonConfig.Load();
+                    Assert.True(
+                        persisted.AutoStart == initialEnabled,
+                        $"persisted AutoStart expected={initialEnabled} actual={persisted.AutoStart}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task UserToggleRollbackFailure_SyncsCheckBoxToActualSystemState()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var autoStart = new AutoStartTestScope(initialState: true);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    BlockConfigWrites();
+                    autoStart.ResetCalls();
+                    autoStart.QueueResult(true);
+                    autoStart.QueueResult(false);
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(new[] { false, true }, autoStart.Calls);
+                    Assert.Equal(new[] { true, false }, autoStart.Results);
+                    Assert.False(
+                        autoStart.SystemState,
+                        $"system auto-start expected=false actual={autoStart.SystemState}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.False(
+                        statusWindow.AutoStartCheckBox.IsChecked == true,
+                        $"checkbox expected=false actual={statusWindow.AutoStartCheckBox.IsChecked}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    var persisted = DaemonConfig.Load();
+                    Assert.True(
+                        persisted.AutoStart,
+                        $"persisted AutoStart expected=true actual={persisted.AutoStart}; "
+                        + $"events={autoStart.DescribeEvents()}");
+                    Assert.True(
+                        autoStart.GetterCalls >= 2,
+                        $"expected at least two system-state reads; events={autoStart.DescribeEvents()}");
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    private void BlockConfigWrites()
+    {
+        Directory.CreateDirectory(_configPath + ".tmp");
+    }
+
+    private void UnblockConfigWrites()
+    {
+        try
+        {
+            Directory.Delete(_configPath + ".tmp");
+        }
+        catch
+        {
+        }
+    }
+
     private void AssertDefaultConfigUnchanged()
     {
         if (_defaultConfigBytes is null)
@@ -883,6 +1115,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         private readonly CancellationTokenSource _stop = new();
         private readonly Thread _thread;
+        private readonly List<string> _texts = [];
 
         public MessageBoxCloser()
         {
@@ -892,6 +1125,28 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 Name = "PIM test message box closer",
             };
             _thread.Start();
+        }
+
+        public int SeenCount
+        {
+            get
+            {
+                lock (_texts)
+                {
+                    return _texts.Count;
+                }
+            }
+        }
+
+        public IReadOnlyList<string> Texts
+        {
+            get
+            {
+                lock (_texts)
+                {
+                    return _texts.ToArray();
+                }
+            }
         }
 
         public void Dispose()
@@ -911,6 +1166,21 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     GetWindowThreadProcessId(hwnd, out var processId);
                     if (processId == (uint)Environment.ProcessId)
                     {
+                        var text = ReadDialogText(hwnd);
+                        var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(250);
+                        while (string.IsNullOrWhiteSpace(text)
+                            && IsWindow(hwnd)
+                            && DateTime.UtcNow < deadline)
+                        {
+                            Thread.Sleep(20);
+                            text = ReadDialogText(hwnd);
+                        }
+
+                        lock (_texts)
+                        {
+                            _texts.Add(text);
+                        }
+
                         PostMessage(hwnd, WmCommand, (IntPtr)IdOk, IntPtr.Zero);
                         Thread.Sleep(50);
                         if (IsWindow(hwnd))
@@ -924,8 +1194,43 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             }
         }
 
+        private static string ReadDialogText(IntPtr hwnd)
+        {
+            var parts = new List<string>();
+            EnumChildWindows(hwnd, (child, _) =>
+            {
+                var buffer = new System.Text.StringBuilder(512);
+                var length = GetWindowText(child, buffer, buffer.Capacity);
+                if (length > 0)
+                {
+                    var value = buffer.ToString();
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        parts.Add(value);
+                    }
+                }
+
+                return true;
+            }, IntPtr.Zero);
+            return string.Join(" | ", parts);
+        }
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr FindWindow(string? className, string? windowName);
+
+        private delegate bool EnumChildWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumChildWindows(
+            IntPtr hWndParent,
+            EnumChildWindowsProc lpEnumFunc,
+            IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(
+            IntPtr hWnd,
+            System.Text.StringBuilder text,
+            int count);
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
@@ -1050,17 +1355,42 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
     private sealed class AutoStartTestScope : IDisposable
     {
-        private readonly Func<bool, bool>? _previous;
+        private readonly Func<bool, bool>? _previousSetter;
+        private readonly Func<bool>? _previousGetter;
         private readonly List<bool> _calls = [];
+        private readonly List<bool> _results = [];
+        private readonly List<string> _events = [];
+        private readonly Queue<bool> _queuedResults = new();
+        private bool _systemState;
+        private int _setterCalls;
+        private int _getterCalls;
+        private int _getterCallsBeforeFirstSetter;
 
-        public AutoStartTestScope()
+        public AutoStartTestScope(bool initialState = false)
         {
-            _previous = AutoStartManager.TestSetter;
+            _previousSetter = AutoStartManager.TestSetter;
+            _previousGetter = AutoStartManager.TestIsRegistered;
+            _systemState = initialState;
             AutoStartManager.TestSetter = enabled =>
             {
+                bool result;
                 lock (_calls)
                 {
                     _calls.Add(enabled);
+                    _setterCalls++;
+                    result = _queuedResults.Count > 0
+                        ? _queuedResults.Dequeue()
+                        : true;
+                    _results.Add(result);
+                    _events.Add($"Set({enabled})={(result ? "ok" : "fail")}");
+                }
+
+                if (result)
+                {
+                    lock (_calls)
+                    {
+                        _systemState = enabled;
+                    }
                 }
 
                 if (!enabled)
@@ -1068,12 +1398,92 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     FalseCalled.TrySetResult();
                 }
 
-                return true;
+                return result;
+            };
+            AutoStartManager.TestIsRegistered = () =>
+            {
+                lock (_calls)
+                {
+                    _getterCalls++;
+                    if (_setterCalls == 0)
+                    {
+                        _getterCallsBeforeFirstSetter++;
+                    }
+
+                    _events.Add($"Get={_systemState}");
+                    return _systemState;
+                }
             };
         }
 
         public TaskCompletionSource FalseCalled { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int SetterCalls
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _setterCalls;
+                }
+            }
+        }
+
+        public int GetterCalls
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _getterCalls;
+                }
+            }
+        }
+
+        public int GetterCallsBeforeFirstSetter
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _getterCallsBeforeFirstSetter;
+                }
+            }
+        }
+
+        public bool SystemState
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _systemState;
+                }
+            }
+        }
+
+        public void QueueResult(bool result)
+        {
+            lock (_calls)
+            {
+                _queuedResults.Enqueue(result);
+            }
+        }
+
+        public void ResetCalls()
+        {
+            lock (_calls)
+            {
+                _calls.Clear();
+                _results.Clear();
+                _events.Clear();
+                _queuedResults.Clear();
+                _setterCalls = 0;
+                _getterCalls = 0;
+                _getterCallsBeforeFirstSetter = 0;
+            }
+        }
 
         public IReadOnlyList<bool> Calls
         {
@@ -1086,13 +1496,39 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             }
         }
 
+        public IReadOnlyList<bool> Results
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _results.ToArray();
+                }
+            }
+        }
+
+        public IReadOnlyList<string> Events
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return _events.ToArray();
+                }
+            }
+        }
+
         public string DescribeCalls()
             => string.Join(",", Calls.Select(call => call ? "true" : "false"));
 
+        public string DescribeEvents() => string.Join(";", Events);
+
         public void Dispose()
         {
-            AutoStartManager.TestSetter = _previous;
+            AutoStartManager.TestSetter = _previousSetter;
+            AutoStartManager.TestIsRegistered = _previousGetter;
             Assert.Null(AutoStartManager.TestSetter);
+            Assert.Null(AutoStartManager.TestIsRegistered);
         }
     }
 
