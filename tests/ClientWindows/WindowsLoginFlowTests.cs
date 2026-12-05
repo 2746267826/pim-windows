@@ -874,6 +874,9 @@ public sealed class WindowsLoginFlowTests : IDisposable
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            // 合成响应也必须在池线程完成：门闩测试要在响应/提交交界处暂停，
+            // 不能把 WPF UI 线程阻塞在门闩上。
+            await Task.Delay(1, cancellationToken).ConfigureAwait(false);
             var body = request.Content is null
                 ? null
                 : await request.Content.ReadAsStringAsync(cancellationToken);

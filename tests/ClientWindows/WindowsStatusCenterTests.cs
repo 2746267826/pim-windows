@@ -294,10 +294,24 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             TaskCreationOptions.RunContinuationsAsynchronously);
         var autoReleaseTask = Task.Run(async () =>
         {
-            // 保存入口已在 UI 线程执行后再释放旧探测：旧行为此时已把 B 写盘，
-            // 修复后则阻塞在同一提交边界上并等待这里放行。
+            // 旧实现绕过配置提交边界，会先把 B 写盘；修复后的保存入口会阻塞在
+            // 同一 ConfigGate 上。观察到 B 立即释放旧探测以复现旧行为；修复后
+            // 没有 B 可观察，则在有界等待后释放，验证旧快照不会覆盖新保存。
             await saveStarted.Task.WaitAsync(autoRelease.Token);
-            await Task.Delay(TimeSpan.FromMilliseconds(500), autoRelease.Token);
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (string.Equals(
+                        DaemonConfig.Load().ServerUrl,
+                        savedTarget,
+                        StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(25), autoRelease.Token);
+            }
+
             probeStore.Release.TrySetResult();
         });
         try
@@ -668,10 +682,11 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             }
         }
 
-        protected override Task<HttpResponseMessage> SendAsync(
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            await Task.Delay(1, cancellationToken).ConfigureAwait(false);
             lock (_requests)
             {
                 _requests.Add(request.RequestUri!);
@@ -688,7 +703,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                         "application/json"),
                 }
                 : new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
-            return Task.FromResult(response);
+            return response;
         }
     }
 
