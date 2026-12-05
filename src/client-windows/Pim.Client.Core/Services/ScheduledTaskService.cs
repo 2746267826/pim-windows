@@ -134,26 +134,22 @@ public sealed class ScheduledTaskService
             return false;
         }
 
-        // Non-task failures can contain "does not exist" (for example Windows
-        // service error 1060). Exclude them before matching task-not-found text.
-        if (output.Contains("as an installed service", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("service does not exist", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("service is not installed", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("RPC server is unavailable", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("access is denied", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("拒绝访问", StringComparison.Ordinal)
-            || output.Contains("服务不存在", StringComparison.Ordinal)
-            || output.Contains("服务未安装", StringComparison.Ordinal))
+        // Only explicit task-absence evidence may prove a missing task.
+        // Service 1060, logon-session 1312 and similar errors also contain
+        // "does not exist" but describe other objects, so they stay Unknown.
+        if (output.Contains("cannot find the file specified", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("no such task", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("找不到指定的文件", StringComparison.Ordinal)
+            || output.Contains("找不到任务", StringComparison.Ordinal)
+            || output.Contains("任务不存在", StringComparison.Ordinal))
         {
-            return false;
+            return true;
         }
 
-        return output.Contains("cannot find", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("does not exist", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("no such", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("not exist", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("找不到", StringComparison.Ordinal)
-            || output.Contains("不存在", StringComparison.Ordinal);
+        // "The task \"...\" does not exist." explicitly names the task.
+        return output.Contains("task", StringComparison.OrdinalIgnoreCase)
+            && (output.Contains("does not exist", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("not exist", StringComparison.OrdinalIgnoreCase));
     }
 
     public bool IsAvailable()
