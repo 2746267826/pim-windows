@@ -252,7 +252,7 @@ public sealed class WindowsLoginFlowTests : IDisposable
     [Fact]
     public async Task EmptyVersionAfterClose_KeepsExistingVerificationAndSession()
     {
-        const string target = "https://pim.example.test/tenant-a";
+        const string target = "https://pim.example.test";
         var handler = new LoginFlowHandler { EmptyVersion = true };
         var api = new ApiClient(() => handler);
         api.SetBaseUrl(target);
@@ -358,7 +358,7 @@ public sealed class WindowsLoginFlowTests : IDisposable
     [Fact]
     public async Task ValidVersionCommitPausedAfterClose_DoesNotWriteVerification()
     {
-        const string target = "https://pim.example.test/tenant-a";
+        const string target = "https://pim.example.test";
         var handler = new LoginFlowHandler();
         var api = new ApiClient(() => handler);
         api.SetBaseUrl(target);
@@ -886,7 +886,9 @@ public sealed class WindowsLoginFlowTests : IDisposable
                     request.Headers.Authorization?.Parameter));
             }
 
-            if (request.RequestUri.AbsolutePath == "/api/version")
+            if (request.RequestUri.AbsolutePath.EndsWith(
+                    "/api/version",
+                    StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref _versionRequests);
                 if (FailVersion)

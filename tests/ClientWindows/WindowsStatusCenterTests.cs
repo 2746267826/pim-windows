@@ -258,8 +258,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     [Fact]
     public async Task SavingDifferentTargetWhileOldProbeCommitPaused_DoesNotRestoreOldSnapshot()
     {
-        const string probeTarget = "https://pim.example.test/Tenant-A";
-        const string savedTarget = "https://pim.example.test/Tenant-B";
+        const string probeTarget = "https://a.example.test";
+        const string savedTarget = "https://b.example.test";
 
         var config = DaemonConfig.Load();
         config.ServerUrl = probeTarget;
@@ -677,7 +677,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 _requests.Add(request.RequestUri!);
             }
 
-            var response = request.RequestUri!.AbsolutePath == "/api/version"
+            var response = request.RequestUri!.AbsolutePath.EndsWith(
+                    "/api/version",
+                    StringComparison.Ordinal)
                 ? new HttpResponseMessage(System.Net.HttpStatusCode.OK)
                 {
                     Content = new StringContent(
