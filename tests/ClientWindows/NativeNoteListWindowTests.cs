@@ -94,16 +94,18 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     errorDetails.IsExpanded = true;
                     await WaitForLibraryAsync(window, () => errorText.IsVisible, "展开本机读取失败详情");
                     Assert.Contains(diskError.Message, errorText.Text, StringComparison.Ordinal);
+                    Assert.Contains("第 1 次读取失败", errorText.Text, StringComparison.Ordinal);
 
                     File.Delete(notesPath);
                     retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForLibraryAsync(window, () => create.IsVisible && !retry.IsVisible,
                         "重试后的空库入口");
-                    Assert.Equal("从一页空白开始", title.Text);
+                    Assert.Equal("还没有笔记", title.Text);
                     Assert.False(progress.IsVisible);
                     Assert.False(errorDetails.IsVisible);
                     Assert.Empty(list.Items);
                     Assert.Empty(await store.ListAsync());
+                    Assert.Contains("第 1 次读取失败", errorText.Text, StringComparison.Ordinal);
 
                     create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForLibraryAsync(window, () => list.Items.Count == 1 && record.IsEnabled,
@@ -444,6 +446,10 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         .DistinctBy(row => row.NoteId)
                         .ToArray();
                     var viewportTop = scroll.TranslatePoint(new Point(), window).Y;
+                    var inlineDetails = Assert.IsType<Expander>(
+                        window.FindName("NotesInlineErrorDetails"));
+                    var inlineDetailsText = Assert.IsType<TextBox>(
+                        window.FindName("NotesInlineErrorDetailsText"));
 
                     Directory.Move(notesPath, savedNotesPath);
                     try
@@ -480,6 +486,35 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         Assert.Equal($"更新失败：{CloudNoteErrorMessage.Describe(storageFailure)}", error.Text);
                         Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
                         AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
+
+                        Assert.Equal(Visibility.Visible, inlineDetails.Visibility);
+                        Assert.False(inlineDetails.IsExpanded);
+                        inlineDetails.IsExpanded = true;
+                        await WaitForLibraryAsync(
+                            window,
+                            () => inlineDetailsText.IsVisible
+                                && inlineDetailsText.Text.Contains(
+                                    "第 1 次读取失败",
+                                    StringComparison.Ordinal),
+                            "展开刷新失败详情并保留首次失败记录");
+                        Assert.Contains(
+                            CloudNoteErrorMessage.Describe(storageFailure),
+                            inlineDetailsText.Text,
+                            StringComparison.Ordinal);
+
+                        retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        await WaitForLibraryAsync(
+                            window,
+                            () => !failure.IsVisible,
+                            "第二次刷新进入读取");
+                        await WaitForLibraryAsync(
+                            window,
+                            () => failure.IsVisible && retry.IsVisible,
+                            "第二次刷新失败");
+                        Assert.Contains("第 1 次读取失败", inlineDetailsText.Text, StringComparison.Ordinal);
+                        Assert.Contains("第 2 次读取失败", inlineDetailsText.Text, StringComparison.Ordinal);
+                        Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
+                        AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
                     }
                     finally
                     {
@@ -497,6 +532,9 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     Assert.Equal(1, sort.SelectedIndex);
                     Assert.Equal(expectedOrder.Append(recovered.NoteId), Rows(list).Select(row => row.Note.NoteId));
                     AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
+                    Assert.Equal(Visibility.Collapsed, inlineDetails.Visibility);
+                    Assert.Contains("第 1 次读取失败", inlineDetailsText.Text, StringComparison.Ordinal);
+                    Assert.Contains("第 2 次读取失败", inlineDetailsText.Text, StringComparison.Ordinal);
 
                     async Task ShowLibraryAsync()
                     {
