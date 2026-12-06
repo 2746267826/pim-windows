@@ -85,6 +85,8 @@ public partial class NativeNotesWindow : Window
     private bool _hasLoadedNotes;
     private string? _notesReadError;
     private string? _notesErrorDetails;
+    private readonly List<NotesReadFailureRecord> _notesReadFailureHistory = [];
+    private int _notesReadFailureAttempt;
     private IReadOnlyList<LocalNoteReadFailure> _notesReadFailures = [];
     private string _lastNotesQuery = string.Empty;
     private int _notesStatusFailureCount;
@@ -141,6 +143,8 @@ public partial class NativeNotesWindow : Window
         TimeSpan Duration,
         Guid[] NewMaterialIds,
         bool BoundToAnotherNote);
+
+    private sealed record NotesReadFailureRecord(int Attempt, string Details);
 
     private sealed record InlineHandwritingInkSession(
         Guid NoteId,
@@ -5517,7 +5521,6 @@ public partial class NativeNotesWindow : Window
         var accountGeneration = _cloud.AccountGeneration;
         _lastNotesQuery = querySnapshot;
         _notesBusy = true;
-        _notesErrorDetails = null;
         UpdateNotesState();
 
         var cancellation = new CancellationTokenSource();
@@ -5721,7 +5724,13 @@ public partial class NativeNotesWindow : Window
         const string operation = "读取本机笔记库失败";
         _notesReadError = FriendlyStatusError(exception);
         _notesReadFailures = [];
-        _notesErrorDetails = NativeNoteFailure.Details(operation, exception);
+        _notesReadFailureHistory.Add(new NotesReadFailureRecord(
+            ++_notesReadFailureAttempt,
+            NativeNoteFailure.Details(operation, exception)));
+        _notesErrorDetails = string.Join(
+            Environment.NewLine + Environment.NewLine,
+            _notesReadFailureHistory.Select(record =>
+                $"第 {record.Attempt} 次读取失败{Environment.NewLine}{record.Details}"));
         Services.Logger.Error(operation, exception);
         return true;
     }
