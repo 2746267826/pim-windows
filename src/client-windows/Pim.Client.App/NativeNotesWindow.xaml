@@ -213,6 +213,24 @@
                     </StackPanel>
                 </Border>
 
+                <Border x:Name="NotesHistoryErrorPanel" DockPanel.Dock="Bottom"
+                        Margin="0,6,0,0" Padding="7,3" CornerRadius="8"
+                        Background="{StaticResource PimMutedSurfaceBrush}"
+                        BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                        Visibility="Collapsed">
+                    <Expander x:Name="NotesHistoryErrorDetails" Header="错误详情" FontSize="11">
+                        <StackPanel Margin="0,4,0,0">
+                            <TextBlock x:Name="NotesHistoryErrorIntroText"
+                                       Text="当前没有读取错误；以下为此前的读取失败记录。"
+                                       FontSize="11" TextWrapping="Wrap"
+                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                            <TextBox x:Name="NotesHistoryErrorDetailsText" IsReadOnly="True"
+                                     Margin="0,4,0,0" TextWrapping="Wrap"
+                                     MaxHeight="120" VerticalScrollBarVisibility="Auto" />
+                        </StackPanel>
+                    </Expander>
+                </Border>
+
                 <Grid>
                     <ListBox x:Name="NotesList" BorderThickness="0" Background="Transparent"
                              SelectionChanged="OnNoteSelected" HorizontalContentAlignment="Stretch"

@@ -5939,6 +5939,18 @@ public partial class NativeNotesWindow : Window
             NotesStateErrorDetails.IsExpanded = false;
             NotesInlineErrorDetails.IsExpanded = false;
         }
+        var showHistoryDetails = !isError && _notesReadFailureHistory.Count > 0;
+        NotesHistoryErrorPanel.Visibility = showHistoryDetails
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        NotesHistoryErrorDetails.Visibility = showHistoryDetails
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        NotesHistoryErrorDetailsText.Text = detailsText;
+        if (!showHistoryDetails)
+        {
+            NotesHistoryErrorDetails.IsExpanded = false;
+        }
         NotesStateIconText.Visibility = presentation.State == NativeNoteLibraryState.Loading
             ? Visibility.Collapsed
             : Visibility.Visible;
