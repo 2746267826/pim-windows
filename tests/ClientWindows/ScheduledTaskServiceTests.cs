@@ -5,6 +5,18 @@ namespace Pim.UnitTests.ClientWindows;
 
 public class ScheduledTaskServiceTests
 {
+    private const string ProcessStartFailureText =
+        "An error occurred trying to start process 'schtasks' with working directory 'C:\\PIM'. "
+        + "The system cannot find the file specified.";
+
+    private const string EnabledTaskXml =
+        "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+        + "<Settings><Enabled>true</Enabled></Settings></Task>";
+
+    private const string DisabledTaskXml =
+        "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+        + "<Settings><Enabled>false</Enabled></Settings></Task>";
+
     private sealed class FakeRunner : ISchtasksRunner
     {
         public List<string[]> Calls { get; } = new();
@@ -35,6 +47,169 @@ public class ScheduledTaskServiceTests
         var fake = new FakeRunner { DefaultResponse = (1, "ERROR: The system cannot find the file specified.") };
         var svc = new ScheduledTaskService(fake);
         Assert.False(svc.TaskExists(ScheduledTaskService.DaemonTaskPath));
+    }
+
+    [Fact]
+    public void IsDaemonTaskRegistered_ReturnsTrue_WhenTaskExistsAndEnabled()
+    {
+        var fake = new FakeRunner { DefaultResponse = (0, EnabledTaskXml) };
+        var svc = new ScheduledTaskService(fake);
+        Assert.True(
+            svc.IsDaemonTaskRegistered(),
+            $"enabled task expected registered=true; calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Fact]
+    public void IsDaemonTaskRegistered_ReturnsFalse_WhenTaskExistsButDisabled()
+    {
+        var fake = new FakeRunner { DefaultResponse = (0, DisabledTaskXml) };
+        var svc = new ScheduledTaskService(fake);
+        var registered = svc.IsDaemonTaskRegistered();
+        Assert.False(
+            registered,
+            "disabled scheduled task reported as enabled: "
+            + $"IsDaemonTaskRegistered expected=false actual={registered}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Fact]
+    public void IsDaemonTaskRegistered_ReturnsFalse_WhenTaskIsMissing()
+    {
+        var fake = new FakeRunner { DefaultResponse = (1, "ERROR: The system cannot find the file specified.") };
+        var svc = new ScheduledTaskService(fake);
+        Assert.False(
+            svc.IsDaemonTaskRegistered(),
+            $"missing task expected registered=false; calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Fact]
+    public void GetTaskState_DoesNotReportEnabled_WhenXmlQueryFailsButPlainQuerySucceeds()
+    {
+        var fake = new FakeRunner();
+        fake.Responses.Enqueue((1, "ERROR: XML query is not supported."));
+        fake.Responses.Enqueue((0, "TaskName: \\PIM\\PIM Daemon"));
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.False(
+            state == ScheduledTaskState.Enabled,
+            "xml query failure with a successful plain query must not report enabled: "
+            + $"state expected!=Enabled actual={state}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+        Assert.Equal(ScheduledTaskState.Unknown, state);
+        Assert.Equal(2, fake.Calls.Count);
+        Assert.Contains("/xml", fake.Calls[0]);
+        Assert.DoesNotContain("/xml", fake.Calls[1]);
+    }
+
+    [Fact]
+    public void IsDaemonTaskRegistered_ReturnsFalse_WhenXmlQueryFailsButTaskExists()
+    {
+        var fake = new FakeRunner();
+        fake.Responses.Enqueue((1, "ERROR: XML query is not supported."));
+        fake.Responses.Enqueue((0, "TaskName: \\PIM\\PIM Daemon"));
+        var svc = new ScheduledTaskService(fake);
+
+        var registered = svc.IsDaemonTaskRegistered();
+
+        Assert.False(
+            registered,
+            "xml query failure with a successful plain query must not report registered=true: "
+            + $"expected=false actual={registered}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Fact]
+    public void ServiceNotFoundPlainQuery_ReportsUnknownNotMissing()
+    {
+        const string serviceError =
+            "ERROR: The specified service does not exist as an installed service.";
+        var fake = new FakeRunner { DefaultResponse = (1, serviceError) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "service error 1060 must not be treated as a missing task: "
+            + $"state={state}; IsDaemonTaskRegistered={svc.IsDaemonTaskRegistered()}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+        Assert.False(svc.IsDaemonTaskRegistered());
+    }
+
+    [Fact]
+    public void LogonSessionMissingPlainQuery_ReportsUnknownNotMissing()
+    {
+        const string logonSessionError = "A specified logon session does not exist.";
+        var fake = new FakeRunner { DefaultResponse = (1, logonSessionError) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "logon-session error 1312 must not be treated as a missing task: "
+            + $"state={state}; IsDaemonTaskRegistered={svc.IsDaemonTaskRegistered()}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+        Assert.False(svc.IsDaemonTaskRegistered());
+    }
+
+    [Fact]
+    public void ProcessStartFailure_ReportsUnknownNotMissing()
+    {
+        var fake = new FakeRunner { DefaultResponse = (1, ProcessStartFailureText) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "a Process.Start failure must not be treated as a missing task: "
+            + $"state={state}; IsDaemonTaskRegistered={svc.IsDaemonTaskRegistered()}; "
+            + $"output={ProcessStartFailureText}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+        Assert.False(svc.IsDaemonTaskRegistered());
+    }
+
+    [Theory]
+    [InlineData("ERROR: The system cannot find the file specified.")]
+    [InlineData("ERROR: The task \"\\PIM\\PIM Daemon\" does not exist.")]
+    [InlineData("ERROR: No such task.")]
+    [InlineData("错误: 系统找不到指定的文件。")]
+    [InlineData("错误: 任务不存在。")]
+    public void ExplicitTaskNotFoundPlainQuery_RemainsMissing(string output)
+    {
+        var fake = new FakeRunner { DefaultResponse = (1, output) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Missing,
+            "an explicit task-not-found output must remain Missing: "
+            + $"state={state}; output={output}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+    }
+
+    [Theory]
+    [InlineData("ERROR: The specified service does not exist as an installed service.")]
+    [InlineData("ERROR: The specified service is not installed.")]
+    [InlineData("ERROR: The RPC server is unavailable.")]
+    [InlineData("ERROR: Access is denied.")]
+    [InlineData("A specified logon session does not exist.")]
+    public void NonTaskPlainQueryFailure_ReportsUnknown(string output)
+    {
+        var fake = new FakeRunner { DefaultResponse = (1, output) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "non-task query failures must not be classified as Missing: "
+            + $"state={state}; output={output}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using Microsoft.Win32;
 using Pim.Client.App.Services;
+using Pim.Client.Core.Services;
 
 namespace Pim.Client.App;
 
@@ -12,42 +13,64 @@ public static class AutoStartManager
     private const string RegistryKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "PIM";
 
+    // Test seam: replaces only the system auto-start side effect so WPF tests
+    // can observe calls without touching HKCU/HKLM. Null in production.
+    internal static Func<bool, bool>? TestSetter { get; set; }
+
+    // Test seam: replaces only the system auto-start read so WPF tests can
+    // assert the checkbox against a controlled system state. Null in production.
+    internal static Func<bool>? TestIsRegistered { get; set; }
+
     /// <summary>
     /// Whether the current executable is registered for auto-start.
     /// Prefers Task Scheduler when available, falls back to registry.
     /// </summary>
-    public static bool IsRegistered
+    public static bool IsRegistered => GetState() == ScheduledTaskState.Enabled;
+
+    internal static ScheduledTaskState GetState()
     {
-        get
+        var testIsRegistered = TestIsRegistered;
+        if (testIsRegistered is not null)
         {
-            try
+            return testIsRegistered()
+                ? ScheduledTaskState.Enabled
+                : ScheduledTaskState.Disabled;
+        }
+
+        try
+        {
+            // Prefer scheduled task when schtasks available (or test runner injected)
+            if (TaskSchedulerAutoStartManager.TestRunner != null || OperatingSystem.IsWindows())
             {
-                // Prefer scheduled task when schtasks available (or test runner injected)
-                if (TaskSchedulerAutoStartManager.TestRunner != null || OperatingSystem.IsWindows())
+                try
                 {
-                    try
-                    {
-                        return TaskSchedulerAutoStartManager.IsRegistered;
-                    }
-                    catch
-                    {
-                        // fall through to registry
-                    }
+                    return TaskSchedulerAutoStartManager.GetState();
+                }
+                catch
+                {
+                    // fall through to registry
                 }
             }
-            catch { }
+        }
+        catch { }
 
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(RegistryKeyPath);
-                var value = key?.GetValue(ValueName) as string;
-                return !string.IsNullOrEmpty(value) &&
-                       value.Equals(ExecutablePath, StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
+        return IsRegistryRegistered()
+            ? ScheduledTaskState.Enabled
+            : ScheduledTaskState.Disabled;
+    }
+
+    private static bool IsRegistryRegistered()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RegistryKeyPath);
+            var value = key?.GetValue(ValueName) as string;
+            return !string.IsNullOrEmpty(value) &&
+                   value.Equals(ExecutablePath, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -58,6 +81,12 @@ public static class AutoStartManager
     /// </summary>
     public static bool Set(bool enabled)
     {
+        var testSetter = TestSetter;
+        if (testSetter is not null)
+        {
+            return testSetter(enabled);
+        }
+
         try
         {
             // Delegate to task scheduler manager which also cleans legacy registry entries.

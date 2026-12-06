@@ -58,6 +58,7 @@ public class AuthServiceTests : IDisposable
             AccessToken = "valid-access-token",
             RefreshToken = "valid-refresh-token",
             ExpiresAt = DateTimeOffset.UtcNow.AddHours(2),
+            ServerBaseUrl = "http://127.0.0.1:5858/api/v1",
             UserId = "user-123",
             Username = "testuser",
             DisplayName = "Test User"
@@ -86,6 +87,7 @@ public class AuthServiceTests : IDisposable
             AccessToken = "expired-access-token",
             RefreshToken = "my-refresh-token",
             ExpiresAt = DateTimeOffset.UtcNow.AddHours(-2),
+            ServerBaseUrl = "http://127.0.0.1:59999/api/v1",
             UserId = "user-456",
             Username = "offline-user",
             DisplayName = "Offline User"
@@ -152,6 +154,114 @@ public class AuthServiceTests : IDisposable
         Assert.Equal("same-server-user", authService.CurrentUsername);
         Assert.True(File.Exists(_tokenPath));
         Assert.Equal(0, scopeChanges);
+    }
+
+    [Fact]
+    public async Task TryRestoreToken_LogoutDuringRead_DoesNotApplyOldIdentity()
+    {
+        var apiClient = new ApiClient();
+        apiClient.SetBaseUrl("https://pim.example.test");
+        var protector = new GatedTokenProtector();
+        var authService = new AuthService(apiClient, _tokenPath, tokenProtector: protector);
+        await WriteProtectedTokenAsync(
+            "https://pim.example.test/api/v1",
+            "old-user");
+        var sessionChanges = 0;
+        authService.SessionChanged += () => Interlocked.Increment(ref sessionChanges);
+
+        var restore = authService.TryRestoreTokenDetailedAsync();
+        await protector.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        authService.Logout();
+        Assert.Equal(1, Volatile.Read(ref sessionChanges));
+
+        protector.ReleaseRead.TrySetResult();
+        var result = await restore.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(TokenRestoreResult.NoSavedToken, result);
+        Assert.False(authService.IsAuthenticated);
+        Assert.Null(authService.CurrentUsername);
+        Assert.Null(authService.CurrentUserId);
+        Assert.False(File.Exists(_tokenPath));
+        Assert.Equal(1, Volatile.Read(ref sessionChanges));
+    }
+
+    [Fact]
+    public async Task TryRestoreToken_NewSessionDuringRead_KeepsNewCredentialsAndIdentity()
+    {
+        var handler = new ServerSwitchHandler("new-user");
+        var apiClient = new ApiClient(() => handler);
+        apiClient.SetBaseUrl("https://pim.example.test");
+        var protector = new GatedTokenProtector();
+        var authService = new AuthService(apiClient, _tokenPath, tokenProtector: protector);
+        await WriteProtectedTokenAsync(
+            "https://old.example.test/api/v1",
+            "old-user");
+        var sessionChanges = 0;
+        authService.SessionChanged += () => Interlocked.Increment(ref sessionChanges);
+
+        var restore = authService.TryRestoreTokenDetailedAsync();
+        await protector.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(await authService.LoginAsync(
+            "new-user",
+            "synthetic-password"));
+        var newTokenBytes = await File.ReadAllBytesAsync(_tokenPath);
+        Assert.Equal("new-user", authService.CurrentUsername);
+        Assert.Equal(1, Volatile.Read(ref sessionChanges));
+
+        protector.ReleaseRead.TrySetResult();
+        var result = await restore.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(TokenRestoreResult.NoSavedToken, result);
+        Assert.True(authService.IsAuthenticated);
+        Assert.Equal("new-user", authService.CurrentUsername);
+        Assert.True(File.Exists(_tokenPath));
+        Assert.Equal(newTokenBytes, await File.ReadAllBytesAsync(_tokenPath));
+        Assert.Equal(1, Volatile.Read(ref sessionChanges));
+    }
+
+    private async Task WriteProtectedTokenAsync(string serverBaseUrl, string username)
+    {
+        await File.WriteAllTextAsync(
+            _tokenPath,
+            System.Text.Json.JsonSerializer.Serialize(new
+            {
+                AccessToken = "old-access-token",
+                RefreshToken = "old-refresh-token",
+                ExpiresAt = DateTimeOffset.UtcNow.AddHours(2),
+                ServerBaseUrl = serverBaseUrl,
+                UserId = "old-user-id",
+                Username = username,
+                DisplayName = "Old User",
+            }));
+    }
+
+    private sealed class GatedTokenProtector : ITokenProtector
+    {
+        private int _gateNextRead = 1;
+
+        public TaskCompletionSource ReadEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseRead { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool CanProtect => true;
+        public bool ShouldMigratePlaintext => false;
+
+        public byte[] Protect(byte[] plaintext) => plaintext;
+
+        public byte[] Unprotect(byte[] payload)
+        {
+            if (Interlocked.Exchange(ref _gateNextRead, 0) == 1)
+            {
+                ReadEntered.TrySetResult();
+                if (!ReleaseRead.Task.Wait(TimeSpan.FromSeconds(15)))
+                {
+                    throw new TimeoutException("synthetic token read gate timed out");
+                }
+            }
+
+            return payload;
+        }
     }
 
     private sealed class ServerSwitchHandler(string username = "server-switch-user") : HttpMessageHandler

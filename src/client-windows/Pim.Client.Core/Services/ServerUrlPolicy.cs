@@ -178,6 +178,36 @@ public static class ServerUrlPolicy
         return false;
     }
 
+    /// <summary>
+    /// 两个地址是否指向同一个 API 部署（协议、主机、端口与部署子路径都相同）。
+    /// 双方都必须先通过同一套安全校验与根地址规范化；无效地址一律视为不同目标。
+    /// </summary>
+    public static bool AreSameTarget(string? left, string? right)
+    {
+        if (!TryNormalize(left, out var normalizedLeft, out _)
+            || !TryNormalize(right, out var normalizedRight, out _))
+        {
+            return false;
+        }
+
+        if (!Uri.TryCreate(normalizedLeft, UriKind.Absolute, out var leftUri)
+            || !Uri.TryCreate(normalizedRight, UriKind.Absolute, out var rightUri))
+        {
+            return false;
+        }
+
+        // Scheme/host are case-insensitive by URL rules; the deployment path is not.
+        // PathBase selects the tenant/deployment, so /Tenant-A and /tenant-a must never
+        // share a session or a persisted token.
+        return leftUri.Scheme.Equals(rightUri.Scheme, StringComparison.OrdinalIgnoreCase)
+               && leftUri.IdnHost.Equals(rightUri.IdnHost, StringComparison.OrdinalIgnoreCase)
+               && leftUri.Port == rightUri.Port
+               && string.Equals(
+                   leftUri.AbsolutePath,
+                   rightUri.AbsolutePath,
+                   StringComparison.Ordinal);
+    }
+
     public static string Normalize(string? value)
     {
         var result = Validate(value);
@@ -319,7 +349,7 @@ public static class ServerUrlPolicy
             : ":" + uri.Port.ToString(CultureInfo.InvariantCulture);
 
         var path = uri.AbsolutePath.TrimEnd('/');
-        if (path.EndsWith("/api/v1", StringComparison.OrdinalIgnoreCase))
+        if (path.EndsWith("/api/v1", StringComparison.Ordinal))
         {
             path = path[..^"/api/v1".Length].TrimEnd('/');
         }

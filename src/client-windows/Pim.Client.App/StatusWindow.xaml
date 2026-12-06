@@ -363,6 +363,12 @@
                                     Content="登录"
                                     Style="{StaticResource PimPrimaryButton}"
                                     Click="OnLogin"/>
+                            <Button x:Name="LogoutButton"
+                                    Content="退出登录"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="8,0,0,0"
+                                    Visibility="Collapsed"
+                                    Click="OnLogout"/>
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>

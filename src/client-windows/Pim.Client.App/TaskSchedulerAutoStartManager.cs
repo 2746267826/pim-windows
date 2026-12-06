@@ -20,6 +20,19 @@ public static class TaskSchedulerAutoStartManager
     // Test hook: inject custom runner
     internal static ISchtasksRunner? TestRunner { get; set; }
 
+    // Test hook: exercise the production availability probe instead of the
+    // in-process TestRunner shortcut. Null/false in production; tests install
+    // and restore it in try/finally.
+    internal static bool? TestProbeSchtasksAvailability { get; set; }
+
+    // Test seams: WPF tests exercise the real schtasks query/delete/create
+    // state machine through TestRunner, but registry writes and reads must
+    // stay off the real HKCU/HKLM. Null in production; tests install and
+    // restore them in try/finally.
+    internal static Action<bool>? TestSetRegistry { get; set; }
+    internal static Func<bool>? TestIsRegistryRegistered { get; set; }
+    internal static Action? TestCleanLegacyRunEntries { get; set; }
+
     private static ScheduledTaskService CreateService()
         => new ScheduledTaskService(TestRunner);
 
@@ -42,26 +55,43 @@ public static class TaskSchedulerAutoStartManager
     }
 
     /// <summary>
-    /// Whether daemon task is registered (exists). Disabled state is treated as not registered; deletion is used for disable.
+    /// Whether the daemon task exists and is enabled. A manually disabled task
+    /// still answers <c>schtasks /query</c> with exit code 0, so this must read
+    /// the task's Enabled setting instead of relying on the exit code alone.
     /// </summary>
-    public static bool IsRegistered
+    public static bool IsRegistered => GetState() == ScheduledTaskState.Enabled;
+
+    /// <summary>
+    /// Current daemon-task state. When Task Scheduler is unavailable the
+    /// registry fallback can report only enabled or disabled; query failures
+    /// while schtasks is available remain unknown instead of becoming false.
+    /// </summary>
+    public static ScheduledTaskState GetState()
     {
-        get
+        try
         {
-            try
+            var svc = CreateService();
+            var availability = GetSchtasksAvailability(svc);
+            if (availability == SchtasksAvailability.Unknown)
             {
-                var svc = CreateService();
-                // Prefer task; if schtasks unavailable, fallback to registry check
-                if (IsSchtasksAvailable(svc))
-                {
-                    return svc.IsDaemonTaskRegistered();
-                }
-                return IsRegistryRegistered();
+                Logger.Warn(
+                    "Unable to confirm schtasks availability; auto-start state is unknown.");
+                return ScheduledTaskState.Unknown;
             }
-            catch
+
+            if (availability == SchtasksAvailability.Available)
             {
-                return IsRegistryRegistered();
+                return svc.GetTaskState(DaemonTaskPath);
             }
+
+            return IsRegistryRegistered()
+                ? ScheduledTaskState.Enabled
+                : ScheduledTaskState.Disabled;
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Failed to query auto-start task state: {ex.Message}");
+            return ScheduledTaskState.Unknown;
         }
     }
 
@@ -69,23 +99,33 @@ public static class TaskSchedulerAutoStartManager
     /// Set or clear auto-start. Returns true if operation succeeded via tasks or registry fallback.
     /// New design: only \PIM\PIM Daemon (HIGHEST), KeyStats runs as child process inheriting privilege.
     /// When enabled, ensures daemon exists and cleans legacy KeyStats task/registry entries.
-    /// When disabled, deletes daemon task and cleans all.
+    /// When disabled, deletes an enabled daemon task (an already-disabled task is
+    /// left as disabled) and cleans all.
     /// </summary>
     public static bool Set(bool enabled)
     {
         try
         {
             var svc = CreateService();
-            bool schtasksAvailable = IsSchtasksAvailable(svc);
+            var availability = GetSchtasksAvailability(svc);
+            if (availability == SchtasksAvailability.Unknown)
+            {
+                Logger.Warn(
+                    $"Unable to confirm schtasks availability; refusing Set({enabled}) "
+                    + "and registry fallback.");
+                return false;
+            }
+
+            bool schtasksAvailable = availability == SchtasksAvailability.Available;
 
             if (enabled)
             {
                 if (schtasksAvailable)
                 {
-                    bool daemonExists = false;
-                    try { daemonExists = svc.IsDaemonTaskRegistered(); } catch { }
+                    bool daemonEnabled = false;
+                    try { daemonEnabled = svc.IsDaemonTaskRegistered(); } catch { }
 
-                    if (daemonExists)
+                    if (daemonEnabled)
                     {
                         // Already registered, clean legacy KeyStats artifacts
                         try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
@@ -117,9 +157,9 @@ public static class TaskSchedulerAutoStartManager
             {
                 if (schtasksAvailable)
                 {
-                    bool daemonExists = false;
-                    try { daemonExists = svc.IsDaemonTaskRegistered(); } catch { }
-                    if (!daemonExists)
+                    var daemonState = ScheduledTaskState.Unknown;
+                    try { daemonState = svc.GetTaskState(DaemonTaskPath); } catch { }
+                    if (daemonState is ScheduledTaskState.Missing or ScheduledTaskState.Disabled)
                     {
                         try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
                         try { svc.CleanupLegacyTasks(); } catch { }
@@ -128,24 +168,44 @@ public static class TaskSchedulerAutoStartManager
                         return true;
                     }
 
-                    var delDaemon = svc.TryDeleteTask(DaemonTaskPath);
+                    var daemonClosed = false;
+                    if (daemonState == ScheduledTaskState.Enabled)
+                    {
+                        svc.TryDeleteTask(DaemonTaskPath);
+                        var afterDelete = ScheduledTaskState.Unknown;
+                        try { afterDelete = svc.GetTaskState(DaemonTaskPath); } catch { }
+                        daemonClosed = afterDelete is ScheduledTaskState.Missing
+                            or ScheduledTaskState.Disabled;
+
+                        if (!daemonClosed)
+                        {
+                            daemonClosed = svc.TryDisableTask(DaemonTaskPath);
+                        }
+                    }
+                    else
+                    {
+                        // An unreadable XML state still lets schtasks disable an
+                        // existing task explicitly. Its success exit code is the
+                        // confirmation; without it, do not claim the task closed.
+                        daemonClosed = svc.TryDisableTask(DaemonTaskPath);
+                    }
+
                     try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
                     try { svc.CleanupLegacyTasks(); } catch { }
                     CleanLegacyRunEntries();
-                    var stillExists = false;
-                    try { stillExists = svc.IsDaemonTaskRegistered(); } catch { }
-                    if (!stillExists)
+                    if (daemonClosed)
                     {
                         SetRegistry(false);
                         return true;
                     }
-                    Logger.Warn("Failed to delete scheduled tasks (maybe elevation required), falling back to registry");
+
+                    Logger.Warn(
+                        $"Failed to confirm daemon scheduled task disabled (state={daemonState}, maybe elevation required)");
+                    return false;
                 }
                 SetRegistry(false);
                 CleanLegacyRunEntries();
-                bool still = false;
-                try { still = svc.IsDaemonTaskRegistered(); } catch { }
-                return !schtasksAvailable || !still ? true : false;
+                return true;
             }
         }
         catch (Exception ex)
@@ -170,7 +230,7 @@ public static class TaskSchedulerAutoStartManager
         try
         {
             var svc = CreateService();
-            if (!IsSchtasksAvailable(svc)) return false;
+            if (GetSchtasksAvailability(svc) != SchtasksAvailability.Available) return false;
             if (!svc.IsKeyStatsTaskRegistered()) return false;
             return svc.TryRunTask(KeyStatsTaskPath);
         }
@@ -182,22 +242,30 @@ public static class TaskSchedulerAutoStartManager
     }
 
     internal static bool IsSchtasksAvailable(ScheduledTaskService svc)
+        => GetSchtasksAvailability(svc) == SchtasksAvailability.Available;
+
+    internal static SchtasksAvailability GetSchtasksAvailability(ScheduledTaskService svc)
     {
         try
         {
-            if (TestRunner != null) return true;
-            if (!OperatingSystem.IsWindows()) return false;
-            // Probe actual availability via service
-            try { return svc.IsAvailable(); } catch { return true; }
+            if (TestRunner != null && TestProbeSchtasksAvailability != true)
+                return SchtasksAvailability.Available;
+            return svc.GetAvailability();
         }
         catch
         {
-            return false;
+            return SchtasksAvailability.Unknown;
         }
     }
 
     private static bool IsRegistryRegistered()
     {
+        var test = TestIsRegistryRegistered;
+        if (test is not null)
+        {
+            return test();
+        }
+
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -215,6 +283,13 @@ public static class TaskSchedulerAutoStartManager
 
     private static void SetRegistry(bool enabled)
     {
+        var test = TestSetRegistry;
+        if (test is not null)
+        {
+            test(enabled);
+            return;
+        }
+
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
@@ -233,6 +308,13 @@ public static class TaskSchedulerAutoStartManager
 
     internal static void CleanLegacyRunEntries()
     {
+        var test = TestCleanLegacyRunEntries;
+        if (test is not null)
+        {
+            test();
+            return;
+        }
+
         try
         {
             // HKCU
