@@ -2278,6 +2278,326 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     }
 
     [Fact]
+    public void AvailabilityProbe_SuccessfulListingWithReportNotFoundTaskName_RemainsAvailable()
+    {
+        var runner = new FakeSchtasksRunner(FakeScheduledTaskState.Enabled)
+        {
+            AvailabilityProbeSuccessOutput = "TaskName: \\Diagnostics\\Report not found",
+        };
+        var service = new ScheduledTaskService(runner);
+
+        var availability = service.GetAvailability();
+        var isAvailable = service.IsAvailable();
+
+        Assert.True(
+            availability == SchtasksAvailability.Available && isAvailable,
+            "a successful task listing whose task name contains 'not found' must remain Available: "
+            + $"availability={availability}; isAvailable={isAvailable}; "
+            + $"calls={runner.DescribeCalls()}");
+    }
+
+    [Fact]
+    public void AvailabilityProbe_SuccessfulListingWithNoSuchFileDetail_RemainsAvailable()
+    {
+        var runner = new FakeSchtasksRunner(FakeScheduledTaskState.Enabled)
+        {
+            AvailabilityProbeSuccessOutput = "TaskName: \\Diagnostics\\No such file",
+        };
+        var service = new ScheduledTaskService(runner);
+
+        var availability = service.GetAvailability();
+        var isAvailable = service.IsAvailable();
+
+        Assert.True(
+            availability == SchtasksAvailability.Available && isAvailable,
+            "a successful task listing whose detail contains 'No such file' must remain Available: "
+            + $"availability={availability}; isAvailable={isAvailable}; "
+            + $"calls={runner.DescribeCalls()}");
+    }
+
+    [Fact]
+    public void AvailabilityProbe_SuccessfulListingWithStartFailureKeyword_RemainsAvailable()
+    {
+        var runner = new FakeSchtasksRunner(FakeScheduledTaskState.Enabled)
+        {
+            AvailabilityProbeSuccessOutput = "TaskName: \\Diagnostics\\Failed to start schtasks",
+        };
+        var service = new ScheduledTaskService(runner);
+
+        var availability = service.GetAvailability();
+        var isAvailable = service.IsAvailable();
+
+        Assert.True(
+            availability == SchtasksAvailability.Available && isAvailable,
+            "a successful task listing whose task name contains 'failed to start schtasks' "
+            + "must remain Available: "
+            + $"availability={availability}; isAvailable={isAvailable}; "
+            + $"calls={runner.DescribeCalls()}");
+    }
+
+    [Fact]
+    public void AvailabilityProbe_NonZeroModuleLoadError_RemainsUnknown()
+    {
+        var runner = new FakeSchtasksRunner(FakeScheduledTaskState.Enabled)
+        {
+            AvailabilityProbeFailureOutput =
+                "ERROR: The specified module could not be found.",
+        };
+        var service = new ScheduledTaskService(runner);
+
+        var availability = service.GetAvailability();
+        var isAvailable = service.IsAvailable();
+
+        Assert.True(
+            availability == SchtasksAvailability.Unknown && !isAvailable,
+            "a non-zero module-load error must remain Unknown instead of Unavailable: "
+            + $"availability={availability}; isAvailable={isAvailable}; "
+            + $"calls={runner.DescribeCalls()}");
+    }
+
+    [Fact]
+    public async Task AvailabilityProbeSuccessListWithKeyword_EnabledTask_DisableAutoStart_ClosesDaemonTaskBeforePersistingFalse()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Enabled,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeSuccessOutput =
+            "TaskName: \\Diagnostics\\Report not found\r\n"
+            + "Task To Run: C:\\Tools\\No such file";
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialState = AutoStartManager.GetState();
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        initialState == ScheduledTaskState.Enabled
+                            && finalState is FakeScheduledTaskState.Missing
+                                or FakeScheduledTaskState.Disabled
+                            && !persistedAutoStart
+                            && !checkboxEnabled
+                            && tasks.Runner.AvailabilityProbeCalls > 0
+                            && (tasks.Runner.DaemonDeleteCalls > 0
+                                || tasks.Runner.DaemonChangeCalls > 0),
+                        "a successful availability listing containing keywords must remain Available "
+                        + "and close the daemon task: "
+                        + $"initialState={initialState}; finalState={finalState}; "
+                        + $"persistedAutoStart={persistedAutoStart}; checkboxEnabled={checkboxEnabled}; "
+                        + $"availabilityProbes={tasks.Runner.AvailabilityProbeCalls}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}; "
+                        + $"texts={string.Join(" | ", closer.Texts)}");
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task AvailabilityProbeSuccessListWithStartFailureKeyword_EnabledTask_DisableAutoStart_ClosesDaemonTaskBeforePersistingFalse()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Enabled,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeSuccessOutput =
+            "TaskName: \\Diagnostics\\Failed to start schtasks";
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialState = AutoStartManager.GetState();
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        initialState == ScheduledTaskState.Enabled
+                            && finalState is FakeScheduledTaskState.Missing
+                                or FakeScheduledTaskState.Disabled
+                            && !persistedAutoStart
+                            && !checkboxEnabled
+                            && tasks.Runner.AvailabilityProbeCalls > 0
+                            && (tasks.Runner.DaemonDeleteCalls > 0
+                                || tasks.Runner.DaemonChangeCalls > 0),
+                        "a successful availability listing containing 'failed to start schtasks' "
+                        + "must remain Available and close the daemon task: "
+                        + $"initialState={initialState}; finalState={finalState}; "
+                        + $"persistedAutoStart={persistedAutoStart}; checkboxEnabled={checkboxEnabled}; "
+                        + $"availabilityProbes={tasks.Runner.AvailabilityProbeCalls}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}; "
+                        + $"texts={string.Join(" | ", closer.Texts)}");
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task AvailabilityProbeModuleLoadError_EnabledTask_DisableAutoStart_KeepsTaskAndSettingAndReportsFailure()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Enabled,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput =
+            "ERROR: The specified module could not be found.";
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialState = AutoStartManager.GetState();
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        initialState == ScheduledTaskState.Unknown
+                            && finalState == FakeScheduledTaskState.Enabled
+                            && persistedAutoStart
+                            && checkboxEnabled
+                            && tasks.Runner.AvailabilityProbeCalls > 0
+                            && tasks.RegistryReads == 0
+                            && tasks.RegistryWrites.Count == 0
+                            && tasks.Runner.DaemonDeleteCalls == 0
+                            && tasks.Runner.DaemonChangeCalls == 0
+                            && tasks.Runner.CreateCalls == 0
+                            && tasks.LegacyCleanupCalls == 0,
+                        "a non-zero module-load error must stay Unknown and must not fall back "
+                        + "to the registry: "
+                        + $"initialState={initialState}; finalState={finalState}; "
+                        + $"persistedAutoStart={persistedAutoStart}; checkboxEnabled={checkboxEnabled}; "
+                        + $"availabilityProbes={tasks.Runner.AvailabilityProbeCalls}; "
+                        + $"registryReads={tasks.RegistryReads}; "
+                        + $"registryWrites={tasks.DescribeRegistryWrites()}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"legacyCleanupCalls={tasks.LegacyCleanupCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}; "
+                        + $"texts={string.Join(" | ", closer.Texts)}");
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("无法确认", StringComparison.Ordinal)
+                            && text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
     public void AccessDeniedTaskQueries_ReportUnknownNotMissing()
     {
         var runner = new FakeSchtasksRunner(FakeScheduledTaskState.Enabled)
@@ -2760,6 +3080,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public string? AvailabilityProbeFailureOutput { get; set; }
 
+        public string? AvailabilityProbeSuccessOutput { get; set; }
+
         public bool FailDisable { get; set; }
 
         public bool FailCreate { get; set; }
@@ -2836,11 +3158,17 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 var taskPath = pathIndex >= 0 && pathIndex + 1 < args.Length
                     ? args[pathIndex + 1]
                     : string.Empty;
-                if (action == "/query"
-                    && !args.Contains("/tn")
-                    && AvailabilityProbeFailureOutput is not null)
+                if (action == "/query" && !args.Contains("/tn"))
                 {
-                    return (1, AvailabilityProbeFailureOutput);
+                    if (AvailabilityProbeFailureOutput is not null)
+                    {
+                        return (1, AvailabilityProbeFailureOutput);
+                    }
+
+                    if (AvailabilityProbeSuccessOutput is not null)
+                    {
+                        return (0, AvailabilityProbeSuccessOutput);
+                    }
                 }
 
                 var isDaemonTask = string.Equals(
