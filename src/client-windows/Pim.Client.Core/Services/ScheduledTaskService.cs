@@ -25,6 +25,18 @@ public enum ScheduledTaskState
 }
 
 /// <summary>
+/// Whether schtasks can be executed and its output can be interpreted.
+/// Unknown means the runner could not confirm the task scheduler state and
+/// callers must not substitute the registry fallback.
+/// </summary>
+public enum SchtasksAvailability
+{
+    Available,
+    Unavailable,
+    Unknown,
+}
+
+/// <summary>
 /// Default runner using schtasks.exe via Process.
 /// </summary>
 public sealed class DefaultSchtasksRunner : ISchtasksRunner
@@ -178,37 +190,48 @@ public sealed class ScheduledTaskService
     }
 
     public bool IsAvailable()
+        => GetAvailability() == SchtasksAvailability.Available;
+
+    /// <summary>
+    /// Probes schtasks availability. An executed schtasks that reports a
+    /// missing executable is unavailable; a runner startup/execution failure
+    /// is unknown and must not be treated as a confirmed scheduler state.
+    /// </summary>
+    public SchtasksAvailability GetAvailability()
     {
         try
         {
             if (!OperatingSystem.IsWindows())
             {
-                return false;
+                return SchtasksAvailability.Unavailable;
             }
 
             var sysDir = Environment.SystemDirectory;
             if (!string.IsNullOrEmpty(sysDir))
             {
                 var exe = Path.Combine(sysDir, "schtasks.exe");
-                if (!File.Exists(exe)) return false;
+                if (!File.Exists(exe)) return SchtasksAvailability.Unavailable;
             }
 
             // A present executable can still fail to start (PATH, job or
             // security restrictions), so probe through the runner instead
             // of treating file existence as availability.
             var (_, output) = _runner.Exec("/query", "/fo", "LIST", "/v");
-            if (LooksLikeProcessStartFailure(output)) return false;
+            if (LooksLikeProcessStartFailure(output)) return SchtasksAvailability.Unknown;
             // If runner reports "not found" or file missing, treat as unavailable
             if (!string.IsNullOrEmpty(output) && output.Contains("not found", StringComparison.OrdinalIgnoreCase))
-                return false;
-            if (output.Contains("No such file", StringComparison.OrdinalIgnoreCase))
-                return false;
+                return SchtasksAvailability.Unavailable;
+            if (!string.IsNullOrEmpty(output)
+                && output.Contains("No such file", StringComparison.OrdinalIgnoreCase))
+            {
+                return SchtasksAvailability.Unavailable;
+            }
             // Even if no tasks, schtasks returns 0 or 1 but is available
-            return true;
+            return SchtasksAvailability.Available;
         }
         catch
         {
-            return false;
+            return SchtasksAvailability.Unknown;
         }
     }
 

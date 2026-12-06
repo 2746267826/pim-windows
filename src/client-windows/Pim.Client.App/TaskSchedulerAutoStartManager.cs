@@ -71,7 +71,15 @@ public static class TaskSchedulerAutoStartManager
         try
         {
             var svc = CreateService();
-            if (IsSchtasksAvailable(svc))
+            var availability = GetSchtasksAvailability(svc);
+            if (availability == SchtasksAvailability.Unknown)
+            {
+                Logger.Warn(
+                    "Unable to confirm schtasks availability; auto-start state is unknown.");
+                return ScheduledTaskState.Unknown;
+            }
+
+            if (availability == SchtasksAvailability.Available)
             {
                 return svc.GetTaskState(DaemonTaskPath);
             }
@@ -99,7 +107,16 @@ public static class TaskSchedulerAutoStartManager
         try
         {
             var svc = CreateService();
-            bool schtasksAvailable = IsSchtasksAvailable(svc);
+            var availability = GetSchtasksAvailability(svc);
+            if (availability == SchtasksAvailability.Unknown)
+            {
+                Logger.Warn(
+                    $"Unable to confirm schtasks availability; refusing Set({enabled}) "
+                    + "and registry fallback.");
+                return false;
+            }
+
+            bool schtasksAvailable = availability == SchtasksAvailability.Available;
 
             if (enabled)
             {
@@ -213,7 +230,7 @@ public static class TaskSchedulerAutoStartManager
         try
         {
             var svc = CreateService();
-            if (!IsSchtasksAvailable(svc)) return false;
+            if (GetSchtasksAvailability(svc) != SchtasksAvailability.Available) return false;
             if (!svc.IsKeyStatsTaskRegistered()) return false;
             return svc.TryRunTask(KeyStatsTaskPath);
         }
@@ -225,17 +242,19 @@ public static class TaskSchedulerAutoStartManager
     }
 
     internal static bool IsSchtasksAvailable(ScheduledTaskService svc)
+        => GetSchtasksAvailability(svc) == SchtasksAvailability.Available;
+
+    internal static SchtasksAvailability GetSchtasksAvailability(ScheduledTaskService svc)
     {
         try
         {
-            if (TestRunner != null && TestProbeSchtasksAvailability != true) return true;
-            if (!OperatingSystem.IsWindows()) return false;
-            // Probe actual availability via service
-            try { return svc.IsAvailable(); } catch { return true; }
+            if (TestRunner != null && TestProbeSchtasksAvailability != true)
+                return SchtasksAvailability.Available;
+            return svc.GetAvailability();
         }
         catch
         {
-            return false;
+            return SchtasksAvailability.Unknown;
         }
     }
 
