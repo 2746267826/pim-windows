@@ -216,8 +216,11 @@ public sealed class ScheduledTaskService
             // A present executable can still fail to start (PATH, job or
             // security restrictions), so probe through the runner instead
             // of treating file existence as availability.
-            var (_, output) = _runner.Exec("/query", "/fo", "LIST", "/v");
+            var (exitCode, output) = _runner.Exec("/query", "/fo", "LIST", "/v");
             if (LooksLikeProcessStartFailure(output)) return SchtasksAvailability.Unknown;
+            // A zero-exit listing is a successful execution even when a task
+            // name or detail contains "not found" / "No such file".
+            if (exitCode == 0) return SchtasksAvailability.Available;
             // If runner reports "not found" or file missing, treat as unavailable
             if (!string.IsNullOrEmpty(output) && output.Contains("not found", StringComparison.OrdinalIgnoreCase))
                 return SchtasksAvailability.Unavailable;
