@@ -189,6 +189,19 @@ public sealed class ScheduledTaskService
             || output.Contains("failed to start schtasks", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool LooksLikeModuleLoadFailure(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return false;
+        }
+
+        return output.Contains(
+                   "specified module could not be found",
+                   StringComparison.OrdinalIgnoreCase)
+            || output.Contains("找不到指定的模块", StringComparison.Ordinal);
+    }
+
     public bool IsAvailable()
         => GetAvailability() == SchtasksAvailability.Available;
 
@@ -217,10 +230,14 @@ public sealed class ScheduledTaskService
             // security restrictions), so probe through the runner instead
             // of treating file existence as availability.
             var (exitCode, output) = _runner.Exec("/query", "/fo", "LIST", "/v");
-            if (LooksLikeProcessStartFailure(output)) return SchtasksAvailability.Unknown;
             // A zero-exit listing is a successful execution even when a task
-            // name or detail contains "not found" / "No such file".
+            // name or detail contains startup-failure or missing-file words.
             if (exitCode == 0) return SchtasksAvailability.Available;
+            if (LooksLikeProcessStartFailure(output)) return SchtasksAvailability.Unknown;
+            // Windows 126 reports that a module could not be loaded. That is a
+            // tool failure, not proof that Task Scheduler is absent, so it must
+            // not enable the registry fallback.
+            if (LooksLikeModuleLoadFailure(output)) return SchtasksAvailability.Unknown;
             // If runner reports "not found" or file missing, treat as unavailable
             if (!string.IsNullOrEmpty(output) && output.Contains("not found", StringComparison.OrdinalIgnoreCase))
                 return SchtasksAvailability.Unavailable;
