@@ -2082,6 +2082,40 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     }
 
     [Fact]
+    public void AvailabilityProbeStartupFailure_GetStateAndSetFalse_DoNotFallBackToRegistry()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Enabled,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput =
+            DefaultSchtasksRunner.StartFailurePrefix + ProcessStartFailureText;
+
+        var state = AutoStartManager.GetState();
+        var setResult = AutoStartManager.Set(false);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown
+                && !setResult
+                && tasks.Runner.State == FakeScheduledTaskState.Enabled
+                && tasks.Runner.AvailabilityProbeCalls > 0
+                && tasks.RegistryReads == 0
+                && tasks.RegistryWrites.Count == 0
+                && tasks.Runner.DaemonDeleteCalls == 0
+                && tasks.Runner.DaemonChangeCalls == 0
+                && tasks.Runner.CreateCalls == 0
+                && tasks.LegacyCleanupCalls == 0,
+            "a schtasks startup failure must remain unknown and must not fall back to the registry: "
+            + $"state={state}; setResult={setResult}; task={tasks.Runner.State}; "
+            + $"availabilityProbes={tasks.Runner.AvailabilityProbeCalls}; "
+            + $"registryReads={tasks.RegistryReads}; registryWrites={tasks.DescribeRegistryWrites()}; "
+            + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+            + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+            + $"createCalls={tasks.Runner.CreateCalls}; "
+            + $"legacyCleanupCalls={tasks.LegacyCleanupCalls}; "
+            + $"calls={tasks.Runner.DescribeCalls()}");
+    }
+
+    [Fact]
     public async Task ProcessStartFailure_EnabledTask_DisableAutoStart_KeepsTaskAndSettingAndReportsFailure()
     {
         var config = DaemonConfig.Load();
@@ -2131,6 +2165,91 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                         + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
                         + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
                         + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}; "
+                        + $"texts={string.Join(" | ", closer.Texts)}");
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("无法确认", StringComparison.Ordinal)
+                            && text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+
+            AssertDefaultConfigUnchanged();
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task AvailabilityProbeStartupFailure_EnabledTask_DisableAutoStart_KeepsTaskAndSettingAndReportsFailure()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Enabled,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput =
+            DefaultSchtasksRunner.StartFailurePrefix + ProcessStartFailureText;
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    var initialState = AutoStartManager.GetState();
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    var finalState = tasks.Runner.State;
+                    var persistedAutoStart = DaemonConfig.Load().AutoStart;
+                    var checkboxEnabled = statusWindow.AutoStartCheckBox.IsChecked == true;
+                    Assert.True(
+                        initialState == ScheduledTaskState.Unknown
+                            && finalState == FakeScheduledTaskState.Enabled
+                            && persistedAutoStart
+                            && checkboxEnabled
+                            && tasks.Runner.AvailabilityProbeCalls > 0
+                            && tasks.RegistryReads == 0
+                            && tasks.RegistryWrites.Count == 0
+                            && tasks.Runner.DaemonDeleteCalls == 0
+                            && tasks.Runner.DaemonChangeCalls == 0
+                            && tasks.Runner.CreateCalls == 0
+                            && tasks.LegacyCleanupCalls == 0,
+                        "a schtasks availability startup failure must not fall back to the registry: "
+                        + $"initialState={initialState}; finalState={finalState}; "
+                        + $"persistedAutoStart={persistedAutoStart}; checkboxEnabled={checkboxEnabled}; "
+                        + $"availabilityProbes={tasks.Runner.AvailabilityProbeCalls}; "
+                        + $"registryReads={tasks.RegistryReads}; registryWrites={tasks.DescribeRegistryWrites()}; "
+                        + $"deleteCalls={tasks.Runner.DaemonDeleteCalls}; "
+                        + $"changeCalls={tasks.Runner.DaemonChangeCalls}; "
+                        + $"createCalls={tasks.Runner.CreateCalls}; "
+                        + $"legacyCleanupCalls={tasks.LegacyCleanupCalls}; "
                         + $"calls={tasks.Runner.DescribeCalls()}; messages={closer.SeenCount}; "
                         + $"texts={string.Join(" | ", closer.Texts)}");
                     Assert.Contains(
@@ -2639,6 +2758,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public string? PlainQueryFailureOutput { get; set; }
 
+        public string? AvailabilityProbeFailureOutput { get; set; }
+
         public bool FailDisable { get; set; }
 
         public bool FailCreate { get; set; }
@@ -2677,6 +2798,11 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 && call[0] == "/query"
                 && !call.Contains("/xml"));
 
+        public int AvailabilityProbeCalls => Calls.Count(
+            call => call.Length > 0
+                && call[0] == "/query"
+                && !call.Contains("/tn"));
+
         public int CreateCalls => Calls.Count(call => call.Length > 0 && call[0] == "/create");
 
         public int DaemonDeleteCalls => Calls.Count(
@@ -2710,6 +2836,13 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 var taskPath = pathIndex >= 0 && pathIndex + 1 < args.Length
                     ? args[pathIndex + 1]
                     : string.Empty;
+                if (action == "/query"
+                    && !args.Contains("/tn")
+                    && AvailabilityProbeFailureOutput is not null)
+                {
+                    return (1, AvailabilityProbeFailureOutput);
+                }
+
                 var isDaemonTask = string.Equals(
                     taskPath,
                     ScheduledTaskService.DaemonTaskPath,
@@ -2779,6 +2912,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         private readonly Action<bool>? _previousSetRegistry;
         private readonly Func<bool>? _previousIsRegistryRegistered;
         private readonly Action? _previousCleanLegacyRunEntries;
+        private readonly bool? _previousProbeSchtasksAvailability;
         private readonly object _registryGate = new();
         private readonly List<bool> _registryWrites = [];
         private int _registryReads;
@@ -2786,9 +2920,12 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public FakeTaskSchedulerScope(
             FakeScheduledTaskState initialState,
-            bool xmlQueryUnavailable = false)
+            bool xmlQueryUnavailable = false,
+            bool probeSchtasksAvailability = false)
         {
             _previousRunner = TaskSchedulerAutoStartManager.TestRunner;
+            _previousProbeSchtasksAvailability =
+                TaskSchedulerAutoStartManager.TestProbeSchtasksAvailability;
             _previousSetRegistry = TaskSchedulerAutoStartManager.TestSetRegistry;
             _previousIsRegistryRegistered =
                 TaskSchedulerAutoStartManager.TestIsRegistryRegistered;
@@ -2800,6 +2937,11 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 XmlQueryUnavailable = xmlQueryUnavailable,
             };
             TaskSchedulerAutoStartManager.TestRunner = Runner;
+            if (probeSchtasksAvailability)
+            {
+                TaskSchedulerAutoStartManager.TestProbeSchtasksAvailability = true;
+            }
+
             TaskSchedulerAutoStartManager.TestSetRegistry = enabled =>
             {
                 lock (_registryGate)
@@ -2841,12 +2983,15 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         public void Dispose()
         {
             TaskSchedulerAutoStartManager.TestRunner = _previousRunner;
+            TaskSchedulerAutoStartManager.TestProbeSchtasksAvailability =
+                _previousProbeSchtasksAvailability;
             TaskSchedulerAutoStartManager.TestSetRegistry = _previousSetRegistry;
             TaskSchedulerAutoStartManager.TestIsRegistryRegistered =
                 _previousIsRegistryRegistered;
             TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries =
                 _previousCleanLegacyRunEntries;
             Assert.Null(TaskSchedulerAutoStartManager.TestRunner);
+            Assert.Null(TaskSchedulerAutoStartManager.TestProbeSchtasksAvailability);
             Assert.Null(TaskSchedulerAutoStartManager.TestSetRegistry);
             Assert.Null(TaskSchedulerAutoStartManager.TestIsRegistryRegistered);
             Assert.Null(TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries);

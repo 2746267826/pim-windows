@@ -20,6 +20,11 @@ public static class TaskSchedulerAutoStartManager
     // Test hook: inject custom runner
     internal static ISchtasksRunner? TestRunner { get; set; }
 
+    // Test hook: exercise the production availability probe instead of the
+    // in-process TestRunner shortcut. Null/false in production; tests install
+    // and restore it in try/finally.
+    internal static bool? TestProbeSchtasksAvailability { get; set; }
+
     // Test seams: WPF tests exercise the real schtasks query/delete/create
     // state machine through TestRunner, but registry writes and reads must
     // stay off the real HKCU/HKLM. Null in production; tests install and
@@ -223,7 +228,7 @@ public static class TaskSchedulerAutoStartManager
     {
         try
         {
-            if (TestRunner != null) return true;
+            if (TestRunner != null && TestProbeSchtasksAvailability != true) return true;
             if (!OperatingSystem.IsWindows()) return false;
             // Probe actual availability via service
             try { return svc.IsAvailable(); } catch { return true; }
