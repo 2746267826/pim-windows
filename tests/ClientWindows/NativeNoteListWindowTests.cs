@@ -497,10 +497,9 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                                     "第 1 次读取失败",
                                     StringComparison.Ordinal),
                             "展开刷新失败详情并保留首次失败记录");
-                        Assert.Contains(
-                            CloudNoteErrorMessage.Describe(storageFailure),
-                            inlineDetailsText.Text,
-                            StringComparison.Ordinal);
+                        Assert.Contains("读取本机笔记库失败", inlineDetailsText.Text, StringComparison.Ordinal);
+                        Assert.Contains("System.IO.IOException", inlineDetailsText.Text, StringComparison.Ordinal);
+                        Assert.Contains("发生时间：", inlineDetailsText.Text, StringComparison.Ordinal);
 
                         retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                         await WaitForLibraryAsync(
