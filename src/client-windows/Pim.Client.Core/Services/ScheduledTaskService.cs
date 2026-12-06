@@ -29,6 +29,10 @@ public enum ScheduledTaskState
 /// </summary>
 public sealed class DefaultSchtasksRunner : ISchtasksRunner
 {
+    // Tag runner failures so callers never mistake a wrapped .NET startup
+    // exception for an executed schtasks "task not found" response.
+    internal const string StartFailurePrefix = "PIM_SCHTASKS_START_FAILURE: ";
+
     public (int ExitCode, string Output) Exec(params string[] args)
     {
         try
@@ -45,7 +49,7 @@ public sealed class DefaultSchtasksRunner : ISchtasksRunner
                 psi.ArgumentList.Add(a);
 
             using var p = Process.Start(psi);
-            if (p is null) return (1, "failed to start schtasks");
+            if (p is null) return (1, StartFailurePrefix + "failed to start schtasks");
             var outStr = p.StandardOutput.ReadToEnd();
             var errStr = p.StandardError.ReadToEnd();
             p.WaitForExit();
@@ -53,7 +57,7 @@ public sealed class DefaultSchtasksRunner : ISchtasksRunner
         }
         catch (Exception ex)
         {
-            return (1, ex.Message);
+            return (1, StartFailurePrefix + ex.Message);
         }
     }
 }
@@ -134,6 +138,11 @@ public sealed class ScheduledTaskService
             return false;
         }
 
+        if (LooksLikeProcessStartFailure(output))
+        {
+            return false;
+        }
+
         // Only explicit task-absence evidence may prove a missing task.
         // Service 1060, logon-session 1312 and similar errors also contain
         // "does not exist" but describe other objects, so they stay Unknown.
@@ -152,27 +161,43 @@ public sealed class ScheduledTaskService
                 || output.Contains("not exist", StringComparison.OrdinalIgnoreCase));
     }
 
+    private static bool LooksLikeProcessStartFailure(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return false;
+        }
+
+        return output.StartsWith(
+                   DefaultSchtasksRunner.StartFailurePrefix,
+                   StringComparison.Ordinal)
+            || output.Contains(
+                "An error occurred trying to start process 'schtasks'",
+                StringComparison.OrdinalIgnoreCase)
+            || output.Contains("failed to start schtasks", StringComparison.OrdinalIgnoreCase);
+    }
+
     public bool IsAvailable()
     {
         try
         {
-            // Check executable existence first (Windows)
-            if (OperatingSystem.IsWindows())
-            {
-                var sysDir = Environment.SystemDirectory;
-                if (!string.IsNullOrEmpty(sysDir))
-                {
-                    var exe = Path.Combine(sysDir, "schtasks.exe");
-                    if (File.Exists(exe)) return true;
-                    // fallback: try runner
-                }
-            }
-            else
+            if (!OperatingSystem.IsWindows())
             {
                 return false;
             }
 
-            var (code, output) = _runner.Exec("/query", "/fo", "LIST", "/v");
+            var sysDir = Environment.SystemDirectory;
+            if (!string.IsNullOrEmpty(sysDir))
+            {
+                var exe = Path.Combine(sysDir, "schtasks.exe");
+                if (!File.Exists(exe)) return false;
+            }
+
+            // A present executable can still fail to start (PATH, job or
+            // security restrictions), so probe through the runner instead
+            // of treating file existence as availability.
+            var (_, output) = _runner.Exec("/query", "/fo", "LIST", "/v");
+            if (LooksLikeProcessStartFailure(output)) return false;
             // If runner reports "not found" or file missing, treat as unavailable
             if (!string.IsNullOrEmpty(output) && output.Contains("not found", StringComparison.OrdinalIgnoreCase))
                 return false;
