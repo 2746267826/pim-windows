@@ -505,12 +505,12 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                         await WaitForLibraryAsync(
                             window,
-                            () => !failure.IsVisible,
-                            "第二次刷新进入读取");
-                        await WaitForLibraryAsync(
-                            window,
-                            () => failure.IsVisible && retry.IsVisible,
-                            "第二次刷新失败");
+                            () => failure.IsVisible
+                                && retry.IsVisible
+                                && inlineDetailsText.Text.Contains(
+                                    "第 2 次读取失败",
+                                    StringComparison.Ordinal),
+                            "第二次刷新失败并追加失败记录");
                         Assert.Contains("第 1 次读取失败", inlineDetailsText.Text, StringComparison.Ordinal);
                         Assert.Contains("第 2 次读取失败", inlineDetailsText.Text, StringComparison.Ordinal);
                         Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
