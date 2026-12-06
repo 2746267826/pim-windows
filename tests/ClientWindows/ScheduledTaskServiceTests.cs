@@ -5,6 +5,10 @@ namespace Pim.UnitTests.ClientWindows;
 
 public class ScheduledTaskServiceTests
 {
+    private const string ProcessStartFailureText =
+        "An error occurred trying to start process 'schtasks' with working directory 'C:\\PIM'. "
+        + "The system cannot find the file specified.";
+
     private const string EnabledTaskXml =
         "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
         + "<Settings><Enabled>true</Enabled></Settings></Task>";
@@ -147,6 +151,23 @@ public class ScheduledTaskServiceTests
             state == ScheduledTaskState.Unknown,
             "logon-session error 1312 must not be treated as a missing task: "
             + $"state={state}; IsDaemonTaskRegistered={svc.IsDaemonTaskRegistered()}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
+        Assert.False(svc.IsDaemonTaskRegistered());
+    }
+
+    [Fact]
+    public void ProcessStartFailure_ReportsUnknownNotMissing()
+    {
+        var fake = new FakeRunner { DefaultResponse = (1, ProcessStartFailureText) };
+        var svc = new ScheduledTaskService(fake);
+
+        var state = svc.GetTaskState(ScheduledTaskService.DaemonTaskPath);
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "a Process.Start failure must not be treated as a missing task: "
+            + $"state={state}; IsDaemonTaskRegistered={svc.IsDaemonTaskRegistered()}; "
+            + $"output={ProcessStartFailureText}; "
             + $"calls={string.Join("; ", fake.Calls.Select(c => string.Join(" ", c)))}");
         Assert.False(svc.IsDaemonTaskRegistered());
     }
