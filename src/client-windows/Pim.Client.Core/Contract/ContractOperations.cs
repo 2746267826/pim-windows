@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // 本文件由工具生成，请勿手工修改 / GENERATED FILE — DO NOT EDIT BY HAND.
 //
-//   契约快照      : contract/openapi.json (sha256 515d0f5ee8bf9ae67300ed33b4dc9f798d1146ae4fd271d1d53e6bb67e8ff325)
+//   契约快照      : contract/openapi.json (sha256 b0dbc9dbd3684d7899998aa5dd8722978dddcb8cf1477c4da634060e05cf223c)
 //   operation 清单: scripts/contract/client-operations.json
 //   生成器        : scripts/contract/generate-csharp.py
 //   重新生成      : bash scripts/ci/generate-contract-csharp.sh
@@ -693,7 +693,7 @@ public sealed class ContractOperation
     public static readonly ContractOperation GetNoteAsrSources =
         new("GET", "/api/v1/native-notes/asr-tasks/sources", "native-notes/asr-tasks/sources",
             new ContractHeader[] {  },
-            new ContractQueryParameter[] { new("offset", "int32", false), new("limit", "int32", false) },
+            new ContractQueryParameter[] { new("offset", "int32", false), new("limit", "int32", false), new("includeUploading", "boolean", false) },
             new ContractHeader[] {  },
             null,
             new string[] { "application/json" },
