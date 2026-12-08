@@ -94,11 +94,11 @@ public class WindowsPlannedOfflineWiringTests
         var reporter = File.ReadAllText(RepoPath("src", "client-windows", "Pim.Client.Core", "Services", "PlannedOfflineReporter.cs"));
         Assert.Contains("ReportPlannedOfflineAsync", reporter);
 
-        var manifest = File.ReadAllText(RepoPath("scripts", "contract", "client-operations.json"));
+        var manifest = File.ReadAllText(RepoPath("scripts", "contract", "operations", "devices.json"));
         Assert.Contains("\"apiClient\": \"ReportPlannedOfflineAsync\"", manifest);
         Assert.Contains("\"path\": \"/api/v1/daemon/planned-offline\"", manifest);
 
-        var operations = File.ReadAllText(RepoPath("src", "client-windows", "Pim.Client.Core", "Contract", "ContractOperations.cs"));
+        var operations = File.ReadAllText(RepoPath("src", "client-windows", "Pim.Client.Core", "Contract", "ContractOperationsDevices.cs"));
         Assert.Contains("\"/api/v1/daemon/planned-offline\"", operations);
     }
 
