@@ -86,12 +86,14 @@ public class ContractBoundaryTests
     [Fact]
     public void ApiClient_ContainsNoHardcodedContractPathLiterals()
     {
-        var source = File.ReadAllText(RepoPath("src", "client-windows", "Pim.Client.Core", "Services", "ApiClient.cs"));
-        var literals = FindHardcodedContractPathLiterals(source);
+        var services = Path.GetDirectoryName(RepoPath("src", "client-windows", "Pim.Client.Core", "Services", "ApiClient.cs"))!;
+        var literals = Directory.EnumerateFiles(services, "ApiClient*.cs")
+            .SelectMany(file => FindHardcodedContractPathLiterals(File.ReadAllText(file)))
+            .ToArray();
 
         Assert.True(
-            literals.Count == 0,
-            "ApiClient.cs 里不得出现硬编码接口路径字面量（路径必须来自契约生成物）：" + string.Join(", ", literals));
+            literals.Length == 0,
+            "ApiClient 里不得出现硬编码接口路径字面量（路径必须来自契约生成物）：" + string.Join(", ", literals));
     }
 
     [Fact]
