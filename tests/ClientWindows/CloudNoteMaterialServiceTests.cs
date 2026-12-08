@@ -940,6 +940,7 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
                   "noteId": "{{noteId}}",
                   "recordings": 1,
                   "sampleRate": 16000,
+                  "phase": "Uploaded",
                   "title": "结果",
                   "totalSamples": 32000,
                   "versionId": "22222222-2222-2222-2222-222222222222"
@@ -951,6 +952,7 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
                   "noteId": "{{noteId}}",
                   "recordings": 1,
                   "sampleRate": 16000,
+                  "phase": "Conflict",
                   "title": "结果旧版",
                   "totalSamples": 16000,
                   "versionId": "33333333-3333-3333-3333-333333333333"
@@ -970,6 +972,7 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
                   "noteId": "{{noteId}}",
                   "recordings": 0,
                   "sampleRate": 16000,
+                  "phase": "Uploaded",
                   "title": "无录音材料",
                   "totalSamples": 0,
                   "versionId": "44444444-4444-4444-4444-444444444444"
