@@ -4,24 +4,11 @@ This repository keeps `master` at the latest runnable version of the Windows dae
 
 ## 接口契约与门禁
 
-### 与后端的接口
-
-- 本仓与 `pim-api` 的接口以 `contract/openapi.json` 为准（快照随本仓提交，说明见 `contract/README.md`）。
-- **不要凭猜测调用接口**：不得手写或臆测契约里不存在的路径、字段、枚举值。改动涉及接口时，先对照契约确认形状。
-- **不得伪造客户端接口来补齐后端缺失能力**：新接口必须在 `pim-api` 实现并更新契约后，客户端才能刷新快照并接入；这不要求由用户转交需求或采用特定跨仓协作方式。
-- 后端契约更新后，用 `scripts/ci/refresh-contract.sh` 刷新本仓快照**并重新生成客户端产物**（一键：快照 + 生成物必须同批，生成物里嵌有快照的 sha256）。快照落后会让 `contract-freshness` 门禁变红。
-
-### 门禁
-
-- 合并的必需锁是 **`CI Gate`**（contract-freshness 等必需 job 全绿才可合并）。不要绕过门禁：不把失败/取消/意外 skipped 的必需 check 当作通过，不改 ruleset 或 `.github/workflows/*` 来让门禁变绿，不使用 admin bypass。（原来的 PIM Independent Acceptance App 已卸载，没有第二把锁，也不要引入替代的人工盖章流程。）
-
-- `pr-metadata` 校验双语 PR 标题、四段章节及分支格式，并接入 `CI Gate`。
-
-### 本仓特有的一条
-
-- 客户端接口模型**由契约生成**（`src/client-windows/Pim.Client.Core/Contract/`，见 `scripts/contract/generate-csharp.py`）。**生成物不可手工修改**：CI 的 `contract-generated` job 会重新生成并逐字节比对。
-- **HTTP 边界只暴露显式方法签名**（`ApiClient` 上每个方法 = 契约里的一个 operation，路径来自生成物、请求/响应类型来自生成类型）。裸字符串 endpoint / `object` 请求体的公共入口已经不存在——想加接口就必须先让后端在 `pim-api` 实现、刷新契约、在 `scripts/contract/client-operations.json` 里声明，再重新生成。
-- 业务层内部模型（本机状态、浏览器桥协议、本地服务）仍在 `Models/` 手写，**不在契约范围内**。
+- 客户端契约按 `contract/modules/` 存放。`contract/locks/` 记录不可变 API commit、来源 URL 和 SHA-256。
+- 从 HTTP 入口派生操作清单。接口完成后用 `python3 scripts/contract/module-refresh.py --ref <commit> --module <module>` 刷新涉及的模块和生成物。
+- 普通 PR 验证锁定的模块、调用清单和生成物。契约 PR 验证涉及的模块，发布前比对全部消费模块。
+- 接口变更的 PR 用 `contract:<module>` 标签登记占用，并在标题或正文填写一个 `WO-YYYYMMDD-NN`。相关跨仓 PR 使用同一个工单号。
+- `CI Gate` 汇总必需构建、边界测试和契约检查。任何必需 job 失败、取消或意外跳过都会拦截合并。
 
 ## Communication
 

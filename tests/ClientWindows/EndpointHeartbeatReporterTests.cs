@@ -64,7 +64,7 @@ public class EndpointHeartbeatReporterTests
     /// 请求体字段集合必须与契约 <c>EndpointHeartbeatRequest</c> 的属性集合**逐个相等**：
     /// 契约里没有的字段一个都不多发（否则服务端 400），契约 required 的字段一个都不能缺值。
     ///
-    /// 判据取的是 <c>contract/openapi.json</c> 本身，**不写死字段名清单** —— 契约新增可选字段
+    /// 判据取的是 <c>contract/modules/</c> 本身，**不写死字段名清单** —— 契约新增可选字段
     /// 不该让本用例无缘无故变红（那是契约同步 PR 的日常）；一旦新增的是 required 字段，
     /// 下面那条「带值」断言会立刻红，逼客户端真的去填。
     ///
@@ -100,7 +100,7 @@ public class EndpointHeartbeatReporterTests
     /// <summary>契约里 <c>EndpointHeartbeatRequest</c> 的属性名与 required 列表（唯一真源是快照本身）。</summary>
     private static (IReadOnlyList<string> Properties, IReadOnlyList<string> Required) HeartbeatRequestSchema()
     {
-        using var contract = JsonDocument.Parse(RepoSource("contract", "openapi.json"));
+        using var contract = Pim.UnitTests.ClientWindows.ContractBoundaryTests.ReadLockedContract();
         var schema = contract.RootElement
             .GetProperty("components")
             .GetProperty("schemas")

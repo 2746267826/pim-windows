@@ -34,21 +34,11 @@ namespace Pim.UnitTests.ClientWindows;
 /// </summary>
 public class ContractBoundaryTests
 {
-    /// <summary>operation 清单：客户端实际使用的接口，生成器/门禁都读它。</summary>
-    private const string OperationsRelativePath = "scripts/contract/client-operations.json";
-
     private static readonly string[] AllowedBaseAddressLiterals =
     {
         "/",
         "/api/v1",
         "/api/v1/",
-    };
-
-    /// <summary>生成物：契约 DTO 与 operation 定义（均由 scripts/contract/generate-csharp.py 产出）。</summary>
-    private static readonly string[] GeneratedArtifacts =
-    {
-        "src/client-windows/Pim.Client.Core/Contract/ContractModels.cs",
-        "src/client-windows/Pim.Client.Core/Contract/ContractOperations.cs",
     };
 
     [Fact]
@@ -106,19 +96,12 @@ public class ContractBoundaryTests
     }
 
     [Fact]
-    public void GeneratedArtifacts_ExistAndEmbedTheContractSnapshotHash()
+    public void GeneratedFilesCoverTheLockedOperations()
     {
-        var snapshotHash = CanonicalSha256(RepoPath("contract", "openapi.json"));
-
-        foreach (var relative in GeneratedArtifacts)
-        {
-            var path = RepoPath(relative.Split('/'));
-            var content = File.ReadAllText(path);
-
-            Assert.Contains("GENERATED FILE", content);
-            Assert.Contains("请勿手工修改", content);
-            Assert.Contains(snapshotHash, content);
-        }
+        var declared = ReadLockedOperations().Count;
+        var actual = typeof(ContractOperation).GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Count(field => field.FieldType == typeof(ContractOperation));
+        Assert.Equal(declared, actual);
     }
 
     // ---- helpers ------------------------------------------------------------------
@@ -141,14 +124,42 @@ public class ContractBoundaryTests
     private static bool IsUnconstrainedBody(ParameterInfo parameter)
         => parameter.ParameterType == typeof(object);
 
-    private static List<string> DeclaredOperationClientMethods()
+    private static List<string> DeclaredOperationClientMethods() => ReadLockedOperations()
+        .Select(entry => entry.GetProperty("apiClient").GetString()!)
+        .OrderBy(name => name, StringComparer.Ordinal)
+        .ToList();
+
+    internal static List<JsonElement> ReadLockedOperations()
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(RepoPath(OperationsRelativePath.Split('/'))));
-        return document.RootElement.GetProperty("operations")
-            .EnumerateArray()
-            .Select(entry => entry.GetProperty("apiClient").GetString()!)
-            .OrderBy(x => x, StringComparer.Ordinal)
-            .ToList();
+        var root = Path.GetDirectoryName(RepoPath("contract", "routing.json"))!;
+        var scripts = Path.Combine(Directory.GetParent(root)!.FullName, "scripts", "contract", "operations");
+        return Directory.EnumerateFiles(scripts, "*.json").SelectMany(file =>
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(file));
+            return document.RootElement.GetProperty("operations").EnumerateArray()
+                .Where(entry => entry.TryGetProperty("apiClient", out _))
+                .Select(entry => entry.Clone()).ToArray();
+        }).ToList();
+    }
+
+    internal static JsonDocument ReadLockedContract()
+    {
+        var root = Path.GetDirectoryName(RepoPath("contract", "routing.json"))!;
+        var combinedPaths = new System.Text.Json.Nodes.JsonObject();
+        var combinedSchemas = new System.Text.Json.Nodes.JsonObject();
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "modules"), "*.json"))
+        {
+            var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
+            foreach (var (path, value) in document["paths"]!.AsObject())
+                combinedPaths.Add(path, value!.DeepClone());
+            foreach (var (name, value) in document["components"]?["schemas"]?.AsObject() ?? new())
+                combinedSchemas[name] = value!.DeepClone();
+        }
+        return JsonDocument.Parse(new System.Text.Json.Nodes.JsonObject
+        {
+            ["paths"] = combinedPaths,
+            ["components"] = new System.Text.Json.Nodes.JsonObject { ["schemas"] = combinedSchemas },
+        }.ToJsonString());
     }
 
     private static IEnumerable<string> StringLiterals(string source)
@@ -194,26 +205,6 @@ public class ContractBoundaryTests
     /// Normalize only line endings here so Windows working trees verify the same
     /// canonical bytes without touching generated files.
     /// </summary>
-    private static string CanonicalSha256(string path)
-    {
-        var bytes = File.ReadAllBytes(path);
-        var normalized = new byte[bytes.Length];
-        var length = 0;
-        for (var index = 0; index < bytes.Length; index++)
-        {
-            if (bytes[index] == (byte)'\r'
-                && index + 1 < bytes.Length
-                && bytes[index + 1] == (byte)'\n')
-            {
-                continue;
-            }
-
-            normalized[length++] = bytes[index];
-        }
-
-        return Convert.ToHexString(SHA256.HashData(normalized.AsSpan(0, length))).ToLowerInvariant();
-    }
-
     private static string RepoPath(params string[] parts)
     {
         var current = AppContext.BaseDirectory;
@@ -234,7 +225,7 @@ public class ContractBoundaryTests
 
 /// <summary>
 /// 接口边界契约化的**行为**证据：真实装配 <see cref="ApiClient"/>（桩传输层拦截请求），
-/// 逐个 operation 断言「实际发出的 HTTP 方法 + 路径 + JSON 字段」与 <c>contract/openapi.json</c> 一致。
+/// 逐个 operation 断言「实际发出的 HTTP 方法 + 路径 + JSON 字段」与 <c>contract/modules/</c> 一致。
 ///
 /// 与 <see cref="ContractBoundaryTests"/> 的分工：那边证明「边界的形状受约束」（源码/反射/哈希），
 /// 这边证明「边界真的按契约收发」——请求体字段集合与契约 schema 的属性集合**逐个相等**，
@@ -246,7 +237,7 @@ public class ContractBoundaryBehaviorTests
     [Fact]
     public async Task EveryOperation_SendsContractMethodPathAndFieldSet()
     {
-        var contract = JsonDocument.Parse(File.ReadAllText(RepoPath("contract", "openapi.json")));
+        var contract = ContractBoundaryTests.ReadLockedContract();
         var cases = OperationCases();
 
         // 清单里的 operation 全部覆盖：少一个就说明边界与清单脱节。
@@ -522,7 +513,7 @@ public class ContractBoundaryBehaviorTests
     public void EveryGeneratedEnumRoundTripsEveryContractValue()
     {
         var assembly = typeof(ApiClient).Assembly;
-        using var contract = JsonDocument.Parse(File.ReadAllText(RepoPath("contract", "openapi.json")));
+        using var contract = ContractBoundaryTests.ReadLockedContract();
 
         var checkedEnums = 0;
         var checkedValues = 0;
@@ -1336,14 +1327,9 @@ public class ContractBoundaryBehaviorTests
         return response;
     }
 
-    private static List<string> DeclaredOperations()
-    {
-        using var document = JsonDocument.Parse(File.ReadAllText(RepoPath("scripts", "contract", "client-operations.json")));
-        return document.RootElement.GetProperty("operations")
-            .EnumerateArray()
-            .Select(entry => $"{entry.GetProperty("method").GetString()} {entry.GetProperty("path").GetString()}")
-            .ToList();
-    }
+    private static List<string> DeclaredOperations() => ContractBoundaryTests.ReadLockedOperations()
+        .Select(entry => $"{entry.GetProperty("method").GetString()} {entry.GetProperty("path").GetString()}")
+        .ToList();
 
     /// <summary>从契约里取某个 operation 的请求体 schema：属性名集合 + required 集合。</summary>
     private static (List<string> Properties, List<string> Required) RequestSchema(
