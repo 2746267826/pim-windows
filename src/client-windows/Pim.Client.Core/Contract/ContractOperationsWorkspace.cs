@@ -4,7 +4,7 @@ namespace Pim.Client.Core.Contract;
 public sealed partial class ContractOperation
 {
     public static readonly ContractOperation Search =
-        new("GET", "/api/v1/search", "search",
+        new(ContractRequests.Search.Method, ContractRequests.Search.Path, "search",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("q", "plain-string", false), new("type", "plain-string", false), new("limit", "int32", false), new("scope", "plain-string", false), new("match", "plain-string", false), new("sort", "plain-string", false), new("page", "int32", false), new("pageSize", "int32", false), new("noteFields", "plain-string", false), new("resultSetRevision", "plain-string", false) },
             new ContractHeader[] {  },

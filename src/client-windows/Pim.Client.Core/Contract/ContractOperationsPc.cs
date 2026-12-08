@@ -4,7 +4,7 @@ namespace Pim.Client.Core.Contract;
 public sealed partial class ContractOperation
 {
     public static readonly ContractOperation SearchAppKnowledgeApps =
-        new("GET", "/api/v1/pc/app-knowledge/apps", "pc/app-knowledge/apps",
+        new(ContractRequests.SearchAppKnowledgeApps.Method, ContractRequests.SearchAppKnowledgeApps.Path, "pc/app-knowledge/apps",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("search", "plain-string", false) },
             new ContractHeader[] {  },
@@ -12,7 +12,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetAppKnowledgeContexts =
-        new("GET", "/api/v1/pc/app-knowledge/apps/{appId}/contexts", "pc/app-knowledge/apps/{appId}/contexts",
+        new(ContractRequests.GetAppKnowledgeContexts.Method, ContractRequests.GetAppKnowledgeContexts.Path, "pc/app-knowledge/apps/{appId}/contexts",
             new ContractHeader[] { new("appId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -20,7 +20,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation SaveAppKnowledgeContext =
-        new("POST", "/api/v1/pc/app-knowledge/contexts", "pc/app-knowledge/contexts",
+        new(ContractRequests.SaveAppKnowledgeContext.Method, ContractRequests.SaveAppKnowledgeContext.Path, "pc/app-knowledge/contexts",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -28,7 +28,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation DeleteAppKnowledgeContext =
-        new("DELETE", "/api/v1/pc/app-knowledge/contexts/{id}", "pc/app-knowledge/contexts/{id}",
+        new(ContractRequests.DeleteAppKnowledgeContext.Method, ContractRequests.DeleteAppKnowledgeContext.Path, "pc/app-knowledge/contexts/{id}",
             new ContractHeader[] { new("id", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -36,7 +36,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation UploadSiteEvents =
-        new("POST", "/api/v1/pc/browser-tt/upload", "pc/browser-tt/upload",
+        new(ContractRequests.UploadSiteEvents.Method, ContractRequests.UploadSiteEvents.Path, "pc/browser-tt/upload",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -44,7 +44,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation SavePcCategory =
-        new("POST", "/api/v1/pc/categories", "pc/categories",
+        new(ContractRequests.SavePcCategory.Method, ContractRequests.SavePcCategory.Path, "pc/categories",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -52,7 +52,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetPcCategoryTree =
-        new("GET", "/api/v1/pc/categories/tree", "pc/categories/tree",
+        new(ContractRequests.GetPcCategoryTree.Method, ContractRequests.GetPcCategoryTree.Path, "pc/categories/tree",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -60,7 +60,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation DeletePcCategory =
-        new("DELETE", "/api/v1/pc/categories/{id}", "pc/categories/{id}",
+        new(ContractRequests.DeletePcCategory.Method, ContractRequests.DeletePcCategory.Path, "pc/categories/{id}",
             new ContractHeader[] { new("id", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -68,7 +68,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetPcDetail =
-        new("GET", "/api/v1/pc/detail", "pc/detail",
+        new(ContractRequests.GetPcDetail.Method, ContractRequests.GetPcDetail.Path, "pc/detail",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("dateFrom", "plain-string", false), new("dateTo", "plain-string", false), new("dimension", "plain-string", false), new("deviceId", "plain-string", false), new("appName", "plain-string", false), new("categoryName", "plain-string", false), new("keyName", "plain-string", false), new("eventType", "plain-string", false), new("sortBy", "plain-string", false), new("sortDir", "plain-string", false), new("domain", "plain-string", false), new("title", "plain-string", false), new("url", "plain-string", false), new("view", "plain-string", false), new("page", "int32", false), new("pageSize", "int32", false) },
             new ContractHeader[] {  },
@@ -76,7 +76,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation UploadKeystatsSample =
-        new("POST", "/api/v1/pc/keystats/samples", "pc/keystats/samples",
+        new(ContractRequests.UploadKeystatsSample.Method, ContractRequests.UploadKeystatsSample.Path, "pc/keystats/samples",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -84,7 +84,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation UploadKeystatsSnapshot =
-        new("POST", "/api/v1/pc/keystats/upload", "pc/keystats/upload",
+        new(ContractRequests.UploadKeystatsSnapshot.Method, ContractRequests.UploadKeystatsSnapshot.Path, "pc/keystats/upload",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -92,7 +92,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation ReportTrackerHealth =
-        new("POST", "/api/v1/pc/tracker/health", "pc/tracker/health",
+        new(ContractRequests.ReportTrackerHealth.Method, ContractRequests.ReportTrackerHealth.Path, "pc/tracker/health",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -100,7 +100,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation UploadTrackerEvents =
-        new("POST", "/api/v1/pc/tracker/upload", "pc/tracker/upload",
+        new(ContractRequests.UploadTrackerEvents.Method, ContractRequests.UploadTrackerEvents.Path, "pc/tracker/upload",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },

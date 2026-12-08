@@ -4,7 +4,7 @@ namespace Pim.Client.Core.Contract;
 public sealed partial class ContractOperation
 {
     public static readonly ContractOperation GetApiVersion =
-        new("GET", "/api/version", "../version",
+        new(ContractRequests.GetApiVersion.Method, ContractRequests.GetApiVersion.Path, "../version",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },

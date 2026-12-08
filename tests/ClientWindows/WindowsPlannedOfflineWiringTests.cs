@@ -98,8 +98,8 @@ public class WindowsPlannedOfflineWiringTests
         Assert.Contains("\"apiClient\": \"ReportPlannedOfflineAsync\"", manifest);
         Assert.Contains("\"path\": \"/api/v1/daemon/planned-offline\"", manifest);
 
-        var operations = File.ReadAllText(RepoPath("src", "client-windows", "Pim.Client.Core", "Contract", "ContractOperationsDevices.cs"));
-        Assert.Contains("\"/api/v1/daemon/planned-offline\"", operations);
+        Assert.Equal("/api/v1/daemon/planned-offline",
+            Pim.Client.Core.Contract.ContractOperation.ReportPlannedOffline.PathTemplate);
     }
 
     private static string RepoPath(params string[] parts)

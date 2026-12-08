@@ -2,6 +2,7 @@ from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
+import tempfile
 import unittest
 
 
@@ -45,6 +46,22 @@ class ModuleInputTests(unittest.TestCase):
         for name in self.groups:
             doc = inputs.load(self.directory / "modules" / f"{name}.json")
             self.assertTrue(types.keys().isdisjoint(doc["components"].get("schemas", {})), name)
+
+    def test_operation_omission_and_stale_operation_fail(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            location = Path(temporary)
+            for name, group in self.groups.items():
+                inputs.save(location / f"{name}.json", group)
+            name = next(iter(self.groups))
+            record = deepcopy(self.groups[name])
+            omitted = record["operations"].pop()
+            inputs.save(location / f"{name}.json", record)
+            with self.assertRaisesRegex(inputs.ContractError, "differ from HTTP declarations"):
+                inputs.assert_operation_files(location, self.groups)
+            record["operations"].append({**omitted, "path": "/api/v1/stale"})
+            inputs.save(location / f"{name}.json", record)
+            with self.assertRaisesRegex(inputs.ContractError, "differ from HTTP declarations"):
+                inputs.assert_operation_files(location, self.groups)
 
 
 if __name__ == "__main__":

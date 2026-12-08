@@ -4,7 +4,7 @@ namespace Pim.Client.Core.Contract;
 public sealed partial class ContractOperation
 {
     public static readonly ContractOperation Login =
-        new("POST", "/api/v1/auth/login", "auth/login",
+        new(ContractRequests.Login.Method, ContractRequests.Login.Path, "auth/login",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -12,7 +12,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation RefreshToken =
-        new("POST", "/api/v1/auth/refresh", "auth/refresh",
+        new(ContractRequests.RefreshToken.Method, ContractRequests.RefreshToken.Path, "auth/refresh",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },

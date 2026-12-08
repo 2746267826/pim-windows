@@ -4,7 +4,7 @@ namespace Pim.Client.Core.Contract;
 public sealed partial class ContractOperation
 {
     public static readonly ContractOperation GetCalendars =
-        new("GET", "/api/v1/calendar/calendars", "calendar/calendars",
+        new(ContractRequests.GetCalendars.Method, ContractRequests.GetCalendars.Path, "calendar/calendars",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("kind", "plain-string", false) },
             new ContractHeader[] {  },
@@ -12,7 +12,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetCalendarEvents =
-        new("GET", "/api/v1/calendar/events", "calendar/events",
+        new(ContractRequests.GetCalendarEvents.Method, ContractRequests.GetCalendarEvents.Path, "calendar/events",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("start", "date-time", true), new("end", "date-time", true), new("search", "plain-string", false), new("calendarId", "uuid", false), new("page", "int32", false), new("pageSize", "int32", false) },
             new ContractHeader[] {  },
@@ -20,7 +20,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation CreateCalendarEvent =
-        new("POST", "/api/v1/calendar/events", "calendar/events",
+        new(ContractRequests.CreateCalendarEvent.Method, ContractRequests.CreateCalendarEvent.Path, "calendar/events",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("clientOperationId", "uuid", false) },
             new ContractHeader[] {  },
@@ -28,7 +28,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetTaskBooks =
-        new("GET", "/api/v1/calendar/task-books", "calendar/task-books",
+        new(ContractRequests.GetTaskBooks.Method, ContractRequests.GetTaskBooks.Path, "calendar/task-books",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -36,7 +36,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetTasks =
-        new("GET", "/api/v1/calendar/tasks", "calendar/tasks",
+        new(ContractRequests.GetTasks.Method, ContractRequests.GetTasks.Path, "calendar/tasks",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("inbox", "boolean", false), new("search", "plain-string", false), new("calendarId", "uuid", false), new("status", "enum-array", false, new string[] { "NEEDS-ACTION", "IN-PROCESS", "COMPLETED", "CANCELLED" }), new("priority", "int32", false), new("plannedFrom", "date-time", false), new("plannedTo", "date-time", false), new("dueFrom", "date-time", false), new("dueTo", "date-time", false), new("taskBookId", "uuid", false), new("page", "int32", false), new("pageSize", "int32", false) },
             new ContractHeader[] {  },
@@ -44,7 +44,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation CreateTask =
-        new("POST", "/api/v1/calendar/tasks", "calendar/tasks",
+        new(ContractRequests.CreateTask.Method, ContractRequests.CreateTask.Path, "calendar/tasks",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -52,7 +52,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation UpdateTask =
-        new("PUT", "/api/v1/calendar/tasks/{id}", "calendar/tasks/{id}",
+        new(ContractRequests.UpdateTask.Method, ContractRequests.UpdateTask.Path, "calendar/tasks/{id}",
             new ContractHeader[] { new("id", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },

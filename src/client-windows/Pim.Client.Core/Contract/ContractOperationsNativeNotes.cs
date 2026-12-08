@@ -4,7 +4,7 @@ namespace Pim.Client.Core.Contract;
 public sealed partial class ContractOperation
 {
     public static readonly ContractOperation ClaimNativeAsrLease =
-        new("POST", "/api/v1/native-notes/asr-routing/leases/claim", "native-notes/asr-routing/leases/claim",
+        new(ContractRequests.ClaimNativeAsrLease.Method, ContractRequests.ClaimNativeAsrLease.Path, "native-notes/asr-routing/leases/claim",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -12,7 +12,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation AckNativeAsrAttempt =
-        new("POST", "/api/v1/native-notes/asr-routing/leases/{attemptId}/ack", "native-notes/asr-routing/leases/{attemptId}/ack",
+        new(ContractRequests.AckNativeAsrAttempt.Method, ContractRequests.AckNativeAsrAttempt.Path, "native-notes/asr-routing/leases/{attemptId}/ack",
             new ContractHeader[] { new("attemptId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -20,7 +20,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation RenewNativeAsrLease =
-        new("POST", "/api/v1/native-notes/asr-routing/leases/{leaseId}/renew", "native-notes/asr-routing/leases/{leaseId}/renew",
+        new(ContractRequests.RenewNativeAsrLease.Method, ContractRequests.RenewNativeAsrLease.Path, "native-notes/asr-routing/leases/{leaseId}/renew",
             new ContractHeader[] { new("leaseId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -28,7 +28,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNativeAsrSegmentContent =
-        new("GET", "/api/v1/native-notes/asr-routing/leases/{leaseId}/segments/{segmentIndex}/content", "native-notes/asr-routing/leases/{leaseId}/segments/{segmentIndex}/content",
+        new(ContractRequests.GetNativeAsrSegmentContent.Method, ContractRequests.GetNativeAsrSegmentContent.Path, "native-notes/asr-routing/leases/{leaseId}/segments/{segmentIndex}/content",
             new ContractHeader[] { new("leaseId", "uuid"), new("segmentIndex", "int32") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] { new("X-Pim-Lease-Token", "uuid"), new("X-Pim-Fencing-Token", "int64") },
@@ -36,7 +36,7 @@ public sealed partial class ContractOperation
             new string[] { "audio/wav" },
             new ContractHeader[] { new("X-Content-SHA256", "plain-string"), new("X-Pim-Attempt-Id", "plain-string"), new("X-Pim-Fencing-Token", "int64"), new("X-Pim-Lease-Id", "plain-string"), new("X-Pim-Node-Id", "plain-string"), new("X-Pim-Owner-Id", "plain-string"), new("X-Pim-Samples", "int64"), new("X-Pim-Segment-Index", "int32"), new("X-Pim-Source-File-Index", "int32"), new("X-Pim-Source-Offset-Samples", "int64"), new("X-Pim-Source-SHA256", "plain-string"), new("X-Pim-Version-Id", "plain-string") });
     public static readonly ContractOperation RegisterNativeAsrNode =
-        new("POST", "/api/v1/native-notes/asr-routing/nodes/register", "native-notes/asr-routing/nodes/register",
+        new(ContractRequests.RegisterNativeAsrNode.Method, ContractRequests.RegisterNativeAsrNode.Path, "native-notes/asr-routing/nodes/register",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -44,7 +44,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation HeartbeatNativeAsrNode =
-        new("POST", "/api/v1/native-notes/asr-routing/nodes/{nodeId}/heartbeat", "native-notes/asr-routing/nodes/{nodeId}/heartbeat",
+        new(ContractRequests.HeartbeatNativeAsrNode.Method, ContractRequests.HeartbeatNativeAsrNode.Path, "native-notes/asr-routing/nodes/{nodeId}/heartbeat",
             new ContractHeader[] { new("nodeId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -52,7 +52,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation WithdrawNativeAsrNode =
-        new("POST", "/api/v1/native-notes/asr-routing/nodes/{nodeId}/withdraw", "native-notes/asr-routing/nodes/{nodeId}/withdraw",
+        new(ContractRequests.WithdrawNativeAsrNode.Method, ContractRequests.WithdrawNativeAsrNode.Path, "native-notes/asr-routing/nodes/{nodeId}/withdraw",
             new ContractHeader[] { new("nodeId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -60,7 +60,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteAsrTasks =
-        new("GET", "/api/v1/native-notes/asr-tasks", "native-notes/asr-tasks",
+        new(ContractRequests.GetNoteAsrTasks.Method, ContractRequests.GetNoteAsrTasks.Path, "native-notes/asr-tasks",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -68,7 +68,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation StartNoteAsrTask =
-        new("POST", "/api/v1/native-notes/asr-tasks", "native-notes/asr-tasks",
+        new(ContractRequests.StartNoteAsrTask.Method, ContractRequests.StartNoteAsrTask.Path, "native-notes/asr-tasks",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -76,7 +76,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteAsrSources =
-        new("GET", "/api/v1/native-notes/asr-tasks/sources", "native-notes/asr-tasks/sources",
+        new(ContractRequests.GetNoteAsrSources.Method, ContractRequests.GetNoteAsrSources.Path, "native-notes/asr-tasks/sources",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("offset", "int32", false), new("limit", "int32", false), new("includeUploading", "boolean", false) },
             new ContractHeader[] {  },
@@ -84,7 +84,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteAsrTask =
-        new("GET", "/api/v1/native-notes/asr-tasks/{taskId}", "native-notes/asr-tasks/{taskId}",
+        new(ContractRequests.GetNoteAsrTask.Method, ContractRequests.GetNoteAsrTask.Path, "native-notes/asr-tasks/{taskId}",
             new ContractHeader[] { new("taskId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -92,7 +92,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteAsrTaskSegments =
-        new("GET", "/api/v1/native-notes/asr-tasks/{taskId}/segments", "native-notes/asr-tasks/{taskId}/segments",
+        new(ContractRequests.GetNoteAsrTaskSegments.Method, ContractRequests.GetNoteAsrTaskSegments.Path, "native-notes/asr-tasks/{taskId}/segments",
             new ContractHeader[] { new("taskId", "uuid") },
             new ContractQueryParameter[] { new("offset", "int32", false), new("limit", "int32", false) },
             new ContractHeader[] {  },
@@ -100,7 +100,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedArtifacts =
-        new("GET", "/api/v1/native-notes/derived-artifacts", "native-notes/derived-artifacts",
+        new(ContractRequests.GetNoteDerivedArtifacts.Method, ContractRequests.GetNoteDerivedArtifacts.Path, "native-notes/derived-artifacts",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("noteId", "uuid", true) },
             new ContractHeader[] {  },
@@ -108,7 +108,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedArtifact =
-        new("GET", "/api/v1/native-notes/derived-artifacts/{artifactId}", "native-notes/derived-artifacts/{artifactId}",
+        new(ContractRequests.GetNoteDerivedArtifact.Method, ContractRequests.GetNoteDerivedArtifact.Path, "native-notes/derived-artifacts/{artifactId}",
             new ContractHeader[] { new("artifactId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -116,7 +116,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation SaveNoteDerivedManualRevision =
-        new("POST", "/api/v1/native-notes/derived-artifacts/{artifactId}/manual-revisions", "native-notes/derived-artifacts/{artifactId}/manual-revisions",
+        new(ContractRequests.SaveNoteDerivedManualRevision.Method, ContractRequests.SaveNoteDerivedManualRevision.Path, "native-notes/derived-artifacts/{artifactId}/manual-revisions",
             new ContractHeader[] { new("artifactId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -124,7 +124,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation SelectNoteDerivedArtifactVersion =
-        new("POST", "/api/v1/native-notes/derived-artifacts/{artifactId}/select", "native-notes/derived-artifacts/{artifactId}/select",
+        new(ContractRequests.SelectNoteDerivedArtifactVersion.Method, ContractRequests.SelectNoteDerivedArtifactVersion.Path, "native-notes/derived-artifacts/{artifactId}/select",
             new ContractHeader[] { new("artifactId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -132,7 +132,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedArtifactVersion =
-        new("GET", "/api/v1/native-notes/derived-artifacts/{artifactId}/versions/{versionId}", "native-notes/derived-artifacts/{artifactId}/versions/{versionId}",
+        new(ContractRequests.GetNoteDerivedArtifactVersion.Method, ContractRequests.GetNoteDerivedArtifactVersion.Path, "native-notes/derived-artifacts/{artifactId}/versions/{versionId}",
             new ContractHeader[] { new("artifactId", "uuid"), new("versionId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -140,7 +140,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedTasks =
-        new("GET", "/api/v1/native-notes/derived-tasks", "native-notes/derived-tasks",
+        new(ContractRequests.GetNoteDerivedTasks.Method, ContractRequests.GetNoteDerivedTasks.Path, "native-notes/derived-tasks",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("noteId", "uuid", false) },
             new ContractHeader[] {  },
@@ -148,7 +148,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation StartNoteDerivedTask =
-        new("POST", "/api/v1/native-notes/derived-tasks", "native-notes/derived-tasks",
+        new(ContractRequests.StartNoteDerivedTask.Method, ContractRequests.StartNoteDerivedTask.Path, "native-notes/derived-tasks",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -156,7 +156,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedDestinations =
-        new("GET", "/api/v1/native-notes/derived-tasks/destinations", "native-notes/derived-tasks/destinations",
+        new(ContractRequests.GetNoteDerivedDestinations.Method, ContractRequests.GetNoteDerivedDestinations.Path, "native-notes/derived-tasks/destinations",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("purpose", "plain-string", false) },
             new ContractHeader[] {  },
@@ -164,7 +164,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedSources =
-        new("GET", "/api/v1/native-notes/derived-tasks/sources", "native-notes/derived-tasks/sources",
+        new(ContractRequests.GetNoteDerivedSources.Method, ContractRequests.GetNoteDerivedSources.Path, "native-notes/derived-tasks/sources",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("offset", "int32", false), new("limit", "int32", false) },
             new ContractHeader[] {  },
@@ -172,7 +172,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedTask =
-        new("GET", "/api/v1/native-notes/derived-tasks/{taskId}", "native-notes/derived-tasks/{taskId}",
+        new(ContractRequests.GetNoteDerivedTask.Method, ContractRequests.GetNoteDerivedTask.Path, "native-notes/derived-tasks/{taskId}",
             new ContractHeader[] { new("taskId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -180,7 +180,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation RetryNoteDerivedTask =
-        new("POST", "/api/v1/native-notes/derived-tasks/{taskId}/retry", "native-notes/derived-tasks/{taskId}/retry",
+        new(ContractRequests.RetryNoteDerivedTask.Method, ContractRequests.RetryNoteDerivedTask.Path, "native-notes/derived-tasks/{taskId}/retry",
             new ContractHeader[] { new("taskId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -188,7 +188,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedTaskSteps =
-        new("GET", "/api/v1/native-notes/derived-tasks/{taskId}/steps", "native-notes/derived-tasks/{taskId}/steps",
+        new(ContractRequests.GetNoteDerivedTaskSteps.Method, ContractRequests.GetNoteDerivedTaskSteps.Path, "native-notes/derived-tasks/{taskId}/steps",
             new ContractHeader[] { new("taskId", "uuid") },
             new ContractQueryParameter[] { new("offset", "int32", false), new("limit", "int32", false) },
             new ContractHeader[] {  },
@@ -196,7 +196,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation StopNoteDerivedTask =
-        new("POST", "/api/v1/native-notes/derived-tasks/{taskId}/stop", "native-notes/derived-tasks/{taskId}/stop",
+        new(ContractRequests.StopNoteDerivedTask.Method, ContractRequests.StopNoteDerivedTask.Path, "native-notes/derived-tasks/{taskId}/stop",
             new ContractHeader[] { new("taskId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -204,7 +204,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteProcessingStatus =
-        new("GET", "/api/v1/native-notes/processing", "native-notes/processing",
+        new(ContractRequests.GetNoteProcessingStatus.Method, ContractRequests.GetNoteProcessingStatus.Path, "native-notes/processing",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("noteId", "uuid", true), new("versionId", "uuid", true) },
             new ContractHeader[] {  },
@@ -212,7 +212,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteTaskSuggestions =
-        new("GET", "/api/v1/native-notes/task-suggestions", "native-notes/task-suggestions",
+        new(ContractRequests.GetNoteTaskSuggestions.Method, ContractRequests.GetNoteTaskSuggestions.Path, "native-notes/task-suggestions",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("noteId", "uuid", false), new("status", "enum", false, new string[] { "Draft", "Confirmed", "Dismissed" }) },
             new ContractHeader[] {  },
@@ -220,7 +220,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation StartNoteTaskSuggestionExtraction =
-        new("POST", "/api/v1/native-notes/task-suggestions/extractions", "native-notes/task-suggestions/extractions",
+        new(ContractRequests.StartNoteTaskSuggestionExtraction.Method, ContractRequests.StartNoteTaskSuggestionExtraction.Path, "native-notes/task-suggestions/extractions",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -228,7 +228,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteTaskSuggestionExtraction =
-        new("GET", "/api/v1/native-notes/task-suggestions/extractions/{id}", "native-notes/task-suggestions/extractions/{id}",
+        new(ContractRequests.GetNoteTaskSuggestionExtraction.Method, ContractRequests.GetNoteTaskSuggestionExtraction.Path, "native-notes/task-suggestions/extractions/{id}",
             new ContractHeader[] { new("id", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -236,7 +236,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteTaskSuggestion =
-        new("GET", "/api/v1/native-notes/task-suggestions/{id}", "native-notes/task-suggestions/{id}",
+        new(ContractRequests.GetNoteTaskSuggestion.Method, ContractRequests.GetNoteTaskSuggestion.Path, "native-notes/task-suggestions/{id}",
             new ContractHeader[] { new("id", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -244,7 +244,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation UpdateNoteTaskSuggestion =
-        new("PUT", "/api/v1/native-notes/task-suggestions/{id}", "native-notes/task-suggestions/{id}",
+        new(ContractRequests.UpdateNoteTaskSuggestion.Method, ContractRequests.UpdateNoteTaskSuggestion.Path, "native-notes/task-suggestions/{id}",
             new ContractHeader[] { new("id", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -252,7 +252,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation ConfirmNoteTaskSuggestion =
-        new("POST", "/api/v1/native-notes/task-suggestions/{id}/confirm", "native-notes/task-suggestions/{id}/confirm",
+        new(ContractRequests.ConfirmNoteTaskSuggestion.Method, ContractRequests.ConfirmNoteTaskSuggestion.Path, "native-notes/task-suggestions/{id}/confirm",
             new ContractHeader[] { new("id", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -260,7 +260,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation DismissNoteTaskSuggestion =
-        new("POST", "/api/v1/native-notes/task-suggestions/{id}/dismiss", "native-notes/task-suggestions/{id}/dismiss",
+        new(ContractRequests.DismissNoteTaskSuggestion.Method, ContractRequests.DismissNoteTaskSuggestion.Path, "native-notes/task-suggestions/{id}/dismiss",
             new ContractHeader[] { new("id", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -268,7 +268,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation BeginNoteMaterialUpload =
-        new("POST", "/api/v1/native-notes/versions", "native-notes/versions",
+        new(ContractRequests.BeginNoteMaterialUpload.Method, ContractRequests.BeginNoteMaterialUpload.Path, "native-notes/versions",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -276,7 +276,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteMaterialVersion =
-        new("GET", "/api/v1/native-notes/versions/{versionId}", "native-notes/versions/{versionId}",
+        new(ContractRequests.GetNoteMaterialVersion.Method, ContractRequests.GetNoteMaterialVersion.Path, "native-notes/versions/{versionId}",
             new ContractHeader[] { new("versionId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -284,7 +284,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation CompleteNoteMaterialUpload =
-        new("POST", "/api/v1/native-notes/versions/{versionId}/complete", "native-notes/versions/{versionId}/complete",
+        new(ContractRequests.CompleteNoteMaterialUpload.Method, ContractRequests.CompleteNoteMaterialUpload.Path, "native-notes/versions/{versionId}/complete",
             new ContractHeader[] { new("versionId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -292,7 +292,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation DownloadNoteMaterialFile =
-        new("GET", "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}", "native-notes/versions/{versionId}/files/{fileIndex}",
+        new(ContractRequests.DownloadNoteMaterialFile.Method, ContractRequests.DownloadNoteMaterialFile.Path, "native-notes/versions/{versionId}/files/{fileIndex}",
             new ContractHeader[] { new("versionId", "uuid"), new("fileIndex", "int32") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -300,7 +300,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json", "application/octet-stream", "audio/ogg", "audio/wav", "image/jpeg", "image/png", "image/webp", "text/markdown; charset=utf-8" },
             new ContractHeader[] { new("Cache-Control", "plain-string"), new("Content-Disposition", "plain-string"), new("X-Content-SHA256", "sha256"), new("X-Content-Type-Options", "plain-string") });
     public static readonly ContractOperation DeleteNoteMaterialPart =
-        new("DELETE", "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}", "native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}",
+        new(ContractRequests.DeleteNoteMaterialPart.Method, ContractRequests.DeleteNoteMaterialPart.Path, "native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}",
             new ContractHeader[] { new("versionId", "uuid"), new("fileIndex", "int32"), new("partIndex", "int32") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -308,7 +308,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation UploadNoteMaterialPart =
-        new("PUT", "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}", "native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}",
+        new(ContractRequests.UploadNoteMaterialPart.Method, ContractRequests.UploadNoteMaterialPart.Path, "native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}",
             new ContractHeader[] { new("versionId", "uuid"), new("fileIndex", "int32"), new("partIndex", "int32") },
             new ContractQueryParameter[] { new("sha256", "plain-string", true) },
             new ContractHeader[] {  },
@@ -316,7 +316,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation PromoteNoteMaterialVersion =
-        new("POST", "/api/v1/native-notes/versions/{versionId}/promote", "native-notes/versions/{versionId}/promote",
+        new(ContractRequests.PromoteNoteMaterialVersion.Method, ContractRequests.PromoteNoteMaterialVersion.Path, "native-notes/versions/{versionId}/promote",
             new ContractHeader[] { new("versionId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -324,7 +324,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNativeNoteCurrent =
-        new("GET", "/api/v1/native-notes/{noteId}/current", "native-notes/{noteId}/current",
+        new(ContractRequests.GetNativeNoteCurrent.Method, ContractRequests.GetNativeNoteCurrent.Path, "native-notes/{noteId}/current",
             new ContractHeader[] { new("noteId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -332,7 +332,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteMaterialVersions =
-        new("GET", "/api/v1/native-notes/{noteId}/versions", "native-notes/{noteId}/versions",
+        new(ContractRequests.GetNoteMaterialVersions.Method, ContractRequests.GetNoteMaterialVersions.Path, "native-notes/{noteId}/versions",
             new ContractHeader[] { new("noteId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },

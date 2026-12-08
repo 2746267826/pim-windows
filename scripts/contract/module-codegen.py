@@ -6,6 +6,7 @@ from collections import defaultdict
 from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import re
 import sys
 
 
@@ -93,7 +94,15 @@ def csharp(generator, all_docs, groups):
     files[prefix / "ContractOperations.cs"] = header + definition.replace(
         "public sealed class ContractOperation", "public sealed partial class ContractOperation", 1)
     for name, entries in methods.items():
-        lines = [line for entry in entries for line in generator.render_operation_entry(entry, contract)]
+        lines = []
+        for entry in entries:
+            identifier = entry["apiClient"].removesuffix("Async")
+            target = f"ContractRequests.{identifier}"
+            rendered = generator.render_operation_entry(entry, contract)
+            for line in rendered:
+                if match := re.match(r'^(\s+new\()"[A-Z]+", "[^"]+", (.+)$', line):
+                    line = f"{match[1]}{target}.Method, {target}.Path, {match[2]}"
+                lines.append(line)
         files[prefix / f"ContractOperations{title(name)}.cs"] = (
             header + "public sealed partial class ContractOperation\n{\n" + "\n".join(lines).rstrip() + "\n}\n")
     return files

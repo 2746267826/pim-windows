@@ -4,7 +4,7 @@ namespace Pim.Client.Core.Contract;
 public sealed partial class ContractOperation
 {
     public static readonly ContractOperation GetClientShellLatest =
-        new("GET", "/api/client/shell/latest", "../client/shell/latest",
+        new(ContractRequests.GetClientShellLatest.Method, ContractRequests.GetClientShellLatest.Path, "../client/shell/latest",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -12,7 +12,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation ReportDaemonHeartbeat =
-        new("POST", "/api/v1/daemon/heartbeat", "daemon/heartbeat",
+        new(ContractRequests.ReportDaemonHeartbeat.Method, ContractRequests.ReportDaemonHeartbeat.Path, "daemon/heartbeat",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -20,7 +20,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation ReportPlannedOffline =
-        new("POST", "/api/v1/daemon/planned-offline", "daemon/planned-offline",
+        new(ContractRequests.ReportPlannedOffline.Method, ContractRequests.ReportPlannedOffline.Path, "daemon/planned-offline",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -28,7 +28,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetEndpointStatuses =
-        new("GET", "/api/v1/endpoints", "endpoints",
+        new(ContractRequests.GetEndpointStatuses.Method, ContractRequests.GetEndpointStatuses.Path, "endpoints",
             new ContractHeader[] {  },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -36,7 +36,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetEndpointCollectionQuality =
-        new("GET", "/api/v1/endpoints/{deviceId}/collection-quality", "endpoints/{deviceId}/collection-quality",
+        new(ContractRequests.GetEndpointCollectionQuality.Method, ContractRequests.GetEndpointCollectionQuality.Path, "endpoints/{deviceId}/collection-quality",
             new ContractHeader[] { new("deviceId", "plain-string") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -44,7 +44,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation ReportEndpointHeartbeat =
-        new("POST", "/api/v1/endpoints/{deviceId}/heartbeat", "endpoints/{deviceId}/heartbeat",
+        new(ContractRequests.ReportEndpointHeartbeat.Method, ContractRequests.ReportEndpointHeartbeat.Path, "endpoints/{deviceId}/heartbeat",
             new ContractHeader[] { new("deviceId", "plain-string") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
@@ -52,7 +52,7 @@ public sealed partial class ContractOperation
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation SendEndpointNotificationAction =
-        new("POST", "/api/v1/endpoints/{deviceId}/notification-actions", "endpoints/{deviceId}/notification-actions",
+        new(ContractRequests.SendEndpointNotificationAction.Method, ContractRequests.SendEndpointNotificationAction.Path, "endpoints/{deviceId}/notification-actions",
             new ContractHeader[] { new("deviceId", "plain-string") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },

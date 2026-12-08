@@ -91,19 +91,20 @@ def android_operations(root):
 
 def windows_operations(root):
     services = root / "src/client-windows/Pim.Client.Core/Services"
-    # Resolve typed operation identifiers from the existing generated C# table. The
-    # actual API method that references each identifier comes from the client code.
-    catalog_file = root / "src/client-windows/Pim.Client.Core/Contract/ContractOperations.cs"
+    boundary = root / "src/client-windows/Pim.Client.Core/Contract"
     catalog = {}
-    for file in sorted(catalog_file.parent.glob("ContractOperations*.cs")):
+    for file in sorted(boundary.glob("ContractRequests*.cs")):
         for name, method, path in re.findall(
-            r'public static readonly ContractOperation (\w+)\s*=\s*\n?\s*new\("([A-Z]+)", "([^"]+)"',
+            r'internal static readonly \(string Method, string Path\) (\w+)\s*=\s*\("([A-Z]+)", "([^"]+)"\);',
             source_text(file),
         ):
+            if name in catalog:
+                raise ContractError(f"Duplicate typed Windows request {name}")
             catalog[name] = (method, path)
     if not catalog:
-        raise ContractError("Failed to read the typed Windows operation table")
+        raise ContractError("Failed to read typed Windows request declarations")
     result = []
+    used_names = set()
     for file in services.glob("ApiClient*.cs"):
         source = source_text(file)
         for body in re.split(r'(?m)(?=^    (?:public|private|internal|protected)\s)', source):
@@ -113,8 +114,14 @@ def windows_operations(root):
             used = set(re.findall(r'ContractOperation\.(\w+)', body))
             if len(used) != 1 or not used <= catalog.keys():
                 raise ContractError(f"{file.name}: {method[1]} must use one known HTTP operation")
-            verb, route = catalog[next(iter(used))]
+            name = next(iter(used))
+            if method[1] != name + "Async" or name in used_names:
+                raise ContractError(f"{file.name}: request {name} must have one matching HTTP method")
+            used_names.add(name)
+            verb, route = catalog[name]
             result.append({"apiClient": method[1], "method": verb, "path": route})
+    if unused := catalog.keys() - used_names:
+        raise ContractError(f"Unused Windows request declarations: {sorted(unused)}")
     shell = root / "src/client-shell-windows/Pim.Shell.App/ShellWindow.xaml.cs"
     entry = re.search(r'GetFromJsonAsync<\w+>\(\$"[^"\n]*(/api/client/shell/[^"\n]+)"', source_text(shell))
     if not entry or not any(op["method"] == "GET" and op["path"] == entry[1] for op in result):
