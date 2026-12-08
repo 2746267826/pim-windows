@@ -2,11 +2,13 @@
 """Open or update an isolated client contract PR from the current API branch."""
 
 import argparse
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+from zoneinfo import ZoneInfo
 
 
 BRANCH = "contract-sync-linux/module-refresh"
@@ -29,7 +31,9 @@ def main():
     # records that immutable commit and the refresh never fetches a moving ref.
     ref = run("git", "ls-remote", "https://github.com/2746267826/pim-api.git",
               "refs/heads/master", output=True).split()[0]
-    work_order = os.environ.get("PIM_SYNC_WORK_ORDER", "WO-" + __import__("datetime").date.today().strftime("%Y%m%d") + "-99")
+    work_order = os.environ.get(
+        "PIM_SYNC_WORK_ORDER", f"WO-{datetime.now(ZoneInfo('Asia/Shanghai')):%Y%m%d}-99",
+    )
     if args.event_ref and args.event_ref != ref:
         print(f"Reconciling notification {args.event_ref} with current API {ref}")
     run("git", "fetch", "origin", "master")
@@ -52,7 +56,9 @@ def main():
     run("python3", "scripts/contract/module-codegen.py", "update")
     run("python3", "scripts/contract/module-input.py", "verify")
     run("python3", "scripts/contract/module-codegen.py", "check")
-    run("git", "add", "--", "contract/modules", "contract/locks", "scripts/contract/operations", "src")
+    generated = ("src/client-android/core/src/main/java/com/pim/core/contract"
+                 if repo.endswith("/pim-android") else "src/client-windows/Pim.Client.Core/Contract")
+    run("git", "add", "--", "contract/modules", "contract/locks", "scripts/contract/operations", generated)
     changed = run("git", "diff", "--cached", "--name-only", output=True).splitlines()
     if not changed:
         print("Client operation inputs already use these module contents")

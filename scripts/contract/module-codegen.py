@@ -27,7 +27,8 @@ def title(module):
 
 
 def group_methods(groups):
-    return {module: list({(entry["method"], entry["path"]): entry for entry in data["operations"]}.values())
+    return {module: list({(entry["method"], entry["path"]): entry for entry in data["operations"]
+                          if not entry.get("raw")}.values())
             for module, data in groups.items()}
 
 

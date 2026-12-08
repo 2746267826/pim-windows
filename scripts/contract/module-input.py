@@ -63,6 +63,8 @@ def android_operations(root):
         if "main" not in file.relative_to(network).parts:
             continue
         text = source_text(file)
+        if re.search(r"(?m)^\s*import retrofit2\.http\.\w+\s+as\b", text):
+            raise ContractError(f"Use the original Retrofit annotation name in {file}")
         parsed = lines.findall(text)
         if len(parsed) != len(candidates.findall(text)):
             raise ContractError(f"Unrecognized Retrofit endpoint declaration in {file}")
@@ -80,6 +82,10 @@ def android_operations(root):
     if not entry:
         raise ContractError("Cannot find the Android shell update request")
     result.append({"apiService": "shellCheckLatest", "method": "GET", "path": entry[1]})
+    entry = re.search(r'fetchStatus\("\$normalized(/[^"]+)"\)', source_text(shell.with_name("HealthChecker.kt")))
+    if not entry:
+        raise ContractError("Cannot find the Android shell health request")
+    result.append({"apiService": "shellCheckHealth", "method": "GET", "path": entry[1], "raw": True})
     return result
 
 
@@ -113,6 +119,10 @@ def windows_operations(root):
     entry = re.search(r'GetFromJsonAsync<\w+>\(\$"[^"\n]*(/api/client/shell/[^"\n]+)"', source_text(shell))
     if not entry or not any(op["method"] == "GET" and op["path"] == entry[1] for op in result):
         raise ContractError("The Windows shell update must use the declared GET endpoint")
+    entry = re.search(r'GetAsync\(new Uri\(\$"[^"\n]*(/health)"', source_text(shell.with_name("ServerHealthClient.cs")))
+    if not entry:
+        raise ContractError("Cannot find the Windows shell health request")
+    result.append({"method": "GET", "path": entry[1], "raw": True})
     return result
 
 
@@ -125,7 +135,7 @@ def operation_files(root, layout):
     for entry in entries:
         groups[route_module(layout, entry["path"])].append(entry)
     return {key: {"schemaVersion": 1, "operations": sorted(values, key=lambda row: (
-        row["path"], row["method"], row.get("apiService", row.get("apiClient"))))}
+        row["path"], row["method"], row.get("apiService", row.get("apiClient", ""))))}
         for key, values in groups.items()}
 
 
@@ -217,6 +227,9 @@ def compose(documents):
                       if key not in {"paths", "components"}}
             result["paths"] = {}
             result["components"] = {}
+        for field in ("openapi", "security", "servers", "x-pim-transport-security"):
+            if result.get(field) != document.get(field):
+                raise ContractError(f"{name}: conflicting locked OpenAPI metadata for {field}")
         for path, operation in document["paths"].items():
             if path in result["paths"]:
                 raise ContractError(f"{path} belongs to multiple client modules")
@@ -356,7 +369,7 @@ def assemble(directory, group_dir, groups, args):
     aggregate = compose(documents)
     save(target / "openapi.json", aggregate)
     unique = {(entry["method"], entry["path"]): entry
-              for data in groups.values() for entry in data["operations"]}
+              for data in groups.values() for entry in data["operations"] if not entry.get("raw")}
     save(target / "operations.json", {"schemaVersion": 1, "operations": [unique[key] for key in sorted(unique)]})
 
 

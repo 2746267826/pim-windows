@@ -337,6 +337,9 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+
       - name: Check contract module claims
         if: github.event_name == 'pull_request'
         env:

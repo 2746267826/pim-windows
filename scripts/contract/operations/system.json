@@ -4,6 +4,11 @@
       "apiClient": "GetApiVersionAsync",
       "method": "GET",
       "path": "/api/version"
+    },
+    {
+      "method": "GET",
+      "path": "/health",
+      "raw": true
     }
   ],
   "schemaVersion": 1

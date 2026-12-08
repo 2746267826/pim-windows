@@ -1,23 +1,6 @@
 name: Contract sync
 
-# 契约同步接收端（对应 pim-api#415 方案 A）。
-#
-# pim-api 在 master 上检测到 contract/openapi.json 变化、且契约通过了它的硬校验后，
-# 会向本仓发 repository_dispatch（event_type: contract-updated）。这里收到后：
-#   1) 按通知里带的不可变 ref 取契约字节（不是"取当时的 master"，避免刷出与通知不符的快照）；
-#   2) 一步到底地刷新：快照 + provenance（将来本仓引入契约生成物后，生成步骤必须一并绑进来）；
-#   3) 用 GitHub App 的 installation token 推分支、开一个**需要人工 review** 的 PR。
-#
-# 为什么用 App token 而不是默认 GITHUB_TOKEN：
-#   GitHub 的防递归机制规定「用 GITHUB_TOKEN 推的分支不会再触发后续工作流」，
-#   刷新 PR 上会没有任何检查结果，而本仓要求 CI 绿才能合（何况本仓还有 pr-metadata 门禁，
-#   它只在 PR 事件上真的校验标题/正文/分支名）。App token 是另一个身份，推送会正常触发 CI。
-#
-# 自动开的 PR 必须能过本仓的 pr-metadata 门禁：分支名 {agent}-{os}/{topic}、
-# 标题中英双语、正文含四个双语章节 —— 这三条由 scripts/ci/contract-sync-pr.sh 生成，
-# 并且可以用仓内真实的 scripts/ci/check-pr-metadata.mjs 离线复核。
-#
-# 幂等与安全：刷出来没有差异就不产生提交、不动 PR；通知里的 sha256 对不上则失败退出。
+# Verify and synchronize client module locks from API master.
 
 on:
   repository_dispatch:

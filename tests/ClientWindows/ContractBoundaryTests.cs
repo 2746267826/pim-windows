@@ -137,6 +137,7 @@ public class ContractBoundaryTests
         {
             using var document = JsonDocument.Parse(File.ReadAllText(file));
             return document.RootElement.GetProperty("operations").EnumerateArray()
+                .Where(entry => entry.TryGetProperty("apiClient", out _))
                 .Select(entry => entry.Clone()).ToArray();
         }).ToList();
     }
@@ -224,7 +225,7 @@ public class ContractBoundaryTests
 
 /// <summary>
 /// 接口边界契约化的**行为**证据：真实装配 <see cref="ApiClient"/>（桩传输层拦截请求），
-/// 逐个 operation 断言「实际发出的 HTTP 方法 + 路径 + JSON 字段」与 <c>contract/openapi.json</c> 一致。
+/// 逐个 operation 断言「实际发出的 HTTP 方法 + 路径 + JSON 字段」与 <c>contract/modules/</c> 一致。
 ///
 /// 与 <see cref="ContractBoundaryTests"/> 的分工：那边证明「边界的形状受约束」（源码/反射/哈希），
 /// 这边证明「边界真的按契约收发」——请求体字段集合与契约 schema 的属性集合**逐个相等**，
