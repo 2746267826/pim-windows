@@ -39,6 +39,13 @@ class ModuleInputTests(unittest.TestCase):
         with self.assertRaises(inputs.ContractError):
             inputs.route_module(self.layout, "/api/{path}")
 
+    def test_shared_types_have_one_tracked_definition(self):
+        types = inputs.tracked_shared(self.directory)["components"]["schemas"]
+        self.assertIn("StringApiResponse", types)
+        for name in self.groups:
+            doc = inputs.load(self.directory / "modules" / f"{name}.json")
+            self.assertTrue(types.keys().isdisjoint(doc["components"].get("schemas", {})), name)
+
 
 if __name__ == "__main__":
     unittest.main()

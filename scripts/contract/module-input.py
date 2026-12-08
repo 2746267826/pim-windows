@@ -174,7 +174,7 @@ def keep_components(all_components, roots):
     return result
 
 
-def select(document, shared, operations):
+def select(document, shared, operations, *, bundle=True):
     view = deepcopy(document)
     shared_defs = shared.get("components", {})
     local = view.pop("components", {})
@@ -199,6 +199,7 @@ def select(document, shared, operations):
                     raise ContractError(f"Redefined shared component {kind}/{name}")
             else:
                 group[name] = definition
+    # Normalize the selected operations and component dependencies for generators.
     for node, pointer in refs([view, combined]):
         if pointer.startswith("../shared.json" + REF):
             node["$ref"] = pointer.removeprefix("../shared.json")
@@ -216,6 +217,26 @@ def select(document, shared, operations):
     if metadata := shared.get("x-pim-transport-security"):
         view["x-pim-transport-security"] = metadata
     view["components"] = keep_components(combined, roots)
+    if not bundle:
+        # Keep the canonical shared set in one file in the checkout. A standalone
+        # OpenAPI package is created only when the generator or validator needs it.
+        view.pop("security", None)
+        view.pop("x-pim-transport-security", None)
+        included = view["components"]
+        for kind, entries in list(included.items()):
+            for name in entries.keys() & shared_defs.get(kind, {}).keys():
+                del entries[name]
+            if not entries:
+                del included[kind]
+        for kind, name in roots:
+            if kind == "securitySchemes" and name in shared_defs.get(kind, {}):
+                included.setdefault(kind, {})[name] = {
+                    "$ref": f"../shared.json#/components/{kind}/{name}",
+                }
+        for node, pointer in refs(view):
+            kind, name = pointer_key(pointer.removeprefix("../shared.json"))
+            if name in shared_defs.get(kind, {}):
+                node["$ref"] = "../shared.json" + pointer.removeprefix("../shared.json")
     return view
 
 
@@ -262,41 +283,51 @@ def record(ref, path, content):
             "sourcePath": path, "sourceUrl": f"{RAW}/{ref}/{path}"}
 
 
-def read_lock(path, name):
+def read_lock(path, source_path):
     lock = load(path)
-    expected = {f"contract/modules/{name}.json", "contract/shared.json"}
-    files = lock["sources"]
     if lock["schemaVersion"] != 1 or not SHA.fullmatch(lock["commit"]):
-        raise ContractError(f"Invalid lock version or commit for {name}")
-    if {source["sourcePath"] for source in files} != expected or len(files) != len(expected):
-        raise ContractError(f"Invalid source list for {name}")
-    return lock["commit"], files
+        raise ContractError(f"Invalid lock version or commit for {path.name}")
+    source = lock["source"]
+    if source["sourcePath"] != source_path or source["commit"] != lock["commit"]:
+        raise ContractError(f"Invalid source for {path.name}")
+    return lock
 
 
-def locked_documents(directory, groups, local=None, verify=False):
+def locked_source(lock, local):
+    source = lock["source"]
+    commit = source["commit"]
+    path = source["sourcePath"]
+    raw = fetch(commit, path, local)
+    if source != record(commit, path, raw):
+        raise ContractError(f"Source bytes or provenance mismatch for {path}")
+    return json.loads(raw)
+
+
+def tracked_shared(directory, local=None, verify=False):
+    shared = load(directory / "shared.json")
+    lock = read_lock(directory / "locks/shared.json", "contract/shared.json")
+    if lock["snapshotSha256"] != hashlib.sha256(encode(shared)).hexdigest():
+        raise ContractError("Shared snapshot hash differs from the lock")
+    if verify and locked_source(lock, local) != shared:
+        raise ContractError("Vendored shared contract differs from its pinned source")
+    return shared
+
+
+def locked_documents(directory, groups, local=None, verify=False, shared=None):
     docs = {}
-    by_ref = {}
+    if shared is None:
+        shared = tracked_shared(directory, local, verify)
     for name, operations in groups.items():
         snap = load(directory / "modules" / f"{name}.json")
         lock_path = directory / "locks" / f"{name}.json"
-        commit, sources = read_lock(lock_path, name)
-        if load(lock_path)["snapshotSha256"] != hashlib.sha256(encode(snap)).hexdigest():
+        lock = read_lock(lock_path, f"contract/modules/{name}.json")
+        if lock["snapshotSha256"] != hashlib.sha256(encode(snap)).hexdigest():
             raise ContractError(f"{name}: snapshot hash differs from the lock")
         if verify:
-            files = {}
-            for source in sources:
-                path = source["sourcePath"]
-                target = (commit, path)
-                if target not in by_ref:
-                    by_ref[target] = fetch(commit, path, local)
-                raw = by_ref[target]
-                if source != record(commit, path, raw):
-                    raise ContractError(f"{name}: source bytes or provenance mismatch for {path}")
-                files[path] = json.loads(raw)
-            expected = select(files[f"contract/modules/{name}.json"], files["contract/shared.json"], operations)
+            expected = select(locked_source(lock, local), shared, operations, bundle=False)
             if expected != snap:
                 raise ContractError(f"{name}: vendored module differs from its pinned contract")
-        docs[name] = snap
+        docs[name] = select(snap, shared, operations)
     return docs
 
 
@@ -326,30 +357,38 @@ def refresh(directory, group_dir, layout, groups, args):
     chosen = set(args.module or groups)
     if chosen - groups.keys():
         raise ContractError(f"No client operations for {sorted(chosen - groups.keys())}")
-    if any(lock.stem not in groups for lock in (directory / "locks").glob("*.json")):
+    if any(lock.stem not in groups and lock.stem != "shared" for lock in (directory / "locks").glob("*.json")):
         raise ContractError("Remove the unused module's operation list, snapshot, lock and generated files together")
     source_routing = fetch(commit, "contract/routing.json", args.local_upstream)
     if json.loads(source_routing) != layout:
         raise ContractError("Upstream module routing has changed. Review contract/routing.json before updating locks.")
     shared_path = "contract/shared.json"
-    shared = fetch(commit, shared_path, args.local_upstream)
+    shared_raw = fetch(commit, shared_path, args.local_upstream)
+    shared = json.loads(shared_raw)
     new = {}
     for name in sorted(chosen):
         path = f"contract/modules/{name}.json"
         data = fetch(commit, path, args.local_upstream)
-        document = select(json.loads(data), json.loads(shared), groups[name])
-        new[name] = (document, {"schemaVersion": 1, "commit": commit, "sources": [
-            record(commit, path, data), record(commit, shared_path, shared)],
-            "snapshotSha256": hashlib.sha256(encode(document)).hexdigest()})
-    documents = locked_documents(directory, {name: entry for name, entry in groups.items() if name not in chosen})
-    documents.update({name: entry[0] for name, entry in new.items()})
+        document = select(json.loads(data), shared, groups[name], bundle=False)
+        new[name] = (document, {"schemaVersion": 1, "commit": commit, "source": record(commit, path, data),
+                                "snapshotSha256": hashlib.sha256(encode(document)).hexdigest()})
+    documents = locked_documents(directory, {name: entry for name, entry in groups.items() if name not in chosen},
+                                 shared=shared)
+    documents.update({name: select(entry[0], shared, groups[name]) for name, entry in new.items()})
     compose(documents)
+    shared_new = {"schemaVersion": 1, "commit": commit, "source": record(commit, shared_path, shared_raw),
+                  "snapshotSha256": hashlib.sha256(encode(shared)).hexdigest()}
+    shared_lock = directory / "locks/shared.json"
+    if not shared_lock.is_file() or load(shared_lock).get("snapshotSha256") != shared_new["snapshotSha256"] or args.pin:
+        save(directory / "shared.json", shared)
+        save(shared_lock, shared_new)
     for name, (document, lock) in new.items():
         save(group_dir / f"{name}.json", groups[name])
         save(directory / "modules" / f"{name}.json", document)
         lock_path = directory / "locks" / f"{name}.json"
         previous = load(lock_path) if lock_path.is_file() else {}
-        if previous.get("snapshotSha256") != lock["snapshotSha256"] or args.pin:
+        if (previous.get("snapshotSha256") != lock["snapshotSha256"]
+                or "source" not in previous or args.pin):
             save(lock_path, lock)
 
 
@@ -357,8 +396,9 @@ def assemble(directory, group_dir, groups, args):
     assert_operation_files(group_dir, groups)
     for folder in ("modules", "locks"):
         names = {f.stem for f in (directory / folder).glob("*.json")}
-        if names != groups.keys():
-            raise ContractError(f"Stale or missing {folder}: {sorted(names ^ groups.keys())}")
+        expected = groups.keys() | ({"shared"} if folder == "locks" else set())
+        if names != expected:
+            raise ContractError(f"Stale or missing {folder}: {sorted(names ^ expected)}")
     documents = locked_documents(directory, groups, args.local_upstream, args.command == "verify")
     if args.command == "verify":
         compose(documents)
@@ -388,7 +428,7 @@ def latest(directory, groups, layout, args):
             changed.append(name)
     if changed:
         raise ContractError(f"Upstream changes need a refreshed lock for {', '.join(changed)}")
-    print("Selected client modules match current API master")
+    print("Selected client modules match the verified API reference")
 
 
 def main():

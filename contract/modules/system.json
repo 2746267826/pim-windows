@@ -77,32 +77,6 @@
           "timestamp"
         ],
         "type": "object"
-      },
-      "StringApiResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "code": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "data": {
-            "nullable": true,
-            "type": "string"
-          },
-          "message": {
-            "type": "string"
-          },
-          "timestamp": {
-            "format": "date-time",
-            "type": "string"
-          }
-        },
-        "required": [
-          "code",
-          "message",
-          "timestamp"
-        ],
-        "type": "object"
       }
     }
   },
@@ -129,7 +103,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StringApiResponse"
+                  "$ref": "../shared.json#/components/schemas/StringApiResponse"
                 }
               }
             },
@@ -158,7 +132,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StringApiResponse"
+                  "$ref": "../shared.json#/components/schemas/StringApiResponse"
                 }
               }
             },
@@ -169,47 +143,6 @@
           "Pim.Api"
         ]
       }
-    }
-  },
-  "x-pim-transport-security": {
-    "enforcement": "Non-Development/Test environments default to PIM_REQUIRE_HTTPS=true, PIM_ALLOW_LOOPBACK_CLEARTEXT=false and a 31536000-second HSTS age. Cleartext requests to non-exempt paths return HTTP 426 with envelope code 42600 when a trusted reverse proxy does not supply X-Forwarded-Proto: https.",
-    "exemptPathPrefixes": [
-      "/.well-known/acme-challenge/"
-    ],
-    "exemptPaths": [
-      "/health",
-      "/health/live",
-      "/health/ready",
-      "/api/version",
-      "/metrics"
-    ],
-    "hsts": {
-      "name": "Strict-Transport-Security",
-      "value": "max-age=<PIM_HSTS_MAX_AGE_SECONDS>; default 31536000 outside Development/Test, omitted when 0"
-    },
-    "rejection": {
-      "bodyCode": 42600,
-      "contentType": "application/json",
-      "headers": [
-        "X-Pim-Request-Scheme",
-        "X-Pim-Transport",
-        "Upgrade",
-        "Cache-Control"
-      ],
-      "status": 426
-    },
-    "requestSchemeHeader": {
-      "name": "X-Pim-Request-Scheme",
-      "presentOn": "every HTTP response",
-      "value": "effective request scheme after trusted X-Forwarded-Proto processing (http or https)"
-    },
-    "transportHeader": {
-      "name": "X-Pim-Transport",
-      "presentOn": "cleartext requests while PIM_REQUIRE_HTTPS=true, and every HTTP 426 transport rejection",
-      "values": [
-        "cleartext",
-        "https-required"
-      ]
     }
   }
 }

@@ -11,7 +11,7 @@ import tempfile
 from zoneinfo import ZoneInfo
 
 
-BRANCH = "contract-sync-linux/module-refresh"
+BRANCH_PREFIX = "contract-sync-linux/modules-"
 
 
 def run(*command, output=False):
@@ -36,29 +36,33 @@ def main():
     )
     if args.event_ref and args.event_ref != ref:
         print(f"Reconciling notification {args.event_ref} with current API {ref}")
-    run("git", "fetch", "origin", "master")
-    open_prs = read_json("gh", "pr", "list", "--repo", repo, "--head", BRANCH,
-                        "--state", "open", "--json", "number,author")
-    remote = run("git", "ls-remote", "origin", f"refs/heads/{BRANCH}", output=True).strip()
+    run("git", "fetch", "origin", "refs/heads/master:refs/remotes/origin/master")
+    open_prs = read_json("gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "200",
+                        "--json", "number,author,headRefName")
+    open_prs = [pr for pr in open_prs if pr["headRefName"].startswith(BRANCH_PREFIX)]
+    if len(open_prs) > 1:
+        raise SystemExit("More than one module refresh PR is open")
     if open_prs and open_prs[0]["author"]["login"] not in {"pim-contract-sync", "pim-contract-sync[bot]"}:
         raise SystemExit("The module refresh branch belongs to a maintainer")
-    if remote:
-        run("git", "fetch", "origin", BRANCH)
+    branch = open_prs[0]["headRefName"] if open_prs else BRANCH_PREFIX + ref[:12]
+    if open_prs:
+        run("git", "fetch", "origin", branch)
         history = run("git", "log", "origin/master..FETCH_HEAD", "--format=%ae", output=True).splitlines()
         if any("pim-contract-sync" not in author or not author.endswith("@users.noreply.github.com")
                for author in history):
             raise SystemExit("The module refresh branch contains maintainer commits")
-        run("git", "checkout", "-B", BRANCH, "FETCH_HEAD")
+        run("git", "checkout", "-B", branch, "FETCH_HEAD")
         run("git", "merge", "--no-edit", "origin/master")
     else:
-        run("git", "checkout", "-B", BRANCH, "origin/master")
+        run("git", "checkout", "-B", branch, "origin/master")
     run("python3", "scripts/contract/module-input.py", "refresh", "--ref", ref)
     run("python3", "scripts/contract/module-codegen.py", "update")
     run("python3", "scripts/contract/module-input.py", "verify")
     run("python3", "scripts/contract/module-codegen.py", "check")
     generated = ("src/client-android/core/src/main/java/com/pim/core/contract"
                  if repo.endswith("/pim-android") else "src/client-windows/Pim.Client.Core/Contract")
-    run("git", "add", "--", "contract/modules", "contract/locks", "scripts/contract/operations", generated)
+    run("git", "add", "--", "contract/modules", "contract/shared.json", "contract/locks",
+        "scripts/contract/operations", generated)
     changed = run("git", "diff", "--cached", "--name-only", output=True).splitlines()
     if not changed:
         print("Client operation inputs already use these module contents")
@@ -67,7 +71,7 @@ def main():
     run("git", "commit", "-m", title)
     # A newer update or any manual push to the same branch causes a normal
     # fast-forward push rejection, preserving the remote branch contents.
-    run("git", "push", "origin", f"HEAD:refs/heads/{BRANCH}")
+    run("git", "push", "origin", f"HEAD:refs/heads/{branch}")
     files = run("git", "diff", "--name-only", "origin/master...HEAD", output=True).splitlines()
     modules = sorted({Path(file).stem for file in files if file.startswith("contract/locks/")})
     labels = [item for module in modules for item in ("--add-label", f"contract:{module}")]
@@ -90,7 +94,7 @@ def main():
             encoding="utf-8",
         )
         labels = [item for module in modules for item in ("--label", f"contract:{module}")]
-        run("gh", "pr", "create", "--repo", repo, "--base", "master", "--head", BRANCH,
+        run("gh", "pr", "create", "--repo", repo, "--base", "master", "--head", branch,
             "--title", title, "--body-file", str(body), *labels)
 
 
