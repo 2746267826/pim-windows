@@ -100,7 +100,7 @@ public class EndpointHeartbeatReporterTests
     /// <summary>契约里 <c>EndpointHeartbeatRequest</c> 的属性名与 required 列表（唯一真源是快照本身）。</summary>
     private static (IReadOnlyList<string> Properties, IReadOnlyList<string> Required) HeartbeatRequestSchema()
     {
-        using var contract = JsonDocument.Parse(RepoSource("contract", "openapi.json"));
+        using var contract = Pim.UnitTests.ClientWindows.ContractBoundaryTests.ReadLockedContract();
         var schema = contract.RootElement
             .GetProperty("components")
             .GetProperty("schemas")

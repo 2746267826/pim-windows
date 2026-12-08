@@ -1,0 +1,2203 @@
+{
+  "components": {
+    "headers": {
+      "X-Pim-Request-Scheme": {
+        "description": "Effective request scheme after trusted X-Forwarded-Proto processing. Present on every HTTP response, including transport rejections.",
+        "schema": {
+          "enum": [
+            "http",
+            "https"
+          ],
+          "type": "string"
+        }
+      },
+      "X-Pim-Transport": {
+        "description": "Transport marker: cleartext on cleartext requests while HTTPS enforcement is enabled, https-required on every HTTP 426 transport rejection.",
+        "schema": {
+          "enum": [
+            "cleartext",
+            "https-required"
+          ],
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "PimHttpsRequired": {
+        "content": {
+          "application/json": {
+            "example": {
+              "code": 42600,
+              "data": null,
+              "message": "该接口要求 HTTPS：请通过 HTTPS 入口访问，或检查反向代理的 X-Forwarded-Proto 与可信代理配置。",
+              "timestamp": "2026-01-01T00:00:00+00:00"
+            },
+            "schema": {
+              "$ref": "#/components/schemas/StringApiResponse"
+            }
+          }
+        },
+        "description": "HTTPS required. Production-like environments reject cleartext requests to protected endpoints with HTTP 426 and envelope code 42600 unless a trusted reverse proxy supplies X-Forwarded-Proto: https. Exempt operations are listed in x-pim-transport-security.exemptPaths.",
+        "headers": {
+          "Cache-Control": {
+            "description": "Transport rejections must not be cached.",
+            "schema": {
+              "example": "no-store",
+              "type": "string"
+            }
+          },
+          "Upgrade": {
+            "description": "Upgrade hint advertised with the HTTPS-required rejection.",
+            "schema": {
+              "example": "TLS/1.2",
+              "type": "string"
+            }
+          },
+          "X-Pim-Request-Scheme": {
+            "$ref": "#/components/headers/X-Pim-Request-Scheme"
+          },
+          "X-Pim-Transport": {
+            "$ref": "#/components/headers/X-Pim-Transport"
+          }
+        }
+      }
+    },
+    "schemas": {
+      "AppKnowledgeAppDto": {
+        "additionalProperties": false,
+        "properties": {
+          "categoryPath": {
+            "nullable": true,
+            "type": "string"
+          },
+          "confidence": {
+            "format": "double",
+            "type": "number"
+          },
+          "contextCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "icon": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "lastSeenAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "pendingContextCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "processName": {
+            "type": "string"
+          },
+          "productivity": {
+            "nullable": true,
+            "type": "string"
+          },
+          "recentAffectedDurationSeconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "confidence",
+          "contextCount",
+          "createdAt",
+          "displayName",
+          "id",
+          "pendingContextCount",
+          "processName",
+          "recentAffectedDurationSeconds",
+          "source"
+        ],
+        "type": "object"
+      },
+      "AppKnowledgeAppDtoListApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AppKnowledgeAppDto"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "AppKnowledgeContextDto": {
+        "additionalProperties": false,
+        "properties": {
+          "affectedDurationSeconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "affectedRecordCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "appId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "confidence": {
+            "format": "double",
+            "type": "number"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "lastMatchedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "patternType": {
+            "type": "string"
+          },
+          "patternValue": {
+            "type": "string"
+          },
+          "processName": {
+            "type": "string"
+          },
+          "projectTag": {
+            "nullable": true,
+            "type": "string"
+          },
+          "scopeSummary": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "targetCategoryName": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "affectedDurationSeconds",
+          "affectedRecordCount",
+          "confidence",
+          "enabled",
+          "id",
+          "patternType",
+          "patternValue",
+          "processName",
+          "scopeSummary",
+          "source"
+        ],
+        "type": "object"
+      },
+      "AppKnowledgeContextDtoApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "#/components/schemas/AppKnowledgeContextDto"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "AppKnowledgeContextDtoListApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AppKnowledgeContextDto"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "AppStatEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "appName": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "keyPresses": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "leftClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "middleClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "rightClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "scrollDistance": {
+            "format": "double",
+            "type": "number"
+          },
+          "sideBackClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "sideForwardClicks": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "appName",
+          "displayName",
+          "keyPresses",
+          "leftClicks",
+          "middleClicks",
+          "rightClicks",
+          "scrollDistance",
+          "sideBackClicks",
+          "sideForwardClicks"
+        ],
+        "type": "object"
+      },
+      "CategorySaveRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "type": "string"
+          },
+          "icon": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parentId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "productivity": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "color",
+          "name",
+          "productivity",
+          "sortOrder"
+        ],
+        "type": "object"
+      },
+      "CategoryTreeNode": {
+        "additionalProperties": false,
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryTreeNode"
+            },
+            "type": "array"
+          },
+          "color": {
+            "type": "string"
+          },
+          "icon": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "isBuiltin": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parentId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "productivity": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "children",
+          "color",
+          "id",
+          "isBuiltin",
+          "name",
+          "productivity",
+          "sortOrder"
+        ],
+        "type": "object"
+      },
+      "CategoryTreeNodeApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "#/components/schemas/CategoryTreeNode"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "CategoryTreeNodeListApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryTreeNode"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "Int32ApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "data",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "KeystatsSampleUploadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "appStats": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AppStatEntry"
+            },
+            "nullable": true,
+            "type": "object"
+          },
+          "date": {
+            "type": "string"
+          },
+          "formattedMouseDistance": {
+            "nullable": true,
+            "type": "string"
+          },
+          "formattedScrollDistance": {
+            "nullable": true,
+            "type": "string"
+          },
+          "keyPressCounts": {
+            "additionalProperties": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "object"
+          },
+          "keyPresses": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "leftClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "middleClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "mouseDistance": {
+            "format": "double",
+            "type": "number"
+          },
+          "peakCps": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "peakKps": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pimDeviceId": {
+            "type": "string"
+          },
+          "rightClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "sampledAt": {
+            "type": "string"
+          },
+          "scrollDistance": {
+            "format": "double",
+            "type": "number"
+          },
+          "sideBackClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "sideForwardClicks": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date",
+          "keyPresses",
+          "leftClicks",
+          "middleClicks",
+          "mouseDistance",
+          "peakCps",
+          "peakKps",
+          "pimDeviceId",
+          "rightClicks",
+          "sampledAt",
+          "scrollDistance",
+          "sideBackClicks",
+          "sideForwardClicks"
+        ],
+        "type": "object"
+      },
+      "KeystatsUploadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "appStats": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AppStatEntry"
+            },
+            "nullable": true,
+            "type": "object"
+          },
+          "date": {
+            "type": "string"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "keyPressCounts": {
+            "additionalProperties": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "object"
+          },
+          "keyPresses": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "leftClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "middleClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "mouseDistance": {
+            "format": "double",
+            "type": "number"
+          },
+          "peakCps": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "peakKps": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "rightClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "scrollDistance": {
+            "format": "double",
+            "type": "number"
+          },
+          "sideBackClicks": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "sideForwardClicks": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date",
+          "deviceId",
+          "keyPresses",
+          "leftClicks",
+          "middleClicks",
+          "mouseDistance",
+          "peakCps",
+          "peakKps",
+          "rightClicks",
+          "scrollDistance",
+          "sideBackClicks",
+          "sideForwardClicks"
+        ],
+        "type": "object"
+      },
+      "PcDetailRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "absorbedDurationSeconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "absorbedShortEventsCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "appName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "audible": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "browserAppName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "browserWindowTitle": {
+            "nullable": true,
+            "type": "string"
+          },
+          "bucketType": {
+            "nullable": true,
+            "type": "string"
+          },
+          "categoryColor": {
+            "nullable": true,
+            "type": "string"
+          },
+          "categoryName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "classificationConfidence": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "classificationExplanation": {
+            "nullable": true,
+            "type": "string"
+          },
+          "classificationSource": {
+            "nullable": true,
+            "type": "string"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "displayName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "domain": {
+            "nullable": true,
+            "type": "string"
+          },
+          "durationSeconds": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "end": {
+            "nullable": true,
+            "type": "string"
+          },
+          "incognito": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "interpretationVersion": {
+            "nullable": true,
+            "type": "string"
+          },
+          "isLocalFile": {
+            "type": "boolean"
+          },
+          "keyCounts": {
+            "additionalProperties": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "object"
+          },
+          "keyPresses": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "mouseDistance": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "path": {
+            "nullable": true,
+            "type": "string"
+          },
+          "projectTag": {
+            "nullable": true,
+            "type": "string"
+          },
+          "raw": {
+            "nullable": true
+          },
+          "recordKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "recordKeyStability": {
+            "nullable": true,
+            "type": "string"
+          },
+          "recordKeyVersion": {
+            "nullable": true,
+            "type": "string"
+          },
+          "recordType": {
+            "type": "string"
+          },
+          "scrollDistance": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "sourceBucketIds": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "sourceType": {
+            "nullable": true,
+            "type": "string"
+          },
+          "sourceWebEventIds": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "sourceWindowEventIds": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "start": {
+            "type": "string"
+          },
+          "tabCount": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "title": {
+            "nullable": true,
+            "type": "string"
+          },
+          "totalClicks": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "url": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceId",
+          "recordType",
+          "start"
+        ],
+        "type": "object"
+      },
+      "SaveAppKnowledgeContextRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "appId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "confidence": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "enabled": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "patternType": {
+            "type": "string"
+          },
+          "patternValue": {
+            "type": "string"
+          },
+          "processName": {
+            "type": "string"
+          },
+          "projectTag": {
+            "nullable": true,
+            "type": "string"
+          },
+          "targetCategoryName": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "patternType",
+          "patternValue",
+          "processName"
+        ],
+        "type": "object"
+      },
+      "SiteEventUploadDto": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "nullable": true,
+            "type": "string"
+          },
+          "durationMs": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "endMs": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "host": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "startMs": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "host",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "SiteEventsUploadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "deviceId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/SiteEventUploadDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deviceId",
+          "events"
+        ],
+        "type": "object"
+      },
+      "StringApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "nullable": true,
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "TrackerEventDto": {
+        "additionalProperties": false,
+        "properties": {
+          "appName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "audible": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "browser": {
+            "nullable": true,
+            "type": "string"
+          },
+          "commandLine": {
+            "nullable": true,
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "displayName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "domain": {
+            "nullable": true,
+            "type": "string"
+          },
+          "duration": {
+            "format": "double",
+            "type": "number"
+          },
+          "eventType": {
+            "type": "string"
+          },
+          "exePath": {
+            "nullable": true,
+            "type": "string"
+          },
+          "incognito": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "instanceId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "isIdle": {
+            "type": "boolean"
+          },
+          "isMediaActive": {
+            "type": "boolean"
+          },
+          "pagePath": {
+            "nullable": true,
+            "type": "string"
+          },
+          "pageVisitCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pageVisitDuration": {
+            "format": "double",
+            "type": "number"
+          },
+          "rawJson": {
+            "nullable": true
+          },
+          "tabCount": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "windowTitle": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "duration",
+          "eventType",
+          "isIdle",
+          "isMediaActive",
+          "pageVisitCount",
+          "pageVisitDuration",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "TrackerEventsUploadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "deviceId": {
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/TrackerEventDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deviceId",
+          "events"
+        ],
+        "type": "object"
+      },
+      "TrackerHealthRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "browserConnected": {
+            "type": "boolean"
+          },
+          "browserHeartbeatAgeSeconds": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "eventsUploaded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "hookActive": {
+            "type": "boolean"
+          },
+          "lastError": {
+            "nullable": true,
+            "type": "string"
+          },
+          "pollCount": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sessionsCreated": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "siteConnected": {
+            "type": "boolean"
+          },
+          "siteEventsUploaded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "siteLastError": {
+            "nullable": true,
+            "type": "string"
+          },
+          "siteLastEventAgeSeconds": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          },
+          "uploadFailures": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "uptimeSeconds": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "browserConnected",
+          "deviceId",
+          "eventsUploaded",
+          "hookActive",
+          "pollCount",
+          "sessionsCreated",
+          "status",
+          "uploadFailures",
+          "uptimeSeconds"
+        ],
+        "type": "object"
+      },
+      "TypedDetailQueryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PcDetailRecord"
+            },
+            "type": "array"
+          },
+          "page": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pageSize": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "totalCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "totalPages": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "page",
+          "pageSize",
+          "totalCount",
+          "totalPages"
+        ],
+        "type": "object"
+      },
+      "TypedDetailQueryResponseApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "#/components/schemas/TypedDetailQueryResponse"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "bearerFormat": "JWT",
+        "description": "JwtBearer 认证（Authorization: Bearer &lt;token&gt;）。/api/v1/auth/login 或 /register 获取。",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "PIM API pc",
+    "version": "1.0"
+  },
+  "openapi": "3.0.1",
+  "paths": {
+    "/api/v1/pc/app-knowledge/apps": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppKnowledgeAppDtoListApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/app-knowledge/apps/{appId}/contexts": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "appId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppKnowledgeContextDtoListApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/app-knowledge/contexts": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveAppKnowledgeContextRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppKnowledgeContextDtoApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/app-knowledge/contexts/{id}": {
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/browser-tt/upload": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteEventsUploadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Int32ApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/categories": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategorySaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryTreeNodeApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/categories/tree": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryTreeNodeListApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/categories/{id}": {
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/detail": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dateFrom",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dateTo",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dimension",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "deviceId",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "appName",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "categoryName",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "keyName",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "eventType",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sortBy",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sortDir",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "domain",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "title",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "url",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TypedDetailQueryResponseApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/keystats/samples": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeystatsSampleUploadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/keystats/upload": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeystatsUploadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/tracker/health": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackerHealthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    },
+    "/api/v1/pc/tracker/upload": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackerEventsUploadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Int32ApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    }
+  },
+  "x-pim-transport-security": {
+    "enforcement": "Non-Development/Test environments default to PIM_REQUIRE_HTTPS=true, PIM_ALLOW_LOOPBACK_CLEARTEXT=false and a 31536000-second HSTS age. Cleartext requests to non-exempt paths return HTTP 426 with envelope code 42600 when a trusted reverse proxy does not supply X-Forwarded-Proto: https.",
+    "exemptPathPrefixes": [
+      "/.well-known/acme-challenge/"
+    ],
+    "exemptPaths": [
+      "/health",
+      "/health/live",
+      "/health/ready",
+      "/api/version",
+      "/metrics"
+    ],
+    "hsts": {
+      "name": "Strict-Transport-Security",
+      "value": "max-age=<PIM_HSTS_MAX_AGE_SECONDS>; default 31536000 outside Development/Test, omitted when 0"
+    },
+    "rejection": {
+      "bodyCode": 42600,
+      "contentType": "application/json",
+      "headers": [
+        "X-Pim-Request-Scheme",
+        "X-Pim-Transport",
+        "Upgrade",
+        "Cache-Control"
+      ],
+      "status": 426
+    },
+    "requestSchemeHeader": {
+      "name": "X-Pim-Request-Scheme",
+      "presentOn": "every HTTP response",
+      "value": "effective request scheme after trusted X-Forwarded-Proto processing (http or https)"
+    },
+    "transportHeader": {
+      "name": "X-Pim-Transport",
+      "presentOn": "cleartext requests while PIM_REQUIRE_HTTPS=true, and every HTTP 426 transport rejection",
+      "values": [
+        "cleartext",
+        "https-required"
+      ]
+    }
+  }
+}

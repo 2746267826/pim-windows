@@ -21,17 +21,12 @@ name: Contract sync
 
 on:
   repository_dispatch:
-    types: [contract-updated]
+    types: [contract-modules-updated]
   # 手动补跑：pim-api 的通知没收到、或需要在测试分支上验证本链路时用。
   workflow_dispatch:
     inputs:
       contract_ref:
         description: 'pim-api ref（40 位 SHA / 分支 / tag）。留空 = master'
-        required: false
-        default: ''
-        type: string
-      contract_sha256:
-        description: '期望的快照 sha256（可选；不一致即失败，不提交、不开 PR）'
         required: false
         default: ''
         type: string
@@ -69,17 +64,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      # 刷新 → 提交 → 推分支 → 开 PR 都在脚本里一步到底，且只刷一次：
-      # --contract-ref 交给刷新脚本，避免"刷完又被默认 master 覆盖一次"。
-      - name: Refresh and open / update the refresh PR
+      - name: Refresh locked modules and open a PR
         env:
-          # token 只经环境变量传给脚本：不进 argv、不落盘、不回显。
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          SHA256: ${{ github.event.client_payload.sha256 || inputs.contract_sha256 || '' }}
-          CONTRACT_REF: ${{ github.event.client_payload.ref || inputs.contract_ref || 'master' }}
+          CONTRACT_REF: ${{ github.event.client_payload.ref || inputs.contract_ref || '' }}
         run: |
           set -euo pipefail
-          echo "契约来源 ref：$CONTRACT_REF"
-          ARGS=()
-          if [ -n "$SHA256" ]; then ARGS+=(--payload-sha256 "$SHA256"); fi
-          bash scripts/ci/contract-sync-pr.sh --contract-ref "$CONTRACT_REF" "${ARGS[@]}"
+          git config user.name 'pim-contract-sync[bot]'
+          git config user.email 'pim-contract-sync[bot]@users.noreply.github.com'
+          python3 scripts/contract/module-sync.py --event-ref "$CONTRACT_REF"

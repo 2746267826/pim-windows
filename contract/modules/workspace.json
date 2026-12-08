@@ -1,0 +1,590 @@
+{
+  "components": {
+    "headers": {
+      "X-Pim-Request-Scheme": {
+        "description": "Effective request scheme after trusted X-Forwarded-Proto processing. Present on every HTTP response, including transport rejections.",
+        "schema": {
+          "enum": [
+            "http",
+            "https"
+          ],
+          "type": "string"
+        }
+      },
+      "X-Pim-Transport": {
+        "description": "Transport marker: cleartext on cleartext requests while HTTPS enforcement is enabled, https-required on every HTTP 426 transport rejection.",
+        "schema": {
+          "enum": [
+            "cleartext",
+            "https-required"
+          ],
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "PimHttpsRequired": {
+        "content": {
+          "application/json": {
+            "example": {
+              "code": 42600,
+              "data": null,
+              "message": "该接口要求 HTTPS：请通过 HTTPS 入口访问，或检查反向代理的 X-Forwarded-Proto 与可信代理配置。",
+              "timestamp": "2026-01-01T00:00:00+00:00"
+            },
+            "schema": {
+              "$ref": "#/components/schemas/StringApiResponse"
+            }
+          }
+        },
+        "description": "HTTPS required. Production-like environments reject cleartext requests to protected endpoints with HTTP 426 and envelope code 42600 unless a trusted reverse proxy supplies X-Forwarded-Proto: https. Exempt operations are listed in x-pim-transport-security.exemptPaths.",
+        "headers": {
+          "Cache-Control": {
+            "description": "Transport rejections must not be cached.",
+            "schema": {
+              "example": "no-store",
+              "type": "string"
+            }
+          },
+          "Upgrade": {
+            "description": "Upgrade hint advertised with the HTTPS-required rejection.",
+            "schema": {
+              "example": "TLS/1.2",
+              "type": "string"
+            }
+          },
+          "X-Pim-Request-Scheme": {
+            "$ref": "#/components/headers/X-Pim-Request-Scheme"
+          },
+          "X-Pim-Transport": {
+            "$ref": "#/components/headers/X-Pim-Transport"
+          }
+        }
+      }
+    },
+    "schemas": {
+      "GlobalSearchResult": {
+        "additionalProperties": false,
+        "properties": {
+          "generatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/SearchGroup"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SearchResult"
+            },
+            "type": "array"
+          },
+          "match": {
+            "type": "string"
+          },
+          "noteFields": {
+            "type": "string"
+          },
+          "page": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pageSize": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "query": {
+            "type": "string"
+          },
+          "resultSetRevision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "totalPages": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generatedAt",
+          "groups",
+          "items",
+          "match",
+          "page",
+          "pageSize",
+          "query",
+          "scope",
+          "sort",
+          "totalCount",
+          "totalPages"
+        ],
+        "type": "object"
+      },
+      "GlobalSearchResultApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "#/components/schemas/GlobalSearchResult"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "SearchEventOccurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "eventId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "recurrenceId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "seriesMasterId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "startsAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "eventId",
+          "startsAt"
+        ],
+        "type": "object"
+      },
+      "SearchFieldLocation": {
+        "additionalProperties": false,
+        "properties": {
+          "evidenceId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "excerpt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "index": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "segmentIndex": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "sourceId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "taskId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "versionId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "label"
+        ],
+        "type": "object"
+      },
+      "SearchGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "failure": {
+            "$ref": "#/components/schemas/SearchGroupFailure"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SearchResult"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "domain",
+          "items",
+          "label",
+          "totalCount"
+        ],
+        "type": "object"
+      },
+      "SearchGroupFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "correlationId": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "correlationId",
+          "message",
+          "retryable"
+        ],
+        "type": "object"
+      },
+      "SearchResult": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "eventOccurrence": {
+            "$ref": "#/components/schemas/SearchEventOccurrence"
+          },
+          "fieldLocations": {
+            "items": {
+              "$ref": "#/components/schemas/SearchFieldLocation"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "hasConflict": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "matchedFields": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "moduleName": {
+            "type": "string"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "sortKey": {
+            "nullable": true,
+            "type": "string"
+          },
+          "sourceState": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "moduleName",
+          "snippet",
+          "title",
+          "type",
+          "url"
+        ],
+        "type": "object"
+      },
+      "StringApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "nullable": true,
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "bearerFormat": "JWT",
+        "description": "JwtBearer 认证（Authorization: Bearer &lt;token&gt;）。/api/v1/auth/login 或 /register 获取。",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "PIM API workspace",
+    "version": "1.0"
+  },
+  "openapi": "3.0.1",
+  "paths": {
+    "/api/v1/search": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "type",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "noteFields",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resultSetRevision",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlobalSearchResultApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "426": {
+            "$ref": "#/components/responses/PimHttpsRequired"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StringApiResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Pim.Api"
+        ]
+      }
+    }
+  },
+  "x-pim-transport-security": {
+    "enforcement": "Non-Development/Test environments default to PIM_REQUIRE_HTTPS=true, PIM_ALLOW_LOOPBACK_CLEARTEXT=false and a 31536000-second HSTS age. Cleartext requests to non-exempt paths return HTTP 426 with envelope code 42600 when a trusted reverse proxy does not supply X-Forwarded-Proto: https.",
+    "exemptPathPrefixes": [
+      "/.well-known/acme-challenge/"
+    ],
+    "exemptPaths": [
+      "/health",
+      "/health/live",
+      "/health/ready",
+      "/api/version",
+      "/metrics"
+    ],
+    "hsts": {
+      "name": "Strict-Transport-Security",
+      "value": "max-age=<PIM_HSTS_MAX_AGE_SECONDS>; default 31536000 outside Development/Test, omitted when 0"
+    },
+    "rejection": {
+      "bodyCode": 42600,
+      "contentType": "application/json",
+      "headers": [
+        "X-Pim-Request-Scheme",
+        "X-Pim-Transport",
+        "Upgrade",
+        "Cache-Control"
+      ],
+      "status": 426
+    },
+    "requestSchemeHeader": {
+      "name": "X-Pim-Request-Scheme",
+      "presentOn": "every HTTP response",
+      "value": "effective request scheme after trusted X-Forwarded-Proto processing (http or https)"
+    },
+    "transportHeader": {
+      "name": "X-Pim-Transport",
+      "presentOn": "cleartext requests while PIM_REQUIRE_HTTPS=true, and every HTTP 426 transport rejection",
+      "values": [
+        "cleartext",
+        "https-required"
+      ]
+    }
+  }
+}

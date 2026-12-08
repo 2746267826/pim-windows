@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "apiClient": "GetApiVersionAsync",
+      "method": "GET",
+      "path": "/api/version"
+    }
+  ],
+  "schemaVersion": 1
+}

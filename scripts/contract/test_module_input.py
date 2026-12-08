@@ -1,0 +1,44 @@
+from copy import deepcopy
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+from pathlib import Path
+import unittest
+
+
+spec = spec_from_file_location("inputs", Path(__file__).with_name("module-input.py"))
+inputs = module_from_spec(spec)
+spec.loader.exec_module(inputs)
+
+
+class ModuleInputTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = inputs.ROOT / "contract"
+        self.layout = inputs.load(self.directory / "routing.json")
+        self.groups = inputs.operation_files(inputs.ROOT, self.layout)
+
+    def test_committed_operations_are_derived_from_source(self):
+        inputs.assert_operation_files(inputs.ROOT / "scripts/contract/operations", self.groups)
+        actual = inputs.compose(inputs.locked_documents(self.directory, self.groups))
+        self.assertNotIn("../shared.json", json.dumps(actual))
+        self.assertNotIn("/api/{path}", actual["paths"])
+
+    def test_changed_shared_definition_fails_to_compose(self):
+        docs = deepcopy(inputs.locked_documents(self.directory, self.groups))
+        signatures = {}
+        for name, view in docs.items():
+            for key, schema in view["components"]["schemas"].items():
+                if key in signatures:
+                    schema["description"] = "Changed shared definition"
+                    with self.assertRaisesRegex(inputs.ContractError, "conflicting locked definition"):
+                        inputs.compose(docs)
+                    return
+                signatures[key] = name
+        self.fail("Fixture has no shared types")
+
+    def test_fallback_rejected(self):
+        with self.assertRaises(inputs.ContractError):
+            inputs.route_module(self.layout, "/api/{path}")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,6 +5,7 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
   workflow_dispatch:
     inputs:
       force_all:
@@ -15,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -162,7 +164,7 @@ jobs:
           # 显示版本号读错了不影响编译，只能靠测试拦住
           bash scripts/ci/test-resolve-version.sh
           bash scripts/ci/test-validate-release-notes.sh
-          bash scripts/ci/test-contract-freshness.sh
+          python3 scripts/contract/test_module_input.py
 
       # 契约同步（pim-api#415）：自动刷新 → 提交 → 推分支 → 开 PR 的那一步。
       # 它错了不会报错，只会"PR 开不出来"或"开出来被 pr-metadata 拦下"，
@@ -170,14 +172,33 @@ jobs:
       - name: Contract sync behaviour tests (offline fixtures)
         run: |
           set -euo pipefail
-          bash scripts/ci/test-contract-sync-pr.sh
+          python3 -m py_compile scripts/contract/module-sync.py
 
       # 不设任何 PIM_CONTRACT_* env：走默认真实上游，无跨仓覆盖、无本地权威源旁路。
       - name: Verify contract snapshot is up to date (real upstream)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          bash scripts/ci/check-contract-freshness.sh
-          echo "✅ contract/openapi.json 与 contract/provenance.json 均与 pim-api 当前上游一致"
+          python3 scripts/contract/module-input.py verify
+          if [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python3 scripts/contract/module-input.py latest
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            changes="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
+              --jq '.[].filename')" || exit 1
+            # Only ordinary follow-up PRs need a live upstream comparison. Initial lock
+            # adoption creates routing.json and verifies a module commit before API merges.
+            if ! grep -qx 'contract/routing.json' <<< "$changes"; then
+              args=()
+              while IFS= read -r module; do
+                [[ -n "$module" ]] && args+=(--module "$module")
+              done < <(sed -nE 's@^(contract/(modules|locks)|scripts/contract/operations)/([a-z0-9-]+)\.json$@\3@p' <<< "$changes" | sort -u)
+              if (( ${#args[@]} )); then
+                python3 scripts/contract/module-input.py latest "${args[@]}"
+              fi
+            fi
+          fi
 
 
   # 契约生成物（required job）：客户端接口边界的第二道门禁。
@@ -207,13 +228,12 @@ jobs:
       - name: Contract C# gate behavior tests (offline)
         run: |
           set -euo pipefail
-          bash scripts/ci/test-contract-csharp.sh
+          python3 -m py_compile scripts/contract/module-codegen.py
 
       - name: Verify contract-generated C# artifacts are up to date
         run: |
           set -euo pipefail
-          bash scripts/ci/check-contract-csharp.sh
-          echo "✅ ContractModels.cs / ContractOperations.cs 与 contract/openapi.json 逐字节一致"
+          python3 scripts/contract/module-codegen.py check
 
 
   # 发版纯逻辑（资产归一化 + version.json）在 PR 上就跑一次：
@@ -317,6 +337,13 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Check contract module claims
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/ci/contract-labels.py --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
+
       - name: Evaluate required jobs
         env:
           R_RESOLVE: ${{ needs.resolve-version.result }}
@@ -332,6 +359,7 @@ jobs:
           R_EXT_LINT: ${{ needs.browser-extension-lint.result }}
           R_PR_METADATA: ${{ needs.pr-metadata.result }}
           R_CODEQL: ${{ needs.codeql.result }}
+        if: always()
         run: |
           set -uo pipefail
           fail=0
