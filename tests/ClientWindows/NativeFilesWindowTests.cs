@@ -355,7 +355,16 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     internal static async Task ClickAsync(Window owner, string name)
     {
         var button = Control<Button>(owner, name);
-        Assert.True(button.IsVisible && button.IsEnabled, name);
+        // Rows can render before the enclosing async read re-enables the open command.
+        // Drive the actual button only when available, with exactly the row the user selected.
+        var rows = name == "OpenButton" ? Control<ListView>(owner, "EntriesList") : null;
+        var selected = rows?.SelectedItem;
+        await WaitUntil(() => button.IsVisible && button.IsEnabled, $"{name} 按钮可见且可操作");
+        if (rows is not null)
+        {
+            Assert.NotNull(selected);
+            Assert.Same(selected, Assert.Single(rows.SelectedItems.Cast<object>()));
+        }
         var peer = new ButtonAutomationPeer(button);
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
         // WPF posts Invoke to the dispatcher. Let the click handler consume the current
