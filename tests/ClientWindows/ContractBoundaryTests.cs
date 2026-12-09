@@ -290,6 +290,137 @@ public class ContractBoundaryBehaviorTests
         }
     }
 
+    [Theory]
+    [InlineData("/api/v1/files/providers", "k03.invalid", false)]
+    [InlineData("/api/v1/files/items", "k03-path-alpha", false)]
+    [InlineData("/api/v1/files/items/{id}/preview-url", BetaFileId, false)]
+    [InlineData("/api/v1/files/search", "q=", false)]
+    [InlineData("/api/v1/files/items/{id}/preview-url", BetaFileId, true)]
+    public async Task FileReadTiming_ReportsOnlyRouteTemplate(string route, string privateValue, bool retry)
+    {
+        var sample = OperationCases().Single(entry => entry.Path == route);
+        var attempts = 0;
+        var handler = new RecordingHandler(responseFactory: () =>
+        {
+            attempts++;
+            var status = retry && attempts == 1 ? System.Net.HttpStatusCode.Unauthorized : System.Net.HttpStatusCode.OK;
+            return new HttpResponseMessage(status)
+            {
+                Content = new StringContent(sample.ResponseBody, Encoding.UTF8, "application/json"),
+            };
+        });
+        var api = new ApiClient(() => handler) { RenewTokenAsync = () => Task.FromResult(true) };
+        api.SetBaseUrl("https://k03.invalid");
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        await sample.Invoke(api, null);
+
+        Assert.Equal(retry ? 2 : 1, attempts);
+        Assert.All(handler.Requests, request =>
+        {
+            Assert.Equal(sample.ExpectedPath ?? route, request.Path);
+            Assert.Equal(sample.ExpectedQuery ?? string.Empty, request.Query);
+        });
+        var label = Assert.Single(timings);
+        Assert.DoesNotContain(privateValue, label);
+        Assert.Equal("GET " + route + (retry ? " (after refresh)" : ""), label);
+    }
+
+    [Fact]
+    public async Task FileNameSearch_PreservesSameNameItemsAcrossSources()
+    {
+        var handler = new RecordingHandler(FileResponse(new
+        {
+            items = new[]
+            {
+                FileEntry(AlphaFileId, AlphaProviderId, AlphaDirectory),
+                FileEntry(BetaFileId, BetaProviderId, BetaDirectory),
+            },
+            chunks = Array.Empty<object>(), totalCount = 2, totalPages = 1,
+        }));
+        var api = new ApiClient(() => handler);
+
+        var response = await api.SearchFilesAsync(SharedFileName);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("/api/v1/files/search", request.Path);
+        Assert.Equal("?q=k03-name-proof.txt&mode=keyword&page=1&pageSize=20", request.Query);
+        Assert.Collection(response!.Data!.Items,
+            item => Assert.Equal((AlphaProviderId, AlphaFileId, SharedFileName, AlphaDirectory + "/" + SharedFileName),
+                (item.ProviderId, item.Id, item.Name, item.Path)),
+            item => Assert.Equal((BetaProviderId, BetaFileId, SharedFileName, BetaDirectory + "/" + SharedFileName),
+                (item.ProviderId, item.Id, item.Name, item.Path)));
+    }
+
+    [Theory]
+    [InlineData(AlphaProviderId, AlphaDirectory, AlphaFileId, "https://preview.invalid/a?ticket=sample-a")]
+    [InlineData(BetaProviderId, BetaDirectory, BetaFileId, "https://preview.invalid/b?ticket=sample-b")]
+    public async Task FileDirectorySelection_PreviewsTheListedId(
+        string providerId, string directory, string fileId, string previewUrl)
+    {
+        var replies = new Queue<string>(new[]
+        {
+            FileResponse(new { result = new
+            {
+                items = new[] { FileEntry(fileId, providerId, directory) },
+                page = 1, pageSize = 100, totalCount = 1, totalPages = 1,
+            } }),
+            FileResponse(new { url = previewUrl }),
+        });
+        var handler = new RecordingHandler(responseFactory: () => new HttpResponseMessage
+        {
+            Content = new StringContent(replies.Dequeue(), Encoding.UTF8, "application/json"),
+        });
+        var api = new ApiClient(() => handler);
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        var listing = await api.GetFileItemsAsync(Guid.Parse(providerId), directory);
+        var item = Assert.Single(listing!.Data!.Result.Items);
+        Assert.Equal((providerId, fileId, SharedFileName, directory + "/" + SharedFileName),
+            (item.ProviderId, item.Id, item.Name, item.Path));
+        var preview = await api.GetFilePreviewUrlAsync(Guid.Parse(item.Id));
+
+        Assert.Equal(previewUrl, preview!.Data!.Url);
+        Assert.Collection(handler.Requests,
+            request => Assert.Equal(("GET", "/api/v1/files/items",
+                $"?path={Uri.EscapeDataString(directory)}&providerId={providerId}&page=1&pageSize=100"),
+                (request.Method, request.Path, request.Query)),
+            request => Assert.Equal(("GET", $"/api/v1/files/items/{fileId}/preview-url", ""),
+                (request.Method, request.Path, request.Query)));
+        Assert.Equal(new[] { "GET /api/v1/files/items", "GET /api/v1/files/items/{id}/preview-url" }, timings);
+    }
+
+    [Fact]
+    public async Task FileReadTiming_PreservesUnauthorizedStatusAfterDeclinedRenewal()
+    {
+        var handler = new RecordingHandler(responseFactory: () => new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized));
+        var api = new ApiClient(() => handler) { RenewTokenAsync = () => Task.FromResult(false) };
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => api.SearchFilesAsync(SharedFileName));
+
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, error.StatusCode);
+        Assert.Single(handler.Requests);
+        Assert.Equal("GET /api/v1/files/search", Assert.Single(timings));
+    }
+
+    [Fact]
+    public async Task NonFileTiming_PreservesOriginalDescription()
+    {
+        var handler = new RecordingHandler(ApiVersionBody);
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://k03.invalid");
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        await api.GetApiVersionAsync();
+
+        Assert.Equal("GET https://k03.invalid/api/version", Assert.Single(timings));
+    }
+
     [Fact]
     public async Task RouteParameter_IsEscapedIntoTheContractPath()
     {
@@ -700,6 +831,31 @@ public class ContractBoundaryBehaviorTests
     private const string ApiVersionBody =
         "{\"version\":\"26.11.1073\",\"capabilities\":[]}";
 
+    private const string AlphaProviderId = "11111111-1111-1111-1111-111111111111";
+    private const string BetaProviderId = "22222222-2222-2222-2222-222222222222";
+    private const string AlphaFileId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    private const string BetaFileId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    private const string AlphaDirectory = "/K03 & 课/k03-path-alpha";
+    private const string BetaDirectory = "/K03 & 课/k03-path-beta";
+    private const string SharedFileName = "k03-name-proof.txt";
+    private const string FileTimestamp = "2026-12-09T00:00:00Z";
+
+    private static string FileResponse(object data) =>
+        JsonSerializer.Serialize(new { code = 0, message = "", timestamp = FileTimestamp, data });
+
+    private static object FileProvider(string id, string provider, bool isDefault) => new
+    {
+        id, provider, isDefault, status = "connected", createdAt = FileTimestamp, updatedAt = FileTimestamp,
+    };
+
+    private static object FileEntry(string id, string providerId, string directory) => new
+    {
+        id, providerId, externalFileId = id,
+        name = SharedFileName, path = directory + "/" + SharedFileName, itemType = "file",
+        size = 33, indexStatus = "indexed", isDeleted = false,
+        createdAt = FileTimestamp, modifiedAt = FileTimestamp, syncedAt = FileTimestamp,
+    };
+
     private sealed record OperationCase(
         string Method,
         string Path,
@@ -722,6 +878,72 @@ public class ContractBoundaryBehaviorTests
         new("GET", "/api/version", null,
             (api, _) => api.GetApiVersionAsync(),
             ResponseBody: ApiVersionBody),
+        new("GET", "/api/v1/files/providers", null,
+            async (api, _) =>
+            {
+                var response = await api.GetFileProvidersAsync();
+                Assert.Collection(response!.Data!,
+                    provider => Assert.Equal((AlphaProviderId, "local", true, "connected"),
+                        (provider.Id, provider.Provider, provider.IsDefault, provider.Status)),
+                    provider => Assert.Equal((BetaProviderId, "onedrive", false, "connected"),
+                        (provider.Id, provider.Provider, provider.IsDefault, provider.Status)));
+            },
+            ResponseBody: FileResponse(new[]
+            {
+                FileProvider(AlphaProviderId, "local", true),
+                FileProvider(BetaProviderId, "onedrive", false),
+            })),
+        new("GET", "/api/v1/files/items", null,
+            async (api, _) =>
+            {
+                var response = await api.GetFileItemsAsync(
+                    Guid.Parse(AlphaProviderId), AlphaDirectory, page: 2, pageSize: 1,
+                    query: "k03-name-proof", sort: "name", order: "asc", itemType: "file");
+                var page = response!.Data!.Result;
+                Assert.Equal((2, 1, 2, 2), (page.Page, page.PageSize, page.TotalCount, page.TotalPages));
+                var item = Assert.Single(page.Items);
+                Assert.Equal(AlphaFileId, item.Id);
+                Assert.Equal(AlphaProviderId, item.ProviderId);
+                Assert.Equal(AlphaDirectory + "/" + SharedFileName, item.Path);
+                Assert.Equal(SharedFileName, item.Name);
+                Assert.Equal(33L, item.Size);
+            },
+            ResponseBody: FileResponse(new { result = new
+            {
+                items = new[] { FileEntry(AlphaFileId, AlphaProviderId, AlphaDirectory) },
+                page = 2, pageSize = 1, totalCount = 2, totalPages = 2,
+            } }),
+            ExpectedQuery: "?path=%2FK03%20%26%20%E8%AF%BE%2Fk03-path-alpha&providerId=" + AlphaProviderId
+                + "&page=2&pageSize=1&q=k03-name-proof&sort=name&order=asc&type=file"),
+        new("GET", "/api/v1/files/items/{id}/preview-url", null,
+            async (api, _) =>
+            {
+                var response = await api.GetFilePreviewUrlAsync(Guid.Parse(BetaFileId));
+                Assert.Equal("https://preview.example.test/opaque-beta", response!.Data!.Url);
+            },
+            ResponseBody: FileResponse(new { url = "https://preview.example.test/opaque-beta" }),
+            ExpectedPath: "/api/v1/files/items/" + BetaFileId + "/preview-url"),
+        new("GET", "/api/v1/files/search", null,
+            async (api, _) =>
+            {
+                var response = await api.SearchFilesAsync(
+                    BetaDirectory, Guid.Parse(BetaProviderId), page: 2, pageSize: 1);
+                var results = response!.Data!;
+                Assert.Equal((2, 2), (results.TotalCount, results.TotalPages));
+                Assert.Empty(results.Chunks);
+                var item = Assert.Single(results.Items);
+                Assert.Equal(BetaFileId, item.Id);
+                Assert.Equal(BetaProviderId, item.ProviderId);
+                Assert.Equal(SharedFileName, item.Name);
+                Assert.Equal(BetaDirectory + "/" + SharedFileName, item.Path);
+            },
+            ResponseBody: FileResponse(new
+            {
+                items = new[] { FileEntry(BetaFileId, BetaProviderId, BetaDirectory) },
+                chunks = Array.Empty<object>(), totalCount = 2, totalPages = 2,
+            }),
+            ExpectedQuery: "?q=%2FK03%20%26%20%E8%AF%BE%2Fk03-path-beta&mode=keyword&providerId="
+                + BetaProviderId + "&page=2&pageSize=1"),
         new("POST", "/api/v1/daemon/heartbeat",
             new DaemonHeartbeatRequest
             {
@@ -1409,18 +1631,15 @@ public class ContractBoundaryBehaviorTests
                 request.RequestUri.Query,
                 body));
 
-            if (_responseFactory is not null)
-            {
-                return _responseFactory();
-            }
-
             // 契约给信封标了必填字段（code/message/timestamp），所以桩响应必须带上它们 ——
             // 这才是服务端真实会发出的形状。个别 operation 的 data 非可空，由调用方传入专用 body。
-            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            var response = _responseFactory?.Invoke() ?? new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new System.Net.Http.StringContent(
                     _responseBody, System.Text.Encoding.UTF8, "application/json"),
             };
+            response.RequestMessage ??= request;
+            return response;
         }
     }
 }

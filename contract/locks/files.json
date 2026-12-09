@@ -1,0 +1,12 @@
+{
+  "commit": "f60d5d50814a499f7fda7e3768a0d6633a665c4c",
+  "schemaVersion": 1,
+  "snapshotSha256": "f09999fcb087cb1cd46525633fd54876b267781b313cd4c60db32d47e3d51b10",
+  "source": {
+    "bytes": 116088,
+    "commit": "f60d5d50814a499f7fda7e3768a0d6633a665c4c",
+    "sha256": "98c355634f3dd0cb905c785371a1953aef8c5db363b316ef2e8c5a8788cb1b20",
+    "sourcePath": "contract/modules/files.json",
+    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/f60d5d50814a499f7fda7e3768a0d6633a665c4c/contract/modules/files.json"
+  }
+}

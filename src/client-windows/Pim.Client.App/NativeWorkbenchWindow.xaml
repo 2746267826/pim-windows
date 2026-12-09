@@ -72,6 +72,12 @@
                             Click="OnOpenDeviceCenter" />
                 </UniformGrid>
 
+                <GroupBox x:Name="CollectionGroup" Header="收集" Margin="0,8,0,0" Padding="8">
+                    <Button x:Name="FilesButton" Content="文件" HorizontalAlignment="Left"
+                            MinWidth="132" Style="{StaticResource PimSecondaryButton}"
+                            Click="OnOpenFiles" />
+                </GroupBox>
+
                 <Border Height="1" Margin="0,18,0,16"
                         Background="{StaticResource PimBorderBrush}" />
                 <TextBlock Text="Web 兼容入口（系统浏览器）" FontSize="13" FontWeight="SemiBold"

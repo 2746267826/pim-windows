@@ -223,7 +223,8 @@ public partial class ApiClient
         object? body,
         CancellationToken ct,
         bool allowTokenRenewal = true,
-        (string Name, string? Value)[]? queryValues = null)
+        (string Name, string? Value)[]? queryValues = null,
+        bool logRouteTemplate = false)
     {
         var relativePath = operation.Resolve(routeValues ?? [])
             + operation.ResolveQuery(queryValues ?? []);
@@ -237,7 +238,8 @@ public partial class ApiClient
             ct,
             allowTokenRenewal,
             clientLease,
-            captureNoteError);
+            captureNoteError,
+            logRouteTemplate ? $"{operation.HttpMethod} {operation.PathTemplate}" : null);
     }
 
     private Task<HttpResponseMessage> SendHttpAsync(
@@ -278,13 +280,15 @@ public partial class ApiClient
         CancellationToken ct,
         bool allowTokenRenewal,
         ClientLease clientLease,
-        bool captureNoteError)
+        bool captureNoteError,
+        string? timingLabel = null)
     {
         using var response = await SendResponseWithAuthRetryAsync(
             request,
             ct,
             allowTokenRenewal,
-            clientLease).ConfigureAwait(false);
+            clientLease,
+            timingLabel).ConfigureAwait(false);
 
         if (captureNoteError && !response.IsSuccessStatusCode)
         {
@@ -304,8 +308,12 @@ public partial class ApiClient
         Func<Task<HttpResponseMessage>> request,
         CancellationToken ct,
         bool allowTokenRenewal,
-        ClientLease clientLease)
+        ClientLease clientLease,
+        string? timingLabel = null)
     {
+        string DescribeTiming(HttpResponseMessage received) =>
+            timingLabel ?? $"{received.RequestMessage?.Method} {received.RequestMessage?.RequestUri}";
+
         // 到期前主动续期（REQ-5）：令牌进入临期窗口就先换新，再发本次请求。
         if (allowTokenRenewal)
         {
@@ -336,16 +344,16 @@ public partial class ApiClient
                     response = null;
                     sw.Restart();
                     response = await StartPinnedRequest(clientLease, request).ConfigureAwait(false);
-                    RequestTiming?.Invoke($"{response.RequestMessage?.Method} {response.RequestMessage?.RequestUri} (after refresh)", sw.ElapsedMilliseconds);
+                    RequestTiming?.Invoke($"{DescribeTiming(response)} (after refresh)", sw.ElapsedMilliseconds);
                 }
                 else
                 {
-                    RequestTiming?.Invoke($"{response.RequestMessage?.Method} {response.RequestMessage?.RequestUri}", firstHopMs);
+                    RequestTiming?.Invoke(DescribeTiming(response), firstHopMs);
                 }
             }
             else
             {
-                RequestTiming?.Invoke($"{response.RequestMessage?.Method} {response.RequestMessage?.RequestUri}", firstHopMs);
+                RequestTiming?.Invoke(DescribeTiming(response), firstHopMs);
             }
 
             if (IsRedirectStatusCode(response.StatusCode))
