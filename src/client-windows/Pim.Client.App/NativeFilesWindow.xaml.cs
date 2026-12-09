@@ -93,7 +93,7 @@ public partial class NativeFilesWindow : Window
             _ => provider.Provider,
         };
         if (!string.IsNullOrWhiteSpace(provider.AccountName))
-            return $"{label} · {provider.AccountName}";
+            return provider.Provider == "local" ? provider.AccountName : $"{label} · {provider.AccountName}";
         return provider.Provider == "local" ? label : $"{label}（来源 {index}）";
     }
 
@@ -254,6 +254,8 @@ public partial class NativeFilesWindow : Window
             var response = await _api.GetFilePreviewUrlAsync(Guid.Parse(row.Item.Id), token);
             CheckCurrent(token);
             var link = ReadData(response?.Code, response?.Data).Url;
+            if (string.IsNullOrWhiteSpace(link))
+                throw new FileViewException("来源未返回预览地址，请重试。");
             if (row.Owner.Provider.Provider != "local" || row.Item.MimeType != "text/plain")
             {
                 StatusText.Text = "已取得所选文件的预览链接。当前窗口支持内置存储的纯文本预览。";

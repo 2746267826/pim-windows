@@ -11,6 +11,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Pim.Client.App;
 using Pim.Client.Core.Services;
@@ -18,6 +19,7 @@ using Xunit;
 using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
 using ListView = System.Windows.Controls.ListView;
+using ListViewItem = System.Windows.Controls.ListViewItem;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
@@ -89,7 +91,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     Click(files, "OpenButton");
                     await wire.AlphaStarted.Task.WaitAsync(TimeSpan.FromSeconds(12));
 
-                    sources.SelectedValue = SwitchingFilesHandler.BetaSource;
+                    sources.SelectedIndex = 1;
                     await SelectRow(rows, SwitchingFilesHandler.BetaFolder);
                     Assert.Equal("/", Control<TextBlock>(files, "DirectoryText").Text);
                     Click(files, "OpenButton");
@@ -124,8 +126,10 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     {
         await using var isolated = await IsolatedApiEnvironment.StartAsync(IsolatedApiMode.EmptyAdmin);
         var failNextDirectory = 0;
-        var api = new ApiClient(() => new DirectoryFailureHandler(
-            () => Interlocked.Exchange(ref failNextDirectory, 0) == 1));
+        string? requestedPreviewId = null;
+        var api = new ApiClient(() => new FixtureFileHandler(
+            () => Interlocked.Exchange(ref failNextDirectory, 0) == 1,
+            id => Volatile.Write(ref requestedPreviewId, id)));
         api.SetBaseUrl(isolated.ApiBaseUrl);
         var auth = new AuthService(api, Path.Combine(isolated.Root, "files-token.json"))
         {
@@ -162,11 +166,13 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 var files = await OpenFiles(workbench);
                 var sources = Control<ComboBox>(files, "SourceBox");
                 await WaitUntil(() => sources.Items.Count > 0, "可选文件来源");
-                sources.SelectedValue = provider.Id;
+                sources.SelectedIndex = 0;
+                Assert.Equal(provider.Id, sources.SelectedValue);
                 var rows = Control<ListView>(files, "EntriesList");
                 foreach (var sample in new[] { alpha, beta })
                 {
-                    await SelectRow(rows, sample.FolderId);
+                    await SelectVisibleRow(rows, sample.Directory.TrimStart('/'), sample.Directory);
+                    Assert.Equal(sample.FolderId, rows.SelectedValue);
                     if (sample == alpha) Interlocked.Exchange(ref failNextDirectory, 1);
                     Click(files, "OpenButton");
                     if (sample == alpha)
@@ -175,16 +181,18 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                         Assert.Empty(rows.Items);
                         Click(files, "RefreshButton");
                     }
-                    await SelectRow(rows, sample.Id);
+                    await SelectVisibleRow(rows, FileName, sample.Directory + "/" + FileName);
                     Click(files, "OpenButton");
                     var body = Control<TextBox>(files, "PreviewBody");
                     await WaitUntil(() => body.Text == sample.Text, "所选源文件的预览内容");
                     Assert.Equal(provider.Id, sources.SelectedValue);
                     Assert.Equal(sample.Directory, Control<TextBlock>(files, "DirectoryText").Text);
                     Assert.Equal(sample.Id, rows.SelectedValue);
+                    var observedId = Volatile.Read(ref requestedPreviewId);
+                    Assert.Equal(sample.Id, observedId);
                     IsolatedApiEnvironment.Trace($"[K03-WORKBENCH] route=原生主工作区/收集/文件 "
                         + $"provider={sources.SelectedValue} directory={Control<TextBlock>(files, "DirectoryText").Text} "
-                        + $"expectedId={sample.Id} actualId={rows.SelectedValue} preview=exact-text");
+                        + $"expectedId={sample.Id} listedId={rows.SelectedValue} actualRequestId={observedId} preview=exact-text");
                     Click(files, "ParentButton");
                     await WaitUntil(() => Control<TextBlock>(files, "DirectoryText").Text == "/", "返回根目录");
                 }
@@ -195,10 +203,10 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 query.Text = FileName;
                 Click(files, "SearchButton");
                 await WaitUntil(() => rows.Items.Count == 2, "名称命中的同名条目");
-                await SelectRow(rows, beta.Id);
+                await SelectVisibleRow(rows, FileName, beta.Directory + "/" + FileName);
                 Click(files, "OpenButton");
                 await WaitUntil(() => Control<TextBox>(files, "PreviewBody").Text == beta.Text, "搜索结果 B");
-                await SelectRow(rows, alpha.Id);
+                await SelectVisibleRow(rows, FileName, alpha.Directory + "/" + FileName);
                 Click(files, "OpenButton");
                 await WaitUntil(() => Control<TextBox>(files, "PreviewBody").Text == alpha.Text, "搜索结果 A");
 
@@ -312,6 +320,37 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         }, "收到并选中指定条目");
     }
 
+    private static Task SelectVisibleRow(ListView rows, string name, string path) => WaitUntil(() =>
+    {
+        foreach (var item in rows.Items)
+        {
+            rows.ScrollIntoView(item);
+            rows.UpdateLayout();
+            if (rows.ItemContainerGenerator.ContainerFromItem(item) is not ListViewItem row) continue;
+            var cells = VisibleCellText(row).ToHashSet(StringComparer.Ordinal);
+            if (!cells.Contains(name) || !cells.Contains(path)) continue;
+            row.IsSelected = true;
+            return true;
+        }
+        return false;
+    }, "按可见名称及路径选择文件条目");
+
+    private static IEnumerable<string> VisibleCellText(DependencyObject parent)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is TextBlock text)
+            {
+                if (text.IsVisible) yield return text.Text;
+            }
+            else
+            {
+                foreach (var value in VisibleCellText(child)) yield return value;
+            }
+        }
+    }
+
     private static T Control<T>(Window owner, string name) where T : FrameworkElement =>
         Assert.IsType<T>(owner.FindName(name));
 
@@ -339,13 +378,19 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
             throw new InvalidOperationException("未登录时不应发送文件请求。");
     }
 
-    private sealed class DirectoryFailureHandler(Func<bool> failNext)
+    private sealed class FixtureFileHandler(Func<bool> failNextDirectory, Action<string> observedPreview)
         : DelegatingHandler(ApiClient.CreateDefaultHandler())
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
-            request.RequestUri!.AbsolutePath == "/api/v1/files/items" && failNext()
-                ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { RequestMessage = request })
-                : base.SendAsync(request, ct);
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath == "/api/v1/files/items" && failNextDirectory())
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { RequestMessage = request });
+            if (uri.AbsolutePath.StartsWith("/api/v1/files/items/", StringComparison.Ordinal)
+                && uri.AbsolutePath.EndsWith("/preview-url", StringComparison.Ordinal))
+                observedPreview(uri.Segments[^2].TrimEnd('/'));
+            return base.SendAsync(request, ct);
+        }
     }
 
     private sealed class SwitchingFilesHandler : HttpMessageHandler
