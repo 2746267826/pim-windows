@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
@@ -100,11 +101,26 @@ public sealed class FileIdentityWindowTests(WpfApplicationFixture wpf, FileIdent
                         $"Expected a moved/deleted folder notice for {change}; actual={status.Text}, published={published}.");
                 Assert.Equal(0, published);
                 Assert.Empty(rows.Items);
+                if (change == FolderChange.Replaced)
+                {
+                    await ClickAsync(files, "RefreshButton");
+                    await WaitUntil(() => status.Text.Contains("移动") || status.Text.Contains("删除"),
+                        "刷新仍保留原选中目录 F 的身份");
+                    Assert.Equal(0, published);
+                    Assert.Empty(rows.Items);
+                }
                 if (change != FolderChange.Empty)
                 {
                     await ClickAsync(files, "ParentButton");
                     await SelectVisibleRow(rows, away.Name, away.Path);
                     Assert.Equal(away.Id, rows.SelectedValue);
+                    if (change == FolderChange.Replaced)
+                    {
+                        await SelectVisibleRow(rows, original.Name, path);
+                        Assert.Equal(replacement!.Id, rows.SelectedValue);
+                        await ClickAsync(files, "OpenButton");
+                        await SelectVisibleRow(rows, "only-in-G.txt", path + "/only-in-G.txt");
+                    }
                 }
             }
             finally { workbench.Close(); }
@@ -119,24 +135,55 @@ public sealed class FileIdentityWindowTests(WpfApplicationFixture wpf, FileIdent
         var folder = await fixture.CreateFolderAsync("/k03-mime");
         var image = await fixture.UploadAsync(folder.Path + "/pixel.png", "image/png", Convert.FromBase64String(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8X8AAAAASUVORK5CYII="));
-        var sample = await fixture.UploadAsync(folder.Path + "/参数化.txt", mime, Encoding.UTF8.GetBytes(text));
+        var originalBytes = Encoding.UTF8.GetBytes(text);
+        var sample = await fixture.UploadAsync(folder.Path + "/参数化.txt", mime, originalBytes);
         Assert.Equal(mime, sample.MimeType);
-        // The pinned provider matches the stored MIME literally when issuing preview grants.
-        // Record the fresh-upload capability. A normal text save writes the very same UTF-8
-        // bytes with a canonical content MIME, while its listing still has the parameters.
+        var observer = fixture.Observe(folder.Path);
+        async Task<FileItemDto> ReadIndexedItem()
+        {
+            var listing = await fixture.Api.GetFileItemsAsync(Guid.Parse(folder.ProviderId), folder.Path);
+            var row = Assert.Single(listing!.Data!.Result.Items, i => i.Id == sample.Id);
+            Assert.Equal((sample.ProviderId, sample.Path, mime), (row.ProviderId, row.Path, row.MimeType));
+            return row;
+        }
+
+        var originalRow = await ReadIndexedItem();
         using var rawGrant = await fixture.Http.GetAsync($"/api/v1/files/items/{sample.Id}/preview-url");
         using var grantJson = JsonDocument.Parse(await rawGrant.Content.ReadAsStreamAsync());
         var rawCode = grantJson.RootElement.GetProperty("code").GetInt32();
-        IsolatedApiEnvironment.Trace($"[K03-CHARSET-SOURCE] rawUploadStatus={(int)rawGrant.StatusCode} apiCode={rawCode}");
-        using var saved = await fixture.Http.PutAsJsonAsync($"/api/v1/files/items/{sample.Id}/text", new { content = text });
-        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var direct = rawGrant.IsSuccessStatusCode && rawCode == 0;
+        string? rawLink;
+        if (direct)
+            rawLink = grantJson.RootElement.GetProperty("data").GetProperty("url").GetString();
+        else
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, rawGrant.StatusCode);
+            Assert.Equal(5333, rawCode);
+            // The rejected preview cannot supply original bytes. Use the isolated download
+            // capability for this evidence only, before modifying any fixture content.
+            using var download = await fixture.Http.GetAsync($"/api/v1/files/items/{sample.Id}/download-url");
+            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+            var data = await download.Content.ReadFromJsonAsync<FileLinkDtoApiResponse>();
+            rawLink = data?.Data?.Url;
+        }
+        var rawBytes = await fixture.ReadLocalGrantBytesAsync(rawLink);
+        Assert.Equal(originalBytes, rawBytes);
+        var digest = Convert.ToHexString(SHA256.HashData(rawBytes)).ToLowerInvariant();
+        IsolatedApiEnvironment.Trace($"[K03-CHARSET-SOURCE] rawUploadStatus={(int)rawGrant.StatusCode} apiCode={rawCode} "
+            + $"receiptId={sample.Id} listedId={originalRow.Id} source={originalRow.ProviderId} "
+            + $"bytes={rawBytes.Length} sha256={digest} mime={originalRow.MimeType}");
+        if (!direct)
+        {
+            // The fixture's normal text save canonicalizes the stored content type but
+            // leaves the PIM ID, listing MIME and bytes intact. The product never does this.
+            using var saved = await fixture.Http.PutAsJsonAsync($"/api/v1/files/items/{sample.Id}/text", new { content = text });
+            Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        }
 
-        var observer = fixture.Observe(folder.Path);
-        var page = await fixture.Api.GetFileItemsAsync(Guid.Parse(folder.ProviderId), folder.Path);
-        var indexed = Assert.Single(page!.Data!.Result.Items, row => row.Id == sample.Id);
-        Assert.Equal((sample.ProviderId, sample.Path, mime), (indexed.ProviderId, indexed.Path, indexed.MimeType));
+        var indexed = await ReadIndexedItem();
         var available = await fixture.Api.GetFilePreviewUrlAsync(Guid.Parse(sample.Id));
-        Assert.True(!string.IsNullOrEmpty(available?.Data?.Url), "Fixture must provide an actual signed preview grant.");
+        var previewBytes = await fixture.ReadLocalGrantBytesAsync(available?.Data?.Url);
+        Assert.Equal(rawBytes, previewBytes);
         observer.PreviewId = null;
         await wpf.RunAsync(async () =>
         {
@@ -167,6 +214,10 @@ public sealed class FileIdentityWindowTests(WpfApplicationFixture wpf, FileIdent
                     + $"expectedChars={text.Length} displayedChars={body.Text.Length} status={status.Text}");
                 Assert.Equal(text, body.Text);
                 Assert.True(body.IsVisible);
+                var renderedBytes = Encoding.UTF8.GetBytes(body.Text);
+                Assert.Equal(previewBytes, renderedBytes);
+                IsolatedApiEnvironment.Trace($"[K03-CHARSET-CONTENT] directUpload={direct} receiptId={sample.Id} "
+                    + $"bytes={renderedBytes.Length} sha256={Convert.ToHexString(SHA256.HashData(renderedBytes)).ToLowerInvariant()}");
             }
             finally { workbench.Close(); }
         });
@@ -207,6 +258,17 @@ public sealed class FileIdentityFixture : IAsyncLifetime
     {
         using var reply = await Http.PostAsJsonAsync("/api/v1/files/folders", new { providerId = _providerId, path });
         return await ReadItem(reply);
+    }
+
+    internal async Task<byte[]> ReadLocalGrantBytesAsync(string? link)
+    {
+        Assert.True(!string.IsNullOrEmpty(link), "Expected a signed built-in content grant.");
+        var target = LocalFileTextPreview.ResolveLocalGrant(Api.CurrentBaseUrl, link!);
+        Assert.True(target.IsLoopback);
+        using var anonymous = new HttpClient(ApiClient.CreateDefaultHandler());
+        using var response = await anonymous.GetAsync(target);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadAsByteArrayAsync();
     }
 
     internal async Task<FileItemDto> UploadAsync(string path, string mime, byte[] bytes)

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,6 +18,7 @@ public partial class NativeFilesWindow : Window
     private readonly AuthService _auth;
     private readonly ApiClient _api;
     private readonly ObservableCollection<FileRow> _rows = new();
+    private FolderTarget? _directory;
     private CancellationTokenSource? _pending;
     private bool _readingPreview;
     private bool _changingControls = true;
@@ -39,6 +41,26 @@ public partial class NativeFilesWindow : Window
     }
 
     private sealed record SourceChoice(FileProviderDto Provider, string Label, bool Missing = false);
+
+    // Selected rows carry both the PIM ID and the provider's ID. Going up can initially
+    // name only the provider parent ID; bind the corresponding PIM ID before reading it.
+    private sealed record FolderTarget(string ProviderId, string Path, string? Id, string? ExternalId, string? ParentExternalId)
+    {
+        public static FolderTarget From(FileItemDto item) =>
+            new(item.ProviderId, item.Path, item.Id, item.ExternalFileId, item.ParentExternalFileId);
+
+        public string ParentPath => ParentPathOf(Path);
+
+        public FolderTarget? Parent() => ParentPath == "/" ? null
+            : new(ProviderId, ParentPath, null, ParentExternalId, null);
+    }
+
+    private static string ParentPathOf(string path)
+    {
+        var separator = path.LastIndexOf('/');
+        return separator > 0 ? path[..separator] : "/";
+    }
+
     private sealed record FileRow(FileItemDto Item, SourceChoice Owner)
     {
         public string Source => Owner.Label;
@@ -100,15 +122,16 @@ public partial class NativeFilesWindow : Window
     private async void OnSourceChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_changingControls && IsLoaded)
-            await BrowseAsync("/");
+            await BrowseAsync(null);
     }
 
-    private Task BrowseAsync(string directory, string? providerId = null)
+    private Task BrowseAsync(FolderTarget? directory, SourceChoice? owner = null)
     {
         _changingControls = true;
-        if (providerId is not null)
-            SourceBox.SelectedValue = providerId;
-        DirectoryText.Text = directory;
+        if (owner is not null)
+            SourceBox.SelectedItem = owner;
+        _directory = directory is { Path: "/" } ? null : directory;
+        DirectoryText.Text = _directory?.Path ?? "/";
         QueryBox.Clear();
         SearchScope.SelectedIndex = 0;
         _changingControls = false;
@@ -116,11 +139,7 @@ public partial class NativeFilesWindow : Window
     }
 
     private async void OnParent(object sender, RoutedEventArgs e)
-    {
-        var current = DirectoryText.Text.TrimEnd('/');
-        var parentEnd = current.LastIndexOf('/');
-        await BrowseAsync(parentEnd > 0 ? current[..parentEnd] : "/");
-    }
+        => await BrowseAsync(_directory?.Parent());
 
     private void OnQueryChanged(object sender, TextChangedEventArgs e)
     {
@@ -178,11 +197,8 @@ public partial class NativeFilesWindow : Window
         }
         else
         {
-            var response = await _api.GetFileItemsAsync(sourceId, DirectoryText.Text, next, 100,
-                query: terms.FirstOrDefault(), ct: token);
+            var result = await ReadDirectoryPageAsync(sourceId, next, terms.FirstOrDefault(), token);
             CheckCurrent(token);
-            var result = ReadData(response?.Code, response?.Data?.Result);
-            if (result.Page != next) throw new FileViewException("目录页码已变化，请刷新目录。");
             (items, pages, total) = (result.Items, result.TotalPages, result.TotalCount);
         }
 
@@ -206,6 +222,76 @@ public partial class NativeFilesWindow : Window
         _filtering = terms.Length > 0;
         StatusText.Text = CountText();
     }
+
+    private async Task<FileItemDtoPagedResult> ReadDirectoryPageAsync(
+        Guid sourceId, int page, string? query, CancellationToken token)
+    {
+        var folder = _directory;
+        if (folder is not null)
+        {
+            folder = await ConfirmFolderAsync(sourceId, folder, token);
+            CheckCurrent(token);
+            _directory = folder;
+        }
+
+        var response = await _api.GetFileItemsAsync(sourceId, folder?.Path ?? "/", page, 100, query: query, ct: token);
+        CheckCurrent(token);
+        var result = ReadData(response?.Code, response?.Data?.Result);
+        if (result.Page != page) throw new FileViewException("目录页码已变化，请刷新目录。");
+        if (result.Items is null) throw new FileViewException("文件服务没有返回条目列表。");
+        if (folder is null) return result;
+
+        // The service lists by path. Even an empty page needs a second identity check
+        // after the read. Nonempty pages also carry the provider parent ID on each row.
+        await ConfirmFolderAsync(sourceId, folder, token);
+        CheckCurrent(token);
+        foreach (var item in result.Items)
+        {
+            if (string.IsNullOrEmpty(item?.ParentExternalFileId))
+                throw new DirectoryIdentityException("来源未返回子项的父目录标识，无法核实归属。请刷新或返回上一级。");
+            if (item.ParentExternalFileId != folder.ExternalId || item.IsDeleted
+                || string.IsNullOrEmpty(item.Path) || ParentPathOf(item.Path) != folder.Path)
+                throw new DirectoryIdentityException();
+        }
+        return result;
+    }
+
+    private async Task<FolderTarget> ConfirmFolderAsync(Guid providerId, FolderTarget expected, CancellationToken token)
+    {
+        if (string.IsNullOrEmpty(expected.ExternalId))
+            throw new DirectoryIdentityException("来源未提供目录标识，无法确认目录。请返回上一级重新选择。");
+        if (!Guid.TryParse(expected.ProviderId, out var expectedProvider) || providerId != expectedProvider)
+            throw new DirectoryIdentityException();
+
+        var name = expected.Path[(expected.Path.LastIndexOf('/') + 1)..];
+        FolderTarget? match = null;
+        int? lastPage = null;
+        for (var page = 1; ; page++)
+        {
+            var reply = await _api.GetFileItemsAsync(providerId, expected.ParentPath, page, 100,
+                query: name, itemType: "folder", ct: token);
+            CheckCurrent(token);
+            var result = ReadData(reply?.Code, reply?.Data?.Result);
+            lastPage ??= result.TotalPages;
+            if (result.Page != page || result.TotalPages != lastPage || result.Items is null)
+                throw new DirectoryIdentityException("无法核对目录所在的分页，请刷新目录。");
+            foreach (var item in result.Items)
+            {
+                if (item?.Path != expected.Path) continue;
+                if (match is not null || item.ItemType != "folder" || item.IsDeleted || !Guid.TryParse(item.Id, out _)
+                    || !string.Equals(item.ProviderId, expected.ProviderId, StringComparison.OrdinalIgnoreCase)
+                    || item.ExternalFileId != expected.ExternalId
+                    || (expected.Id is not null && !string.Equals(item.Id, expected.Id, StringComparison.OrdinalIgnoreCase)))
+                    throw new DirectoryIdentityException();
+                match = FolderTarget.From(item);
+            }
+            if (page >= result.TotalPages) return match ?? throw new DirectoryIdentityException();
+            if (result.Items.Count == 0) throw new DirectoryIdentityException("目录分页已变化，请刷新目录。");
+        }
+    }
+
+    private sealed class DirectoryIdentityException(
+        string message = "目录已移动、删除或被替换。请返回上一级重新选择。") : Exception(message) { }
 
     private string CountText()
     {
@@ -244,7 +330,7 @@ public partial class NativeFilesWindow : Window
         if (EntriesList.SelectedItem is not FileRow row) return;
         if (row.IsFolder)
         {
-            await BrowseAsync(row.Item.Path, row.Owner.Provider.Id);
+            await BrowseAsync(FolderTarget.From(row.Item), row.Owner);
             return;
         }
         ClearPreview();
@@ -256,7 +342,9 @@ public partial class NativeFilesWindow : Window
             var link = ReadData(response?.Code, response?.Data).Url;
             if (string.IsNullOrWhiteSpace(link))
                 throw new FileViewException("来源未返回预览地址，请重试。");
-            if (row.Owner.Provider.Provider != "local" || row.Item.MimeType != "text/plain")
+            if (row.Owner.Provider.Provider != "local"
+                || !MediaTypeHeaderValue.TryParse(row.Item.MimeType, out var mime)
+                || !string.Equals(mime.MediaType, "text/plain", StringComparison.OrdinalIgnoreCase))
             {
                 StatusText.Text = "已取得所选文件的预览链接。当前窗口支持内置存储的纯文本预览。";
                 return;
@@ -295,11 +383,13 @@ public partial class NativeFilesWindow : Window
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested || _displaySession != Volatile.Read(ref _session)) { }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException
-            or FileViewException or System.IO.IOException)
+            or FileViewException or DirectoryIdentityException or System.IO.IOException)
         {
             if (pending.IsCancellationRequested || _displaySession != Volatile.Read(ref _session)) return;
+            if (ex is DirectoryIdentityException) ClearRows();
             var reason = ex switch
             {
+                DirectoryIdentityException identity => identity.Message,
                 FileViewException known => known.Message,
                 HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } => "登录已失效，请重新登录。",
                 HttpRequestException { StatusCode: HttpStatusCode.Forbidden } => "没有读取权限，或来源授权已失效。",
@@ -358,7 +448,7 @@ public partial class NativeFilesWindow : Window
         var row = EntriesList.SelectedItem as FileRow;
         OpenButton.IsEnabled = row is not null && _pending is null;
         OpenButton.Content = row is { IsFolder: false } ? "预览" : "打开";
-        ParentButton.IsEnabled = selectedSource && DirectoryText.Text != "/";
+        ParentButton.IsEnabled = selectedSource && _directory is not null;
         MoreButton.Visibility = _page > 0 && _page < _totalPages ? Visibility.Visible : Visibility.Collapsed;
         MoreButton.IsEnabled = _pending is null;
         SearchButton.IsEnabled = selectedSource;
@@ -376,6 +466,7 @@ public partial class NativeFilesWindow : Window
             _displaySession = Volatile.Read(ref _session);
             _changingControls = true;
             SourceBox.ItemsSource = null;
+            _directory = null;
             DirectoryText.Text = "/";
             QueryBox.Clear();
             SearchScope.SelectedIndex = 0;
