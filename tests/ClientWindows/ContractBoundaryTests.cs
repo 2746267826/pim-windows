@@ -353,6 +353,74 @@ public class ContractBoundaryBehaviorTests
                 (item.ProviderId, item.Id, item.Name, item.Path)));
     }
 
+    [Theory]
+    [InlineData(AlphaProviderId, AlphaDirectory, AlphaFileId, "https://preview.invalid/a?ticket=sample-a")]
+    [InlineData(BetaProviderId, BetaDirectory, BetaFileId, "https://preview.invalid/b?ticket=sample-b")]
+    public async Task FileDirectorySelection_PreviewsTheListedId(
+        string providerId, string directory, string fileId, string previewUrl)
+    {
+        var replies = new Queue<string>(new[]
+        {
+            FileResponse(new { result = new
+            {
+                items = new[] { FileEntry(fileId, providerId, directory) },
+                page = 1, pageSize = 100, totalCount = 1, totalPages = 1,
+            } }),
+            FileResponse(new { url = previewUrl }),
+        });
+        var handler = new RecordingHandler(responseFactory: () => new HttpResponseMessage
+        {
+            Content = new StringContent(replies.Dequeue(), Encoding.UTF8, "application/json"),
+        });
+        var api = new ApiClient(() => handler);
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        var listing = await api.GetFileItemsAsync(Guid.Parse(providerId), directory);
+        var item = Assert.Single(listing!.Data!.Result.Items);
+        Assert.Equal((providerId, fileId, SharedFileName, directory + "/" + SharedFileName),
+            (item.ProviderId, item.Id, item.Name, item.Path));
+        var preview = await api.GetFilePreviewUrlAsync(Guid.Parse(item.Id));
+
+        Assert.Equal(previewUrl, preview!.Data!.Url);
+        Assert.Collection(handler.Requests,
+            request => Assert.Equal(("GET", "/api/v1/files/items",
+                $"?path={Uri.EscapeDataString(directory)}&providerId={providerId}&page=1&pageSize=100"),
+                (request.Method, request.Path, request.Query)),
+            request => Assert.Equal(("GET", $"/api/v1/files/items/{fileId}/preview-url", ""),
+                (request.Method, request.Path, request.Query)));
+        Assert.Equal(new[] { "GET /api/v1/files/items", "GET /api/v1/files/items/{id}/preview-url" }, timings);
+    }
+
+    [Fact]
+    public async Task FileReadTiming_PreservesUnauthorizedStatusAfterDeclinedRenewal()
+    {
+        var handler = new RecordingHandler(responseFactory: () => new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized));
+        var api = new ApiClient(() => handler) { RenewTokenAsync = () => Task.FromResult(false) };
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => api.SearchFilesAsync(SharedFileName));
+
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, error.StatusCode);
+        Assert.Single(handler.Requests);
+        Assert.Equal("GET /api/v1/files/search", Assert.Single(timings));
+    }
+
+    [Fact]
+    public async Task NonFileTiming_PreservesOriginalDescription()
+    {
+        var handler = new RecordingHandler(ApiVersionBody);
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://k03.invalid");
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        await api.GetApiVersionAsync();
+
+        Assert.Equal("GET https://k03.invalid/api/version", Assert.Single(timings));
+    }
+
     [Fact]
     public async Task RouteParameter_IsEscapedIntoTheContractPath()
     {

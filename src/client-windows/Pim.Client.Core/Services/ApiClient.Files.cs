@@ -7,7 +7,7 @@ public partial class ApiClient
 {
     public Task<FileProviderDtoIReadOnlyListApiResponse?> GetFileProvidersAsync(CancellationToken ct = default)
         => SendAsync<FileProviderDtoIReadOnlyListApiResponse>(
-            ContractOperation.GetFileProviders, null, null, ct);
+            ContractOperation.GetFileProviders, null, null, ct, logRouteTemplate: true);
 
     /// <summary>List a directory's immediate children. A missing provider uses the server's list scope.</summary>
     public Task<FileListResponseApiResponse?> GetFileItemsAsync(
@@ -23,7 +23,7 @@ public partial class ApiClient
     {
         ValidateFilePage(page, pageSize);
         return SendAsync<FileListResponseApiResponse>(
-            ContractOperation.GetFileItems, null, null, ct,
+            ContractOperation.GetFileItems, null, null, ct, logRouteTemplate: true,
             queryValues:
             [
                 ("path", directoryPath),
@@ -41,7 +41,7 @@ public partial class ApiClient
     public Task<FileLinkDtoApiResponse?> GetFilePreviewUrlAsync(Guid fileId, CancellationToken ct = default)
         => SendAsync<FileLinkDtoApiResponse>(
             ContractOperation.GetFilePreviewUrl, [("id", RequireGuid(fileId, nameof(fileId)).ToString("D"))],
-            null, ct);
+            null, ct, logRouteTemplate: true);
 
     /// <summary>Query indexed file metadata. Omit the provider to search all connected sources.</summary>
     public Task<FileSearchResultDtoApiResponse?> SearchFilesAsync(
@@ -53,7 +53,7 @@ public partial class ApiClient
     {
         ValidateFilePage(page, pageSize);
         return SendAsync<FileSearchResultDtoApiResponse>(
-            ContractOperation.SearchFiles, null, null, ct,
+            ContractOperation.SearchFiles, null, null, ct, logRouteTemplate: true,
             queryValues:
             [
                 ("q", query),
