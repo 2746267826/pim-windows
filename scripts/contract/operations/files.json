@@ -1,0 +1,25 @@
+{
+  "operations": [
+    {
+      "apiClient": "GetFileItemsAsync",
+      "method": "GET",
+      "path": "/api/v1/files/items"
+    },
+    {
+      "apiClient": "GetFilePreviewUrlAsync",
+      "method": "GET",
+      "path": "/api/v1/files/items/{id}/preview-url"
+    },
+    {
+      "apiClient": "GetFileProvidersAsync",
+      "method": "GET",
+      "path": "/api/v1/files/providers"
+    },
+    {
+      "apiClient": "SearchFilesAsync",
+      "method": "GET",
+      "path": "/api/v1/files/search"
+    }
+  ],
+  "schemaVersion": 1
+}
