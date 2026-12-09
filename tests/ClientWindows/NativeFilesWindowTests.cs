@@ -11,6 +11,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using Pim.Client.App;
 using Pim.Client.Core.Services;
 using Xunit;
@@ -63,6 +64,59 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 workbench.Close();
             }
         });
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_SwitchingSourcesIgnoresLateDirectoryResponse()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-switch-");
+        using var wire = new SwitchingFilesHandler();
+        try
+        {
+            var api = new ApiClient(() => wire);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var sources = Control<ComboBox>(files, "SourceBox");
+                    var rows = Control<ListView>(files, "EntriesList");
+                    await SelectRow(rows, SwitchingFilesHandler.AlphaFolder);
+                    Click(files, "OpenButton");
+                    await wire.AlphaStarted.Task.WaitAsync(TimeSpan.FromSeconds(12));
+
+                    sources.SelectedValue = SwitchingFilesHandler.BetaSource;
+                    await SelectRow(rows, SwitchingFilesHandler.BetaFolder);
+                    Assert.Equal("/", Control<TextBlock>(files, "DirectoryText").Text);
+                    Click(files, "OpenButton");
+                    await SelectRow(rows, SwitchingFilesHandler.BetaFile);
+                    Click(files, "OpenButton");
+                    await WaitUntil(() => Control<TextBlock>(files, "StatusText").Text.Contains("已取得所选文件的预览链接"), "来源预览回执");
+                    Assert.Equal(SwitchingFilesHandler.BetaFile, wire.PreviewId);
+                    Assert.Empty(Control<TextBox>(files, "PreviewBody").Text);
+
+                    wire.ReleaseAlpha.TrySetResult();
+                    await wire.AlphaReturned.Task.WaitAsync(TimeSpan.FromSeconds(12));
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    Assert.Single(rows.Items.Cast<object>());
+                    Assert.Equal(SwitchingFilesHandler.BetaFile, rows.SelectedValue);
+                    Assert.Equal(SwitchingFilesHandler.BetaSource, sources.SelectedValue);
+                }
+                finally
+                {
+                    wire.ReleaseAlpha.TrySetResult();
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
     }
 
     [Fact]
@@ -239,7 +293,10 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         var group = Control<System.Windows.Controls.GroupBox>(workbench, "CollectionGroup");
         Assert.Equal("收集", group.Header);
         var entry = Control<Button>(workbench, "FilesButton");
-        Assert.Same(entry, group.Content);
+        DependencyObject? ancestor = LogicalTreeHelper.GetParent(entry);
+        while (ancestor is not null && ancestor is not System.Windows.Controls.GroupBox)
+            ancestor = LogicalTreeHelper.GetParent(ancestor);
+        Assert.Same(group, ancestor);
         Assert.Equal("文件", entry.Content);
         Click(workbench, "FilesButton");
         await WaitUntil(() => workbench.OwnedWindows.Count == 1, "工作台文件窗口");
@@ -289,5 +346,78 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
             request.RequestUri!.AbsolutePath == "/api/v1/files/items" && failNext()
                 ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { RequestMessage = request })
                 : base.SendAsync(request, ct);
+    }
+
+    private sealed class SwitchingFilesHandler : HttpMessageHandler
+    {
+        private const string AlphaSource = "aaaaaaaa-0000-0000-0000-000000000001";
+        public const string BetaSource = "bbbbbbbb-0000-0000-0000-000000000001";
+        public const string AlphaFolder = "aaaaaaaa-0000-0000-0000-000000000002";
+        public const string BetaFolder = "bbbbbbbb-0000-0000-0000-000000000002";
+        public const string BetaFile = "bbbbbbbb-0000-0000-0000-000000000003";
+        private const string AlphaFile = "aaaaaaaa-0000-0000-0000-000000000003";
+        private const string Stamp = "2026-12-09T00:00:00Z";
+        public TaskCompletionSource AlphaStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseAlpha { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource AlphaReturned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string? PreviewId { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var uri = request.RequestUri!;
+            object data;
+            switch (uri.AbsolutePath)
+            {
+                case "/api/v1/auth/login":
+                    data = new
+                    {
+                        accessToken = "synthetic-access", refreshToken = "synthetic-refresh", expiresAt = "2099-01-01T00:00:00Z",
+                        user = new { id = AlphaSource, username = "files-fixture", displayName = "Files fixture", role = "user" },
+                    };
+                    break;
+                case "/api/v1/files/providers":
+                    data = new[] { Source(AlphaSource, true), Source(BetaSource, false) };
+                    break;
+                case "/api/v1/files/items":
+                    var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+                    var providerId = query["providerId"];
+                    Assert.True(providerId == AlphaSource || providerId == BetaSource);
+                    var folder = query["path"] == "/";
+                    var alpha = providerId == AlphaSource;
+                    if (!folder && alpha)
+                    {
+                        AlphaStarted.TrySetResult();
+                        // The remote reply can outlive the user's switch even if cancellation was requested.
+                        await ReleaseAlpha.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                        AlphaReturned.TrySetResult();
+                    }
+                    var item = new
+                    {
+                        id = folder ? (alpha ? AlphaFolder : BetaFolder) : (alpha ? AlphaFile : BetaFile),
+                        providerId, externalFileId = "fixture", itemType = folder ? "folder" : "file",
+                        name = folder ? "同名目录" : FileName, path = folder ? "/同名目录" : "/同名目录/" + FileName,
+                        indexStatus = "indexed", isDeleted = false, createdAt = Stamp, modifiedAt = Stamp, syncedAt = Stamp,
+                    };
+                    data = new { result = new { items = new[] { item }, page = 1, pageSize = 100, totalCount = 1, totalPages = 1 } };
+                    break;
+                case "/api/v1/files/items/" + BetaFile + "/preview-url":
+                    PreviewId = uri.Segments[^2].TrimEnd('/');
+                    data = new { url = "https://preview.invalid/synthetic" };
+                    break;
+                default:
+                    throw new InvalidOperationException("Unexpected synthetic file request");
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = JsonContent.Create(new { code = 0, data, message = "", timestamp = Stamp }),
+            };
+        }
+
+        private static object Source(string id, bool isDefault) => new
+        {
+            id, provider = "onedrive", status = "connected", isDefault,
+            accountName = isDefault ? "测试来源 A" : "测试来源 B", createdAt = Stamp, updatedAt = Stamp,
+        };
     }
 }
