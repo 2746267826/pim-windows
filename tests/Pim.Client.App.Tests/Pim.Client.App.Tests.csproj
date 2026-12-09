@@ -63,6 +63,7 @@
     <Compile Include="../ClientWindows/NativeNoteInlineHandwritingTests.cs" />
     <Compile Include="../ClientWindows/NativeWorkbenchBehaviorTests.cs" />
     <Compile Include="../ClientWindows/NativeFilesWindowTests.cs" />
+    <Compile Include="../ClientWindows/FileIdentityWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteMouseHandwritingTests.cs" />
     <Compile Include="../ClientWindows/NativeNotesRecordingWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteMaterialSaveWindowTests.cs" />

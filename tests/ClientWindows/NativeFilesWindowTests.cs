@@ -301,7 +301,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         return Convert.ToHexString(SHA256.HashData(actual)).ToLowerInvariant();
     }
 
-    private static async Task<Window> OpenFiles(NativeWorkbenchWindow workbench)
+    internal static async Task<Window> OpenFiles(NativeWorkbenchWindow workbench)
     {
         var group = Control<System.Windows.Controls.GroupBox>(workbench, "CollectionGroup");
         Assert.Equal("收集", group.Header);
@@ -316,7 +316,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         return Assert.Single(workbench.OwnedWindows.Cast<Window>());
     }
 
-    private static Task SelectVisibleRow(ListView rows, string name, string path) => WaitUntil(() =>
+    internal static Task SelectVisibleRow(ListView rows, string name, string path) => WaitUntil(() =>
     {
         foreach (var item in rows.Items)
         {
@@ -349,10 +349,10 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         }
     }
 
-    private static T Control<T>(Window owner, string name) where T : FrameworkElement =>
+    internal static T Control<T>(Window owner, string name) where T : FrameworkElement =>
         Assert.IsType<T>(owner.FindName(name));
 
-    private static async Task ClickAsync(Window owner, string name)
+    internal static async Task ClickAsync(Window owner, string name)
     {
         var button = Control<Button>(owner, name);
         Assert.True(button.IsVisible && button.IsEnabled, name);
@@ -363,7 +363,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         await Dispatcher.Yield(DispatcherPriority.Background);
     }
 
-    private static async Task WaitUntil(Func<bool> predicate, string operation)
+    internal static async Task WaitUntil(Func<bool> predicate, string operation)
     {
         var elapsed = Stopwatch.StartNew();
         while (!predicate())
@@ -440,7 +440,8 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     var item = new
                     {
                         id = folder ? (alpha ? AlphaFolder : BetaFolder) : (alpha ? AlphaFile : BetaFile),
-                        providerId, externalFileId = "fixture", itemType = folder ? "folder" : "file",
+                        providerId, externalFileId = folder ? "folder-" + providerId : "file-" + providerId,
+                        parentExternalFileId = folder ? "root" : "folder-" + providerId, itemType = folder ? "folder" : "file",
                         name = folder ? "同名目录" : FileName, path = folder ? "/同名目录" : "/同名目录/" + FileName,
                         indexStatus = "indexed", isDeleted = false, createdAt = Stamp, modifiedAt = Stamp, syncedAt = Stamp,
                     };
