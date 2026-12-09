@@ -64,6 +64,8 @@
     <Compile Include="../ClientWindows/NativeWorkbenchBehaviorTests.cs" />
     <Compile Include="../ClientWindows/NativeFilesWindowTests.cs" />
     <Compile Include="../ClientWindows/FileIdentityWindowTests.cs" />
+    <Compile Include="../ClientWindows/FirstUploadWindowValidation.cs" />
+    <Compile Include="../ClientWindows/FirstUploadPackageFixture.cs" />
     <Compile Include="../ClientWindows/NativeNoteMouseHandwritingTests.cs" />
     <Compile Include="../ClientWindows/NativeNotesRecordingWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteMaterialSaveWindowTests.cs" />
@@ -114,6 +116,7 @@
   </Target>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />

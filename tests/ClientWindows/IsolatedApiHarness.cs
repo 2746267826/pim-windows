@@ -19,6 +19,7 @@ internal enum IsolatedApiMode
 {
     SeededNotes,
     EmptyAdmin,
+    FirstUploadPackage,
 }
 
 /// <summary>
@@ -38,7 +39,7 @@ internal enum IsolatedApiMode
 /// 按「环境失败」如实上报，不静默降级成通过。
 /// </para>
 /// </summary>
-internal sealed class IsolatedApiEnvironment : IAsyncDisposable
+internal sealed partial class IsolatedApiEnvironment : IAsyncDisposable
 {
     // 固定 API 候选：pim-api #633 当前 head（未合并）。它同时含 seed-only 造数脚本、
     // A02/A04 搜索与编辑时钟语义，并已合并 #640 后的 NoteProcessingChainDto.items。
@@ -75,7 +76,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
     public string DatabaseName { get; }
 
-    public string ApiBaseUrl => $"http://127.0.0.1:{ApiPort}";
+    public string ApiBaseUrl => $"http://127.0.0.1:{_publishedApiPort ?? ApiPort}";
 
     public int PgPort { get; private set; }
 
@@ -1730,6 +1731,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await CleanupAsync(deleteRoot: true);
+        if (_mode == IsolatedApiMode.FirstUploadPackage) return; // This run has its own package-specific receipt.
         WriteEvidence();
         WriteSummary();
     }
