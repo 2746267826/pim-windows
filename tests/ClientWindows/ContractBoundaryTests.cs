@@ -290,6 +290,43 @@ public class ContractBoundaryBehaviorTests
         }
     }
 
+    [Theory]
+    [InlineData("/api/v1/files/providers", "k03.invalid", false)]
+    [InlineData("/api/v1/files/items", "k03-path-alpha", false)]
+    [InlineData("/api/v1/files/items/{id}/preview-url", BetaFileId, false)]
+    [InlineData("/api/v1/files/search", "q=", false)]
+    [InlineData("/api/v1/files/items/{id}/preview-url", BetaFileId, true)]
+    public async Task FileReadTiming_ReportsOnlyRouteTemplate(string route, string privateValue, bool retry)
+    {
+        var sample = OperationCases().Single(entry => entry.Path == route);
+        var attempts = 0;
+        var handler = new RecordingHandler(responseFactory: () =>
+        {
+            attempts++;
+            var status = retry && attempts == 1 ? System.Net.HttpStatusCode.Unauthorized : System.Net.HttpStatusCode.OK;
+            return new HttpResponseMessage(status)
+            {
+                Content = new StringContent(sample.ResponseBody, Encoding.UTF8, "application/json"),
+            };
+        });
+        var api = new ApiClient(() => handler) { RenewTokenAsync = () => Task.FromResult(true) };
+        api.SetBaseUrl("https://k03.invalid");
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        await sample.Invoke(api, null);
+
+        Assert.Equal(retry ? 2 : 1, attempts);
+        Assert.All(handler.Requests, request =>
+        {
+            Assert.Equal(sample.ExpectedPath ?? route, request.Path);
+            Assert.Equal(sample.ExpectedQuery ?? string.Empty, request.Query);
+        });
+        var label = Assert.Single(timings);
+        Assert.DoesNotContain(privateValue, label);
+        Assert.Equal("GET " + route + (retry ? " (after refresh)" : ""), label);
+    }
+
     [Fact]
     public async Task FileNameSearch_PreservesSameNameItemsAcrossSources()
     {
@@ -1526,18 +1563,15 @@ public class ContractBoundaryBehaviorTests
                 request.RequestUri.Query,
                 body));
 
-            if (_responseFactory is not null)
-            {
-                return _responseFactory();
-            }
-
             // 契约给信封标了必填字段（code/message/timestamp），所以桩响应必须带上它们 ——
             // 这才是服务端真实会发出的形状。个别 operation 的 data 非可空，由调用方传入专用 body。
-            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            var response = _responseFactory?.Invoke() ?? new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new System.Net.Http.StringContent(
                     _responseBody, System.Text.Encoding.UTF8, "application/json"),
             };
+            response.RequestMessage ??= request;
+            return response;
         }
     }
 }
