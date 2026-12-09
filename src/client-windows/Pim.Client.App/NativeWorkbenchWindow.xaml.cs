@@ -59,6 +59,10 @@ public partial class NativeWorkbenchWindow : Window
     private void OnOpenNotes(object sender, RoutedEventArgs e)
         => App.ShowNotesWindow();
 
+    private void OnOpenFiles(object sender, RoutedEventArgs e)
+        => WindowSummoner.ShowOrActivate(OwnedWindows.OfType<NativeFilesWindow>(),
+            () => new NativeFilesWindow(_auth, _api) { Owner = this });
+
     private void OnOpenComputerHistory(object sender, RoutedEventArgs e)
         => WindowSummoner.ShowOrActivate(
             Application.Current.Windows.OfType<ComputerHistoryWindow>(),

@@ -27,6 +27,22 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     private const string FileName = "k03-name-proof.txt";
 
     [Fact]
+    public void LocalTextPreview_AcceptsOnlyTheSelectedDeploymentsContentGrant()
+    {
+        const string server = "https://pim.invalid/tenant/api/v1";
+        var grant = LocalFileTextPreview.ResolveLocalGrant(server, "/tenant/api/v1/files/local/content?ticket=sample");
+        Assert.Equal("pim.invalid", grant.Host);
+        Assert.Equal("/tenant/api/v1/files/local/content", grant.AbsolutePath);
+        foreach (var other in new[]
+        {
+            "/another/api/v1/files/local/content?ticket=sample",
+            "https://another.invalid/tenant/api/v1/files/local/content?ticket=sample",
+            "/tenant/api/v1/files/local/content?ticket=sample&other=1",
+        })
+            Assert.Throws<FileViewException>(() => LocalFileTextPreview.ResolveLocalGrant(server, other));
+    }
+
+    [Fact]
     public async Task WorkbenchFiles_OpensSignedOutWithoutSendingFileRequests()
     {
         await wpf.RunAsync(async () =>
@@ -38,7 +54,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
             {
                 workbench.Show();
                 var files = await OpenFiles(workbench);
-                Assert.Contains("登录", Control<TextBlock>(files, "StatusText").Text);
+                await WaitUntil(() => Control<TextBlock>(files, "StatusText").Text.Contains("登录"), "未登录提示");
                 Assert.Empty(Control<ListView>(files, "EntriesList").Items);
                 Assert.False(Control<Button>(files, "OpenButton").IsEnabled);
             }
@@ -53,7 +69,9 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     public async Task WorkbenchFiles_ReadsTwoSameNameItemsFromIsolatedStorage()
     {
         await using var isolated = await IsolatedApiEnvironment.StartAsync(IsolatedApiMode.EmptyAdmin);
-        var api = new ApiClient();
+        var failNextDirectory = 0;
+        var api = new ApiClient(() => new DirectoryFailureHandler(
+            () => Interlocked.Exchange(ref failNextDirectory, 0) == 1));
         api.SetBaseUrl(isolated.ApiBaseUrl);
         var auth = new AuthService(api, Path.Combine(isolated.Root, "files-token.json"))
         {
@@ -70,6 +88,17 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         var alpha = await SeedFile(fixture, provider.Id, "/k03-path-alpha", 'A');
         var beta = await SeedFile(fixture, provider.Id, "/k03-path-beta", 'B');
         Assert.NotEqual(alpha.Id, beta.Id);
+        var sourceId = Guid.Parse(provider.Id);
+        var first = (await api.SearchFilesAsync(FileName, sourceId, pageSize: 1))!.Data!;
+        var next = (await api.SearchFilesAsync(FileName, sourceId, page: 2, pageSize: 1))!.Data!;
+        Assert.Equal(2, first.TotalCount);
+        Assert.Equal(2, next.TotalPages);
+        Assert.Equal(new[] { alpha.Id, beta.Id }.Order(), new[] { Assert.Single(first.Items).Id, Assert.Single(next.Items).Id }.Order());
+        // Observe upstream matching without making the existing MIME / multi-term differences a client requirement.
+        var mimeOnly = (await api.SearchFilesAsync("text/plain", sourceId))!.Data!;
+        var separateTerms = (await api.SearchFilesAsync("k03-path-alpha k03-name-proof", sourceId))!.Data!;
+        IsolatedApiEnvironment.Trace($"[K03-SEARCH] filenameTotal={first.TotalCount} filenamePages={next.TotalPages} "
+            + $"mimeOnlyTotal={mimeOnly.TotalCount} separateTermsTotal={separateTerms.TotalCount}");
         await wpf.RunAsync(async () =>
         {
             var workbench = new NativeWorkbenchWindow(auth, api);
@@ -84,7 +113,14 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 foreach (var sample in new[] { alpha, beta })
                 {
                     await SelectRow(rows, sample.FolderId);
+                    if (sample == alpha) Interlocked.Exchange(ref failNextDirectory, 1);
                     Click(files, "OpenButton");
+                    if (sample == alpha)
+                    {
+                        await WaitUntil(() => Control<TextBlock>(files, "StatusText").Text.Contains("503"), "目录读取失败原因");
+                        Assert.Empty(rows.Items);
+                        Click(files, "RefreshButton");
+                    }
                     await SelectRow(rows, sample.Id);
                     Click(files, "OpenButton");
                     var body = Control<TextBox>(files, "PreviewBody");
@@ -92,6 +128,9 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     Assert.Equal(provider.Id, sources.SelectedValue);
                     Assert.Equal(sample.Directory, Control<TextBlock>(files, "DirectoryText").Text);
                     Assert.Equal(sample.Id, rows.SelectedValue);
+                    IsolatedApiEnvironment.Trace($"[K03-WORKBENCH] route=原生主工作区/收集/文件 "
+                        + $"provider={sources.SelectedValue} directory={Control<TextBlock>(files, "DirectoryText").Text} "
+                        + $"expectedId={sample.Id} actualId={rows.SelectedValue} preview=exact-text");
                     Click(files, "ParentButton");
                     await WaitUntil(() => Control<TextBlock>(files, "DirectoryText").Text == "/", "返回根目录");
                 }
@@ -116,11 +155,23 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 Click(files, "OpenButton");
                 await WaitUntil(() => Control<TextBox>(files, "PreviewBody").Text == beta.Text, "路径命中的原件");
 
+                query.Text = "k03-path-alpha k03-name-proof";
+                Click(files, "SearchButton");
+                await SelectRow(rows, alpha.Id);
+                Assert.Single(rows.Items.Cast<object>());
+                query.Text = "text/plain";
+                Click(files, "SearchButton");
+                await WaitUntil(() => Control<TextBlock>(files, "StatusText").Text == "已找到 0 项。", "排除仅 MIME 命中");
+                Assert.Empty(rows.Items);
+
                 query.Text = "K03_BODY_ONLY_C7";
                 Click(files, "SearchButton");
                 await WaitUntil(() => Control<TextBlock>(files, "StatusText").Text.Contains("0 项"), "正文单独命中的空结果");
                 Assert.Empty(rows.Items);
                 Assert.Empty(Control<TextBox>(files, "PreviewBody").Text);
+                api.SetBaseUrl(isolated.ApiBaseUrl + "/changed-scope");
+                await WaitUntil(() => sources.Items.Count == 0, "服务器切换清除来源");
+                Assert.False(Control<Button>(files, "OpenButton").IsEnabled);
             }
             finally
             {
@@ -147,7 +198,9 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent(providerId), "providerId");
         form.Add(new StringContent(directory + "/" + FileName), "path");
-        form.Add(new StringContent(text, Encoding.UTF8, "text/plain"), "file", FileName);
+        var file = new ByteArrayContent(Encoding.UTF8.GetBytes(text));
+        file.Headers.ContentType = new MediaTypeHeaderValue("text/plain");
+        form.Add(file, "file", FileName);
         using var uploaded = await fixture.PostAsync("/api/v1/files/items/upload", form);
         return new Sample(directory, folderId, await ReadItemId(uploaded), text);
     }
@@ -183,6 +236,11 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
 
     private static async Task<Window> OpenFiles(NativeWorkbenchWindow workbench)
     {
+        var group = Control<System.Windows.Controls.GroupBox>(workbench, "CollectionGroup");
+        Assert.Equal("收集", group.Header);
+        var entry = Control<Button>(workbench, "FilesButton");
+        Assert.Same(entry, group.Content);
+        Assert.Equal("文件", entry.Content);
         Click(workbench, "FilesButton");
         await WaitUntil(() => workbench.OwnedWindows.Count == 1, "工作台文件窗口");
         return Assert.Single(workbench.OwnedWindows.Cast<Window>());
@@ -222,5 +280,14 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
             throw new InvalidOperationException("未登录时不应发送文件请求。");
+    }
+
+    private sealed class DirectoryFailureHandler(Func<bool> failNext)
+        : DelegatingHandler(ApiClient.CreateDefaultHandler())
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            request.RequestUri!.AbsolutePath == "/api/v1/files/items" && failNext()
+                ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { RequestMessage = request })
+                : base.SendAsync(request, ct);
     }
 }
