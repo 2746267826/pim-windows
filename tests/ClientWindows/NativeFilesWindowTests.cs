@@ -87,16 +87,19 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     var files = await OpenFiles(workbench);
                     var sources = Control<ComboBox>(files, "SourceBox");
                     var rows = Control<ListView>(files, "EntriesList");
-                    await SelectRow(rows, SwitchingFilesHandler.AlphaFolder);
-                    Click(files, "OpenButton");
+                    await SelectVisibleRow(rows, "同名目录", "/同名目录");
+                    Assert.Equal(SwitchingFilesHandler.AlphaFolder, rows.SelectedValue);
+                    await ClickAsync(files, "OpenButton");
                     await wire.AlphaStarted.Task.WaitAsync(TimeSpan.FromSeconds(12));
 
                     sources.SelectedIndex = 1;
-                    await SelectRow(rows, SwitchingFilesHandler.BetaFolder);
+                    await SelectVisibleRow(rows, "同名目录", "/同名目录");
+                    Assert.Equal(SwitchingFilesHandler.BetaFolder, rows.SelectedValue);
                     Assert.Equal("/", Control<TextBlock>(files, "DirectoryText").Text);
-                    Click(files, "OpenButton");
-                    await SelectRow(rows, SwitchingFilesHandler.BetaFile);
-                    Click(files, "OpenButton");
+                    await ClickAsync(files, "OpenButton");
+                    await SelectVisibleRow(rows, FileName, "/同名目录/" + FileName);
+                    Assert.Equal(SwitchingFilesHandler.BetaFile, rows.SelectedValue);
+                    await ClickAsync(files, "OpenButton");
                     await WaitUntil(() => Control<TextBlock>(files, "StatusText").Text.Contains("已取得所选文件的预览链接"), "来源预览回执");
                     Assert.Equal(SwitchingFilesHandler.BetaFile, wire.PreviewId);
                     Assert.Empty(Control<TextBox>(files, "PreviewBody").Text);
@@ -174,15 +177,15 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     await SelectVisibleRow(rows, sample.Directory.TrimStart('/'), sample.Directory);
                     Assert.Equal(sample.FolderId, rows.SelectedValue);
                     if (sample == alpha) Interlocked.Exchange(ref failNextDirectory, 1);
-                    Click(files, "OpenButton");
+                    await ClickAsync(files, "OpenButton");
                     if (sample == alpha)
                     {
                         await WaitUntil(() => Control<TextBlock>(files, "StatusText").Text.Contains("503"), "目录读取失败原因");
                         Assert.Empty(rows.Items);
-                        Click(files, "RefreshButton");
+                        await ClickAsync(files, "RefreshButton");
                     }
                     await SelectVisibleRow(rows, FileName, sample.Directory + "/" + FileName);
-                    Click(files, "OpenButton");
+                    await ClickAsync(files, "OpenButton");
                     var body = Control<TextBox>(files, "PreviewBody");
                     await WaitUntil(() => body.Text == sample.Text, "所选源文件的预览内容");
                     Assert.Equal(provider.Id, sources.SelectedValue);
@@ -193,7 +196,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     IsolatedApiEnvironment.Trace($"[K03-WORKBENCH] route=原生主工作区/收集/文件 "
                         + $"provider={sources.SelectedValue} directory={Control<TextBlock>(files, "DirectoryText").Text} "
                         + $"expectedId={sample.Id} listedId={rows.SelectedValue} actualRequestId={observedId} preview=exact-text");
-                    Click(files, "ParentButton");
+                    await ClickAsync(files, "ParentButton");
                     await WaitUntil(() => Control<TextBlock>(files, "DirectoryText").Text == "/", "返回根目录");
                 }
 
@@ -201,33 +204,35 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 scope.SelectedIndex = 1; // 当前来源
                 var query = Control<TextBox>(files, "QueryBox");
                 query.Text = FileName;
-                Click(files, "SearchButton");
+                await ClickAsync(files, "SearchButton");
                 await WaitUntil(() => rows.Items.Count == 2, "名称命中的同名条目");
                 await SelectVisibleRow(rows, FileName, beta.Directory + "/" + FileName);
-                Click(files, "OpenButton");
+                await ClickAsync(files, "OpenButton");
                 await WaitUntil(() => Control<TextBox>(files, "PreviewBody").Text == beta.Text, "搜索结果 B");
                 await SelectVisibleRow(rows, FileName, alpha.Directory + "/" + FileName);
-                Click(files, "OpenButton");
+                await ClickAsync(files, "OpenButton");
                 await WaitUntil(() => Control<TextBox>(files, "PreviewBody").Text == alpha.Text, "搜索结果 A");
 
                 query.Text = beta.Directory + "/";
-                Click(files, "SearchButton");
+                await ClickAsync(files, "SearchButton");
                 await WaitUntil(() => rows.Items.Count == 1, "只由父路径命中的文件");
-                await SelectRow(rows, beta.Id);
-                Click(files, "OpenButton");
+                await SelectVisibleRow(rows, FileName, beta.Directory + "/" + FileName);
+                Assert.Equal(beta.Id, rows.SelectedValue);
+                await ClickAsync(files, "OpenButton");
                 await WaitUntil(() => Control<TextBox>(files, "PreviewBody").Text == beta.Text, "路径命中的原件");
 
                 query.Text = "k03-path-alpha k03-name-proof";
-                Click(files, "SearchButton");
-                await SelectRow(rows, alpha.Id);
+                await ClickAsync(files, "SearchButton");
+                await SelectVisibleRow(rows, FileName, alpha.Directory + "/" + FileName);
+                Assert.Equal(alpha.Id, rows.SelectedValue);
                 Assert.Single(rows.Items.Cast<object>());
                 query.Text = "text/plain";
-                Click(files, "SearchButton");
+                await ClickAsync(files, "SearchButton");
                 await WaitUntil(() => Control<TextBlock>(files, "StatusText").Text == "已找到 0 项。", "排除仅 MIME 命中");
                 Assert.Empty(rows.Items);
 
                 query.Text = "K03_BODY_ONLY_C7";
-                Click(files, "SearchButton");
+                await ClickAsync(files, "SearchButton");
                 await WaitUntil(() => Control<TextBlock>(files, "StatusText").Text.Contains("0 项"), "正文单独命中的空结果");
                 Assert.Empty(rows.Items);
                 Assert.Empty(Control<TextBox>(files, "PreviewBody").Text);
@@ -306,18 +311,9 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
             ancestor = LogicalTreeHelper.GetParent(ancestor);
         Assert.Same(group, ancestor);
         Assert.Equal("文件", entry.Content);
-        Click(workbench, "FilesButton");
+        await ClickAsync(workbench, "FilesButton");
         await WaitUntil(() => workbench.OwnedWindows.Count == 1, "工作台文件窗口");
         return Assert.Single(workbench.OwnedWindows.Cast<Window>());
-    }
-
-    private static async Task SelectRow(ListView rows, string id)
-    {
-        await WaitUntil(() =>
-        {
-            rows.SelectedValue = id;
-            return Equals(rows.SelectedValue, id) && rows.SelectedIndex >= 0;
-        }, "收到并选中指定条目");
     }
 
     private static Task SelectVisibleRow(ListView rows, string name, string path) => WaitUntil(() =>
@@ -330,6 +326,8 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
             var cells = VisibleCellText(row).ToHashSet(StringComparer.Ordinal);
             if (!cells.Contains(name) || !cells.Contains(path)) continue;
             row.IsSelected = true;
+            Assert.Same(item, rows.SelectedItem);
+            Assert.Single(rows.SelectedItems.Cast<object>());
             return true;
         }
         return false;
@@ -354,12 +352,15 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     private static T Control<T>(Window owner, string name) where T : FrameworkElement =>
         Assert.IsType<T>(owner.FindName(name));
 
-    private static void Click(Window owner, string name)
+    private static async Task ClickAsync(Window owner, string name)
     {
         var button = Control<Button>(owner, name);
         Assert.True(button.IsVisible && button.IsEnabled, name);
         var peer = new ButtonAutomationPeer(button);
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+        // WPF posts Invoke to the dispatcher. Let the click handler consume the current
+        // selection before the test tries to select a row from the next directory.
+        await Dispatcher.Yield(DispatcherPriority.Background);
     }
 
     private static async Task WaitUntil(Func<bool> predicate, string operation)

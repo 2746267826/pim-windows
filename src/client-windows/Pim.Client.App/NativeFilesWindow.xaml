@@ -38,7 +38,7 @@
                      VerticalContentAlignment="Center" KeyDown="OnQueryKeyDown" TextChanged="OnQueryChanged" />
         </DockPanel>
         <ListView x:Name="EntriesList" Grid.Row="3" AutomationProperties.Name="目录和搜索结果"
-                  SelectedValuePath="Item.Id" SelectionChanged="OnEntryChanged"
+                  SelectionMode="Single" SelectedValuePath="Item.Id" SelectionChanged="OnEntryChanged"
                   MouseDoubleClick="OnEntryDoubleClick" KeyDown="OnEntryKeyDown">
             <ListView.View>
                 <GridView>
