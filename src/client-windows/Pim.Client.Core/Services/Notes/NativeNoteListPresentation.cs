@@ -509,7 +509,8 @@ public sealed record NativeNoteListPresentation(
                 return ("待核对版本", "待核对版本");
             }
             if (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase))
             {
                 return ("上传未完成", "上传未完成");
             }
