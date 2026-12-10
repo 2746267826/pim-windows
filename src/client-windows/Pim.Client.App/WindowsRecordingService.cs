@@ -125,6 +125,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     public event EventHandler<WindowsRecordingState>? StateChanged;
 
+    /// <summary>
+    /// Test seam that lets a Windows test wrap the real production writer so
+    /// a single Complete()/encode call can fail without a second code path.
+    /// </summary>
+    internal Func<IRecordingWriter, IRecordingWriter>? RecordingWriterDecorator { get; set; }
+
     public bool IsRecording
     {
         get
@@ -2086,9 +2092,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         Directory.CreateDirectory(_recordingsRoot);
         var prefix = $"{DateTimeOffset.Now:yyyyMMdd-HHmmss}-{noteId:N}-"
             + $"s{recordingNumber:D4}-c{chunkIndex:D6}-{Guid.NewGuid():N}";
+        IRecordingWriter writer;
         if (_useOpus)
         {
-            return new OpusOggWriter(
+            writer = new OpusOggWriter(
                 Path.Combine(_recordingsRoot, prefix + ".opus"),
                 noteId,
                 recordingId,
@@ -2097,28 +2104,31 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 chunkIndex,
                 startSourceSample);
         }
-
-        var path = Path.Combine(_recordingsRoot, prefix + ".wav");
-        var writer = new WavePcmWriter(path, SampleRate, Channels, BitsPerSample)
+        else
         {
-            RecordingSegment = recordingSegment,
-            ChunkIndex = chunkIndex,
-            StartSourceSample = startSourceSample,
-        };
-        RecordingRecoveryFiles.WriteManifest(
-            path,
-            new RecordingManifest
+            var path = Path.Combine(_recordingsRoot, prefix + ".wav");
+            writer = new WavePcmWriter(path, SampleRate, Channels, BitsPerSample)
             {
-                NoteId = noteId,
-                RecordingId = recordingId,
-                RecordingNumber = recordingNumber,
                 RecordingSegment = recordingSegment,
-                FileName = Path.GetFileName(path),
-                CreatedAt = DateTimeOffset.UtcNow,
                 ChunkIndex = chunkIndex,
-                SourceStartSample = startSourceSample,
-            });
-        return writer;
+                StartSourceSample = startSourceSample,
+            };
+            RecordingRecoveryFiles.WriteManifest(
+                path,
+                new RecordingManifest
+                {
+                    NoteId = noteId,
+                    RecordingId = recordingId,
+                    RecordingNumber = recordingNumber,
+                    RecordingSegment = recordingSegment,
+                    FileName = Path.GetFileName(path),
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    ChunkIndex = chunkIndex,
+                    SourceStartSample = startSourceSample,
+                });
+        }
+
+        return RecordingWriterDecorator?.Invoke(writer) ?? writer;
     }
 
     private static void DeleteRecordingArtifacts(string path)
