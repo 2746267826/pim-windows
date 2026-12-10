@@ -772,7 +772,11 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                         after.Element(after.Name.Namespace + "Principals")?
                             .Element(after.Name.Namespace + "Principal")?
                             .Element(after.Name.Namespace + "RunLevel")?.Value);
-                    Assert.False(window.AutoStartCheckBox.IsChecked == true);
+                    // The exact task was restored and is enabled again; the
+                    // checkbox follows the live system task, while the
+                    // persisted config below must stay at the pre-toggle
+                    // value because the write failed.
+                    Assert.True(window.AutoStartCheckBox.IsChecked == true);
                     Assert.Equal(configBeforeToggle, File.ReadAllBytes(_configPath));
                     Assert.Equal(
                         executableSha,
