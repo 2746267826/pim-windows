@@ -842,7 +842,9 @@ public partial class StatusWindow : Window
         // no-argument task to --background. Rolling back with Set(true) would
         // treat that upgraded action as success even though the original task
         // definition was replaced.
-        var taskSnapshot = previousState is ScheduledTaskState.Enabled or ScheduledTaskState.Disabled
+        var taskSnapshot = enabled
+            && previousState == ScheduledTaskState.Enabled
+            && AutoStartManager.TestSetter is null
             ? TaskSchedulerAutoStartManager.TryCaptureDaemonTaskSnapshot()
             : null;
 
