@@ -375,7 +375,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
                 if (writer is not null)
                 {
-                    captureFailure ??= SealWriter(writer, recordingSegment);
+                    // Capture and sealing are independent. A device Stop()
+                    // failure must never skip sealing the PCM already
+                    // received; retain that segment for an in-place retry.
+                    var sealFailure = SealWriter(writer, recordingSegment);
+                    captureFailure ??= sealFailure;
                 }
 
                 lock (_sync)
@@ -387,6 +391,20 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     .OrderBy(segment => segment.SegmentNumber)
                     .ThenBy(segment => segment.Path, StringComparer.Ordinal)
                     .ToList();
+
+                if (captureFailure is not null && segments.Count > 0)
+                {
+                    RetainStopFailure(
+                        segments,
+                        segmentNumber,
+                        recordingSegment,
+                        "录音采集停止异常，但已收到的音频已保留；请重试保存。");
+                    var failure = new IOException(
+                        "录音采集停止异常；已保留已收到的音频，可重试保存。",
+                        captureFailure);
+                    completion.TrySetException(failure);
+                    throw failure;
+                }
             }
 
             WindowsRecordingResult? result;
