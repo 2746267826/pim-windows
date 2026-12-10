@@ -327,6 +327,7 @@ public sealed record NativeNoteListPresentation(
             && binding is not null
             && (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase));
         Guid? retryUploadVersionId = canRetryUpload ? binding!.LastVersionId : null;
         var canCancelUpload = isUploadActive;
@@ -451,6 +452,10 @@ public sealed record NativeNoteListPresentation(
         if (string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase))
         {
             return "已取消";
+        }
+        if (string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase))
+        {
+            return "退出时已暂停";
         }
         if (string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase))
         {
@@ -850,13 +855,19 @@ public sealed record NativeNoteListPresentation(
         if (!note.IsServerSource
             && binding is not null
             && (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)))
+                || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase)))
         {
             return (
-                string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)
-                    ? "上传已取消"
-                    : "上传失败",
-                NativeNoteAttentionLevel.Error);
+                binding.Phase switch
+                {
+                    "Cancelled" => "上传已取消",
+                    "PausedForExit" => "退出时已暂停，可重试续传",
+                    _ => "上传失败",
+                },
+                string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase)
+                    ? NativeNoteAttentionLevel.Warning
+                    : NativeNoteAttentionLevel.Error);
         }
 
         if (!note.IsServerSource
@@ -928,6 +939,7 @@ public sealed record NativeNoteListPresentation(
             "Cancelled" => string.IsNullOrWhiteSpace(binding.UploadError)
                 ? "上次上传已取消，可重试。"
                 : $"上次上传已取消：{NoteProcessingStatusView.SanitizeUserVisibleText(binding.UploadError)}",
+            "PausedForExit" => "退出时已暂停；重开会检查服务端已确认分片，也可在原篇重试续传。",
             "Uploading" => "上次上传在完成前中断，可重试续传。",
             _ => string.Empty,
         };

@@ -82,8 +82,9 @@ internal static class WindowSummoner
             {
                 var pages = (Application.Current is App app ? app.WorkspacePages(_main)
                     : _main.OwnedWindows.Cast<Window>().Where(window => window.IsVisible)).ToArray();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 foreach (var notes in pages.OfType<NativeNotesWindow>())
-                    await notes.PrepareDraftForExitAsync();
+                    await notes.PrepareDraftForExitAsync(timeout.Token);
                 if (!_main.IsVisible || Application.Current.Dispatcher.HasShutdownStarted) return;
                 _active = pages.FirstOrDefault(window => window.IsActive);
                 _hidden = pages.Where(window => window.IsVisible).ToArray();

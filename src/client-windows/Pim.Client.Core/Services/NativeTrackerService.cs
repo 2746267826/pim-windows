@@ -16,7 +16,10 @@ public sealed class NativeTrackerService : IDisposable
     private readonly IWindowResolver _windowResolver;
     private readonly IIdleDetector _idleDetector;
     private readonly BrowserBridgeService _bridge;
-    private readonly TrackerSessionManager _sessionManager;
+    private TrackerSessionManager _sessionManager;
+    private readonly object _captureGate = new();
+    private TrackerExitOutbox? _outbox;
+    private TrackerQueueOwner? _captureOwner;
     private readonly TrackerStateManager _stateManager;
     private readonly TrackerLogger _logger;
     private readonly TrackerHistoryStore? _historyStore;
@@ -109,13 +112,13 @@ public sealed class NativeTrackerService : IDisposable
     /// </para>
     /// </summary>
     public int PendingUploadCount =>
-        _uploadQueue.Count
+        (_outbox?.Count ?? 0) + _uploadQueue.Count
         + _siteUploadQueue.Count
         + (int)Interlocked.Read(ref _inFlightUploadCount)
         + _bridge.SiteEventsPendingInChannel;
 
     /// <summary>正在上传中（已出队、尚未确认结果）的事件数。</summary>
-    public long InFlightUploadCount => Interlocked.Read(ref _inFlightUploadCount);
+    public long InFlightUploadCount => Interlocked.Read(ref _inFlightUploadCount) + (_outbox?.InFlight ?? 0);
     public string? SiteLastError { get { lock (_siteStatsLock) return _siteLastError; } }
     public double? SiteLastEventAgeSeconds
     {
@@ -148,7 +151,7 @@ public sealed class NativeTrackerService : IDisposable
         _bridge = bridge ?? new BrowserBridgeService(_config.BrowserBridgePort, _logger);
         _stateManager = stateManager ?? new TrackerStateManager();
         _sessionManager = new TrackerSessionManager(_config, _logger);
-        _sessionManager.SessionClosed += OnSessionClosed;
+        _sessionManager.SessionClosed += session => OnSessionClosed(session, null);
         _startedAt = _timeProvider.GetUtcNow();
         _lastPollTime = _startedAt;
     }
@@ -194,6 +197,33 @@ public sealed class NativeTrackerService : IDisposable
         _browserTask = Task.Run(() => BrowserLoopAsync(_cts.Token));
 
         _logger.Info("Tracker", "NativeTrackerService started");
+    }
+
+    public void UseExitOutbox(string root, Func<string?> currentAccount)
+    {
+        if (_running || _outbox is not null) throw new InvalidOperationException("采集开始后不能移动待传队列。");
+        _outbox = new TrackerExitOutbox(root, _api, currentAccount);
+        _bridge.CaptureOwner = () => _outbox.Owner;
+        RotateCaptureOwner();
+        _api.ExternalScopeChanged += RotateCaptureOwner;
+    }
+
+    private void RotateCaptureOwner()
+    {
+        lock (_captureGate)
+        {
+            if (_outbox is null || _cts.IsCancellationRequested) return;
+            var owner = _outbox.Owner;
+            if (owner == _captureOwner) return;
+            var now = _timeProvider.GetUtcNow();
+            _sessionManager.CloseCurrent(now);
+            _sessionManager = new TrackerSessionManager(_config, _logger, _timeProvider);
+            _sessionManager.SessionClosed += session => OnSessionClosed(session, owner);
+            _captureOwner = owner;
+            _lastWindow = null;
+            _lastPollTime = now;
+            _lastEmittedEventEnd = DateTimeOffset.MinValue;
+        }
     }
 
     public async Task StopAsync(TimeSpan timeout, CancellationToken ct = default)
@@ -266,6 +296,12 @@ public sealed class NativeTrackerService : IDisposable
             history = _historyWrites.Values.ToArray();
         }
         await Task.WhenAll(history).WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_outbox is not null)
+        {
+            DrainScopedSiteEvents();
+            await _outbox.SaveAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
         if (PendingUploadCount != 0)
             throw new IOException($"还有 {PendingUploadCount} 条本机采集事件未取得持久队列回执；原队列仍保留。");
     }
@@ -308,6 +344,12 @@ public sealed class NativeTrackerService : IDisposable
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         linkedCts.CancelAfter(timeout);
+
+        if (_outbox is not null)
+        {
+            while (await _outbox.SendAsync(false, _config.UploadBatchSize, linkedCts.Token).ConfigureAwait(false) > 0) { }
+            return;
+        }
 
         while (!_uploadQueue.IsEmpty && !linkedCts.IsCancellationRequested)
         {
@@ -366,12 +408,12 @@ public sealed class NativeTrackerService : IDisposable
         }
     }
 
-    private void OnSessionClosed(TrackerSession session)
+    private void OnSessionClosed(TrackerSession session, TrackerQueueOwner? owner)
     {
         var evs = SessionToEvents(session, session.EndedAt ?? DateTimeOffset.UtcNow);
         foreach (var e in evs)
         {
-            EnqueueEventSafely(e);
+            EnqueueEventSafely(e, owner);
         }
 
         if (_historyStore is not null)
@@ -394,7 +436,7 @@ public sealed class NativeTrackerService : IDisposable
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
-    private void EnqueueEventSafely(TrackerEventDto ev)
+    private void EnqueueEventSafely(TrackerEventDto ev, TrackerQueueOwner? owner = null)
     {
         if (DateTimeOffset.TryParse(ev.Timestamp, out var ts))
         {
@@ -416,7 +458,8 @@ public sealed class NativeTrackerService : IDisposable
                 _lastEmittedEventEnd = end;
             }
         }
-        _uploadQueue.Enqueue(ev);
+        if (_outbox is null) _uploadQueue.Enqueue(ev);
+        else _outbox.Add(owner ?? _captureOwner!, ev);
     }
 
     private void EnqueueGapChunks(DateTimeOffset gapStart, DateTimeOffset gapEnd, bool isStartup)
@@ -638,6 +681,15 @@ public sealed class NativeTrackerService : IDisposable
 
     public Task DoPollAsync(CancellationToken ct = default)
     {
+        lock (_captureGate)
+        {
+            RotateCaptureOwner();
+            return PollCore(ct);
+        }
+    }
+
+    private Task PollCore(CancellationToken ct)
+    {
         try
         {
             var now = _timeProvider.GetUtcNow();
@@ -767,8 +819,12 @@ public sealed class NativeTrackerService : IDisposable
             _lastHookEventTime = now;
             var window = _windowResolver.GetForegroundWindowInfo();
             if (window is null) return;
-            _sessionManager.HandleWindowChange(window, now);
-            _lastWindow = window;
+            lock (_captureGate)
+            {
+                RotateCaptureOwner();
+                _sessionManager.HandleWindowChange(window, now);
+                _lastWindow = window;
+            }
             _logger.Debug("Tracker", $"Hook event {eventType:X} window {window.AppName} title {window.WindowTitle}");
         }
         catch (Exception ex)
@@ -787,6 +843,12 @@ public sealed class NativeTrackerService : IDisposable
             List<TrackerEventDto>? batch = null;
             try
             {
+                if (_outbox is not null)
+                {
+                    var count = await _outbox.SendAsync(false, _config.UploadBatchSize, ct).ConfigureAwait(false);
+                    if (count > 0) lock (_statsLock) { _eventsUploaded += count; _lastError = null; }
+                    continue;
+                }
                 if (_uploadQueue.IsEmpty) continue;
                 batch = new List<TrackerEventDto>();
                 while (batch.Count < _config.UploadBatchSize && _uploadQueue.TryDequeue(out var ev))
@@ -898,6 +960,13 @@ public sealed class NativeTrackerService : IDisposable
             List<SiteEventDto>? batch = null;
             try
             {
+                if (_outbox is not null)
+                {
+                    DrainScopedSiteEvents();
+                    var count = await _outbox.SendAsync(true, _config.UploadBatchSize, ct).ConfigureAwait(false);
+                    if (count > 0) lock (_siteStatsLock) { _siteEventsUploaded += count; _siteLastError = null; }
+                    continue;
+                }
                 var drained = 0;
                 while (drained < 5000 && _bridge.SiteReader.TryRead(out var ev))
                 {
@@ -1030,7 +1099,12 @@ public sealed class NativeTrackerService : IDisposable
         {
             await foreach (var hb in _bridge.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
-                _sessionManager.UpdateBrowserHeartbeat(hb);
+                lock (_captureGate)
+                {
+                    RotateCaptureOwner();
+                    if (_outbox is null || _bridge.OwnerOf(hb) == _captureOwner)
+                        _sessionManager.UpdateBrowserHeartbeat(hb);
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -1042,10 +1116,25 @@ public sealed class NativeTrackerService : IDisposable
 
     public void Dispose()
     {
+        _api.ExternalScopeChanged -= RotateCaptureOwner;
         try { Stop(); } catch { }
         _cts.Dispose();
         _bridge.Dispose();
         _logger.Dispose();
+    }
+
+    private void DrainScopedSiteEvents()
+    {
+        while (_bridge.SiteReader.TryRead(out var item))
+        {
+            if (string.IsNullOrEmpty(item.Date))
+            {
+                var when = item.EndMs ?? item.StartMs;
+                item.Date = (when is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime()
+                    : _timeProvider.GetLocalNow()).ToString("yyyy-MM-dd");
+            }
+            _outbox!.Add(_bridge.OwnerOf(item), ToWireSiteEvent(item));
+        }
     }
 
     /// <summary>上传批次的"在途"作用域：无论成功、重排还是抛异常，退出时都会把计数还原。</summary>

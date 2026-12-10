@@ -132,6 +132,17 @@ public partial class ApiClient
         }
     }
 
+    internal (long Client, long Credential) CurrentScopeGeneration
+    {
+        get
+        {
+            lock (_clientSync)
+            {
+                return (_clientGeneration, _externalCredentialGeneration);
+            }
+        }
+    }
+
     internal bool IsSameDeployment(string baseUrl)
     {
         var normalized = NormalizeServerUrl(baseUrl);

@@ -12,6 +12,7 @@ using Pim.Client.Core.Contract;
 using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.LocalRuntime;
+using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
 
@@ -225,6 +226,7 @@ public partial class App : Application
                     var scope = Pim.Client.App.Startup.CurrentLocalAsrScope(authService);
                     _ = ObserveLocalRuntimeScopeSwitchAsync(
                         localRuntimeGuard.SwitchScopeAsync(scope));
+                    if (_startupComplete) _ = ResumeUploadsAsync();
                 }
                 catch (Exception ex)
                 {
@@ -339,6 +341,8 @@ public partial class App : Application
             }
 
             var tracker = Services.GetRequiredService<NativeTrackerService>();
+            tracker.UseExitOutbox(Path.Combine(LocalStateDirectory(), "collection-outbox"),
+                () => authService.CurrentUserId);
             tracker.Log = msg => Logger.Info(msg);
             tracker.Start();
             Logger.Info("NativeTrackerService started");
@@ -362,6 +366,7 @@ public partial class App : Application
             _startupComplete = true;
             ActivateFromShell(_pendingActivation ?? _launchAction);
             _pendingActivation = null;
+            _ = ResumeUploadsAsync();
         }
         catch (Exception ex)
         {
@@ -537,12 +542,21 @@ public partial class App : Application
         return "Today";
     }
 
-    private static string WorkspacePagePath(string scope)
+    private static string LocalStateDirectory()
     {
         var root = Environment.GetEnvironmentVariable("PIM_CONFIG_DIR");
         if (string.IsNullOrWhiteSpace(root))
             root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM");
-        return Path.Combine(root, "workspace", scope + ".page");
+        return root;
+    }
+
+    private static string WorkspacePagePath(string scope) => Path.Combine(LocalStateDirectory(), "workspace", scope + ".page");
+
+    private async Task ResumeUploadsAsync()
+    {
+        try { await Services.GetRequiredService<CloudNoteMaterialService>().ResumePausedUploadsAsync(_shutdown.Token); }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) { }
+        catch (Exception error) { Logger.Warn($"Paused uploads remain pending: {error.GetBaseException().GetType().Name}"); }
     }
 
     private void StartGlobalHotKey()
@@ -599,6 +613,7 @@ public partial class App : Application
             while (await _heartbeatTimer.WaitForNextTickAsync(ct))
             {
                 await ReportHeartbeatOnceAsync(ct);
+                if (_startupComplete) _ = ResumeUploadsAsync();
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -882,6 +897,8 @@ public partial class App : Application
         var windows = Windows.Cast<Window>().ToArray();
         var enabled = windows.Where(window => window.IsEnabled).ToArray();
         _exitPreparing = true;
+        var uploads = Services.GetRequiredService<CloudNoteMaterialService>();
+        uploads.PreventNewUploadsForExit();
         var step = "本机输入";
         Window? pendingWindow = null;
         try
@@ -894,7 +911,8 @@ public partial class App : Application
                 switch (window)
                 {
                     case NativeNotesWindow notes:
-                        await notes.PrepareDraftForExitAsync();
+                        using (var draftTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+                            await notes.PrepareDraftForExitAsync(draftTimeout.Token);
                         break;
                     case NativePlannerWindow planner when planner.TaskTitleBox.Text.Length != 0
                         || planner.EventTitleBox.Text.Length != 0 || planner.EventLocationBox.Text.Length != 0
@@ -915,6 +933,7 @@ public partial class App : Application
                 pendingWindow = notes;
                 await notes.PrepareUploadsForExitAsync(timeout.Token);
             }
+            await uploads.PrepareUploadsForExitAsync(timeout.Token);
             pendingWindow = null;
             step = "窗口采集与浏览器监听";
             if (!_trackerStopped)
@@ -940,6 +959,7 @@ public partial class App : Application
             foreach (var window in enabled)
                 window.SetCurrentValue(UIElement.IsEnabledProperty, true);
             _exitPreparing = false;
+            uploads.AllowUploadsAfterExitFailure();
             if (pendingWindow is not null && Windows.Cast<Window>().Contains(pendingWindow)
                 && InCurrentWorkspace(pendingWindow))
                 WindowSummoner.BringToFront(pendingWindow);

@@ -26,6 +26,10 @@ public sealed class BrowserBridgeService : IDisposable
     private Task? _listenTask;
     private readonly HashSet<Task> _requests = [];
     private bool _draining;
+    internal Func<TrackerQueueOwner>? CaptureOwner { get; set; }
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, TrackerQueueOwner> _owners = new();
+    internal TrackerQueueOwner OwnerOf(object item) => _owners.TryGetValue(item, out var owner)
+        ? owner : throw new InvalidOperationException("浏览器采集缺少接收时的身份。");
     private DateTimeOffset _lastHeartbeatTime = DateTimeOffset.MinValue;
     private BrowserHeartbeat? _lastHeartbeat;
     private readonly object _lastStateLock = new();
@@ -169,7 +173,11 @@ public sealed class BrowserBridgeService : IDisposable
     }
 
     public void OnHeartbeat(BrowserHeartbeat hb)
+        => OnHeartbeat(hb, CaptureOwner?.Invoke());
+
+    private void OnHeartbeat(BrowserHeartbeat hb, TrackerQueueOwner? owner)
     {
+        if (owner is not null) _owners.AddOrUpdate(hb, owner);
         var instanceId = string.IsNullOrWhiteSpace(hb.InstanceId) ? "unknown" : hb.InstanceId.Trim();
         if (instanceId.Length > 128) instanceId = instanceId.Substring(0, 128);
         var browserType = string.IsNullOrWhiteSpace(hb.Browser) ? "other" : hb.Browser.ToLowerInvariant().Trim();
@@ -233,6 +241,9 @@ public sealed class BrowserBridgeService : IDisposable
     /// site channel for upload.
     /// </summary>
     public void OnSiteEvents(List<SiteEventDto> events)
+        => OnSiteEvents(events, CaptureOwner?.Invoke());
+
+    private void OnSiteEvents(List<SiteEventDto> events, TrackerQueueOwner? owner)
     {
         if (events is null || events.Count == 0) return;
 
@@ -241,6 +252,7 @@ public sealed class BrowserBridgeService : IDisposable
         foreach (var raw in events)
         {
             var normalized = SiteEventNormalizer.Normalize(raw);
+            if (normalized is not null && owner is not null) _owners.AddOrUpdate(normalized, owner);
             if (normalized is null || !_siteChannel.Writer.TryWrite(normalized))
             {
                 lock (_siteStatsLock) _siteEventsDropped++;
@@ -374,7 +386,8 @@ public sealed class BrowserBridgeService : IDisposable
                     catch (ObjectDisposedException) { }
                     continue;
                 }
-                request = Task.Run(() => HandleAsync(ctx));
+                var owner = CaptureOwner?.Invoke();
+                request = Task.Run(() => HandleAsync(ctx, owner));
                 _requests.Add(request);
             }
             _ = request.ContinueWith(done =>
@@ -384,7 +397,7 @@ public sealed class BrowserBridgeService : IDisposable
         }
     }
 
-    private async Task HandleAsync(HttpListenerContext ctx)
+    private async Task HandleAsync(HttpListenerContext ctx, TrackerQueueOwner? owner)
     {
         try
         {
@@ -493,7 +506,7 @@ public sealed class BrowserBridgeService : IDisposable
                         _logger?.Warn("BrowserBridge", $"Rejected heartbeat: too many connections {_connections.Count}");
                         return;
                     }
-                    OnHeartbeat(hb);
+                    OnHeartbeat(hb, owner);
                 }
 
                 resp.StatusCode = 204;
@@ -548,7 +561,7 @@ public sealed class BrowserBridgeService : IDisposable
                     _logger?.Warn("BrowserBridge", $"Rejected site batch with too many events {siteReq.Events.Count}");
                     return;
                 }
-                OnSiteEvents(siteReq.Events);
+                OnSiteEvents(siteReq.Events, owner);
                 resp.StatusCode = 204;
                 resp.Close();
                 return;

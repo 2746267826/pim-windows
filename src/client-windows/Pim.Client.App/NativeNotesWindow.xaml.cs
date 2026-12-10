@@ -42,8 +42,6 @@ public partial class NativeNotesWindow : Window
     private readonly NoteSearchFailureLog _searchFailures;
     private readonly Dictionary<NativeNoteStatusCacheKey, NoteProcessingStatusDto> _noteStatusCache = [];
     private readonly Dictionary<Guid, UploadOperation> _uploadOperations = [];
-    private readonly HashSet<UploadOperation> _exitUploadChecks = [];
-    private static readonly AsyncLocal<UploadOperation?> ExecutingUpload = new();
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
     private readonly HandwritingMaterialSelectionState _materialSelection = new();
     private readonly MaterialSelectionBinding _materialBinding;
@@ -308,14 +306,10 @@ public partial class NativeNotesWindow : Window
         NoteProcessingStatusDto? Status,
         Exception? Exception);
 
-    private sealed class UploadOperation(Guid noteId, Guid versionId, CloudNoteAccountScope account) : IDisposable
+    private sealed class UploadOperation : IDisposable
     {
         private readonly CancellationTokenSource _cts = new();
-        public Guid NoteId { get; } = noteId;
-        public Guid VersionId { get; } = versionId;
-        public CloudNoteAccountScope Account { get; } = account;
-        public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public LocalNoteCloudBinding? Receipt { get; set; }
+        public TaskCompletionSource Settled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public CancellationToken Token => _cts.Token;
 
@@ -403,6 +397,11 @@ public partial class NativeNotesWindow : Window
     {
         ApplyResponsiveLayout();
         await EnsureInitialLibraryLoadAsync();
+        try { await _cloud.ResumePausedUploadsAsync(); }
+        catch (Exception error)
+        {
+            if (!_closed) CloudStatusText.Text = $"原上传任务尚未恢复：{CloudNoteErrorMessage.Describe(error.GetBaseException())}";
+        }
     }
 
     private Task EnsureInitialLibraryLoadAsync()
@@ -651,25 +650,23 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        if (_cloud.CurrentAccountScope is not { } account)
+        if (_cloud.CurrentAccountScope is null)
         {
             CloudStatusText.Text = "登录状态已失效，请重新登录后重试。";
             return;
         }
 
-        var operation = new UploadOperation(noteId, versionId, account);
+        var operation = new UploadOperation();
         _uploadOperations[noteId] = operation;
         FindNoteRow(noteId)?.SetUploadActive(true);
         CloudStatusText.Text = "已记录本地上传状态；正在校验并上传固定版本…";
         try
         {
-            ExecutingUpload.Value = operation;
             var result = await _cloud.UploadVersionAsync(
                 noteId,
                 versionId,
                 userConfirmedStorage: true,
                 operation.Token);
-            operation.Receipt = result.Binding;
             CloudStatusText.Text = result.Upload.HasConflict
                 ? $"已上传 {result.Upload.VersionId[..8]}，但服务器当前版本已被另一端更新；双方版本均保留。"
                 : $"已上传并完成固定版本 {result.Upload.VersionId[..8]}。";
@@ -700,6 +697,7 @@ public partial class NativeNotesWindow : Window
         }
         finally
         {
+            operation.Settled.TrySetResult();
             try
             {
                 FindNoteRow(noteId)?.SetUploadActive(false);
@@ -711,10 +709,8 @@ public partial class NativeNotesWindow : Window
             }
             finally
             {
-                ExecutingUpload.Value = null;
                 _uploadOperations.Remove(noteId);
                 operation.Dispose();
-                operation.Finished.TrySetResult();
             }
         }
     }
@@ -729,10 +725,6 @@ public partial class NativeNotesWindow : Window
 
     private void OnCloudUploadStateChanged(LocalNoteCloudBinding binding)
     {
-        if (ExecutingUpload.Value is { } operation && operation.NoteId == binding.NoteId
-            && operation.VersionId == binding.LastVersionId && operation.Account.ServerUrl == binding.ServerUrl
-            && operation.Account.AccountId == binding.AccountId)
-            operation.Receipt = binding;
         if (_closed)
         {
             return;
@@ -760,7 +752,8 @@ public partial class NativeNotesWindow : Window
         }
 
         row.SetCloudBinding(binding);
-        row.SetUploadActive(_uploadOperations.ContainsKey(binding.NoteId));
+        row.SetUploadActive(string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase)
+            && _uploadOperations.ContainsKey(binding.NoteId));
         if (_current?.NoteId != binding.NoteId)
         {
             return;
@@ -778,6 +771,10 @@ public partial class NativeNotesWindow : Window
             CloudStatusText.Text = string.IsNullOrWhiteSpace(error)
                 ? "上次上传已取消；已上传分片仍保留，可在本篇重试。"
                 : $"上次上传已取消：{error}";
+        }
+        else if (string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase))
+        {
+            CloudStatusText.Text = "退出时已暂停；重开会核对服务端已确认分片，也可在原篇重试续传。";
         }
     }
 
@@ -5418,7 +5415,7 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    internal async Task PrepareDraftForExitAsync()
+    internal async Task PrepareDraftForExitAsync(CancellationToken cancellationToken = default)
     {
         if (_loading || _closing || _finishing || _materialImportInFlight || _operations.IsFinishing)
             throw new InvalidOperationException("笔记正在打开、保存或导入材料，请稍后重试。");
@@ -5431,36 +5428,16 @@ public partial class NativeNotesWindow : Window
         {
             if (!await SavePendingCoreAsync())
                 throw new IOException("笔记正文未保存，原输入仍保留。" + NoticeDetailsText.Text);
-        });
+        }, cancellationToken);
         if (!result.Succeeded)
             throw result.Failure ?? new InvalidOperationException("笔记仍在保存，尚不能退出。");
     }
 
     internal async Task PrepareUploadsForExitAsync(CancellationToken cancellationToken)
     {
-        _exitUploadChecks.UnionWith(_uploadOperations.Values);
-        foreach (var upload in _exitUploadChecks.ToArray())
-        {
-            await upload.Finished.Task.WaitAsync(cancellationToken);
-            var saved = await _store.LoadCloudBindingAsync(upload.NoteId, upload.Account.ServerUrl,
-                upload.Account.AccountId, cancellationToken);
-            if (saved is null || saved != upload.Receipt || saved.Phase == "Uploading")
-                throw new IOException("没有回读到本次上传的持久回执；请保留原篇，在原账号及服务器重试。");
-            if (saved.Phase is "Cancelled" or "Failed")
-            {
-                if (saved.UploadAttemptId is null) throw new IOException("缺少原上传任务标识。");
-                await _store.LoadVersionAsync(upload.NoteId, upload.VersionId, cancellationToken);
-                foreach (var file in await _store.ResolveVersionMaterialsAsync(upload.NoteId, upload.VersionId, cancellationToken))
-                {
-                    await using var stream = File.OpenRead(file.AbsolutePath);
-                    if (stream.Length != file.Material.Length || !string.Equals(
-                        Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)),
-                        file.Material.ContentSha256, StringComparison.OrdinalIgnoreCase))
-                        throw new IOException("固定版本材料与原件摘要不一致，未退出。");
-                }
-            }
-            _exitUploadChecks.Remove(upload);
-        }
+        var ui = Task.WhenAll(_uploadOperations.Values.Select(upload => upload.Settled.Task));
+        await _cloud.PrepareUploadsForExitAsync(cancellationToken);
+        await ui.WaitAsync(cancellationToken);
     }
 
     private async Task<bool> SavePendingAsync()
