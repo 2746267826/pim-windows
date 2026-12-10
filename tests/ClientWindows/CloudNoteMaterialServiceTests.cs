@@ -12,6 +12,7 @@ namespace Pim.Client.Tests;
 public sealed class CloudNoteMaterialServiceTests : IDisposable
 {
     private const string AccountId = "11111111-1111-1111-1111-111111111111";
+    private const string ServerUrl = "http://127.0.0.1:5858";
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
         "pim-cloud-note-tests-" + Guid.NewGuid().ToString("N"));
@@ -850,9 +851,11 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         Assert.Equal(3, bundle.Files.Count);
         var source = SourceDigest(bundle);
         var taskId = Guid.NewGuid();
-        var confirmed = bundle.Files.ToDictionary(
-            file => file.Index,
-            file => file.Index == 0 ? Array.Empty<int>() : new[] { 0 });
+        var confirmed = bundle.Files
+            .Select((_, index) => index)
+            .ToDictionary(
+                index => index,
+                index => index == 0 ? Array.Empty<int>() : new[] { 0 });
         await store.SaveCloudBindingAsync(new LocalNoteCloudBinding
         {
             NoteId = note.NoteId,
