@@ -46,6 +46,10 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
                         () => { },
                         DispatcherPriority.ApplicationIdle);
                     Assert.True(window.IsLoaded);
+                    await window.AwaitInitializationForTestAsync();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
                     var list = Assert.IsType<System.Windows.Controls.ListBox>(
                         window.FindName("NotesList"));
                     Assert.NotNull(list);
