@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Xml.Linq;
 
 namespace Pim.Client.Core.Services;
@@ -62,10 +63,10 @@ public sealed class DefaultSchtasksRunner : ISchtasksRunner
 
             using var p = Process.Start(psi);
             if (p is null) return (1, StartFailurePrefix + "failed to start schtasks");
+            var err = p.StandardError.ReadToEndAsync();
             var outStr = p.StandardOutput.ReadToEnd();
-            var errStr = p.StandardError.ReadToEnd();
             p.WaitForExit();
-            return (p.ExitCode, outStr + errStr);
+            return (p.ExitCode, outStr + err.GetAwaiter().GetResult());
         }
         catch (Exception ex)
         {
@@ -138,9 +139,41 @@ public sealed class ScheduledTaskService
             return TaskExistence.Exists;
         }
 
-        return LooksLikeTaskNotFound(output)
-            ? TaskExistence.Missing
-            : TaskExistence.Unknown;
+        if (LooksLikeTaskNotFound(output)) return TaskExistence.Missing;
+        if (_runner is not DefaultSchtasksRunner || !OperatingSystem.IsWindows()
+            || LooksLikeProcessStartFailure(output)) return TaskExistence.Unknown;
+        return ProbeRegisteredTask(taskPath);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static TaskExistence ProbeRegisteredTask(string taskPath)
+    {
+        object? service = null, root = null, task = null;
+        try
+        {
+            var type = Type.GetTypeFromProgID("Schedule.Service");
+            if (type is null || (service = Activator.CreateInstance(type)) is null) return TaskExistence.Unknown;
+            ((dynamic)service).Connect();
+            root = ((dynamic)service).GetFolder(@"\");
+            try
+            {
+                task = ((dynamic)root).GetTask(taskPath);
+                return task is null ? TaskExistence.Unknown : TaskExistence.Exists;
+            }
+            catch (Exception error) when (error.HResult is unchecked((int)0x80070002) or unchecked((int)0x80070003))
+            {
+                return TaskExistence.Missing;
+            }
+        }
+        catch (Exception)
+        {
+            return TaskExistence.Unknown;
+        }
+        finally
+        {
+            foreach (var value in new[] { task, root, service })
+                if (value is not null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
+        }
     }
 
     private static bool LooksLikeTaskNotFound(string output)

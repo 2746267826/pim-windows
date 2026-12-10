@@ -14,6 +14,10 @@ public sealed class KeyStatsCollectorService : IDisposable
     private readonly ApiClient _api;
     private readonly KeyStatsProcessManager _processManager;
     private readonly CancellationTokenSource _cts = new();
+    private readonly object _lifecycle = new();
+    private readonly HashSet<Task> _manualSyncs = [];
+    private Task? _loop;
+    private bool _disposed;
     private static readonly object LockObj = new();
     private DateTime? _lastUploadTime;
     private string? _lastUploadError;
@@ -79,25 +83,44 @@ public sealed class KeyStatsCollectorService : IDisposable
 
     public void Start()
     {
-        Task.Run(async () =>
+        lock (_lifecycle)
         {
-            try
-            {
-                using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
-                await CollectAndUploadAsync();
-
-                while (await timer.WaitForNextTickAsync(_cts.Token))
-                {
-                    await CollectAndUploadAsync();
-                }
-            }
-            catch (OperationCanceledException)
-            {
-            }
-        }, _cts.Token);
+            if (_disposed || _cts.IsCancellationRequested) return;
+            _loop ??= Task.Run(RunAsync);
+        }
     }
 
-    public async Task SyncNowAsync()
+    private async Task RunAsync()
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+            await CollectAndUploadAsync();
+
+            while (await timer.WaitForNextTickAsync(_cts.Token))
+            {
+                await CollectAndUploadAsync();
+            }
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+    }
+
+    public Task SyncNowAsync()
+    {
+        lock (_lifecycle)
+        {
+            if (_disposed || _cts.IsCancellationRequested) return Task.CompletedTask;
+            var task = ManualSyncAsync();
+            _manualSyncs.Add(task);
+            _ = task.ContinueWith(done =>
+            {
+                lock (_lifecycle) _manualSyncs.Remove(done);
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return task;
+        }
+    }
+
+    private async Task ManualSyncAsync()
     {
         try
         {
@@ -314,11 +337,29 @@ public sealed class KeyStatsCollectorService : IDisposable
         };
     }
 
+    public async Task StopForExitAsync(CancellationToken cancellationToken)
+    {
+        Task pending;
+        lock (_lifecycle)
+        {
+            if (_disposed) return;
+            _cts.Cancel();
+            pending = Task.WhenAll(_manualSyncs.Append(_loop ?? Task.CompletedTask));
+        }
+        await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Dispose();
+    }
+
     public void Dispose()
     {
-        _cts.Cancel();
-        _cts.Dispose();
-        _keyStats.Dispose();
+        lock (_lifecycle)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _cts.Cancel();
+            _cts.Dispose();
+            _keyStats.Dispose();
+        }
     }
 
     /// <summary>

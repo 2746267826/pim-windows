@@ -23,6 +23,11 @@ public partial class App : Application
     private readonly Dictionary<string, string> _lastPages = new(StringComparer.Ordinal);
     private AppLaunchAction? _pendingActivation;
     private bool _startupComplete;
+    private bool _exitPreparing;
+    private bool _exitPrepared;
+    private bool _trackerStopped;
+    private bool _collectorStopped;
+    private (Guid Note, Guid Recording)? _exitRecording;
     private TrayIcon? _trayIcon;
     private GlobalHotKeyHost? _globalHotKeyHost;
     private readonly CancellationTokenSource _shutdown = new();
@@ -380,7 +385,9 @@ public partial class App : Application
     }
 
     internal static void ShowNotesWindow()
-        => ShowOrActivateNotesWindow();
+    {
+        if (Current is not App { _exitPreparing: true }) ShowOrActivateNotesWindow();
+    }
 
     internal static Task CreateNoteAsync()
         => ShowOrActivateNotesWindow().CreateNewNoteAsync();
@@ -403,6 +410,7 @@ public partial class App : Application
 
     private void ActivateFromShell(AppLaunchAction action)
     {
+        if (_exitPreparing) throw new InvalidOperationException("正在保全并退出，暂不打开其他窗口。");
         if (action == AppLaunchAction.Background) return;
         if (!_startupComplete)
         {
@@ -861,6 +869,85 @@ public partial class App : Application
         _ => "凭据持久化失败",
     };
 
+    internal async Task PrepareExplicitExitAsync()
+    {
+        Dispatcher.VerifyAccess();
+        if (!_startupComplete || _exitPreparing)
+            throw new InvalidOperationException("启动或退出仍在进行，请稍后重试。");
+        var recording = Services.GetRequiredService<WindowsRecordingService>();
+        var original = recording.CurrentState;
+        if (original is { IsRecording: true, NoteId: { } note, RecordingId: { } session })
+            _exitRecording ??= (note, session);
+
+        var windows = Windows.Cast<Window>().ToArray();
+        var enabled = windows.Where(window => window.IsEnabled).ToArray();
+        _exitPreparing = true;
+        var step = "本机输入";
+        Window? pendingWindow = null;
+        try
+        {
+            foreach (var window in enabled)
+                window.SetCurrentValue(UIElement.IsEnabledProperty, false);
+            foreach (var window in windows)
+            {
+                pendingWindow = window;
+                switch (window)
+                {
+                    case NativeNotesWindow notes:
+                        await notes.PrepareDraftForExitAsync();
+                        break;
+                    case NativePlannerWindow planner when planner.TaskTitleBox.Text.Length != 0
+                        || planner.EventTitleBox.Text.Length != 0 || planner.EventLocationBox.Text.Length != 0
+                        || planner.EventDescriptionBox.Text.Length != 0:
+                    case NativeTodayWindow today when today.TaskTitleBox.Text.Length != 0:
+                        throw new InvalidOperationException("本页有未提交的任务或日程，请先在原页保存或清除。");
+                }
+            }
+            pendingWindow = null;
+            step = "录音封口";
+            if (_exitRecording is not null || recording.IsRecording)
+                throw new IOException("原录音尚无可核验的 Ogg/Opus 封口回执；已保留原会话，未强制停止。");
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            step = "固定版本上传";
+            foreach (var notes in windows.OfType<NativeNotesWindow>())
+            {
+                pendingWindow = notes;
+                await notes.PrepareUploadsForExitAsync(timeout.Token);
+            }
+            pendingWindow = null;
+            step = "窗口采集与浏览器监听";
+            if (!_trackerStopped)
+            {
+                await Services.GetRequiredService<NativeTrackerService>().StopForExitAsync(timeout.Token);
+                _trackerStopped = true;
+            }
+            step = "键鼠统计采集";
+            if (!_collectorStopped)
+            {
+                await Services.GetRequiredService<KeyStatsCollectorService>().StopForExitAsync(timeout.Token);
+                _collectorStopped = true;
+            }
+            step = "本实例辅助进程";
+            await Services.GetRequiredService<KeyStatsProcessManager>().StopOwnedForExitAsync(timeout.Token);
+            step = "守护程序心跳";
+            _shutdown.Cancel();
+            if (_heartbeatTask is not null) await _heartbeatTask.WaitAsync(timeout.Token);
+            _exitPrepared = true;
+        }
+        catch (Exception error)
+        {
+            foreach (var window in enabled)
+                window.SetCurrentValue(UIElement.IsEnabledProperty, true);
+            _exitPreparing = false;
+            if (pendingWindow is not null && Windows.Cast<Window>().Contains(pendingWindow)
+                && InCurrentWorkspace(pendingWindow))
+                WindowSummoner.BringToFront(pendingWindow);
+            var detail = error is OperationCanceledException ? "等待实际回执超时" : error.Message;
+            throw new InvalidOperationException($"{step}：{detail}", error);
+        }
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         try
@@ -868,8 +955,11 @@ public partial class App : Application
             // 先停心跳并等待在途心跳结束（避免在途心跳清掉 planned 标记），再上报；Cancel 幂等，多次调用安全。
             StopHeartbeatLoopAndWait();
             TryReportPlannedOffline("exit", wait: true);
-            try { Services.GetService<NativeTrackerService>()?.Stop(); } catch { }
-            try { Services.GetService<BrowserBridgeService>()?.Stop(); } catch { }
+            if (!_exitPrepared)
+            {
+                try { Services.GetService<NativeTrackerService>()?.Stop(); } catch { }
+                try { Services.GetService<BrowserBridgeService>()?.Stop(); } catch { }
+            }
             try
             {
                 Task.Run(async () => await Services.GetRequiredService<WindowsRecordingService>().DisposeAsync())

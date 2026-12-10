@@ -24,6 +24,35 @@ public sealed class HostedWindowsTheoryAttribute : TheoryAttribute
 
 public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task ExitOnlyStopsTheChildOwnedByThisInstanceAndCanRetry()
+    {
+        var executable = Path.Combine(AppContext.BaseDirectory, "helper", "Pim.LocalRuntime.Helper.exe");
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { "--mode", "sleep", "--ms", "120000" }) start.ArgumentList.Add(argument);
+        var manager = new KeyStatsProcessManager();
+        using var independent = Process.Start(start)!;
+        using var owned = Process.GetProcessById(manager.StartOwned(start));
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                manager.StopOwnedForExitAsync(new CancellationToken(canceled: true)));
+            Assert.False(owned.HasExited);
+            Assert.False(independent.HasExited);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await manager.StopOwnedForExitAsync(timeout.Token);
+            await manager.StopOwnedForExitAsync(timeout.Token);
+            Assert.True(owned.HasExited);
+            Assert.False(independent.HasExited);
+            output.WriteLine($"owned PID={owned.Id} exited; other PID={independent.Id} alive in session={independent.SessionId}");
+        }
+        finally
+        {
+            foreach (var child in new[] { owned, independent })
+                if (!child.HasExited) { child.Kill(); await child.WaitForExitAsync(); }
+        }
+    }
+
     [HostedWindowsTheory]
     [InlineData(false)]
     [InlineData(true)]

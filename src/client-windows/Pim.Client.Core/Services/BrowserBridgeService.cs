@@ -24,6 +24,8 @@ public sealed class BrowserBridgeService : IDisposable
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
+    private readonly HashSet<Task> _requests = [];
+    private bool _draining;
     private DateTimeOffset _lastHeartbeatTime = DateTimeOffset.MinValue;
     private BrowserHeartbeat? _lastHeartbeat;
     private readonly object _lastStateLock = new();
@@ -139,6 +141,30 @@ public sealed class BrowserBridgeService : IDisposable
         try { _cts?.Cancel(); } catch { }
         try { _listener?.Stop(); } catch { }
         try { _listener?.Close(); } catch { }
+        _listener = null;
+    }
+
+    public async Task StopForExitAsync(CancellationToken cancellationToken)
+    {
+        Task[] requests;
+        lock (_requests)
+        {
+            _draining = true;
+            requests = _requests.ToArray();
+        }
+        await Task.WhenAll(requests).WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_checkTimer is { } timer)
+        {
+            await timer.DisposeAsync().AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+            _checkTimer = null;
+        }
+        _cts?.Cancel();
+        _listener?.Close();
+        if (_listenTask is { } listener)
+        {
+            try { await listener.WaitAsync(cancellationToken).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (listener.IsCanceled && !cancellationToken.IsCancellationRequested) { }
+        }
         _listener = null;
     }
 
@@ -328,6 +354,7 @@ public sealed class BrowserBridgeService : IDisposable
             {
                 ctx = await _listener.GetContextAsync().ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (HttpListenerException) when (ct.IsCancellationRequested) { break; }
             catch (ObjectDisposedException) { break; }
             catch (Exception ex)
@@ -337,7 +364,23 @@ public sealed class BrowserBridgeService : IDisposable
                 continue;
             }
 
-            _ = Task.Run(() => HandleAsync(ctx), ct);
+            Task request;
+            lock (_requests)
+            {
+                if (_draining)
+                {
+                    try { ctx.Response.StatusCode = 503; ctx.Response.Close(); }
+                    catch (HttpListenerException) { }
+                    catch (ObjectDisposedException) { }
+                    continue;
+                }
+                request = Task.Run(() => HandleAsync(ctx));
+                _requests.Add(request);
+            }
+            _ = request.ContinueWith(done =>
+            {
+                lock (_requests) _requests.Remove(done);
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
     }
 
