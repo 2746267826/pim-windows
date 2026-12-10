@@ -33,6 +33,10 @@ public static class TaskSchedulerAutoStartManager
     internal static Func<bool>? TestIsRegistryRegistered { get; set; }
     internal static Action? TestCleanLegacyRunEntries { get; set; }
 
+    // Test seam: point the daemon action at a byte-identical copy whose path
+    // contains spaces without moving the test host. Null in production.
+    internal static string? TestExecutablePath { get; set; }
+
     private static ScheduledTaskService CreateService()
         => new ScheduledTaskService(TestRunner);
 
@@ -40,7 +44,7 @@ public static class TaskSchedulerAutoStartManager
     {
         get
         {
-            var path = Environment.ProcessPath ?? "";
+            var path = TestExecutablePath ?? Environment.ProcessPath ?? "";
             return path;
         }
     }

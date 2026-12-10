@@ -68,6 +68,11 @@ public sealed class NativeTrackerService : IDisposable
     private IntPtr _hookHandle2 = IntPtr.Zero;
     private Win32Hook.WinEventProc? _hookCallback;
 
+    // Test seams: the hosted Windows regression drives both hook releases with
+    // one real success and one first-attempt failure. Null in production.
+    internal static Func<(IntPtr First, IntPtr Second)>? TestHookRegistration { get; set; }
+    internal static Func<IntPtr, bool>? TestUnhook { get; set; }
+
     public Action<string>? Log { get; set; }
 
     public long PollCount { get { lock (_statsLock) return _pollCount; } }
@@ -773,8 +778,7 @@ public sealed class NativeTrackerService : IDisposable
         {
             _logger.Info("Tracker", "Registering Win32 hooks EVENT_SYSTEM_FOREGROUND and EVENT_OBJECT_NAMECHANGE");
             _hookCallback = OnWinEvent;
-            var hook1 = Win32Hook.TryRegister(0x0003, 0x0003, _hookCallback);
-            var hook2 = Win32Hook.TryRegister(0x800C, 0x800C, _hookCallback);
+            var (hook1, hook2) = Win32Hook.Register(_hookCallback);
 
             if (hook1 == IntPtr.Zero && hook2 == IntPtr.Zero)
             {
@@ -1155,12 +1159,23 @@ public sealed class NativeTrackerService : IDisposable
 
     private static class Win32Hook
     {
+        public static (IntPtr First, IntPtr Second) Register(WinEventProc proc)
+        {
+            var test = NativeTrackerService.TestHookRegistration;
+            if (test is not null) return test();
+            return (TryRegister(0x0003, 0x0003, proc), TryRegister(0x800C, 0x800C, proc));
+        }
         public static IntPtr TryRegister(uint eventMin, uint eventMax, WinEventProc proc)
         {
             if (!OperatingSystem.IsWindows()) return IntPtr.Zero;
             try { return SetWinEventHook(eventMin, eventMax, IntPtr.Zero, proc, 0, 0, 0); } catch { return IntPtr.Zero; }
         }
-        public static bool Unhook(IntPtr handle) => handle == IntPtr.Zero || UnhookWinEvent(handle);
+        public static bool Unhook(IntPtr handle)
+        {
+            var test = NativeTrackerService.TestUnhook;
+            if (test is not null) return test(handle);
+            return handle == IntPtr.Zero || UnhookWinEvent(handle);
+        }
         public static void PumpMessages()
         {
             try

@@ -599,6 +599,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         };
         await using var provider = Services(store, first);
         var previous = SwapServices(provider);
+        LocalNoteCloudBinding? paused = null;
         try
         {
             await wpf.RunAsync(async () =>
@@ -616,6 +617,10 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     list.UpdateLayout();
                     FindRowButton(list, row, "重试上传")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await secondPart.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                    var inFlight = await new LocalNoteStore(_root).LoadCloudBindingAsync(
+                        note.NoteId, ServerUrl, AccountId);
+                    Assert.NotNull(inFlight);
+                    Assert.Equal("Uploading", inFlight!.Phase);
                     var title = window.TitleBox.Text;
                     var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
                     using (var locked = lockReceipt ? File.Open(Path.Combine(_root, "cloud-bindings.json"),
@@ -635,9 +640,32 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                         else Assert.Null(error);
                     }
                     if (lockReceipt) await window.PrepareUploadsForExitAsync(CancellationToken.None);
-                    var paused = await new LocalNoteStore(_root).LoadCloudBindingAsync(note.NoteId, ServerUrl, AccountId);
-                    Assert.Equal("PausedForExit", paused?.Phase);
-                    Assert.Equal(note.CurrentVersionId, paused!.LastVersionId);
+                    var pausedNow = await new LocalNoteStore(_root).LoadCloudBindingAsync(note.NoteId, ServerUrl, AccountId);
+                    paused = pausedNow;
+                    Assert.Equal("PausedForExit", pausedNow?.Phase);
+                    Assert.Equal(note.CurrentVersionId, pausedNow!.LastVersionId);
+                    Assert.Equal(inFlight.UploadTaskId, pausedNow.UploadTaskId);
+                    Assert.Equal(inFlight.UploadAttemptId, pausedNow.UploadAttemptId);
+                    Assert.Equal(inFlight.UploadSourceSha256, pausedNow.UploadSourceSha256);
+                    Assert.Equal(SourceDigest(bundle), pausedNow.UploadSourceSha256);
+                    Assert.Equal(1_048_576, pausedNow.UploadPartSize);
+                    Assert.NotNull(pausedNow.ConfirmedUploadParts);
+                    Assert.Equal(original.Files.Count, pausedNow.ConfirmedUploadParts!.Count);
+                    foreach (var file in original.Files)
+                    {
+                        Assert.True(
+                            pausedNow.ConfirmedUploadParts.TryGetValue(file.Index, out var parts),
+                            $"暂停回执缺少文件 {file.Index} 的已确认分片："
+                            + $"{pausedNow.ConfirmedUploadParts.Count} 项");
+                        if (file.Index == photoIndex)
+                        {
+                            Assert.Empty(parts);
+                        }
+                        else
+                        {
+                            Assert.Equal(new[] { 0 }, parts);
+                        }
+                    }
                     Assert.Equal(0, first.CompleteRequests);
                 }
                 finally { Close(window); }
@@ -650,7 +678,12 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
             var reopenedStore = new LocalNoteStore(_root);
             var reopenedHandler = new UploadHandler(bundle);
             var partial = reopenedHandler.UploadingDto();
-            partial.Files[photoIndex].UploadedParts.Clear();
+            foreach (var file in partial.Files)
+            {
+                file.UploadedParts = paused!.ConfirmedUploadParts!.TryGetValue(file.Index, out var parts)
+                    ? parts.ToList()
+                    : [];
+            }
             reopenedHandler.EnqueueBegin(() => Task.FromResult(UploadHandler.Json(new NoteMaterialUploadDtoApiResponse
             {
                 Code = 0, Data = partial, Message = "ok", Timestamp = DateTimeOffset.UtcNow,
@@ -752,6 +785,16 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
 
     private static string CloudStatus(Window window)
         => Assert.IsType<TextBlock>(window.FindName("CloudStatusText")).Text;
+
+    private static string SourceDigest(ServerNoteMaterialBundle bundle)
+    {
+        var input = System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(bundle.InputJson));
+        var manifest = System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(bundle.ManifestJson));
+        return Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData([.. input, .. manifest]));
+    }
 
     /// <summary>
     /// 失败文案有两条合法落点（窗口 catch 的“云端上传未完成…”与

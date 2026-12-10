@@ -41,6 +41,7 @@
     <Compile Include="../ClientWindows/TrayIconTests.cs" />
     <Compile Include="../ClientWindows/TrayLaunchProcessTests.cs" />
     <Compile Include="../ClientWindows/TrackerExitOutboxTests.cs" />
+    <Compile Include="../ClientWindows/NativeTrackerHookExitTests.cs" />
     <Compile Include="../ClientWindows/WindowsCompanionShellTests.cs" />
     <Compile Include="../ClientWindows/WindowsDaemonPrimaryPathTests.cs" />
     <Compile Include="../ClientWindows/WindowsPlannedOfflineWiringTests.cs" />
