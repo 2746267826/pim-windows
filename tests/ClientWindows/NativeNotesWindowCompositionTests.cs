@@ -59,13 +59,30 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
                         Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
                             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }
-                    await WaitForAsync(window, () => library.IsVisible, "显示笔记列表");
-                    Assert.IsType<Expander>(window.FindName("ServerSearchExpander")).IsExpanded = true;
+                    await WaitForAsync(
+                        window,
+                        () => library.IsVisible,
+                        () => $"显示笔记列表：window={window.IsVisible}/{window.Visibility} "
+                            + $"library={library.IsVisible}/{library.Visibility} "
+                            + $"size={window.ActualWidth}x{window.ActualHeight}");
+                    var expander = Assert.IsType<Expander>(window.FindName("ServerSearchExpander"));
+                    expander.IsExpanded = true;
                     library.Width = 224;
                     var input = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
                     var prompt = Assert.IsType<TextBlock>(window.FindName("ServerSearchPrompt"));
                     input.Clear();
-                    await WaitForAsync(window, () => prompt.IsVisible, "显示全文搜索占位");
+                    await WaitForAsync(
+                        window,
+                        () => prompt.IsVisible,
+                        () => $"显示全文搜索占位：window={window.IsVisible}/{window.Visibility} "
+                            + $"active={window.IsActive} state={window.WindowState} "
+                            + $"library={library.IsVisible}/{library.Visibility} "
+                            + $"expander={expander.IsExpanded}/{expander.IsVisible}/{expander.Visibility} "
+                            + $"input={(input.Text is null ? "<null>" : input.Text.Length.ToString())} "
+                            + $"prompt={prompt.Visibility}/{prompt.IsVisible} "
+                            + $"parent={prompt.Parent?.GetType().Name ?? "<null>"} "
+                            + $"templated={prompt.TemplatedParent?.GetType().Name ?? "<null>"} "
+                            + $"size={window.ActualWidth}x{window.ActualHeight}");
                     Assert.Contains("空格", prompt.Text, StringComparison.Ordinal);
                     input.Text = "梯度";
                     Assert.Equal(Visibility.Collapsed, prompt.Visibility);
@@ -104,7 +121,7 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
     private static async Task WaitForAsync(
         NativeNotesWindow window,
         Func<bool> condition,
-        string description)
+        Func<string> describe)
     {
         for (var attempt = 0; attempt < 200; attempt++)
         {
@@ -120,7 +137,7 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
             await Task.Delay(50);
         }
 
-        throw new Xunit.Sdk.XunitException($"等待超时：{description}。");
+        throw new Xunit.Sdk.XunitException($"等待超时：{describe()}。");
     }
 
     private static IServiceProvider? SwapServices(IServiceProvider? provider)
