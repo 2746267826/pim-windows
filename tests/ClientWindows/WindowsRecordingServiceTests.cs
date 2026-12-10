@@ -127,11 +127,14 @@ public sealed class WindowsRecordingServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(OpusPageWriteStage.AfterWriteBeforeFlush)]
-    [InlineData(OpusPageWriteStage.AfterFlushBeforeStateCommit)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task OpusWritePageFaultRetriesSameFileWithoutSequenceGapOrDuplicateEos(
-        OpusPageWriteStage failStage)
+        bool failAfterFlush)
     {
+        var failStage = failAfterFlush
+            ? OpusPageWriteStage.AfterFlushBeforeStateCommit
+            : OpusPageWriteStage.AfterWriteBeforeFlush;
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         var note = await store.CreateAsync("写页故障同进程重试");
         var captures = new SyntheticCaptureFactory();
