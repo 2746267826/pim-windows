@@ -163,7 +163,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             var unsealedPath = Assert.Single(
                 Directory.EnumerateFiles(recordingsRoot, "*.opus"));
             var unsealed = OpusOggInspector.Inspect(
-                await File.ReadAllBytesAsync(unsealedPath));
+                await ReadSharedBytesAsync(unsealedPath));
             Assert.False(unsealed.HasEos);
             Assert.True(File.Exists(unsealedPath + ".pcm"));
 
@@ -1214,6 +1214,22 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         }
 
         return pcm;
+    }
+
+    private static async Task<byte[]> ReadSharedBytesAsync(string path)
+    {
+        // StopFailed deliberately keeps the writer open so the same service
+        // can retry Complete(); the probe must open with shared write access.
+        await using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            64 * 1024,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        using var output = new MemoryStream();
+        await stream.CopyToAsync(output);
+        return output.ToArray();
     }
 
     private static void AssertRecordingManifestHasOneChunkPerSegmentStartingAtOne(
