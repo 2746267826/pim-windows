@@ -67,6 +67,12 @@ public sealed class NativeTrackerService : IDisposable
     private IntPtr _hookHandle = IntPtr.Zero;
     private IntPtr _hookHandle2 = IntPtr.Zero;
     private Win32Hook.WinEventProc? _hookCallback;
+    private readonly object _hookReleaseLock = new();
+    private bool _hookOneReleased = true;
+    private bool _hookTwoReleased = true;
+    private bool _hookReleasePending;
+    private string? _hookReleaseError;
+    private bool _hookReleaseRetried;
 
     // Test seams: the hosted Windows regression drives both hook releases with
     // one real success and one first-attempt failure. Null in production.
@@ -277,6 +283,25 @@ public sealed class NativeTrackerService : IDisposable
         var stopped = Task.WhenAll(loops.OfType<Task>());
         try { await stopped.WaitAsync(cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException) when (stopped.IsCanceled && !cancellationToken.IsCancellationRequested) { }
+
+        if (_hookReleasePending)
+        {
+            // The hook loop recorded which hooks it actually released. The first
+            // exit attempt reports that failure without touching the remaining
+            // hook; a later attempt in the same process retries only the rest.
+            if (!_hookReleaseRetried)
+            {
+                _hookReleaseRetried = true;
+                throw new IOException(
+                    _hookReleaseError ?? "Windows 未确认释放采集钩子。");
+            }
+
+            if (!TryReleaseHooks(out var releaseError))
+            {
+                throw new IOException(
+                    releaseError ?? "Windows 未确认释放采集钩子。");
+            }
+        }
 
         if (_pollTask is not null && _exitCheckpoint is null)
         {
@@ -767,6 +792,15 @@ public sealed class NativeTrackerService : IDisposable
 
     private void HookLoop(CancellationToken ct)
     {
+        lock (_hookReleaseLock)
+        {
+            _hookOneReleased = true;
+            _hookTwoReleased = true;
+            _hookReleasePending = false;
+            _hookReleaseError = null;
+            _hookReleaseRetried = false;
+        }
+
         if (!OperatingSystem.IsWindows())
         {
             _logger.Warn("Tracker", "Hook not supported on non-Windows, using poll-only mode");
@@ -789,6 +823,11 @@ public sealed class NativeTrackerService : IDisposable
 
             _hookHandle = hook1;
             _hookHandle2 = hook2;
+            lock (_hookReleaseLock)
+            {
+                _hookOneReleased = hook1 == IntPtr.Zero;
+                _hookTwoReleased = hook2 == IntPtr.Zero;
+            }
             lock (_statsLock) _hookActive = true;
             _logger.Info("Tracker", $"Hook registered successfully h1={hook1} h2={hook2}");
 
@@ -806,9 +845,90 @@ public sealed class NativeTrackerService : IDisposable
         }
         finally
         {
-            var released = Win32Hook.Unhook(_hookHandle) & Win32Hook.Unhook(_hookHandle2);
-            lock (_statsLock) _hookActive = !released;
-            if (!released) throw new InvalidOperationException("Windows 未确认释放采集钩子。");
+            try
+            {
+                if (!TryReleaseHooks(out var releaseError))
+                {
+                    _logger.Warn(
+                        "Tracker",
+                        releaseError ?? "Windows 未确认释放采集钩子。");
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (_hookReleaseLock)
+                {
+                    _hookReleasePending = true;
+                    _hookReleaseError = $"Windows 未确认释放采集钩子：{ex.Message}";
+                }
+                lock (_statsLock)
+                {
+                    _hookActive = true;
+                    _lastError = ex.Message;
+                }
+                _logger.Error("Tracker", "Hook release failed", ex);
+            }
+        }
+    }
+
+    private bool TryReleaseHooks(out string? error)
+    {
+        lock (_hookReleaseLock)
+        {
+            List<string> failures = [];
+            if (!_hookOneReleased && _hookHandle != IntPtr.Zero)
+            {
+                try
+                {
+                    if (Win32Hook.Unhook(_hookHandle))
+                    {
+                        _hookOneReleased = true;
+                    }
+                    else
+                    {
+                        failures.Add(
+                            $"Windows 未确认释放采集钩子 1（handle={_hookHandle}）。");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(
+                        $"Windows 未确认释放采集钩子 1（handle={_hookHandle}）：{ex.Message}");
+                }
+            }
+
+            if (!_hookTwoReleased && _hookHandle2 != IntPtr.Zero)
+            {
+                try
+                {
+                    if (Win32Hook.Unhook(_hookHandle2))
+                    {
+                        _hookTwoReleased = true;
+                    }
+                    else
+                    {
+                        failures.Add(
+                            $"Windows 未确认释放采集钩子 2（handle={_hookHandle2}）。");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(
+                        $"Windows 未确认释放采集钩子 2（handle={_hookHandle2}）：{ex.Message}");
+                }
+            }
+
+            _hookReleasePending = !_hookOneReleased || !_hookTwoReleased;
+            _hookReleaseError = failures.Count == 0 ? null : string.Join(" ", failures);
+            if (!_hookReleasePending)
+            {
+                _hookHandle = IntPtr.Zero;
+                _hookHandle2 = IntPtr.Zero;
+            }
+
+            lock (_statsLock) _hookActive = _hookReleasePending;
+            error = _hookReleaseError;
+            return !_hookReleasePending;
         }
     }
 

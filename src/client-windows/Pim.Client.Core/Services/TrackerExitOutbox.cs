@@ -12,7 +12,11 @@ internal sealed class TrackerExitOutbox
     private readonly ApiClient _api;
     private readonly Func<string?> _account;
     private readonly object _ownerLock = new();
-    private (long Client, long Credential) _ownerGeneration;
+    private OwnerSnapshot _published;
+
+    private sealed record OwnerSnapshot(
+        TrackerQueueOwner Owner,
+        (long Client, long Credential) Generation);
 
     private sealed record Entry(Guid Id, TrackerEventDto? Tracker, SiteEventUploadDto? Site);
     private sealed record Checkpoint(int Format, TrackerQueueOwner Owner, List<Entry> Entries);
@@ -33,7 +37,7 @@ internal sealed class TrackerExitOutbox
         _root = root;
         _api = api;
         _account = account;
-        _ownerGeneration = api.CurrentScopeGeneration;
+        _published = CapturePublishedSnapshot();
         api.ExternalScopeChanged += RememberOwner;
     }
 
@@ -47,12 +51,14 @@ internal sealed class TrackerExitOutbox
             lock (_ownerLock)
             {
                 // AuthService updates CurrentUserId just before it installs the
-                // bearer token. Until the matching scope event arrives, do not
-                // attach fresh events to the new account with the old request
-                // identity. They stay in an anonymous local bucket instead.
-                if (_api.CurrentScopeGeneration != _ownerGeneration)
+                // bearer token. The published snapshot still belongs to the old
+                // account and credential until the matching scope event arrives.
+                // Do not attach the new account to the old request identity.
+                if (_api.CurrentScopeGeneration != _published.Generation
+                    || !string.Equals(observed.Server, _published.Owner.Server, StringComparison.Ordinal)
+                    || !string.Equals(observed.Account, _published.Owner.Account, StringComparison.Ordinal))
                     return new TrackerQueueOwner(observed.Server, null, observed.Device);
-                return observed;
+                return _published.Owner;
             }
         }
     }
@@ -94,7 +100,9 @@ internal sealed class TrackerExitOutbox
         try
         {
             using var lease = _api.BeginOperationScope();
-            var owner = Owner;
+            var snapshot = CaptureSettledSnapshot(lease.Generation);
+            if (snapshot is null) return 0;
+            var owner = snapshot.Owner;
             if (string.IsNullOrWhiteSpace(owner.Account)) return 0;
             Bucket bucket;
             List<Entry> batch;
@@ -107,14 +115,15 @@ internal sealed class TrackerExitOutbox
             }
             if (batch.Count == 0) return 0;
             _api.EnsureOperationScopeCurrent();
-            if (Owner != owner) throw new InvalidOperationException("采集身份已变化，未发送原批次。");
+            if (!IsSnapshotCurrent(snapshot))
+                throw new InvalidOperationException("采集身份已变化，未发送原批次。");
             Volatile.Write(ref _inFlight, batch.Count);
             var receipt = site
                 ? await _api.UploadSiteEventsAsync(new() { DeviceId = owner.Device, Events = batch.ConvertAll(item => item.Site!) }, token).ConfigureAwait(false)
                 : await _api.UploadTrackerEventsAsync(new() { DeviceId = owner.Device, Events = batch.ConvertAll(item => item.Tracker!) }, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             _api.EnsureOperationScopeCurrent();
-            if (Owner != owner || receipt is not { Code: 0 })
+            if (!IsSnapshotCurrent(snapshot) || receipt is not { Code: 0 })
                 throw new IOException("采集批次未取得原身份成功回执，保留待传。");
             var ids = batch.Select(item => item.Id).ToHashSet();
             lock (_buckets)
@@ -147,12 +156,54 @@ internal sealed class TrackerExitOutbox
     private TrackerQueueOwner ReadOwner()
         => new(_api.CurrentBaseUrl, _account(), Environment.MachineName);
 
-    private void RememberOwner()
+    private OwnerSnapshot? CaptureSettledSnapshot((long Client, long Credential) generation)
     {
-        var generation = _api.CurrentScopeGeneration;
+        var observed = ReadOwner();
         lock (_ownerLock)
         {
-            _ownerGeneration = generation;
+            if (_published.Generation != generation
+                || !string.Equals(observed.Server, _published.Owner.Server, StringComparison.Ordinal)
+                || !string.Equals(observed.Account, _published.Owner.Account, StringComparison.Ordinal))
+                return null;
+            return _published;
+        }
+    }
+
+    private bool IsSnapshotCurrent(OwnerSnapshot snapshot)
+    {
+        var observed = ReadOwner();
+        lock (_ownerLock)
+        {
+            return _api.CurrentScopeGeneration == snapshot.Generation
+                && string.Equals(observed.Server, snapshot.Owner.Server, StringComparison.Ordinal)
+                && string.Equals(observed.Account, snapshot.Owner.Account, StringComparison.Ordinal);
+        }
+    }
+
+    private OwnerSnapshot CapturePublishedSnapshot()
+    {
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            var before = _api.CurrentScopeGeneration;
+            var observed = ReadOwner();
+            var after = _api.CurrentScopeGeneration;
+            if (before == after) return new OwnerSnapshot(observed, after);
+        }
+
+        return new OwnerSnapshot(
+            new TrackerQueueOwner(_api.CurrentBaseUrl, null, Environment.MachineName),
+            _api.CurrentScopeGeneration);
+    }
+
+    private void RememberOwner()
+    {
+        lock (_ownerLock)
+        {
+            var current = _api.CurrentScopeGeneration;
+            // A spurious event that did not change the deployment or credential
+            // generation must not move the queue to a newly published account.
+            if (current == _published.Generation) return;
+            _published = CapturePublishedSnapshot();
         }
     }
 

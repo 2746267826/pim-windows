@@ -248,6 +248,47 @@ public static class TaskSchedulerAutoStartManager
         }
     }
 
+    /// <summary>
+    /// Capture the complete daemon task definition before an enable/disable
+    /// attempt may upgrade or replace it. Null means the task could not be
+    /// exported and a failed configuration write must report the rollback as
+    /// unverified instead of calling Set() on the already-upgraded task.
+    /// </summary>
+    internal static ScheduledTaskSnapshot? TryCaptureDaemonTaskSnapshot()
+    {
+        try
+        {
+            var svc = CreateService();
+            if (GetSchtasksAvailability(svc) != SchtasksAvailability.Available) return null;
+            return svc.TryCaptureTaskSnapshot(DaemonTaskPath);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Failed to capture daemon task snapshot: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Restore and re-read the exact daemon task definition captured before
+    /// the change. False means at least one field or the enabled state could
+    /// not be confirmed back to its original value.
+    /// </summary>
+    internal static bool TryRestoreDaemonTaskSnapshot(ScheduledTaskSnapshot snapshot)
+    {
+        try
+        {
+            var svc = CreateService();
+            if (GetSchtasksAvailability(svc) != SchtasksAvailability.Available) return false;
+            return svc.TryRestoreTaskSnapshot(snapshot);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Failed to restore daemon task snapshot: {ex.Message}");
+            return false;
+        }
+    }
+
     internal static bool IsSchtasksAvailable(ScheduledTaskService svc)
         => GetSchtasksAvailability(svc) == SchtasksAvailability.Available;
 

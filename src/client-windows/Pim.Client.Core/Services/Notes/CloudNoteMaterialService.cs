@@ -344,7 +344,13 @@ public sealed partial class CloudNoteMaterialService
                 throw new InvalidDataException("服务器材料文件数量或索引与本机固定清单不一致。");
             }
 
-            foreach (var serverFile in upload.Files.OrderBy(file => file.Index))
+            var orderedFiles = upload.Files.OrderBy(file => file.Index).ToArray();
+
+            // Capture every file's server-confirmed progress before uploading
+            // the first part. A pause can interrupt part 0 of the first file;
+            // the receipt must still prove what the server already confirmed
+            // for every other file in this exact fixed version.
+            foreach (var serverFile in orderedFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (serverFile.Index < 0 || serverFile.Index >= bundle.Files.Count)
@@ -376,7 +382,15 @@ public sealed partial class CloudNoteMaterialService
                     throw new InvalidDataException("服务器返回了无效或重复的已完成分片索引。");
                 }
                 ticket.Parts[serverFile.Index] = uploaded;
+            }
 
+            foreach (var serverFile in orderedFiles)
+            {
+                var localFile = bundle.Files[serverFile.Index];
+                var uploaded = ticket.Parts[serverFile.Index];
+                var expectedParts = localFile.SizeBytes == 0
+                    ? 0
+                    : checked((int)((localFile.SizeBytes + partSize - 1) / partSize));
                 for (var partIndex = 0; partIndex < expectedParts; partIndex++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -1442,7 +1456,14 @@ public sealed partial class CloudNoteMaterialService
 
     public void AllowUploadsAfterExitFailure()
     {
-        lock (_uploads) _exitHold = false;
+        lock (_uploads)
+        {
+            _exitHold = false;
+            // A failed exit leaves the paused rows intact, but the same
+            // process must be able to resume them in place after the fault is
+            // cleared. A successful exit never reaches this method.
+            _pausedHere.Clear();
+        }
     }
 
     public async Task ResumePausedUploadsAsync(CancellationToken cancellationToken = default)

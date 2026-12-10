@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Xml.Linq;
 
 namespace Pim.Client.Core.Services;
@@ -36,6 +37,16 @@ public enum SchtasksAvailability
     Unavailable,
     Unknown,
 }
+
+/// <summary>
+/// Exact exported definition of one scheduled task. Restoring this snapshot
+/// puts back the action, arguments, triggers, principal and enabled state that
+/// existed before an upgrade attempt.
+/// </summary>
+public sealed record ScheduledTaskSnapshot(
+    string TaskPath,
+    string Xml,
+    ScheduledTaskState State);
 
 /// <summary>
 /// Default runner using schtasks.exe via Process.
@@ -331,6 +342,62 @@ public sealed class ScheduledTaskService
     public bool TryRunKeyStatsTask()
     {
         return TryRunTask(KeyStatsTaskPath);
+    }
+
+    /// <summary>
+    /// Export the full task XML before mutating an existing task. Returns null
+    /// when the task cannot be read, so callers never claim a rollback they
+    /// cannot perform.
+    /// </summary>
+    public ScheduledTaskSnapshot? TryCaptureTaskSnapshot(string taskPath)
+    {
+        try
+        {
+            var (code, output) = _runner.Exec("/query", "/tn", taskPath, "/xml");
+            if (code != 0) return null;
+            var xml = output.Replace("\0", string.Empty, StringComparison.Ordinal).Trim();
+            if (xml.Length == 0 || !xml.Contains("<Task", StringComparison.Ordinal)) return null;
+            return new ScheduledTaskSnapshot(
+                taskPath,
+                xml,
+                IsTaskDisabled(xml) ? ScheduledTaskState.Disabled : ScheduledTaskState.Enabled);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Restore a captured task XML and confirm the resulting enabled state.
+    /// schtasks imports XML only from a Unicode file, so the snapshot is written
+    /// with a UTF-16 LE BOM into a disposable temp file.
+    /// </summary>
+    public bool TryRestoreTaskSnapshot(ScheduledTaskSnapshot snapshot)
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            $"pim-task-{Guid.NewGuid():N}.xml");
+        try
+        {
+            File.WriteAllText(path, snapshot.Xml, Encoding.Unicode);
+            var (code, _) = _runner.Exec(
+                "/create",
+                "/tn", snapshot.TaskPath,
+                "/xml", path,
+                "/f");
+            if (code != 0) return false;
+            var restored = GetTaskState(snapshot.TaskPath);
+            return restored == snapshot.State;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
     }
 
     public bool EnsureDaemonTask(string exePath)

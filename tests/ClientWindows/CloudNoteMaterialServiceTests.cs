@@ -947,9 +947,17 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
             Assert.All(indexes, index => Assert.InRange(index, 0, partCount - 1));
         }
 
+        // A process restart builds a new service over the persisted root; the
+        // exit hold belongs to the old process and must not leak into it.
+        var restarted = new CloudNoteMaterialService(
+            api,
+            reopenedStore,
+            () => new CloudNoteAccountScope(activeServer, activeAccount));
+
+        handler.BeforePart = null;
         handler.ResetCounts();
         activeAccount = "22222222-2222-2222-2222-222222222222";
-        await service.ResumePausedUploadsAsync();
+        await restarted.ResumePausedUploadsAsync();
         Assert.Equal(0, handler.BeginUploads);
         Assert.Equal(0, handler.PartUploads);
         Assert.Equal(0, handler.CompleteUploads);
@@ -959,7 +967,7 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
 
         activeAccount = AccountId;
         activeServer = "https://other.example.test";
-        await service.ResumePausedUploadsAsync();
+        await restarted.ResumePausedUploadsAsync();
         Assert.Equal(0, handler.BeginUploads);
         Assert.Equal(0, handler.PartUploads);
         Assert.Equal(0, handler.CompleteUploads);
@@ -968,7 +976,7 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
             (await reopenedStore.LoadCloudBindingAsync(note.NoteId, ServerUrl, AccountId))!.Phase);
 
         activeServer = ServerUrl;
-        await service.ResumePausedUploadsAsync();
+        await restarted.ResumePausedUploadsAsync();
         Assert.Equal(1, handler.BeginUploads);
         Assert.Equal(new[] { note.NoteId.ToString("D") }, handler.BeginNoteIds.ToArray());
         Assert.Equal(1, handler.PartUploads);
