@@ -562,23 +562,20 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
     {
         await WaitFor(() => PimDialog(pid) != 0, "PIM failure dialog");
         var dialog = PimDialog(pid);
-        try
+        var button = IntPtr.Zero;
+        EnumChildWindows(dialog, (child, _) =>
         {
-            var button = AutomationElement.FromHandle(dialog).FindFirst(
-                TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
-            if (button is not null)
+            if (ClassName(child) == "Button")
             {
-                ((InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-                await WaitFor(() => PimDialog(pid) == 0, "PIM failure dialog closed");
-                return;
+                button = child;
+                return false;
             }
-        }
-        catch (Exception error) when (error is ElementNotAvailableException or InvalidOperationException)
-        {
-        }
 
-        Assert.True(PostMessage(dialog, 0x0111, 1, 0), "dismiss PIM failure dialog");
+            return true;
+        }, IntPtr.Zero);
+        Assert.NotEqual(IntPtr.Zero, button);
+        Assert.True(PostMessage(button, 0x00F5, 0, 0), "dismiss PIM failure dialog");
+        await WaitFor(() => PimDialog(pid) == 0, "PIM failure dialog closed");
     }
 
     private static async Task Answer(int pid, int id)
@@ -639,6 +636,7 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
 
     private delegate bool VisitWindow(IntPtr window, IntPtr parameter);
     [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, VisitWindow visit, IntPtr parameter);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
