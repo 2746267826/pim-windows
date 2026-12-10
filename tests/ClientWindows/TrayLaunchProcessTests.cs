@@ -209,7 +209,7 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
                 title.SetValue(pending);
                 var click = await InvokeTrayExit(pid);
                 await Answer(pid, 6);
-                await WaitFor(() => PimDialog(pid) == 0, "exit confirmation closed");
+                await WaitFor(() => process.HasExited || DialogButton(pid, 6) == 0, "exit confirmation closed");
                 if (lockDraft)
                 {
                     await WaitFor(() => process.HasExited || PimDialog(pid) != 0, "draft failure or premature exit");
@@ -243,7 +243,27 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
                 process.Kill(entireProcessTree: true);
                 await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
             }
+            await KillRemainingAppProcessesAsync();
             dir.Delete(recursive: true);
+        }
+    }
+
+    private static async Task KillRemainingAppProcessesAsync()
+    {
+        foreach (var stray in Process.GetProcessesByName("Pim.Client.App"))
+        {
+            try
+            {
+                stray.Kill(entireProcessTree: true);
+                await stray.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException)
+            {
+            }
+            finally
+            {
+                stray.Dispose();
+            }
         }
     }
 
@@ -347,7 +367,7 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
             if (obstructCheckpoint) File.WriteAllText(checkpoint, "owned fixture");
             var click = await InvokeTrayExit(process.Id);
             await Answer(process.Id, 6);
-            await WaitFor(() => PimDialog(process.Id) == 0, "exit confirmation closed");
+            await WaitFor(() => process.HasExited || DialogButton(process.Id, 6) == 0, "exit confirmation closed");
             if (obstructCheckpoint)
             {
                 await WaitFor(() => process.HasExited || PimDialog(process.Id) != 0, "失败回执或提前退出");
@@ -378,7 +398,7 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
                 {
                     HttpListenerContext context;
                     try { context = await listener.GetContextAsync(); }
-                    catch (HttpListenerException) when (!listener.IsListening) { return; }
+                    catch (HttpListenerException) { return; }
                     catch (ObjectDisposedException) { return; }
                     var request = context.Request;
                     try
