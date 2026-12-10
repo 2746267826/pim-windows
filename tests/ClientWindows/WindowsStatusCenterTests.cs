@@ -535,7 +535,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     Console.WriteLine($"[M04] registration=enabled trigger=Logon exe={Path.GetFileName(executable)} "
                         + $"args={action.Element(ns + "Arguments")?.Value ?? "(none)"} pid={Environment.ProcessId}");
                     window.AutoStartCheckBox.IsChecked = false;
-                    Assert.False(DaemonConfig.Load().AutoStart);
+                    var after = new DefaultSchtasksRunner().Exec("/query", "/tn", daemon);
+                    Assert.False(DaemonConfig.Load().AutoStart, $"checkbox={window.AutoStartCheckBox.IsChecked}; "
+                        + $"actual task query={after.ExitCode}:{after.Output}; dialogs={string.Join("; ", closer.Texts)}");
                     Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(daemon));
                     Assert.True(window.IsVisible);
                     Assert.Equal(0, closer.SeenCount);

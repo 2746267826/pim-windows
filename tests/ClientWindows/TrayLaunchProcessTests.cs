@@ -6,6 +6,7 @@ using System.Text;
 using System.Windows.Automation;
 using Microsoft.Win32;
 using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -29,18 +30,8 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
     public async Task SourceBuiltExeDistinguishesLogonAndManualLaunchAndRecallsTheOriginalProcess(bool logon)
     {
         var root = Directory.CreateTempSubdirectory("PIM M04 ");
-        var scheduler = new ScheduledTaskService();
+        var scheduler = RequireDisposableProfile();
         var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM");
-        Assert.False(File.Exists(Path.Combine(local, "token.json")), "This test requires an anonymous runner profile.");
-        Assert.Empty(Process.GetProcessesByName("Pim.Client.App"));
-        foreach (var name in new[] { ScheduledTaskService.DaemonTaskPath, ScheduledTaskService.KeyStatsTaskPath, ScheduledTaskService.LegacyTaskFull })
-            Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(name));
-        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
-        {
-            using var run = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-            Assert.Null(run?.GetValue("PIM"));
-            Assert.Null(run?.GetValue("KeyStats"));
-        }
         Process? primary = null;
         try
         {
@@ -141,6 +132,133 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
         }
     }
 
+    [HostedWindowsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TrayExitSavesOriginalNoteAndLetsTheSameProcessRetryALockedDraft(bool lockDraft)
+    {
+        RequireDisposableProfile();
+        var dir = Directory.CreateTempSubdirectory("pim-m04-exit-");
+        var storeRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM", "Notes");
+        var store = new LocalNoteStore(storeRoot);
+        var note = await store.CreateAsync("M04-" + Guid.NewGuid().ToString("N"));
+        var notePath = Path.Combine(storeRoot, "notes", note.NoteId.ToString("N"), "note.json");
+        var pending = note.Title + "-未提交";
+        var expected = pending;
+        var executable = Path.Combine(FindAppDirectory(), "Pim.Client.App.exe");
+        File.WriteAllText(Path.Combine(dir.FullName, "config.json"),
+            """{"AutoStart":false,"ServerUrl":"","Tracker":{"Enabled":false}}""");
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false };
+        start.ArgumentList.Add("--notes");
+        start.Environment["PIM_CONFIG_DIR"] = dir.FullName;
+        using var process = Process.Start(start)!;
+        try
+        {
+            var pid = process.Id;
+            await WaitFor(() => Named(pid, "PIM 账号与服务器") != 0, "first-run connection window");
+            Invoke(Control(Named(pid, "PIM 账号与服务器"), "ServerCancelButton")!);
+            IntPtr notes = 0;
+            await WaitFor(() =>
+            {
+                notes = Windows(pid).FirstOrDefault(window => Control(window.Handle, "TitleBox") is { } box
+                    && box.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern)
+                    && ((ValuePattern)pattern).Current.Value == note.Title).Handle;
+                return notes != 0;
+            }, "original note open in native editor");
+            var title = (ValuePattern)Control(notes, "TitleBox")!.GetCurrentPattern(ValuePattern.Pattern);
+            using (var locked = lockDraft ? File.Open(notePath, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+            {
+                title.SetValue(pending);
+                var click = await InvokeTrayExit(pid);
+                await Answer(pid, 6);
+                if (lockDraft)
+                {
+                    await WaitFor(() => process.HasExited || DialogButton(pid, 1) != 0, "draft failure or premature exit");
+                    Assert.False(process.HasExited, "Explicit exit terminated the original process with its note still locked.");
+                    await Answer(pid, 1);
+                    Assert.True(IsWindowVisible(notes));
+                    Assert.Equal(pending, title.Current.Value);
+                    expected += "-重试";
+                    title.SetValue(expected);
+                    output.WriteLine($"retained note={note.NoteId:N}, pid={pid}, HWND={notes}, draft={title.Current.Value}");
+                }
+                await click.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            if (lockDraft) await (await InvokeTrayExit(pid)).WaitAsync(TimeSpan.FromSeconds(15));
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(40));
+            Assert.Equal(0, process.ExitCode);
+            var reopened = await new LocalNoteStore(storeRoot).LoadAsync(note.NoteId);
+            Assert.Equal(expected, reopened.Title);
+            output.WriteLine($"EXE={Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(executable)))} pid={pid} exited; reopened note={note.NoteId:N} title={reopened.Title}");
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            }
+            dir.Delete(recursive: true);
+        }
+    }
+
+    private static ScheduledTaskService RequireDisposableProfile()
+    {
+        var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM");
+        Assert.False(File.Exists(Path.Combine(local, "token.json")), "This test requires an anonymous runner profile.");
+        Assert.Empty(Process.GetProcessesByName("Pim.Client.App"));
+        Assert.Empty(Process.GetProcessesByName("KeyStats"));
+        var scheduler = new ScheduledTaskService();
+        foreach (var name in new[] { ScheduledTaskService.DaemonTaskPath, ScheduledTaskService.KeyStatsTaskPath, ScheduledTaskService.LegacyTaskFull })
+            Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(name));
+        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+        {
+            using var run = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            Assert.Null(run?.GetValue("PIM"));
+            Assert.Null(run?.GetValue("KeyStats"));
+        }
+        return scheduler;
+    }
+
+    private static async Task<Task> InvokeTrayExit(int pid)
+    {
+        foreach (var window in Windows(pid, visibleOnly: false))
+        {
+            var name = new StringBuilder(128);
+            GetClassName(window.Handle, name, name.Capacity);
+            if (name.ToString().StartsWith("WindowsForms10.Window.", StringComparison.Ordinal) && !IsWindowVisible(window.Handle))
+                PostMessage(window.Handle, 0x0800, 0, 0x0205);
+        }
+        AutomationElement? item = null;
+        await WaitFor(() =>
+        {
+            foreach (var window in Windows(pid))
+            {
+                var menu = AutomationElement.FromHandle(window.Handle);
+                item = menu.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
+                    new PropertyCondition(AutomationElement.NameProperty, "退出")));
+                if (item != null) return true;
+            }
+            return false;
+        }, "registered tray callback exposes Exit menu item");
+        return Task.Run(() => Invoke(item!));
+    }
+
+    private static void Invoke(AutomationElement element) =>
+        ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+
+    private static IntPtr DialogButton(int pid, int id) => Windows(pid)
+        .Where(window => window.Title == "PIM").Select(window => GetDlgItem(window.Handle, id))
+        .FirstOrDefault(button => button != 0);
+
+    private static async Task Answer(int pid, int id)
+    {
+        await WaitFor(() => DialogButton(pid, id) != 0, $"PIM dialog button {id}");
+        var button = DialogButton(pid, id);
+        Assert.True(PostMessage(GetParent(button), 0x0111, id, button));
+    }
+
     private static string FindAppDirectory()
     {
         var build = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
@@ -166,13 +284,13 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
     private static IntPtr Named(int pid, string title) =>
         Windows(pid).FirstOrDefault(window => window.Title == title).Handle;
 
-    private static List<(IntPtr Handle, string Title)> Windows(int pid)
+    private static List<(IntPtr Handle, string Title)> Windows(int pid, bool visibleOnly = true)
     {
         var windows = new List<(IntPtr, string)>();
         EnumWindows((handle, _) =>
         {
             GetWindowThreadProcessId(handle, out var owner);
-            if (owner == pid && IsWindowVisible(handle))
+            if (owner == pid && (!visibleOnly || IsWindowVisible(handle)))
             {
                 var title = new StringBuilder(256);
                 GetWindowText(handle, title, title.Capacity);
@@ -187,6 +305,9 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
     [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit, IntPtr parameter);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int capacity);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, uint message, nint command, nint data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder title, int capacity);
 }
