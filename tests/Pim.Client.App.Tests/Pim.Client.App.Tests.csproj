@@ -22,8 +22,6 @@
   <!-- Keep the named WPF export output visible even when another Windows test fails. -->
   <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
     <VSTestLogger>console%3Bverbosity=detailed</VSTestLogger>
-    <!-- TEST-ONLY C12 RED SCOPE: removed before the product candidate. -->
-    <VSTestTestCaseFilter>FullyQualifiedName~WindowsRecordingServiceTests|FullyQualifiedName~WindowsRecordingRecoveryProcessTests</VSTestTestCaseFilter>
   </PropertyGroup>
 
   <ItemGroup>

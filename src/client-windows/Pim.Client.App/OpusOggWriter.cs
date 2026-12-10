@@ -39,7 +39,6 @@ public sealed class OpusOggWriter : IRecordingWriter
     private readonly object _sync = new();
     private readonly OpusEncoder _encoder;
     private readonly FileStream _stream;
-    private readonly FileStream _tail;
     private readonly List<byte[]> _pagePackets = [];
     private readonly byte[] _framePcm = new byte[FrameSamples * sizeof(short)];
     private int _frameBytes;
@@ -72,7 +71,8 @@ public sealed class OpusOggWriter : IRecordingWriter
         int recordingSegment,
         int chunkIndex,
         long startSourceSample,
-        bool writeManifest = true)
+        bool writeManifest = true,
+        int? serial = null)
     {
         Path = System.IO.Path.GetFullPath(path);
         _noteId = noteId;
@@ -84,14 +84,12 @@ public sealed class OpusOggWriter : IRecordingWriter
         _writeManifest = writeManifest;
         _createdAt = DateTimeOffset.UtcNow;
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
-        _serial = BitConverter.ToInt32(Guid.NewGuid().ToByteArray(), 0);
+        _serial = serial ?? BitConverter.ToInt32(Guid.NewGuid().ToByteArray(), 0);
         _stream = new FileStream(Path, FileMode.CreateNew, FileAccess.ReadWrite,
             FileShare.Read, 64 * 1024, FileOptions.WriteThrough);
-        _tail = new FileStream(TailPath, FileMode.CreateNew, FileAccess.ReadWrite,
-            FileShare.Read, 16 * 1024, FileOptions.WriteThrough);
         try
         {
-            WriteTailHeader(0);
+            RewriteTail();
             _encoder = new OpusEncoder(SourceRate, Channels,
                 OpusPredefinedValues.OPUS_APPLICATION_VOIP);
             _encoder.Ctl(EncoderCTL.OPUS_SET_BITRATE, Bitrate);
@@ -119,9 +117,9 @@ public sealed class OpusOggWriter : IRecordingWriter
         catch
         {
             _stream.Dispose();
-            _tail.Dispose();
             TryDelete(Path);
             TryDelete(TailPath);
+            TryDelete(TailPath + ".tmp");
             throw;
         }
     }
@@ -240,7 +238,6 @@ public sealed class OpusOggWriter : IRecordingWriter
             _result = BuildResult();
             _completed = true;
             _stream.Dispose();
-            _tail.Dispose();
             return _result;
         }
     }
@@ -267,13 +264,11 @@ public sealed class OpusOggWriter : IRecordingWriter
             try
             {
                 _stream.Flush(flushToDisk: true);
-                _tail.Flush(flushToDisk: true);
             }
             finally
             {
                 _completed = true;
                 _stream.Dispose();
-                _tail.Dispose();
             }
         }
     }
@@ -303,12 +298,37 @@ public sealed class OpusOggWriter : IRecordingWriter
             return;
         }
 
-        if (_frameBytes > 0)
+        // Samples already encoded since the last durable page include the
+        // encoder lookahead carried by that page's final frame. Anything the
+        // previous attempt encoded into a page that was rolled back must be
+        // encoded again; padding frames from an earlier failed seal are
+        // clamped away so a retry never re-encodes past the received input.
+        var encodedPendingSamples = _encodedFrameSamples - _pendingStartSample;
+        var pendingSamples = _pendingPcm.Length / sizeof(short);
+        if (encodedPendingSamples < 0)
         {
-            Array.Clear(_framePcm, _frameBytes, _framePcm.Length - _frameBytes);
-            EncodeFrame(_framePcm);
-            _frameBytes = 0;
+            throw new InvalidDataException("Opus 待编码样本区间出现负值。");
         }
+
+        var pendingOffset = checked(
+            (int)Math.Min(encodedPendingSamples, pendingSamples) * sizeof(short));
+        var pendingRemaining = checked((int)_pendingPcm.Length - pendingOffset);
+        while (pendingRemaining > 0)
+        {
+            var take = Math.Min(_framePcm.Length, pendingRemaining);
+            Array.Clear(_framePcm);
+            Buffer.BlockCopy(
+                _pendingPcm.GetBuffer(),
+                pendingOffset,
+                _framePcm,
+                0,
+                take);
+            EncodeFrame(_framePcm, allowPageFlush: false);
+            pendingOffset += take;
+            pendingRemaining -= take;
+        }
+
+        _frameBytes = 0;
 
         // Opus decoders emit the encoder lookahead before source sample zero.
         // Add a flush frame when the final full frame would otherwise decode
@@ -413,40 +433,79 @@ public sealed class OpusOggWriter : IRecordingWriter
         header[5] = (byte)((bos ? 2 : 0) | (eos ? 4 : 0));
         BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(6), granule);
         BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(14), _serial);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(18), checked((uint)_sequence++));
+        var sequence = _sequence;
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(18), checked((uint)sequence));
         header[26] = (byte)lacing.Count;
         lacing.CopyTo(header.AsSpan(27));
         var page = new byte[header.Length + payload.Length];
         header.CopyTo(page, 0);
         payload.ToArray().CopyTo(page, header.Length);
         BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(22), Crc(page));
-        _stream.Seek(0, SeekOrigin.End);
-        _stream.Write(page);
-        PageWriteObserver?.Invoke(this, OpusPageWriteStage.AfterWriteBeforeFlush, eos);
-        _stream.Flush(flushToDisk: true);
-        PageWriteObserver?.Invoke(this, OpusPageWriteStage.AfterFlushBeforeStateCommit, eos);
+        var durableLength = _stream.Seek(0, SeekOrigin.End);
+        try
+        {
+            _stream.Write(page);
+            PageWriteObserver?.Invoke(this, OpusPageWriteStage.AfterWriteBeforeFlush, eos);
+            _stream.Flush(flushToDisk: true);
+            PageWriteObserver?.Invoke(
+                this,
+                OpusPageWriteStage.AfterFlushBeforeStateCommit,
+                eos);
+            _sequence = checked(sequence + 1);
+        }
+        catch (Exception failure)
+        {
+            try
+            {
+                _stream.SetLength(durableLength);
+                _stream.Seek(0, SeekOrigin.End);
+                _stream.Flush(flushToDisk: true);
+            }
+            catch (Exception rollbackFailure)
+            {
+                throw new IOException(
+                    "Ogg 页写入失败且无法回滚到上一个持久页。",
+                    new AggregateException(failure, rollbackFailure));
+            }
+
+            throw;
+        }
     }
 
     private void RewriteTail()
     {
-        _tail.SetLength(0);
-        WriteTailHeader(_pendingStartSample);
-        TailCommitObserver?.Invoke(this);
-        if (_pendingPcm.Length > 0)
+        var temporaryPath = TailPath + ".tmp";
+        using (var temporary = new FileStream(
+                   temporaryPath,
+                   FileMode.Create,
+                   FileAccess.Write,
+                   FileShare.None,
+                   16 * 1024,
+                   FileOptions.WriteThrough))
         {
-            _tail.Write(_pendingPcm.GetBuffer(), 0, checked((int)_pendingPcm.Length));
+            Span<byte> header = stackalloc byte[TailHeaderBytes];
+            BinaryPrimitives.WriteInt64LittleEndian(header, _pendingStartSample);
+            temporary.Write(header);
+            if (_pendingPcm.Length > 0)
+            {
+                temporary.Write(
+                    _pendingPcm.GetBuffer(),
+                    0,
+                    checked((int)_pendingPcm.Length));
+            }
+
+            temporary.Flush(flushToDisk: true);
         }
 
-        _tail.Flush(flushToDisk: true);
-    }
-
-    private void WriteTailHeader(long startSample)
-    {
-        Span<byte> header = stackalloc byte[TailHeaderBytes];
-        BinaryPrimitives.WriteInt64LittleEndian(header, startSample);
-        _tail.Seek(0, SeekOrigin.Begin);
-        _tail.Write(header);
-        _tail.Flush(flushToDisk: true);
+        TailCommitObserver?.Invoke(this);
+        if (File.Exists(TailPath))
+        {
+            File.Replace(temporaryPath, TailPath, null);
+        }
+        else
+        {
+            File.Move(temporaryPath, TailPath);
+        }
     }
 
     private void DropPendingSamples(int samples)
@@ -703,7 +762,6 @@ public static class OpusOggInspector
             var sourceEnd = preSkip >= 0 && pageGranule > preSkip
                 ? (pageGranule - preSkip) / 3
                 : previousSourceEnd;
-            sourceEnd = Math.Max(previousSourceEnd, sourceEnd);
             cursor += length;
             pages.Add(new OpusOggPageInfo(sequence, pageGranule,
                 (flags & 2) != 0, (flags & 4) != 0, length, cursor, pageSerial,

@@ -80,6 +80,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private int _recordingSegment;
     private Exception? _writerFailure;
     private IRecordingWriter? _sealFailedWriter;
+    private PendingRollover? _pendingRollover;
     private readonly bool _useOpus;
     private bool _starting;
     private bool _stopping;
@@ -227,6 +228,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     _restoredDataBytes = 0;
                     _restoredNextSegment = 0;
                     _pendingSegments.Clear();
+                    _pendingRollover = null;
                     _statusTimer.Change(1_000, 1_000);
                 }
 
@@ -404,6 +406,18 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     }
                 }
 
+                bool hasPendingRollover;
+                lock (_sync)
+                {
+                    hasPendingRollover = _pendingRollover is not null;
+                }
+
+                if (hasPendingRollover
+                    && (writerFailure is null || pendingSeal is null))
+                {
+                    writerFailure = SealPendingRolloverForStop();
+                }
+
                 lock (_sync)
                 {
                     segments = [.. _pendingSegments];
@@ -418,7 +432,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 bool hasRetainedWriter;
                 lock (_sync)
                 {
-                    hasRetainedWriter = _sealFailedWriter is not null;
+                    hasRetainedWriter = _sealFailedWriter is not null
+                        || _pendingRollover is not null;
                 }
 
                 if ((captureFailure is not null || writerFailure is not null)
@@ -445,23 +460,41 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     throw failure;
                 }
             }
-            else if (sealFailedWriter is not null)
+            else
             {
                 // The first stop already sealed everything it could; the
                 // writer itself failed to complete. Retrying the same stop
                 // must re-run that seal in this process, not skip straight to
                 // persistence of an Ogg that still lacks EOS.
-                var sealFailure = SealWriter(sealFailedWriter, recordingSegment);
-                writerFailure = sealFailure;
+                writerFailure = null;
+                if (sealFailedWriter is not null)
+                {
+                    writerFailure = SealWriter(sealFailedWriter, recordingSegment);
+                }
+
                 lock (_sync)
                 {
-                    _writerFailure = sealFailure;
-                    if (sealFailure is null
+                    _writerFailure = writerFailure;
+                    if (writerFailure is null
                         && ReferenceEquals(_sealFailedWriter, sealFailedWriter))
                     {
                         _sealFailedWriter = null;
                     }
+                }
 
+                bool hasPendingRollover;
+                lock (_sync)
+                {
+                    hasPendingRollover = _pendingRollover is not null;
+                }
+
+                if (writerFailure is null && hasPendingRollover)
+                {
+                    writerFailure = SealPendingRolloverForStop();
+                }
+
+                lock (_sync)
+                {
                     segments = [.. _pendingSegments];
                 }
 
@@ -471,7 +504,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     .ThenBy(segment => segment.Path, StringComparer.Ordinal)
                     .ToList();
 
-                if (sealFailure is not null)
+                if (writerFailure is not null)
                 {
                     RetainStopFailure(
                         segments,
@@ -480,7 +513,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         "录音封口异常，但已收到的音频已保留；请重试保存。");
                     var failure = new IOException(
                         "录音封口异常；已保留已收到的音频，可重试保存。",
-                        sealFailure);
+                        writerFailure);
                     completion.TrySetException(failure);
                     throw failure;
                 }
@@ -1437,6 +1470,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             {
                 TryDelete(opusPath);
                 TryDelete(tailPath);
+                TryDelete(tailPath + ".tmp");
+                TryDelete(opusPath + ".pcm.tmp");
                 TryDelete(manifestPath);
                 return new RecordingRecoveryItem(
                     manifestName,
@@ -1464,6 +1499,16 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 encodedTailPath = Path.Combine(
                     _recordingsRoot,
                     "recovered-" + Guid.NewGuid().ToString("N") + ".opus");
+                // Replaying the same pending tail after an interrupted
+                // commit must reproduce the exact same Ogg bytes, otherwise
+                // the already imported material's SHA-256 comparison fails
+                // and the segment is reported as corrupted.
+                var tailSerial = ComputeStableOggSerial(
+                    manifest.RecordingId,
+                    manifest.RecordingSegment,
+                    tailChunk,
+                    manifest.SourceStartSample + inspection.ValidSamples,
+                    tailBytes);
                 using var tailWriter = new OpusOggWriter(
                     encodedTailPath,
                     manifest.NoteId,
@@ -1472,7 +1517,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     manifest.RecordingSegment,
                     tailChunk,
                     manifest.SourceStartSample + inspection.ValidSamples,
-                    writeManifest: false);
+                    writeManifest: false,
+                    serial: tailSerial);
                 tailWriter.Append(tailBytes);
                 var tailWave = tailWriter.Complete();
                 if (tailWave.DataBytes > 0)
@@ -1574,6 +1620,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 cancellationToken).ConfigureAwait(false);
             TryDelete(opusPath);
             TryDelete(tailPath);
+            TryDelete(tailPath + ".tmp");
+            TryDelete(opusPath + ".pcm.tmp");
             TryDelete(manifestPath);
             if (repairedPath is not null)
             {
@@ -1584,6 +1632,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             {
                 TryDelete(encodedTailPath);
                 TryDelete(encodedTailPath + ".pcm");
+                TryDelete(encodedTailPath + ".pcm.tmp");
             }
 
             succeeded = true;
@@ -1629,6 +1678,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 {
                     TryDelete(encodedTailPath);
                     TryDelete(encodedTailPath + ".pcm");
+                    TryDelete(encodedTailPath + ".pcm.tmp");
                 }
             }
         }
@@ -1785,6 +1835,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _restoredDataBytes = restoredDataBytes;
                 _restoredNextSegment = nextSegment;
                 _pendingSegments.Clear();
+                _pendingRollover = null;
                 _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             }
 
@@ -1963,6 +2014,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _restoredDataBytes = 0;
             _restoredNextSegment = 0;
             _pendingSegments.Clear();
+            _pendingRollover = null;
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
@@ -2287,11 +2339,32 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     {
         TryDelete(path);
         TryDelete(path + ".pcm");
+        TryDelete(path + ".pcm.tmp");
         RecordingRecoveryFiles.TryDeleteManifest(path);
     }
 
     private static void DeleteWriterArtifacts(IRecordingWriter writer)
         => DeleteRecordingArtifacts(writer.Path);
+
+    private static int ComputeStableOggSerial(
+        Guid recordingId,
+        int recordingSegment,
+        int chunkIndex,
+        long startSourceSample,
+        ReadOnlySpan<byte> tailBytes)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> identity = stackalloc byte[32];
+        recordingId.TryWriteBytes(identity[..16]);
+        BinaryPrimitives.WriteInt32LittleEndian(identity[16..20], recordingSegment);
+        BinaryPrimitives.WriteInt32LittleEndian(identity[20..24], chunkIndex);
+        BinaryPrimitives.WriteInt64LittleEndian(identity[24..32], startSourceSample);
+        hash.AppendData(identity);
+        hash.AppendData(tailBytes);
+        Span<byte> digest = stackalloc byte[32];
+        hash.GetHashAndReset(digest);
+        return BinaryPrimitives.ReadInt32LittleEndian(digest);
+    }
 
     private Exception? SealWriter(IRecordingWriter writer, int segmentNumber)
     {
@@ -2351,6 +2424,84 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         }
 
         return null;
+    }
+
+    private Exception? SealPendingRolloverForStop()
+    {
+        PendingRollover? pending;
+        Guid noteId;
+        Guid recordingId;
+        int recordingNumber;
+        lock (_sync)
+        {
+            pending = _pendingRollover;
+            noteId = _noteId ?? Guid.Empty;
+            recordingId = _recordingId ?? Guid.Empty;
+            recordingNumber = Math.Max(_segmentNumber, 1);
+        }
+
+        if (pending is null)
+        {
+            return null;
+        }
+
+        IRecordingWriter writer;
+        try
+        {
+            writer = CreateRecordingWriter(
+                noteId,
+                recordingId,
+                recordingNumber,
+                pending.RecordingSegment,
+                pending.ChunkIndex,
+                pending.StartSourceSample);
+        }
+        catch (Exception ex)
+        {
+            lock (_sync)
+            {
+                _writerFailure = ex;
+            }
+
+            return ex;
+        }
+
+        try
+        {
+            if (pending.Pcm.Length > 0)
+            {
+                writer.Append(pending.Pcm);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Append accepts the full input into the writer before encoding
+            // frames, so the retained writer is authoritative once it starts.
+            lock (_sync)
+            {
+                _pendingRollover = null;
+                _sealFailedWriter ??= writer;
+                _writerFailure = ex;
+            }
+
+            return ex;
+        }
+
+        lock (_sync)
+        {
+            if (ReferenceEquals(_pendingRollover, pending))
+            {
+                _pendingRollover = null;
+            }
+        }
+
+        var failure = SealWriter(writer, pending.RecordingSegment);
+        lock (_sync)
+        {
+            _writerFailure = failure;
+        }
+
+        return failure;
     }
 
     private async Task<LocalNoteDocument> PersistSegmentsAsync(
@@ -2517,6 +2668,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             dataBytes += _sealFailedWriter.DataBytes;
         }
 
+        if (_pendingRollover is { } pendingRollover)
+        {
+            dataBytes += pendingRollover.Pcm.Length;
+        }
+
         return PcmBytesToDuration(dataBytes);
     }
 
@@ -2552,6 +2708,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _restoredDataBytes = 0;
             _restoredNextSegment = 0;
             _writerFailure = null;
+            _pendingRollover = null;
             Interlocked.Increment(ref _captureGeneration);
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             _lastError = message;
@@ -2773,10 +2930,20 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         writer.Append(data);
                         while (writer.NeedsRollover)
                         {
-                            var overflow = writer.TakeOverflow();
+                            var overflow = writer.TakeOverflow().ToArray();
                             var completedSegment = _recordingSegment;
                             var nextChunk = writer.ChunkIndex + 1;
                             var nextStart = writer.StartSourceSample + writer.SourceSamples;
+                            var rollover = new PendingRollover(
+                                completedSegment,
+                                nextChunk,
+                                nextStart,
+                                overflow);
+                            // TakeOverflow() removed the overflow from the
+                            // finished writer, so it must be durable in
+                            // service state before any seal or writer
+                            // creation can fail.
+                            _pendingRollover = rollover;
                             _writerFailure = SealWriter(writer, completedSegment);
                             _writer = null;
                             if (_writerFailure is not null)
@@ -2784,18 +2951,51 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                                 return;
                             }
 
-                            writer = CreateRecordingWriter(
-                                _noteId!.Value,
-                                _recordingId!.Value,
-                                _segmentNumber,
-                                completedSegment,
-                                nextChunk,
-                                nextStart);
-                            _writer = writer;
-                            if (!overflow.IsEmpty)
+                            try
                             {
-                                writer.Append(overflow.Span);
+                                writer = CreateRecordingWriter(
+                                    _noteId!.Value,
+                                    _recordingId!.Value,
+                                    _segmentNumber,
+                                    completedSegment,
+                                    nextChunk,
+                                    nextStart);
                             }
+                            catch (Exception ex)
+                            {
+                                _writerFailure = ex;
+                                return;
+                            }
+
+                            _writer = writer;
+                            if (!ReferenceEquals(_pendingRollover, rollover))
+                            {
+                                // A concurrent stop already consumed this
+                                // exact overflow; never append it twice.
+                                continue;
+                            }
+
+                            if (overflow.Length > 0)
+                            {
+                                try
+                                {
+                                    writer.Append(overflow);
+                                }
+                                catch (Exception ex)
+                                {
+                                    // Opus writers accept the whole input
+                                    // into their PCM tail before encoding, so
+                                    // the new writer is authoritative once
+                                    // Append starts.
+                                    _sealFailedWriter ??= writer;
+                                    _writer = null;
+                                    _writerFailure = ex;
+                                    _pendingRollover = null;
+                                    return;
+                                }
+                            }
+
+                            _pendingRollover = null;
                         }
                     }
                     catch (ObjectDisposedException)
@@ -2841,6 +3041,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         string Path,
         WavePcmResult Wave,
         string MediaType);
+
+    private sealed record PendingRollover(
+        int RecordingSegment,
+        int ChunkIndex,
+        long StartSourceSample,
+        byte[] Pcm);
 
 }
 
