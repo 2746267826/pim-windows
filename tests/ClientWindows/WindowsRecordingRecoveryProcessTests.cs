@@ -71,7 +71,8 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
         var release = Path.Combine(_root, "finish");
         const int expectedSamples = 77 * 16_000 + 123;
         using var process = StartHost("start", ["--root", _root, "--note", note.NoteId.ToString(),
-            "--ready", readyPath, "--samples", expectedSamples.ToString(), "--finish", release]);
+            "--ready", readyPath, "--samples", expectedSamples.ToString(),
+            "--format", "opus", "--finish", release]);
         JsonElement before;
         try
         {
@@ -91,11 +92,79 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
         output.WriteLine("C12-MATERIALS " + JsonSerializer.Serialize(saved));
         Assert.Equal(note.NoteId, saved.NoteId);
         var identity = before.GetProperty("recordingId").GetGuid();
+        string? firstOpusSha = null;
         foreach (var snapshot in before.GetProperty("checkpoints").EnumerateArray())
         {
             Assert.Equal(0, snapshot.GetProperty("waveFiles").GetInt32());
             Assert.InRange(snapshot.GetProperty("pcmBytes").GetInt64(), 0, 15 * 16_000 * 2);
-            Assert.True(snapshot.GetProperty("opusBytes").GetInt64() > 128);
+            var opusFiles = snapshot.GetProperty("opusFiles").EnumerateArray().ToArray();
+            Assert.NotEmpty(opusFiles);
+            var delivered = snapshot.GetProperty("delivered").GetInt64();
+            var intervals = new List<(long Start, long End)>();
+            foreach (var file in opusFiles)
+            {
+                var manifest = file.GetProperty("manifest");
+                var chunkStart = manifest.GetProperty("sourceStartSample").GetInt64();
+                var details = file.GetProperty("pageDetails").EnumerateArray().ToArray();
+                Assert.NotEmpty(details);
+                Assert.True(details[0].GetProperty("bos").GetBoolean());
+                var serial = details[0].GetProperty("serial").GetInt32();
+                var previousEnd = 0L;
+                for (var index = 0; index < details.Length; index++)
+                {
+                    var page = details[index];
+                    Assert.Equal(index, page.GetProperty("sequence").GetInt32());
+                    Assert.Equal(serial, page.GetProperty("serial").GetInt32());
+                    Assert.Equal(previousEnd, page.GetProperty("sourceStartSample").GetInt64());
+                    Assert.True(
+                        page.GetProperty("sourceEndSample").GetInt64() >= previousEnd);
+                    previousEnd = page.GetProperty("sourceEndSample").GetInt64();
+                }
+
+                Assert.Equal(
+                    previousEnd,
+                    file.GetProperty("validSamples").GetInt64());
+                Assert.Equal(
+                    previousEnd,
+                    manifest.GetProperty("sourceSamples").GetInt64());
+                Assert.InRange(
+                    manifest.GetProperty("receivedSamples").GetInt64(),
+                    previousEnd,
+                    delivered);
+                intervals.Add((chunkStart, chunkStart + previousEnd));
+                var tail = file.GetProperty("tail");
+                var tailSamples = tail.GetProperty("samples").GetInt64();
+                intervals.Add((
+                    chunkStart + tail.GetProperty("startSample").GetInt64(),
+                    chunkStart + tail.GetProperty("startSample").GetInt64()
+                        + tailSamples));
+            }
+
+            var ordered = intervals
+                .OrderBy(interval => interval.Start)
+                .ThenBy(interval => interval.End)
+                .ToArray();
+            var covered = 0L;
+            foreach (var interval in ordered)
+            {
+                Assert.Equal(covered, interval.Start);
+                covered = interval.End;
+            }
+
+            Assert.Equal(delivered, covered);
+            if (delivered >= 60 * 16_000)
+            {
+                var first = opusFiles.OrderBy(file => file.GetProperty("file").GetString()).First();
+                Assert.True(first.GetProperty("eos").GetBoolean());
+                Assert.True(first.GetProperty("validSamples").GetInt64() >= 60 * 16_000);
+                firstOpusSha ??= first.GetProperty("sha256").GetString();
+                Assert.Equal(firstOpusSha, first.GetProperty("sha256").GetString());
+            }
+            Assert.True(opusFiles.Sum(file => file.GetProperty("length").GetInt64()) > 128);
+            Assert.All(opusFiles, file =>
+            {
+                Assert.True(file.GetProperty("pages").GetInt32() >= 2);
+            });
         }
         Assert.Equal(terminate, saved.HasInterruptedRecording);
         var pieces = saved.Materials.OrderBy(material => material.RecordingChunkIndex).ToArray();
@@ -111,11 +180,21 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
             var decoded = OpusRecordingProbe.Decode(bytes);
             Assert.True(serials.Add(decoded.Serial));
             Assert.Equal(piece.ContentSha256, piece.FileSha256);
+            Assert.True(piece.IsOpus);
+            Assert.True(piece.Eos);
+            Assert.NotNull(piece.DecodedSamples);
+            Assert.NotNull(piece.DecodedRawSamples);
+            Assert.NotNull(piece.PageDetails);
+            Assert.True(piece.DecodedRawSamples!.Value >= piece.DecodedSamples!.Value);
+            Assert.Equal(piece.RecordingSamples!.Value, piece.DecodedSamples.Value);
+            Assert.Equal(piece.RecordingSamples.Value, piece.PageDetails!
+                .Max(page => page.SourceEndSample));
             Assert.Equal(piece.RecordingSamples, decoded.Samples.LongLength);
             Assert.InRange(decoded.Samples.Length, 1, 60 * 16_000);
             if (start == 0) Assert.Equal(60 * 16_000, decoded.Samples.Length);
             Assert.True(decoded.Samples.Max(sample => (int)sample) > 1_000);
-            output.WriteLine($"C12-OPUS note={note.NoteId} recording={identity} material={piece.MaterialId} bytes={bytes.Length} sha256={piece.FileSha256} start={start} samples={decoded.Samples.Length} serial={decoded.Serial} pages={decoded.Pages} preSkip={decoded.PreSkip} granule={decoded.Granule}");
+            output.WriteLine($"C12-OPUS note={note.NoteId} recording={identity} material={piece.MaterialId} bytes={bytes.Length} sha256={piece.FileSha256} start={start} samples={decoded.Samples.Length} metadataSamples={piece.RecordingSamples} decodedRaw={piece.DecodedRawSamples} serial={decoded.Serial} pages={decoded.Pages} preSkip={decoded.PreSkip} granule={decoded.Granule} eos={piece.Eos}");
+            output.WriteLine($"C12-PAGES material={piece.MaterialId} pages={JsonSerializer.Serialize(piece.PageDetails)}");
             start += decoded.Samples.Length;
         }
         Assert.Equal(expectedSamples, start);
@@ -635,5 +714,24 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
         long FileLength,
         string FileSha256,
         uint WavHeaderDataBytes,
-        long WavDataBytes);
+        long WavDataBytes,
+        bool IsOpus = false,
+        int? DecodedSamples = null,
+        int? DecodedRawSamples = null,
+        int? Pages = null,
+        int? PreSkip = null,
+        long? Granule = null,
+        bool? Eos = null,
+        IReadOnlyList<RecoveredOggPage>? PageDetails = null);
+
+    private sealed record RecoveredOggPage(
+        int Sequence,
+        long Granule,
+        bool Bos,
+        bool Eos,
+        int Bytes,
+        uint Crc,
+        int Serial,
+        long SourceStartSample,
+        long SourceEndSample);
 }

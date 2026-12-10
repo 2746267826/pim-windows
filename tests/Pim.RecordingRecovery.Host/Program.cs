@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Buffers.Binary;
 using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using OpusSharp.Core;
 using Pim.Client.App;
 using Pim.Client.Core.Services.Notes;
 
@@ -62,10 +64,15 @@ internal static class Program
         var readyPath = GetRequiredArgument(args, "--ready");
         var store = new LocalNoteStore(Path.Combine(root, "notes"));
         var factory = new SyntheticCaptureFactory();
+        var useOpus = string.Equals(
+            GetOptionalArgument(args, "--format") ?? "wav",
+            "opus",
+            StringComparison.OrdinalIgnoreCase);
         await using var service = new WindowsRecordingService(
             store,
             factory,
-            Path.Combine(root, "recordings"));
+            Path.Combine(root, "recordings"),
+            useOpus: useOpus);
 
         await service.StartAsync(noteId);
         var capture = factory.Last
@@ -81,11 +88,7 @@ internal static class Program
             var delivered = (offset + count) / 2;
             if (delivered % (15 * 16_000) == 0 || delivered == sampleCount)
             {
-                var files = new DirectoryInfo(recordingRoot);
-                checkpoints.Add(new { delivered,
-                    opusBytes = files.GetFiles("*.opus").Sum(file => file.Length),
-                    pcmBytes = files.GetFiles("*.pcm").Sum(file => file.Length),
-                    waveFiles = files.GetFiles("*.wav").Length });
+                checkpoints.Add(DescribeCheckpoint(recordingRoot, delivered));
             }
         }
 
@@ -103,7 +106,9 @@ internal static class Program
             emittedBytes = pcm.Length,
             checkpoints,
             recordingFiles = Directory.Exists(recordingRoot)
-                ? Directory.GetFiles(recordingRoot, "*.wav")
+                ? Directory.GetFiles(recordingRoot)
+                    .Where(path => path.EndsWith(".opus", StringComparison.Ordinal)
+                        || path.EndsWith(".wav", StringComparison.Ordinal))
                     .Select(Path.GetFileName)
                     .ToArray()
                 : [],
@@ -124,7 +129,8 @@ internal static class Program
         var store = new LocalNoteStore(Path.Combine(root, "notes"));
         var captureFactory = new SyntheticCaptureFactory();
         var recordingRoot = Path.Combine(root, "recordings");
-        await using var service = new WindowsRecordingService(store, captureFactory, recordingRoot);
+        await using var service = new WindowsRecordingService(
+            store, captureFactory, recordingRoot, useOpus: true);
         await service.StartAsync(noteId);
         var capture = captureFactory.Last!;
         var pcm = BuildPcm(80_000);
@@ -187,7 +193,8 @@ internal static class Program
         await using var service = new WindowsRecordingService(
             store,
             new ThrowingCaptureFactory(),
-            Path.Combine(root, "recordings"));
+            Path.Combine(root, "recordings"),
+            useOpus: true);
 
         var recoveryMethod = FindMethod(
             "RecoverInterruptedRecordingsAsync",
@@ -226,10 +233,15 @@ internal static class Program
         var resultPath = GetRequiredArgument(args, "--result");
         var store = new LocalNoteStore(Path.Combine(root, "notes"));
         var factory = new SyntheticCaptureFactory();
+        var useOpus = string.Equals(
+            GetOptionalArgument(args, "--format") ?? "wav",
+            "opus",
+            StringComparison.OrdinalIgnoreCase);
         await using var service = new WindowsRecordingService(
             store,
             factory,
-            Path.Combine(root, "recordings"));
+            Path.Combine(root, "recordings"),
+            useOpus: useOpus);
 
         var recoverMethod = FindMethod(
             "RecoverInterruptedRecordingsAsync",
@@ -301,6 +313,37 @@ internal static class Program
                 note.NoteId,
                 material.MaterialId);
             var bytes = await File.ReadAllBytesAsync(resolved.AbsolutePath);
+            var isOpus = material.MediaType == "audio/ogg";
+            int? decodedSamples = null;
+            int? decodedRawSamples = null;
+            int? pages = null;
+            int? preSkip = null;
+            long? granule = null;
+            bool? eos = null;
+            object[]? pageDetails = null;
+            if (isOpus)
+            {
+                var inspection = OpusOggInspector.Inspect(bytes);
+                pages = inspection.Pages.Count;
+                preSkip = inspection.PreSkip;
+                granule = inspection.Pages[^1].Granule;
+                eos = inspection.HasEos;
+                pageDetails = inspection.Pages.Select(page => (object)new
+                {
+                    page.Sequence,
+                    page.Granule,
+                    page.Bos,
+                    page.Eos,
+                    page.Bytes,
+                    page.Crc,
+                    page.Serial,
+                    page.SourceStartSample,
+                    page.SourceEndSample,
+                }).ToArray();
+                var decoded = DecodeOggOpus(bytes);
+                decodedSamples = decoded.ValidSamples;
+                decodedRawSamples = decoded.DecodedSamples;
+            }
             var headerDataBytes = bytes.Length >= 44
                 ? BitConverter.ToUInt32(bytes, 40)
                 : 0;
@@ -321,6 +364,14 @@ internal static class Program
                 fileSha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
                 wavHeaderDataBytes = headerDataBytes,
                 wavDataBytes = bytes.Length >= 44 ? Math.Max(0, bytes.Length - 44) : 0,
+                isOpus,
+                decodedSamples,
+                decodedRawSamples,
+                pages,
+                preSkip,
+                granule,
+                eos,
+                pageDetails,
             });
         }
 
@@ -375,6 +426,178 @@ internal static class Program
         }
 
         return pcm;
+    }
+
+    private static object DescribeCheckpoint(string root, int delivered)
+    {
+        var opusFiles = Directory.GetFiles(root, "*.opus").Select(path =>
+        {
+            using var source = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            var bytes = new byte[checked((int)source.Length)];
+            source.ReadExactly(bytes);
+            var inspection = OpusOggInspector.Inspect(bytes);
+            var tailPath = path + ".pcm";
+            var tailStart = inspection.ValidSamples;
+            var tailBytes = 0L;
+            if (File.Exists(tailPath))
+            {
+                var tailLength = new FileInfo(tailPath).Length;
+                if (tailLength >= OpusOggWriter.TailHeaderBytes)
+                {
+                    using var tail = new FileStream(
+                        tailPath,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                    Span<byte> header = stackalloc byte[OpusOggWriter.TailHeaderBytes];
+                    tail.ReadExactly(header);
+                    tailStart = BinaryPrimitives.ReadInt64LittleEndian(header);
+                    tailBytes = tailLength - OpusOggWriter.TailHeaderBytes;
+                }
+            }
+
+            var manifestPath = path + ".manifest.json";
+            object? manifest = null;
+            if (File.Exists(manifestPath))
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                var value = document.RootElement;
+                manifest = new
+                {
+                    fileName = value.GetProperty("fileName").GetString(),
+                    chunkIndex = value.GetProperty("chunkIndex").GetInt32(),
+                    sourceStartSample = value.GetProperty("sourceStartSample").GetInt64(),
+                    sourceSamples = value.GetProperty("sourceSamples").GetInt64(),
+                    receivedSamples = value.TryGetProperty(
+                        "receivedSamples",
+                        out var received)
+                        ? received.GetInt64()
+                        : value.GetProperty("sourceSamples").GetInt64(),
+                    finalized = value.GetProperty("finalized").GetBoolean(),
+                    submissionStatus = value.GetProperty("submissionStatus").GetString(),
+                    paddingSamples = value.TryGetProperty("paddingSamples", out var padding)
+                        ? padding.GetInt64()
+                        : 0,
+                    tailSamples = value.GetProperty("tailSamples").GetInt64(),
+                    sha256 = value.TryGetProperty("sha256", out var sha) ? sha.GetString() : null,
+                };
+            }
+
+            return new
+            {
+                file = Path.GetFileName(path),
+                length = bytes.LongLength,
+                sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+                pages = inspection.Pages.Count,
+                validSamples = inspection.ValidSamples,
+                preSkip = inspection.PreSkip,
+                granule = inspection.Pages[^1].Granule,
+                eos = inspection.HasEos,
+                pageDetails = inspection.Pages.Select(page => new
+                {
+                    page.Sequence,
+                    page.Granule,
+                    page.Bos,
+                    page.Eos,
+                    page.Bytes,
+                    page.Crc,
+                    page.Serial,
+                    page.SourceStartSample,
+                    page.SourceEndSample,
+                }).ToArray(),
+                tail = new
+                {
+                    bytes = tailBytes,
+                    samples = tailBytes / 2,
+                    startSample = tailStart,
+                },
+                manifest,
+            };
+        }).ToArray();
+        return new
+        {
+            delivered,
+            opusFiles,
+            pcmBytes = Directory.GetFiles(root, "*.pcm").Sum(path =>
+                Math.Max(0, new FileInfo(path).Length - OpusOggWriter.TailHeaderBytes)),
+            waveFiles = Directory.GetFiles(root, "*.wav").Length,
+        };
+    }
+
+    private sealed record DecodedOggOpus(
+        int ValidSamples,
+        int DecodedSamples,
+        int PreSkip,
+        long Granule,
+        int Pages);
+
+    private static DecodedOggOpus DecodeOggOpus(byte[] bytes)
+    {
+        var inspection = OpusOggInspector.Inspect(bytes);
+        using var packet = new MemoryStream();
+        using var decoder = new OpusDecoder(16_000, 1);
+        var cursor = 0;
+        var packets = 0;
+        var decoded = new List<short>();
+        while (cursor < bytes.Length)
+        {
+            var page = bytes.AsSpan(cursor);
+            if (page.Length < 27 || !page[..4].SequenceEqual("OggS"u8))
+            {
+                throw new InvalidDataException("Ogg 宿主解码遇到不完整页。");
+            }
+
+            var lacing = page.Slice(27, page[26]);
+            var length = 27 + lacing.Length + lacing.ToArray().Sum(value => (int)value);
+            var offset = 27 + lacing.Length;
+            foreach (var size in lacing)
+            {
+                packet.Write(page.Slice(offset, size));
+                offset += size;
+                if (size == 255) continue;
+                var data = packet.ToArray();
+                packet.SetLength(0);
+                if (packets == 0)
+                {
+                    if (!data.AsSpan(0, 8).SequenceEqual("OpusHead"u8))
+                    {
+                        throw new InvalidDataException("Ogg 首包不是 OpusHead。");
+                    }
+                }
+                else if (packets >= 2)
+                {
+                    var decodedFrame = new short[1_920];
+                    var count = decoder.Decode(data, data.Length, decodedFrame,
+                        decodedFrame.Length, false);
+                    if (count <= 0)
+                    {
+                        throw new InvalidDataException("Opus 解码没有产生样本。");
+                    }
+
+                    decoded.AddRange(decodedFrame.AsSpan(0, count).ToArray());
+                }
+
+                packets++;
+            }
+            cursor += length;
+        }
+
+        var preSkipSamples = inspection.PreSkip / 3;
+        var valid = checked((int)inspection.ValidSamples);
+        if (decoded.Count - preSkipSamples < valid)
+        {
+            throw new InvalidDataException(
+                $"Ogg 实际解码 {decoded.Count - preSkipSamples} 个有效样本，"
+                + $"少于 granule 声明的 {valid} 个。");
+        }
+
+        return new DecodedOggOpus(
+            valid,
+            decoded.Count,
+            inspection.PreSkip,
+            inspection.Pages[^1].Granule,
+            inspection.Pages.Count);
     }
 
     private static string GetRequiredArgument(string[] args, string name)

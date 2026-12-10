@@ -68,6 +68,57 @@ public sealed class WindowsRecordingServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task OpusRecordingRollsAtSixtySecondsWithoutAddingAUserVisibleSegment()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("六十分钟片");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            captures.Last.Emit(PcmSamples(60 * 16_000 + 4_000));
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(964_000L * 2, result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(60.25), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(2, materials.Length);
+            Assert.All(materials, material =>
+            {
+                Assert.Equal("audio/ogg", material.MediaType);
+                Assert.Equal(1, material.RecordingSegment);
+                Assert.True(material.DisplayName.EndsWith(".opus", StringComparison.Ordinal));
+            });
+            Assert.Equal(LocalNoteMaterialKind.Recording, materials[0].Kind);
+            Assert.Equal(LocalNoteMaterialKind.RecordingSegment, materials[1].Kind);
+            Assert.Equal([1, 2], materials.Select(
+                material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.Single(materials.Select(material => material.RecordingId).Distinct());
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot, "*.wav"));
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot, "*.pcm"));
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot, "*.json"));
+            Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task NotificationAndStateHoldNoSessionIdsOrPaths()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
