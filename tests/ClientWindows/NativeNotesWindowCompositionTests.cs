@@ -54,17 +54,18 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
                     Assert.True(searchButton.IsEnabled);
 
                     var library = Assert.IsType<Border>(window.FindName("NoteLibraryPanel"));
-                    if (!library.IsVisible)
+                    if (library.Visibility != Visibility.Visible)
                     {
                         Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
                             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }
+                    await WaitForAsync(window, () => library.IsVisible, "显示笔记列表");
                     Assert.IsType<Expander>(window.FindName("ServerSearchExpander")).IsExpanded = true;
                     library.Width = 224;
-                    await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
                     var input = Assert.IsType<TextBox>(window.FindName("ServerSearchBox"));
                     var prompt = Assert.IsType<TextBlock>(window.FindName("ServerSearchPrompt"));
-                    Assert.True(prompt.IsVisible);
+                    input.Clear();
+                    await WaitForAsync(window, () => prompt.IsVisible, "显示全文搜索占位");
                     Assert.Contains("空格", prompt.Text, StringComparison.Ordinal);
                     input.Text = "梯度";
                     Assert.Equal(Visibility.Collapsed, prompt.Visibility);
@@ -98,6 +99,28 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
         {
             SwapServices(previous);
         }
+    }
+
+    private static async Task WaitForAsync(
+        NativeNotesWindow window,
+        Func<bool> condition,
+        string description)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            await window.Dispatcher.InvokeAsync(
+                () => { },
+                DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException($"等待超时：{description}。");
     }
 
     private static IServiceProvider? SwapServices(IServiceProvider? provider)
