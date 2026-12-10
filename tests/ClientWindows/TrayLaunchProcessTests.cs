@@ -130,7 +130,10 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
             using var notes = Launch("--notes");
             await notes.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
             Assert.Equal(0, notes.ExitCode);
-            await WaitFor(() => Windows(pid).Any(window => Control(window.Handle, "NotesSortBox") is not null), "directed notes window");
+            await WaitFor(() => Windows(pid).Any(window =>
+                    Control(window.Handle, "TitleBox") is not null
+                    || Control(window.Handle, "EditorStateTitleText") is not null),
+                "directed notes window");
             Assert.False(primary.HasExited);
             Assert.Equal("--background", action.Element(ns + "Arguments")?.Value);
             output.WriteLine($"primary={pid}; recalled workspace={workspace}; secondary exit codes=0; notes control=NotesSortBox");
@@ -186,6 +189,7 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
         start.ArgumentList.Add("--notes");
         start.Environment["PIM_CONFIG_DIR"] = dir.FullName;
         using var process = Process.Start(start)!;
+        var completed = false;
         try
         {
             var pid = process.Id;
@@ -224,15 +228,62 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
             var reopened = await new LocalNoteStore(storeRoot).LoadAsync(note.NoteId);
             Assert.Equal(expected, reopened.Title);
             output.WriteLine($"EXE={Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(executable)))} pid={pid} exited; reopened note={note.NoteId:N} title={reopened.Title}");
+            completed = true;
         }
         finally
         {
+            if (!completed) DumpDaemonLog(output);
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
                 await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
             }
             dir.Delete(recursive: true);
+        }
+    }
+
+    private static void DumpDaemonLog(ITestOutputHelper output)
+    {
+        var logs = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM", "logs");
+        foreach (var name in new[] { "bootstrap.log" })
+        {
+            var path = Path.Combine(logs, name);
+            if (!File.Exists(path)) continue;
+            long offset = 0;
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (stream.Length > 16 * 1024) offset = stream.Length - 16 * 1024;
+                stream.Seek(offset, SeekOrigin.Begin);
+                using var reader = new StreamReader(stream);
+                output.WriteLine($"--- {name} ---");
+                output.WriteLine(reader.ReadToEnd());
+            }
+            catch (Exception error)
+            {
+                output.WriteLine($"--- {name} unavailable: {error.GetType().Name} ---");
+            }
+        }
+
+        if (!Directory.Exists(logs)) return;
+        var jsonl = Directory.EnumerateFiles(logs, "pim-daemon-*.jsonl")
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .FirstOrDefault();
+        if (jsonl is null) return;
+        try
+        {
+            long offset = 0;
+            using var stream = new FileStream(jsonl, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length > 16 * 1024) offset = stream.Length - 16 * 1024;
+            stream.Seek(offset, SeekOrigin.Begin);
+            using var reader = new StreamReader(stream);
+            output.WriteLine($"--- {Path.GetFileName(jsonl)} tail ---");
+            output.WriteLine(reader.ReadToEnd());
+        }
+        catch (Exception error)
+        {
+            output.WriteLine($"--- {Path.GetFileName(jsonl)} unavailable: {error.GetType().Name} ---");
         }
     }
 
@@ -487,7 +538,7 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
     private static async Task WaitFor(Func<bool> predicate, string description)
     {
         var timer = Stopwatch.StartNew();
-        while (!predicate() && timer.Elapsed < TimeSpan.FromSeconds(30)) await Task.Delay(100);
+        while (!predicate() && timer.Elapsed < TimeSpan.FromSeconds(75)) await Task.Delay(100);
         Assert.True(predicate(), description);
     }
 

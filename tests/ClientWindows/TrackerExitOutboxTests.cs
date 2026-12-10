@@ -17,7 +17,7 @@ public sealed class TrackerExitOutboxTests
         var root = Directory.CreateTempSubdirectory("pim-tracker-outbox-");
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
-        var owner = new TrackerQueueOwner("http://127.0.0.1:5858", first.ToString("D"), "test-device");
+        var owner = new TrackerQueueOwner("http://127.0.0.1:5858", first.ToString("D"), Environment.MachineName);
         string? current = first.ToString("D");
         var handler = new GatedTrackerHandler();
         var api = new ApiClient(() => handler);

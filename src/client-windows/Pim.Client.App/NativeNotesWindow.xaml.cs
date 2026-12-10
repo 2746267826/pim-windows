@@ -698,6 +698,7 @@ public partial class NativeNotesWindow : Window
         finally
         {
             operation.Settled.TrySetResult();
+            _uploadOperations.Remove(noteId);
             try
             {
                 FindNoteRow(noteId)?.SetUploadActive(false);
@@ -709,7 +710,6 @@ public partial class NativeNotesWindow : Window
             }
             finally
             {
-                _uploadOperations.Remove(noteId);
                 operation.Dispose();
             }
         }
@@ -5426,7 +5426,7 @@ public partial class NativeNotesWindow : Window
         _saveTimer.Stop();
         var result = await _operations.FinishAsync(async () =>
         {
-            if (!await SavePendingCoreAsync())
+            if (!await SavePendingCoreAsync(null, cancellationToken))
                 throw new IOException("笔记正文未保存，原输入仍保留。" + NoticeDetailsText.Text);
         }, cancellationToken);
         if (!result.Succeeded)
@@ -5466,7 +5466,9 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    private async Task<bool> SavePendingCoreAsync(Func<Task>? retry = null)
+    private async Task<bool> SavePendingCoreAsync(
+        Func<Task>? retry = null,
+        CancellationToken cancellationToken = default)
     {
         if (_current is null || _loading)
         {
@@ -5494,7 +5496,7 @@ public partial class NativeNotesWindow : Window
         _savingEditorContents = true;
         try
         {
-            _current = await _store.SaveAsync(_current.NoteId, title, markdown);
+            _current = await _store.SaveAsync(_current.NoteId, title, markdown, cancellationToken);
             UpdateMaterials(rebuildFlow: false);
             UpdateWindowChrome();
             SaveStateText.Text = "已保存为新的本机固定版本";
@@ -5502,6 +5504,10 @@ public partial class NativeNotesWindow : Window
             await RefreshNotesAsync(SearchBox.Text);
             await RefreshVersionsAsync(_current.NoteId, _current.CurrentVersionId);
             return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
