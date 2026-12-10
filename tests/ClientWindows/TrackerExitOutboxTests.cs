@@ -17,12 +17,12 @@ public sealed class TrackerExitOutboxTests
         var root = Directory.CreateTempSubdirectory("pim-tracker-outbox-");
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
-        var owner = new TrackerQueueOwner("http://127.0.0.1:5858", first.ToString("D"), Environment.MachineName);
         string? current = first.ToString("D");
         var handler = new GatedTrackerHandler();
         var api = new ApiClient(() => handler);
-        api.SetBaseUrl(owner.Server);
+        api.SetBaseUrl("http://127.0.0.1:5858");
         api.SetAccessToken("first");
+        var owner = new TrackerQueueOwner(api.CurrentBaseUrl, first.ToString("D"), Environment.MachineName);
         try
         {
             var outbox = new TrackerExitOutbox(root.FullName, api, () => current);

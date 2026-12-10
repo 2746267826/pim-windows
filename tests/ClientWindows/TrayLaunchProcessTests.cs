@@ -189,10 +189,10 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
         start.ArgumentList.Add("--notes");
         start.Environment["PIM_CONFIG_DIR"] = dir.FullName;
         using var process = Process.Start(start)!;
+        var pid = process.Id;
         var completed = false;
         try
         {
-            var pid = process.Id;
             await WaitFor(() => Named(pid, "PIM 账号与服务器") != 0, "first-run connection window");
             Invoke(Control(Named(pid, "PIM 账号与服务器"), "ServerCancelButton")!);
             IntPtr notes = 0;
@@ -209,11 +209,12 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
                 title.SetValue(pending);
                 var click = await InvokeTrayExit(pid);
                 await Answer(pid, 6);
+                await WaitFor(() => PimDialog(pid) == 0, "exit confirmation closed");
                 if (lockDraft)
                 {
-                    await WaitFor(() => process.HasExited || DialogButton(pid, 1) != 0, "draft failure or premature exit");
+                    await WaitFor(() => process.HasExited || PimDialog(pid) != 0, "draft failure or premature exit");
                     Assert.False(process.HasExited, "Explicit exit terminated the original process with its note still locked.");
-                    await Answer(pid, 1);
+                    await DismissPimDialog(pid);
                     Assert.True(IsWindowVisible(notes));
                     Assert.Equal(pending, title.Current.Value);
                     expected += "-重试";
@@ -232,7 +233,11 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
         }
         finally
         {
-            if (!completed) DumpDaemonLog(output);
+            if (!completed)
+            {
+                DumpDaemonLog(output);
+                DumpWindows(pid, output);
+            }
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
@@ -287,6 +292,16 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
         }
     }
 
+    private static void DumpWindows(int pid, ITestOutputHelper output)
+    {
+        foreach (var (handle, title) in Windows(pid, visibleOnly: false))
+        {
+            output.WriteLine(
+                $"window hwnd=0x{handle.ToInt64():X} visible={IsWindowVisible(handle)} "
+                + $"class={ClassName(handle)} title={title}");
+        }
+    }
+
     [HostedWindowsTheory]
     [InlineData(true)]
     public async Task OfflineExitPreservesBothBatchesAcrossNewProcessesAndIsolatesAccounts(bool obstructCheckpoint)
@@ -332,11 +347,12 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
             if (obstructCheckpoint) File.WriteAllText(checkpoint, "owned fixture");
             var click = await InvokeTrayExit(process.Id);
             await Answer(process.Id, 6);
+            await WaitFor(() => PimDialog(process.Id) == 0, "exit confirmation closed");
             if (obstructCheckpoint)
             {
-                await WaitFor(() => process.HasExited || DialogButton(process.Id, 1) != 0, "失败回执或提前退出");
+                await WaitFor(() => process.HasExited || PimDialog(process.Id) != 0, "失败回执或提前退出");
                 Assert.False(process.HasExited, "队列目录不可写仍退出，原批次无法恢复。");
-                await Answer(process.Id, 1);
+                await DismissPimDialog(process.Id);
                 await click.WaitAsync(TimeSpan.FromSeconds(10));
                 Assert.Equal(hwnd, Named(process.Id, "PIM 原生工作台"));
                 File.Delete(checkpoint);
@@ -517,6 +533,34 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
         .Where(window => window.Title == "PIM").Select(window => GetDlgItem(window.Handle, id))
         .FirstOrDefault(button => button != 0);
 
+    private static IntPtr PimDialog(int pid) => Windows(pid)
+        .Where(window => window.Title == "PIM" && ClassName(window.Handle) == "#32770")
+        .Select(window => window.Handle)
+        .FirstOrDefault();
+
+    private static async Task DismissPimDialog(int pid)
+    {
+        await WaitFor(() => PimDialog(pid) != 0, "PIM failure dialog");
+        var dialog = PimDialog(pid);
+        try
+        {
+            var button = AutomationElement.FromHandle(dialog).FindFirst(
+                TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+            if (button is not null)
+            {
+                ((InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+                await WaitFor(() => PimDialog(pid) == 0, "PIM failure dialog closed");
+                return;
+            }
+        }
+        catch (Exception error) when (error is ElementNotAvailableException or InvalidOperationException)
+        {
+        }
+
+        Assert.True(PostMessage(dialog, 0x0111, 1, 0), "dismiss PIM failure dialog");
+    }
+
     private static async Task Answer(int pid, int id)
     {
         await WaitFor(() => DialogButton(pid, id) != 0, $"PIM dialog button {id}");
@@ -533,6 +577,13 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
             if (File.Exists(Path.Combine(path, "Pim.Client.App.exe"))) return path;
         }
         throw new FileNotFoundException("Source-built Pim.Client.App.exe was not found.");
+    }
+
+    private static string ClassName(IntPtr handle)
+    {
+        var name = new StringBuilder(128);
+        GetClassName(handle, name, name.Capacity);
+        return name.ToString();
     }
 
     private static async Task WaitFor(Func<bool> predicate, string description)
