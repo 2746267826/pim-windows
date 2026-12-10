@@ -477,6 +477,85 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [HostedWindowsFact]
+    public void M04SettingsRegistersAndRemovesRealWindowsLogonTask()
+    {
+        var scheduler = new ScheduledTaskService();
+        var daemon = ScheduledTaskService.DaemonTaskPath;
+        foreach (var path in new[] { daemon, ScheduledTaskService.KeyStatsTaskPath, ScheduledTaskService.LegacyTaskFull })
+            Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(path));
+        foreach (var hive in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+        {
+            using var run = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            Assert.Null(run?.GetValue("PIM"));
+            Assert.Null(run?.GetValue("KeyStats"));
+        }
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previous = SwapServices(services);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            _wpf.Run(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+                    Assert.True(window.AutoStartCheckBox.IsVisible);
+                    Assert.False(window.AutoStartCheckBox.IsChecked);
+                    window.AutoStartCheckBox.IsChecked = true;
+                    Assert.True(DaemonConfig.Load().AutoStart, string.Join("; ", closer.Texts));
+                    Assert.Equal(ScheduledTaskState.Enabled, AutoStartManager.GetState());
+                    var result = new DefaultSchtasksRunner().Exec("/query", "/tn", daemon, "/xml");
+                    Assert.Equal(0, result.ExitCode);
+                    var xmlText = result.Output.Replace("\0", "");
+                    var start = xmlText.IndexOf('<');
+                    Assert.True(start >= 0, "Task Scheduler did not return a task XML document.");
+                    var xml = System.Xml.Linq.XDocument.Parse(xmlText[start..]);
+                    var task = xml.Root!;
+                    var ns = task.Name.Namespace;
+                    Assert.NotNull(task.Element(ns + "Triggers")?.Element(ns + "LogonTrigger"));
+                    var action = Assert.Single(task.Element(ns + "Actions")!.Elements(ns + "Exec"));
+                    var executable = action.Element(ns + "Command")!.Value.Trim('"');
+                    Assert.Equal(Environment.ProcessPath, executable, ignoreCase: true);
+                    Console.WriteLine($"[M04] registration=enabled trigger=Logon exe={Path.GetFileName(executable)} "
+                        + $"args={action.Element(ns + "Arguments")?.Value ?? "(none)"} pid={Environment.ProcessId}");
+                    window.AutoStartCheckBox.IsChecked = false;
+                    Assert.False(DaemonConfig.Load().AutoStart);
+                    Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(daemon));
+                    Assert.True(window.IsVisible);
+                    Assert.Equal(0, closer.SeenCount);
+                    Console.WriteLine($"[M04] registration=missing persisted=false settings=visible pid={Environment.ProcessId}");
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+            if (scheduler.TaskExists(daemon))
+                Assert.True(scheduler.TryDeleteTask(daemon));
+        }
+    }
+
+    private sealed class HostedWindowsFactAttribute : FactAttribute
+    {
+        public HostedWindowsFactAttribute()
+        {
+            if (!OperatingSystem.IsWindows()
+                || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"
+                || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
+                Skip = "Writes the real Task Scheduler on a disposable GitHub-hosted Windows runner only.";
+        }
+    }
+
     [Fact]
     public async Task AutoStartOffWhileProbeSnapshotPaused_IsNotRestoredByLateProbeCommit()
     {
@@ -2869,7 +2948,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                             _texts.Add(text);
                         }
 
-                        PostMessage(hwnd, WmCommand, (IntPtr)IdOk, IntPtr.Zero);
+                        var no = GetDlgItem(hwnd, 7);
+                        PostMessage(hwnd, WmCommand, no == IntPtr.Zero ? (IntPtr)IdOk : (IntPtr)7, no);
                         Thread.Sleep(50);
                         if (IsWindow(hwnd))
                         {
@@ -2912,6 +2992,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr FindWindow(string? className, string? windowName);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDlgItem(IntPtr window, int id);
 
         private delegate bool EnumChildWindowsProc(IntPtr hwnd, IntPtr lParam);
 
