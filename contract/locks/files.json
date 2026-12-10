@@ -1,12 +1,12 @@
 {
-  "commit": "f60d5d50814a499f7fda7e3768a0d6633a665c4c",
+  "commit": "06fb477ae04b027f1793248500d8a4aec57dd851",
   "schemaVersion": 1,
-  "snapshotSha256": "f09999fcb087cb1cd46525633fd54876b267781b313cd4c60db32d47e3d51b10",
+  "snapshotSha256": "5cf0489f3c12641d317594f82d1aec1efca2103ea20d0c7089e4b6b3bbdc2861",
   "source": {
-    "bytes": 116088,
-    "commit": "f60d5d50814a499f7fda7e3768a0d6633a665c4c",
-    "sha256": "98c355634f3dd0cb905c785371a1953aef8c5db363b316ef2e8c5a8788cb1b20",
+    "bytes": 117377,
+    "commit": "06fb477ae04b027f1793248500d8a4aec57dd851",
+    "sha256": "af4ab6463e328e45d849394d54169754160d3e52679a7e5a0f089cb6434a43c8",
     "sourcePath": "contract/modules/files.json",
-    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/f60d5d50814a499f7fda7e3768a0d6633a665c4c/contract/modules/files.json"
+    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/06fb477ae04b027f1793248500d8a4aec57dd851/contract/modules/files.json"
   }
 }
