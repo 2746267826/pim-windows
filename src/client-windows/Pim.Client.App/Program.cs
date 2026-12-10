@@ -26,6 +26,12 @@ internal static class Program
                 BootstrapLog.Write(
                     $"Forwarded notes activation to the running instance (PID={Environment.ProcessId})");
             }
+            else if (launchAction == AppLaunchAction.None
+                && SingleInstanceCommandChannel.TrySendOpenWorkbench())
+            {
+                BootstrapLog.Write(
+                    $"Forwarded workbench activation to the running instance (PID={Environment.ProcessId})");
+            }
             else
             {
                 BootstrapLog.Write(
