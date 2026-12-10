@@ -558,10 +558,16 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
     {
         var store = new LocalNoteStore(_root);
         var note = await store.CreateAsync("退出暂停实测");
+        note = await store.SaveAsync(note.NoteId, note.Title, "退出暂停正文");
+        var priorVersionId = note.CurrentVersionId;
         var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
         using var photo = new MemoryStream(bytes);
         note = await store.AddMaterialsAsync(note.NoteId,
             [new LocalNoteMaterialInput(photo, "原件.png", LocalNoteMaterialKind.Photo, "image/png")]);
+        var versionIdsBeforeUpload = (await store.ListVersionsAsync(note.NoteId))
+            .Select(version => version.VersionId)
+            .Order()
+            .ToArray();
         var manual = await store.CreateAsync("需手动重试");
         var seed = new LocalNoteCloudBinding
         {
@@ -574,7 +580,9 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         var bundle = await new ServerNoteMaterialBundleBuilder(store).BuildAsync(note.NoteId, note.CurrentVersionId);
         var first = new UploadHandler(bundle);
         var original = first.UploadingDto();
-        Assert.Equal(2, original.Files.Count);
+        Assert.Equal(3, original.Files.Count);
+        var photoFile = Assert.Single(original.Files, file => file.Kind == "Photo");
+        var photoIndex = photoFile.Index;
         foreach (var file in original.Files) file.UploadedParts.Clear();
         first.EnqueueBegin(() => Task.FromResult(UploadHandler.Json(new NoteMaterialUploadDtoApiResponse
         {
@@ -583,7 +591,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         var secondPart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         first.BeforePart = async (index, token) =>
         {
-            if (index == 1)
+            if (index == photoIndex)
             {
                 secondPart.TrySetResult();
                 await Task.Delay(Timeout.Infinite, token);
@@ -634,10 +642,15 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                 }
                 finally { Close(window); }
             });
+            var prior = await new LocalNoteStore(_root).LoadVersionAsync(note.NoteId, priorVersionId);
+            Assert.Equal("退出暂停正文", prior.Markdown);
+            Assert.Empty(prior.Materials);
+            Assert.Equal(bytes, await File.ReadAllBytesAsync((await store.ResolveMaterialFileAsync(note.NoteId,
+                Assert.Single(note.Materials).MaterialId)).AbsolutePath));
             var reopenedStore = new LocalNoteStore(_root);
             var reopenedHandler = new UploadHandler(bundle);
             var partial = reopenedHandler.UploadingDto();
-            partial.Files[1].UploadedParts.Clear();
+            partial.Files[photoIndex].UploadedParts.Clear();
             reopenedHandler.EnqueueBegin(() => Task.FromResult(UploadHandler.Json(new NoteMaterialUploadDtoApiResponse
             {
                 Code = 0, Data = partial, Message = "ok", Timestamp = DateTimeOffset.UtcNow,
@@ -655,9 +668,18 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     Assert.Equal(note.NoteId.ToString("D"), begin.NoteId);
                     Assert.Equal(note.CurrentVersionId.ToString("D"), begin.VersionId);
                     var sent = Assert.Single(reopenedHandler.PartBodies);
-                    Assert.Equal(1, sent.Index);
+                    Assert.Equal(photoIndex, sent.Index);
                     Assert.Equal(bytes, sent.Bytes);
                     Assert.Equal("Cancelled", (await reopenedStore.LoadCloudBindingAsync(manual.NoteId, ServerUrl, AccountId))!.Phase);
+                    var uploaded = await reopenedStore.LoadCloudBindingAsync(note.NoteId, ServerUrl, AccountId);
+                    Assert.Equal("Uploaded", uploaded?.Phase);
+                    Assert.True(await reopened.OpenNoteForTestAsync(note.NoteId));
+                    Assert.Equal(note.Title, reopened.CurrentNoteForTest?.Title);
+                    Assert.Equal(note.Markdown, reopened.CurrentNoteForTest?.Markdown);
+                    Assert.Equal(versionIdsBeforeUpload, (await reopenedStore.ListVersionsAsync(note.NoteId))
+                        .Select(version => version.VersionId)
+                        .Order()
+                        .ToArray());
                     Assert.Equal(bytes, await File.ReadAllBytesAsync((await reopenedStore.ResolveMaterialFileAsync(note.NoteId,
                         Assert.Single(note.Materials).MaterialId)).AbsolutePath));
                 }
