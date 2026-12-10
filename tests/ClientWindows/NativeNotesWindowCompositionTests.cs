@@ -58,17 +58,34 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
                     Assert.True(searchButton.IsEnabled);
 
                     var library = Assert.IsType<Border>(window.FindName("NoteLibraryPanel"));
-                    if (library.Visibility != Visibility.Visible)
+                    var libraryToggle = Assert.IsType<Button>(window.FindName("LibraryToggleButton"));
+                    var libraryClicks = 0;
+                    var stableTicks = 0;
+                    for (var attempt = 0; attempt < 200; attempt++)
                     {
-                        Assert.IsType<Button>(window.FindName("LibraryToggleButton"))
-                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        await window.Dispatcher.InvokeAsync(
+                            () => { },
+                            DispatcherPriority.ApplicationIdle);
+                        if (library.Visibility != Visibility.Visible)
+                        {
+                            libraryToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            libraryClicks++;
+                        }
+                        window.UpdateLayout();
+                        stableTicks = library.IsVisible ? stableTicks + 1 : 0;
+                        if (stableTicks >= 60)
+                        {
+                            break;
+                        }
+
+                        await Task.Delay(50);
                     }
-                    await WaitForAsync(
-                        window,
-                        () => library.IsVisible,
-                        () => $"显示笔记列表：window={window.IsVisible}/{window.Visibility} "
-                            + $"library={library.IsVisible}/{library.Visibility} "
-                            + $"size={window.ActualWidth}x{window.ActualHeight}");
+                    Assert.True(
+                        library.IsVisible && stableTicks >= 60,
+                        $"显示笔记列表：window={window.IsVisible}/{window.Visibility} "
+                        + $"library={library.IsVisible}/{library.Visibility} "
+                        + $"clicks={libraryClicks} stable={stableTicks} "
+                        + $"size={window.ActualWidth}x{window.ActualHeight}");
                     var expander = Assert.IsType<Expander>(window.FindName("ServerSearchExpander"));
                     expander.IsExpanded = true;
                     library.Width = 224;
