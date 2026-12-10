@@ -125,7 +125,13 @@ public static class TaskSchedulerAutoStartManager
                     bool daemonEnabled = false;
                     try { daemonEnabled = svc.IsDaemonTaskRegistered(); } catch { }
 
-                    if (daemonEnabled)
+                    var background = daemonEnabled ? svc.HasDaemonBackgroundArgument(ExecutablePath) : false;
+                    if (background is null)
+                    {
+                        Logger.Warn("Cannot verify the existing daemon logon action; leaving it untouched.");
+                        return false;
+                    }
+                    if (background == true)
                     {
                         // Already registered, clean legacy KeyStats artifacts
                         try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
@@ -147,7 +153,7 @@ public static class TaskSchedulerAutoStartManager
                     return false;
                 }
                 // schtasks not available (non-Windows): fallback to registry
-                SetRegistry(true);
+                if (!SetRegistry(true)) return false;
                 try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
                 try { svc.CleanupLegacyTasks(); } catch { }
                 CleanLegacyKeyStatsOnly();
@@ -164,8 +170,7 @@ public static class TaskSchedulerAutoStartManager
                         try { svc.TryDeleteTask(KeyStatsTaskPath); } catch { }
                         try { svc.CleanupLegacyTasks(); } catch { }
                         CleanLegacyRunEntries();
-                        SetRegistry(false);
-                        return true;
+                        return SetRegistry(false);
                     }
 
                     var daemonClosed = false;
@@ -195,15 +200,14 @@ public static class TaskSchedulerAutoStartManager
                     CleanLegacyRunEntries();
                     if (daemonClosed)
                     {
-                        SetRegistry(false);
-                        return true;
+                        return SetRegistry(false);
                     }
 
                     Logger.Warn(
                         $"Failed to confirm daemon scheduled task disabled (state={daemonState}, maybe elevation required)");
                     return false;
                 }
-                SetRegistry(false);
+                if (!SetRegistry(false)) return false;
                 CleanLegacyRunEntries();
                 return true;
             }
@@ -211,7 +215,6 @@ public static class TaskSchedulerAutoStartManager
         catch (Exception ex)
         {
             Logger.Warn($"TaskSchedulerAutoStartManager.Set({enabled}) failed: {ex.Message}");
-            try { SetRegistry(enabled); } catch { }
             return false;
         }
     }
@@ -270,10 +273,7 @@ public static class TaskSchedulerAutoStartManager
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
             var value = key?.GetValue("PIM") as string;
-            var exe = ExecutablePath;
-            var quoted = exe.Contains(' ') ? $"\"{exe}\"" : exe;
-            return !string.IsNullOrEmpty(value) &&
-                   value.Equals(quoted, StringComparison.OrdinalIgnoreCase);
+            return AppLaunchCommand.IsDaemonRunEntry(value, ExecutablePath);
         }
         catch
         {
@@ -281,28 +281,31 @@ public static class TaskSchedulerAutoStartManager
         }
     }
 
-    private static void SetRegistry(bool enabled)
+    private static bool SetRegistry(bool enabled)
     {
         var test = TestSetRegistry;
         if (test is not null)
         {
             test(enabled);
-            return;
+            return true;
         }
 
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
-            var exe = ExecutablePath;
-            var quoted = exe.Contains(' ') ? $"\"{exe}\"" : exe;
+            const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+            using var key = enabled ? Registry.CurrentUser.CreateSubKey(run) : Registry.CurrentUser.OpenSubKey(run, writable: true);
             if (enabled)
-                key?.SetValue("PIM", quoted);
+                key?.SetValue("PIM", AppLaunchCommand.BackgroundCommandLine(ExecutablePath));
             else
                 key?.DeleteValue("PIM", throwOnMissingValue: false);
+            return enabled
+                ? string.Equals(key?.GetValue("PIM") as string, AppLaunchCommand.BackgroundCommandLine(ExecutablePath), StringComparison.OrdinalIgnoreCase)
+                : key?.GetValue("PIM") is null;
         }
         catch (Exception ex)
         {
             Logger.Warn($"Failed to {(enabled ? "enable" : "disable")} registry auto-start: {ex.Message}");
+            return false;
         }
     }
 

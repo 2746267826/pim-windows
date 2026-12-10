@@ -12,7 +12,7 @@ internal static class WindowSummoner
         Func<TWindow> factory)
         where TWindow : Window
     {
-        var existing = windows.FirstOrDefault();
+        var existing = windows.FirstOrDefault(App.InCurrentWorkspace);
         if (existing is not null)
         {
             BringToFront(existing);

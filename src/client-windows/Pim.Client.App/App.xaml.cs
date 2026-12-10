@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,6 +19,10 @@ public partial class App : Application
 {
     public static IServiceProvider Services { get; private set; } = null!;
     private readonly AppLaunchAction _launchAction;
+    private readonly Dictionary<Window, string> _workspaceScopes = new();
+    private readonly Dictionary<string, string> _lastPages = new(StringComparer.Ordinal);
+    private AppLaunchAction? _pendingActivation;
+    private bool _startupComplete;
     private TrayIcon? _trayIcon;
     private GlobalHotKeyHost? _globalHotKeyHost;
     private readonly CancellationTokenSource _shutdown = new();
@@ -96,6 +102,8 @@ public partial class App : Application
 
             Logger.Info("Daemon starting");
             Services = Pim.Client.App.Startup.ConfigureServices();
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
+                new RoutedEventHandler(ObserveWorkspaceWindow));
             Logger.Info("DI configured");
             BootstrapLog.Write("DI configured");
             try
@@ -110,7 +118,8 @@ public partial class App : Application
             }
 
             SingleInstanceCommandChannel.StartServer(
-                () => Dispatcher.Invoke(new Action(ShowNotesWindow)));
+                () => Dispatcher.Invoke(() => ActivateFromShell(AppLaunchAction.OpenNotes)),
+                () => Dispatcher.Invoke(() => ActivateFromShell(AppLaunchAction.None)));
 
             // Fire-once best-effort report of planned offline before shutdown/suspend/logoff.
             SystemEvents.SessionEnding += (_, e) =>
@@ -295,7 +304,7 @@ public partial class App : Application
                 BootstrapLog.Write("Token saved but network unreachable; will refresh in background");
                 WarnIfTokenSaveFailed(authService, "token restore");
             }
-            else
+            else if (_launchAction != AppLaunchAction.Background)
             {
                 // 保存过地址不等于首启完成：只有同一目标通过过匿名版本探测，
                 // 才允许直接进入登录页；否则仍从连接/重试入口开始。
@@ -345,10 +354,9 @@ public partial class App : Application
             _heartbeatTask = Task.Run(() => RunHeartbeatLoopAsync(_shutdown.Token));
             Logger.Info("Daemon heartbeat loop started");
             BootstrapLog.Write("Heartbeat loop started");
-            if (_launchAction == AppLaunchAction.OpenNotes)
-            {
-                ShowNotesWindow();
-            }
+            _startupComplete = true;
+            ActivateFromShell(_pendingActivation ?? _launchAction);
+            _pendingActivation = null;
         }
         catch (Exception ex)
         {
@@ -387,9 +395,146 @@ public partial class App : Application
 
     internal static void ShowWorkbenchWindow()
     {
-        WindowSummoner.ShowOrActivate(
-            Current.Windows.OfType<NativeWorkbenchWindow>(),
+        if (Current is App app)
+            app.ActivateFromShell(AppLaunchAction.None);
+        else
+            WindowSummoner.ShowOrActivate(Current.Windows.OfType<NativeWorkbenchWindow>(), () => new NativeWorkbenchWindow());
+    }
+
+    private void ActivateFromShell(AppLaunchAction action)
+    {
+        if (action == AppLaunchAction.Background) return;
+        if (!_startupComplete)
+        {
+            _pendingActivation = action;
+            Windows.OfType<LoginWindow>().FirstOrDefault()?.Activate();
+            return;
+        }
+        if (action == AppLaunchAction.OpenNotes)
+        {
+            ShowNotesWindow();
+            return;
+        }
+
+        var scope = WorkspaceScope();
+        var page = ReadWorkspacePage(scope);
+        var workbench = WindowSummoner.ShowOrActivate(Windows.OfType<NativeWorkbenchWindow>(),
             () => new NativeWorkbenchWindow());
+        switch (page)
+        {
+            case "Notes": ShowNotesWindow(); break;
+            case "Calendar":
+            case "Tasks":
+                ShowPlannerWindow(workbench);
+                Windows.OfType<NativePlannerWindow>().First(InCurrentWorkspace).PlannerTabs.SelectedIndex =
+                    page == "Tasks" ? 1 : 0;
+                break;
+            case "Files":
+                Recall(() => new NativeFilesWindow(Services.GetRequiredService<AuthService>(), Services.GetRequiredService<ApiClient>()));
+                break;
+            case "History": Recall(() => new ComputerHistoryWindow()); break;
+            case "Knowledge": Recall(() => new AppKnowledgeWindow()); break;
+            case "Devices": Recall(() => new DeviceCenterWindow()); break;
+            default: ShowTodayWindow(workbench); break;
+        }
+
+        void Recall<TWindow>(Func<TWindow> create) where TWindow : Window
+            => WindowSummoner.ShowOrActivate(Windows.OfType<TWindow>(), () =>
+            {
+                var window = create();
+                window.Owner = workbench;
+                return window;
+            });
+    }
+
+    private string WorkspaceScope()
+    {
+        var auth = Services.GetRequiredService<AuthService>();
+        var scope = Pim.Client.App.Startup.CurrentLocalAsrScope(auth);
+        var identity = scope is null ? "anonymous\n" + auth.ServerUrl
+            : scope.ServerBaseAddress + "\n" + scope.OwnerIdentity;
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+    }
+
+    internal static bool InCurrentWorkspace(Window window)
+        => Current is not App app || !app._workspaceScopes.TryGetValue(window, out var scope)
+            || string.Equals(scope, app.WorkspaceScope(), StringComparison.Ordinal);
+
+    private static string? BusinessPage(Window window) => window switch
+    {
+        NativeTodayWindow => "Today",
+        NativePlannerWindow planner => planner.PlannerTabs.SelectedIndex == 1 ? "Tasks" : "Calendar",
+        NativeNotesWindow => "Notes",
+        NativeFilesWindow => "Files",
+        ComputerHistoryWindow => "History",
+        AppKnowledgeWindow => "Knowledge",
+        DeviceCenterWindow => "Devices",
+        _ => null,
+    };
+
+    internal IEnumerable<Window> WorkspacePages(NativeWorkbenchWindow workbench)
+        => Windows.Cast<Window>().Where(window => (window.Owner == workbench
+            || (window.Owner is null && BusinessPage(window) is not null
+                && InCurrentWorkspace(window))) && window.IsVisible);
+
+    private void ObserveWorkspaceWindow(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Window window || !ReferenceEquals(window, args.OriginalSource)
+            || (window is not NativeWorkbenchWindow && BusinessPage(window) is null)
+            || !_workspaceScopes.TryAdd(window, WorkspaceScope()))
+            return;
+        window.Closed += (_, _) => _workspaceScopes.Remove(window);
+        window.Activated += (_, _) => Remember();
+        if (window is NativePlannerWindow planner)
+            planner.PlannerTabs.SelectionChanged += (_, change) =>
+            {
+                if (ReferenceEquals(change.OriginalSource, planner.PlannerTabs)) Remember();
+            };
+        Remember();
+
+        void Remember()
+        {
+            if (!_startupComplete || !window.IsActive || !_workspaceScopes.TryGetValue(window, out var scope)
+                || !string.Equals(scope, WorkspaceScope(), StringComparison.Ordinal)
+                || BusinessPage(window) is not { } page) return;
+            if (_lastPages.TryGetValue(scope, out var previous) && previous == page) return;
+            _lastPages[scope] = page;
+            if (!Services.GetRequiredService<AuthService>().IsAuthenticated) return;
+            var path = WorkspacePagePath(scope);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path + ".tmp", page);
+                File.Move(path + ".tmp", path, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Logger.Warn($"Workspace page could not be saved: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    private string ReadWorkspacePage(string scope)
+    {
+        if (_lastPages.TryGetValue(scope, out var page)) return page;
+        if (Services.GetRequiredService<AuthService>().IsAuthenticated)
+        {
+            var path = WorkspacePagePath(scope);
+            try { if (File.Exists(path)) return File.ReadAllText(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Logger.Warn($"Workspace page could not be read: {ex.GetType().Name}");
+            }
+        }
+        return "Today";
+    }
+
+    private static string WorkspacePagePath(string scope)
+    {
+        var root = Environment.GetEnvironmentVariable("PIM_CONFIG_DIR");
+        if (string.IsNullOrWhiteSpace(root))
+            root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM");
+        return Path.Combine(root, "workspace", scope + ".page");
     }
 
     private void StartGlobalHotKey()
@@ -413,9 +558,10 @@ public partial class App : Application
 
     internal static void ShowTodayWindow(Window? owner = null)
     {
-        var existing = Current.Windows.OfType<NativeTodayWindow>().FirstOrDefault();
+        var existing = Current.Windows.OfType<NativeTodayWindow>().FirstOrDefault(InCurrentWorkspace);
         if (existing is not null)
         {
+            if (owner is not null && existing.Owner is null) existing.Owner = owner;
             WindowSummoner.BringToFront(existing);
             return;
         }
@@ -425,9 +571,10 @@ public partial class App : Application
 
     internal static void ShowPlannerWindow(Window? owner = null)
     {
-        var existing = Current.Windows.OfType<NativePlannerWindow>().FirstOrDefault();
+        var existing = Current.Windows.OfType<NativePlannerWindow>().FirstOrDefault(InCurrentWorkspace);
         if (existing is not null)
         {
+            if (owner is not null && existing.Owner is null) existing.Owner = owner;
             WindowSummoner.BringToFront(existing);
             return;
         }

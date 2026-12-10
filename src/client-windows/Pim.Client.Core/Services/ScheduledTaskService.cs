@@ -257,21 +257,16 @@ public sealed class ScheduledTaskService
 
     public bool TryCreateDaemonTask(string exePath)
     {
-        return TryCreateTask(DaemonTaskPath, exePath, "highest");
+        return TryCreateTask(DaemonTaskPath, AppLaunchCommand.BackgroundCommandLine(exePath), "highest");
     }
 
     public bool TryCreateKeyStatsTask(string exePath)
     {
-        return TryCreateTask(KeyStatsTaskPath, exePath, "highest");
+        return TryCreateTask(KeyStatsTaskPath, $"\"{exePath}\"", "highest");
     }
 
-    private bool TryCreateTask(string taskPath, string exePath, string runLevel)
+    private bool TryCreateTask(string taskPath, string quotedTr, string runLevel)
     {
-        var tr = exePath;
-        // schtasks /tr expects quoted if path contains spaces; we pass via ArgumentList so quoting is handled,
-        // but the value itself should be quoted for task's action. We provide "\"C:\...\"" as single arg.
-        var quotedTr = $"\"{tr}\"";
-
         // Try with delay first (Win8+), then without
         var withDelay = new[] { "/create", "/tn", taskPath, "/tr", quotedTr, "/sc", "onlogon", "/rl", runLevel, "/f", "/delay", "0000:10" };
         var (code, _) = _runner.Exec(withDelay);
@@ -330,6 +325,34 @@ public sealed class ScheduledTaskService
     public bool IsKeyStatsTaskRegistered()
     {
         return TaskExists(KeyStatsTaskPath);
+    }
+
+    public bool? HasDaemonBackgroundArgument(string executable)
+    {
+        var (code, output) = _runner.Exec("/query", "/tn", DaemonTaskPath, "/xml");
+        if (code != 0) return null;
+        var text = output.Replace("\0", string.Empty, StringComparison.Ordinal);
+        var start = text.IndexOf('<');
+        if (start < 0) return null;
+        try
+        {
+            var task = XDocument.Parse(text[start..]).Root;
+            if (task is null) return null;
+            var ns = task.Name.Namespace;
+            var actions = task.Element(ns + "Actions")?.Elements().ToArray();
+            if (actions is not [{ } action] || action.Name != ns + "Exec"
+                || !string.Equals(action.Element(ns + "Command")?.Value.Trim('"'), executable,
+                    StringComparison.OrdinalIgnoreCase))
+                return null;
+            var arguments = action.Element(ns + "Arguments")?.Value.Trim();
+            if (string.IsNullOrEmpty(arguments)) return false;
+            return string.Equals(arguments, AppLaunchCommand.BackgroundArgument, StringComparison.OrdinalIgnoreCase)
+                ? true : null;
+        }
+        catch (System.Xml.XmlException)
+        {
+            return null;
+        }
     }
 
     private static bool IsTaskDisabled(string xmlOutput)

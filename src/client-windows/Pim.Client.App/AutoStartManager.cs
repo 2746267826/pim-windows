@@ -65,8 +65,7 @@ public static class AutoStartManager
         {
             using var key = Registry.CurrentUser.OpenSubKey(RegistryKeyPath);
             var value = key?.GetValue(ValueName) as string;
-            return !string.IsNullOrEmpty(value) &&
-                   value.Equals(ExecutablePath, StringComparison.OrdinalIgnoreCase);
+            return AppLaunchCommand.IsDaemonRunEntry(value, Environment.ProcessPath ?? "");
         }
         catch
         {
@@ -108,27 +107,16 @@ public static class AutoStartManager
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RegistryKeyPath, writable: true);
+            using var key = enabled ? Registry.CurrentUser.CreateSubKey(RegistryKeyPath)
+                : Registry.CurrentUser.OpenSubKey(RegistryKeyPath, writable: true);
             if (enabled)
-                key?.SetValue(ValueName, ExecutablePath);
+                key?.SetValue(ValueName, AppLaunchCommand.BackgroundCommandLine(Environment.ProcessPath!));
             else
                 key?.DeleteValue(ValueName, throwOnMissingValue: false);
         }
         catch (Exception ex)
         {
             Logger.Warn($"Failed to {(enabled ? "enable" : "disable")} registry auto-start: {ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// Full path of the current executable, quoted if it contains spaces.
-    /// </summary>
-    private static string ExecutablePath
-    {
-        get
-        {
-            var path = Environment.ProcessPath ?? "";
-            return path.Contains(' ') ? $"\"{path}\"" : path;
         }
     }
 }

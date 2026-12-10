@@ -3313,7 +3313,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         private static string TaskXml(bool enabled)
             => "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
-               + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings></Task>";
+               + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings>"
+               + $"<Actions><Exec><Command>{System.Security.SecurityElement.Escape(Environment.ProcessPath)}</Command>"
+               + "<Arguments>--background</Arguments></Exec></Actions></Task>";
     }
 
     private sealed class FakeTaskSchedulerScope : IDisposable
