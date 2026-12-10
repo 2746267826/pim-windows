@@ -697,6 +697,40 @@ public sealed class NoteAsrSourcesDtoApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
+/// <summary>OpenAPI schema NoteAsrSourcesSnapshotDto (response).</summary>
+public sealed class NoteAsrSourcesSnapshotDto
+{
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NoteAsrSourceDto> Items { get; set; }
+    /// <summary>契约字段 <c>offset</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("offset")]
+    public required int Offset { get; set; }
+    /// <summary>契约字段 <c>snapshotId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("snapshotId")]
+    public required string SnapshotId { get; set; }
+    /// <summary>契约字段 <c>total</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("total")]
+    public required int Total { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrSourcesSnapshotDtoApiResponse (response).</summary>
+public sealed class NoteAsrSourcesSnapshotDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NoteAsrSourcesSnapshotDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
 /// <summary>OpenAPI schema NoteAsrTaskDto (response).</summary>
 public sealed class NoteAsrTaskDto
 {
