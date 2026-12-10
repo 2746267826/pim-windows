@@ -656,6 +656,17 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private bool SuspendCore(bool systemSleep)
     {
+        // A stop or wake continuation may already own the transition. Report
+        // "cannot pause" without waiting for that owner; the UI calls Pause()
+        // synchronously and must never block behind a device Start().
+        lock (_sync)
+        {
+            if (_stopping)
+            {
+                return false;
+            }
+        }
+
         Exception? sealFailure = null;
         lock (_transitionSync)
         {
