@@ -477,8 +477,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
-    [HostedWindowsFact]
-    public void M04SettingsRegistersAndRemovesRealWindowsLogonTask()
+    [HostedWindowsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void M04SettingsRegistersAndRemovesRealWindowsLogonTask(bool upgradeLegacy)
     {
         var scheduler = new ScheduledTaskService();
         var daemon = ScheduledTaskService.DaemonTaskPath;
@@ -496,6 +498,13 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         using var closer = new MessageBoxCloser();
         try
         {
+            if (upgradeLegacy)
+            {
+                var legacy = new DefaultSchtasksRunner().Exec("/create", "/tn", daemon, "/tr",
+                    $"\"{Environment.ProcessPath}\"", "/sc", "onlogon", "/rl", "highest");
+                Assert.True(legacy.ExitCode == 0, legacy.Output);
+                Assert.Equal(ScheduledTaskState.Enabled, scheduler.GetTaskState(daemon));
+            }
             _wpf.Run(() =>
             {
                 var window = new StatusWindow();
@@ -522,6 +531,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     var action = Assert.Single(task.Element(ns + "Actions")!.Elements(ns + "Exec"));
                     var executable = action.Element(ns + "Command")!.Value.Trim('"');
                     Assert.Equal(Environment.ProcessPath, executable, ignoreCase: true);
+                    Assert.Equal("--background", action.Element(ns + "Arguments")?.Value);
                     Console.WriteLine($"[M04] registration=enabled trigger=Logon exe={Path.GetFileName(executable)} "
                         + $"args={action.Element(ns + "Arguments")?.Value ?? "(none)"} pid={Environment.ProcessId}");
                     window.AutoStartCheckBox.IsChecked = false;
@@ -542,17 +552,6 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             SwapServices(previous);
             if (scheduler.TaskExists(daemon))
                 Assert.True(scheduler.TryDeleteTask(daemon));
-        }
-    }
-
-    private sealed class HostedWindowsFactAttribute : FactAttribute
-    {
-        public HostedWindowsFactAttribute()
-        {
-            if (!OperatingSystem.IsWindows()
-                || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"
-                || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
-                Skip = "Writes the real Task Scheduler on a disposable GitHub-hosted Windows runner only.";
         }
     }
 
