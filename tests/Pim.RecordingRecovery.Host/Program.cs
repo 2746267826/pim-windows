@@ -49,6 +49,7 @@ internal static class Program
         return mode switch
         {
             "start" => await RunStartAsync(args, root),
+            "capture-stop-fault" => await RunCaptureStopFaultAsync(args, root),
             "recover" => await RunRecoverAsync(args, root),
             "continue" => await RunContinueAsync(args, root),
             _ => throw new ArgumentException($"未知宿主模式：{mode}"),
@@ -69,14 +70,26 @@ internal static class Program
         await service.StartAsync(noteId);
         var capture = factory.Last
             ?? throw new InvalidOperationException("合成采集后端未创建。");
-        var pcm = BuildPcm(sampleCount: 80_000);
+        var sampleCount = int.Parse(GetOptionalArgument(args, "--samples") ?? "80000");
+        var pcm = BuildPcm(sampleCount);
+        var checkpoints = new List<object>();
+        var recordingRoot = Path.Combine(root, "recordings");
         for (var offset = 0; offset < pcm.Length; offset += 6_400)
         {
-            capture.Emit(pcm.AsSpan(offset, Math.Min(6_400, pcm.Length - offset)));
+            var count = Math.Min(6_400, pcm.Length - offset);
+            capture.Emit(pcm.AsSpan(offset, count));
+            var delivered = (offset + count) / 2;
+            if (delivered % (15 * 16_000) == 0 || delivered == sampleCount)
+            {
+                var files = new DirectoryInfo(recordingRoot);
+                checkpoints.Add(new { delivered,
+                    opusBytes = files.GetFiles("*.opus").Sum(file => file.Length),
+                    pcmBytes = files.GetFiles("*.pcm").Sum(file => file.Length),
+                    waveFiles = files.GetFiles("*.wav").Length });
+            }
         }
 
         await Task.Delay(250);
-        var recordingRoot = Path.Combine(root, "recordings");
         TryWriteJson(readyPath, new
         {
             schemaVersion = 1,
@@ -88,6 +101,7 @@ internal static class Program
             segmentNumber = service.CurrentState.SegmentNumber,
             elapsedMilliseconds = service.CurrentState.Elapsed.TotalMilliseconds,
             emittedBytes = pcm.Length,
+            checkpoints,
             recordingFiles = Directory.Exists(recordingRoot)
                 ? Directory.GetFiles(recordingRoot, "*.wav")
                     .Select(Path.GetFileName)
@@ -95,7 +109,74 @@ internal static class Program
                 : [],
         });
 
-        Thread.Sleep(Timeout.Infinite);
+        if (GetOptionalArgument(args, "--finish") is { } finish)
+        {
+            while (!File.Exists(finish)) await Task.Delay(25);
+            await service.StopAsync();
+        }
+        else Thread.Sleep(Timeout.Infinite);
+        return 0;
+    }
+
+    private static async Task<int> RunCaptureStopFaultAsync(string[] args, string root)
+    {
+        var noteId = Guid.Parse(GetRequiredArgument(args, "--note"));
+        var store = new LocalNoteStore(Path.Combine(root, "notes"));
+        var captureFactory = new SyntheticCaptureFactory();
+        var recordingRoot = Path.Combine(root, "recordings");
+        await using var service = new WindowsRecordingService(store, captureFactory, recordingRoot);
+        await service.StartAsync(noteId);
+        var capture = captureFactory.Last!;
+        var pcm = BuildPcm(80_000);
+        for (var offset = 0; offset < pcm.Length; offset += 6_400)
+        {
+            capture.Emit(pcm.AsSpan(offset, 6_400));
+        }
+
+        var before = service.CurrentState;
+        capture.FailStop = true;
+        string? error = null;
+        try
+        {
+            await service.StopAsync();
+        }
+        catch (IOException failure)
+        {
+            error = failure.ToString();
+        }
+
+        var failed = service.CurrentState;
+        var retained = Directory.GetFiles(recordingRoot).Select(path =>
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return new { file = Path.GetFileName(path), bytes = file.Length, sha256 = Convert.ToHexString(SHA256.HashData(file)) };
+        }).ToArray();
+        var failedNote = await store.LoadAsync(noteId);
+        capture.FailStop = false;
+        var result = await service.StopAsync();
+        var repeated = await service.StopAsync();
+        var saved = await store.LoadAsync(noteId);
+        TryWriteJson(GetRequiredArgument(args, "--result"), new
+        {
+            processId = Environment.ProcessId,
+            delivered = pcm.Length / 2,
+            before.NoteId,
+            before.RecordingId,
+            beforePhase = before.Phase.ToString(),
+            beforeSamples = before.Elapsed.Ticks * 16_000 / TimeSpan.TicksPerSecond,
+            error,
+            failedNoteId = failed.NoteId,
+            failedRecordingId = failed.RecordingId,
+            failedPhase = failed.Phase.ToString(),
+            failed.IsRecording,
+            failedMaterialCount = failedNote.Materials.Count,
+            retained,
+            retryNoteId = result?.NoteId,
+            retryRecordingId = result?.RecordingId,
+            retrySamples = result?.Wave.DataBytes / 2,
+            savedMaterials = saved.Materials.Select(material => new { material.MaterialId, material.RecordingId, material.RecordingSamples, material.ContentSha256 }),
+            repeatedNull = repeated is null,
+        });
         return 0;
     }
 
@@ -357,6 +438,7 @@ internal static class Program
     private sealed class SyntheticCapture : IAudioCaptureBackend
     {
         public event Action<byte[]>? DataAvailable;
+        public bool FailStop { get; set; }
 
         public void Start()
         {
@@ -364,6 +446,10 @@ internal static class Program
 
         public void Stop()
         {
+            if (FailStop)
+            {
+                throw new IOException("C12 controlled capture Stop failure");
+            }
         }
 
         public void Dispose()
