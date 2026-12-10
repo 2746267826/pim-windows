@@ -51,6 +51,7 @@ internal static class Program
         return mode switch
         {
             "start" => await RunStartAsync(args, root),
+            "tail-kill" => await RunTailKillAsync(args, root),
             "capture-stop-fault" => await RunCaptureStopFaultAsync(args, root),
             "recover" => await RunRecoverAsync(args, root),
             "continue" => await RunContinueAsync(args, root),
@@ -121,6 +122,53 @@ internal static class Program
         }
         else Thread.Sleep(Timeout.Infinite);
         return 0;
+    }
+
+    private static async Task<int> RunTailKillAsync(string[] args, string root)
+    {
+        var noteId = Guid.Parse(GetRequiredArgument(args, "--note"));
+        var readyPath = GetRequiredArgument(args, "--ready");
+        var pausePath = GetRequiredArgument(args, "--pause");
+        var store = new LocalNoteStore(Path.Combine(root, "notes"));
+        var factory = new SyntheticCaptureFactory();
+        await using var service = new WindowsRecordingService(
+            store,
+            factory,
+            Path.Combine(root, "recordings"),
+            useOpus: true);
+        await service.StartAsync(noteId);
+        var capture = factory.Last
+            ?? throw new InvalidOperationException("尾文件原子替换测试未创建采集后端。");
+        var recordingId = service.CurrentState.RecordingId
+            ?? throw new InvalidOperationException("尾文件原子替换测试缺少录音身份。");
+
+        capture.Emit(BuildPcm(sampleCount: 320));
+        OpusOggWriter.TailCommitObserver = writer =>
+        {
+            OpusOggWriter.TailCommitObserver = null;
+            TryWriteJson(pausePath, new
+            {
+                schemaVersion = 1,
+                mode = "tail-kill-paused",
+                processId = Environment.ProcessId,
+                noteId,
+                recordingId,
+                recordingFile = Path.GetFileName(writer.Path),
+                tailFile = Path.GetFileName(writer.TailPath),
+            });
+            Thread.Sleep(Timeout.Infinite);
+        };
+        TryWriteJson(readyPath, new
+        {
+            schemaVersion = 1,
+            mode = "tail-kill",
+            processId = Environment.ProcessId,
+            noteId,
+            recordingId,
+        });
+
+        capture.Emit(BuildPcm(sampleCount: 320));
+        throw new InvalidOperationException("尾文件替换暂停点未触发。");
     }
 
     private static async Task<int> RunCaptureStopFaultAsync(string[] args, string root)

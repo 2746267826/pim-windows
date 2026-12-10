@@ -7,6 +7,12 @@ using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
 
+internal enum OpusPageWriteStage
+{
+    AfterWriteBeforeFlush,
+    AfterFlushBeforeStateCommit,
+}
+
 /// <summary>
 /// Streams 16 kHz mono PCM into one continuous Opus logical stream. Ogg pages
 /// are flushed every second; the sidecar PCM file contains only input not yet
@@ -21,6 +27,14 @@ public sealed class OpusOggWriter : IRecordingWriter
     internal const long ChunkLimitSamples = 60L * SourceRate;
     internal const string EncoderIdentity = "Xiph libopus v1.6.1";
     internal const int TailHeaderBytes = sizeof(long);
+
+    internal static Action<OpusOggWriter, OpusPageWriteStage, bool>? PageWriteObserver
+    {
+        get;
+        set;
+    }
+
+    internal static Action<OpusOggWriter>? TailCommitObserver { get; set; }
 
     private readonly object _sync = new();
     private readonly OpusEncoder _encoder;
@@ -408,13 +422,16 @@ public sealed class OpusOggWriter : IRecordingWriter
         BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(22), Crc(page));
         _stream.Seek(0, SeekOrigin.End);
         _stream.Write(page);
+        PageWriteObserver?.Invoke(this, OpusPageWriteStage.AfterWriteBeforeFlush, eos);
         _stream.Flush(flushToDisk: true);
+        PageWriteObserver?.Invoke(this, OpusPageWriteStage.AfterFlushBeforeStateCommit, eos);
     }
 
     private void RewriteTail()
     {
         _tail.SetLength(0);
         WriteTailHeader(_pendingStartSample);
+        TailCommitObserver?.Invoke(this);
         if (_pendingPcm.Length > 0)
         {
             _tail.Write(_pendingPcm.GetBuffer(), 0, checked((int)_pendingPcm.Length));

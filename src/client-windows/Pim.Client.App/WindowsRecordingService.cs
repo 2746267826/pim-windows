@@ -132,6 +132,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     /// </summary>
     internal Func<IRecordingWriter, IRecordingWriter>? RecordingWriterDecorator { get; set; }
 
+    internal Func<Guid, int, int, Exception?>? RecordingWriterCreationFault { get; set; }
+
+    internal Action<RecordingManifest>? RecoveryAfterMaterialsCommitted { get; set; }
+
     public bool IsRecording
     {
         get
@@ -1555,6 +1559,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     && (material.RecordingChunkIndex ?? 1) == item.Chunk).MaterialId;
             }
 
+            RecoveryAfterMaterialsCommitted?.Invoke(manifest);
             await _store.UpsertInterruptedRecordingAsync(
                 note.NoteId,
                 new LocalNoteInterruptedRecording(
@@ -2229,6 +2234,14 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         long startSourceSample)
     {
         Directory.CreateDirectory(_recordingsRoot);
+        if (RecordingWriterCreationFault?.Invoke(
+                recordingId,
+                recordingSegment,
+                chunkIndex) is { } creationFailure)
+        {
+            throw creationFailure;
+        }
+
         var prefix = $"{DateTimeOffset.Now:yyyyMMdd-HHmmss}-{noteId:N}-"
             + $"s{recordingNumber:D4}-c{chunkIndex:D6}-{Guid.NewGuid():N}";
         IRecordingWriter writer;

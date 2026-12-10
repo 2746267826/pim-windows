@@ -204,6 +204,54 @@ public sealed class WindowsRecordingRecoveryProcessTests(ITestOutputHelper outpu
     }
 
     [Fact]
+    public async Task KilledProcessDuringAtomicPcmTailReplacementRecoversLastCommittedSamples()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("尾文件替换中断");
+        var readyPath = Path.Combine(_root, "tail-ready.json");
+        var pausePath = Path.Combine(_root, "tail-paused.json");
+        using var process = StartHost(
+            "tail-kill",
+            [
+                "--root", _root,
+                "--note", note.NoteId.ToString("N"),
+                "--ready", readyPath,
+                "--pause", pausePath,
+            ]);
+        var ready = await WaitForJsonAsync(readyPath, process, TimeSpan.FromSeconds(60));
+        var paused = await WaitForJsonAsync(pausePath, process, TimeSpan.FromSeconds(60));
+        var recordingId = ready.GetProperty("recordingId").GetGuid();
+        Assert.Equal(note.NoteId, ready.GetProperty("noteId").GetGuid());
+        Assert.Equal(recordingId, paused.GetProperty("recordingId").GetGuid());
+        Assert.False(process.HasExited);
+
+        process.Kill(entireProcessTree: true);
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+        var recovery = await RunHostAsync(
+            "recover",
+            ["--root", _root, "--result", Path.Combine(_root, "tail-recovered.json")]);
+        var recovered = Assert.Single(recovery.Notes);
+        Assert.Equal(note.NoteId, recovered.NoteId);
+        var material = Assert.Single(recovered.Materials);
+        Assert.Equal(recordingId, material.RecordingId);
+        Assert.Equal(1, material.RecordingSegment);
+        Assert.True(material.IsOpus);
+        Assert.Equal(material.ContentSha256, material.FileSha256);
+        var decoded = OpusRecordingProbe.Decode(
+            await File.ReadAllBytesAsync(material.ResolvedPath));
+        Assert.Equal(320, decoded.Samples.Length);
+        output.WriteLine(
+            $"C12-TAIL-KILL note={note.NoteId} recording={recordingId} "
+            + $"material={material.MaterialId} samples={decoded.Samples.Length} "
+            + $"sha256={material.FileSha256}");
+        Assert.Empty(Directory.EnumerateFiles(
+            Path.Combine(_root, "recordings"),
+            "*",
+            SearchOption.TopDirectoryOnly));
+    }
+
+    [Fact]
     public async Task KilledProcessIsRecoveredToOriginalNoteWithInterruptedMarkerAndReadableAudio()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
