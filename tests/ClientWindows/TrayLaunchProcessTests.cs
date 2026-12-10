@@ -1,8 +1,13 @@
 using System.Diagnostics;
 using System.IO;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Windows.Automation;
 using Microsoft.Win32;
 using Pim.Client.Core.Services;
@@ -228,6 +233,186 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
                 await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
             }
             dir.Delete(recursive: true);
+        }
+    }
+
+    [HostedWindowsTheory]
+    [InlineData(true)]
+    public async Task OfflineExitPreservesBothBatchesAcrossNewProcessesAndIsolatesAccounts(bool obstructCheckpoint)
+    {
+        RequireDisposableProfile();
+        var root = Directory.CreateTempSubdirectory("pim-m04-offline-");
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var tokenPath = Path.Combine(local, "PIM", "token.json");
+        var statePath = Path.Combine(local, "PimDaemon", "tracker_state.json");
+        var previous = File.Exists(statePath) ? await File.ReadAllBytesAsync(statePath) : null;
+        var gapStart = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var account = Guid.NewGuid();
+        var secondAccount = Guid.NewGuid();
+        var marker = "pim-" + Guid.NewGuid().ToString("N") + ".example.test";
+        var other = "second-" + marker;
+        var executable = Path.Combine(FindAppDirectory(), "Pim.Client.App.exe");
+        var checkpoint = Path.Combine(root.FullName, "collection-outbox");
+        var backend = Port();
+        var bridge = Port();
+        while (backend == bridge) bridge = Port();
+        var server = $"http://127.0.0.1:{backend}";
+        var posted = new ConcurrentQueue<(Guid Account, string Path, string Body)>();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(server + "/");
+        Task serve = Task.CompletedTask;
+        Process? process = null;
+        var pids = new List<int>();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(tokenPath)!);
+            await File.WriteAllTextAsync(Path.Combine(root.FullName, "config.json"), JsonSerializer.Serialize(new
+            {
+                ServerUrl = server, AutoStart = false, Tracker = new { Enabled = true, BrowserBridgePort = bridge,
+                    PollIntervalSeconds = 1, UploadIntervalSeconds = 1, GapThresholdSeconds = 60, HealthReportIntervalSeconds = 3600 }
+            }));
+            new TrackerStateManager(statePath).SaveState(gapStart, gapStart, Environment.MachineName);
+            Assert.Equal(gapStart, new TrackerStateManager(statePath).LoadState()!.LastPollTime);
+            await Assert.ThrowsAsync<HttpRequestException>(() => http.GetAsync(server + "/"));
+            process = await Start(account);
+            var hwnd = Named(process.Id, "PIM 原生工作台");
+            await PushSite(marker);
+            if (obstructCheckpoint) File.WriteAllText(checkpoint, "owned fixture");
+            var click = await InvokeTrayExit(process.Id);
+            await Answer(process.Id, 6);
+            if (obstructCheckpoint)
+            {
+                await WaitFor(() => process.HasExited || DialogButton(process.Id, 1) != 0, "失败回执或提前退出");
+                Assert.False(process.HasExited, "队列目录不可写仍退出，原批次无法恢复。");
+                await Answer(process.Id, 1);
+                await click.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(hwnd, Named(process.Id, "PIM 原生工作台"));
+                File.Delete(checkpoint);
+                click = await InvokeTrayExit(process.Id);
+            }
+            await click.WaitAsync(TimeSpan.FromSeconds(15));
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Equal(0, process.ExitCode);
+            process.Dispose();
+            process = null;
+            var original = Assert.Single(Directory.GetFiles(checkpoint, "*.queue"));
+            var ciphertext = await File.ReadAllBytesAsync(original);
+            Assert.DoesNotContain(marker, Encoding.UTF8.GetString(ciphertext));
+            var stored = Encoding.UTF8.GetString(PlatformTokenProtector.Instance.Unprotect(ciphertext));
+            Assert.Contains(marker, stored);
+            Assert.Contains(gapStart.ToString("yyyy-MM-ddTHH:mm:ss"), stored);
+            output.WriteLine($"offline checkpoint bytes={ciphertext.Length}, sha256={Convert.ToHexString(SHA256.HashData(ciphertext))}; original workspace HWND={hwnd}");
+
+            listener.Start();
+            serve = Task.Run(async () =>
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext context;
+                    try { context = await listener.GetContextAsync(); }
+                    catch (HttpListenerException) when (!listener.IsListening) { return; }
+                    catch (ObjectDisposedException) { return; }
+                    var request = context.Request;
+                    try
+                    {
+                        if (request.HttpMethod == "POST" && request.Url!.AbsolutePath is "/api/v1/pc/tracker/upload" or "/api/v1/pc/browser-tt/upload")
+                        {
+                            using var reader = new StreamReader(request.InputStream);
+                            var body = await reader.ReadToEndAsync();
+                            var header = request.Headers["Authorization"];
+                            var identity = header == "Bearer fixture-" + account ? account
+                                : header == "Bearer fixture-" + secondAccount ? secondAccount : Guid.Empty;
+                            posted.Enqueue((identity, request.Url.AbsolutePath, body));
+                            var response = JsonSerializer.SerializeToUtf8Bytes(new { code = 0, message = "ok", data = 1, timestamp = DateTimeOffset.UtcNow });
+                            context.Response.ContentType = "application/json";
+                            context.Response.Close(response, false);
+                        }
+                        else { context.Response.StatusCode = 404; context.Response.Close(); }
+                    }
+                    catch (HttpListenerException) { }
+                    catch (IOException) { }
+                }
+            });
+            process = await Start(secondAccount);
+            await PushSite(other);
+            await WaitFor(() => posted.Any(item => item.Account == secondAccount && Hosts(item.Body, other)), "第二身份有自己的真实上传");
+            Assert.DoesNotContain(posted, item => Hosts(item.Body, marker) || HasGap(item.Body));
+            Assert.Equal(ciphertext, await File.ReadAllBytesAsync(original));
+            await Exit(process);
+            process.Dispose();
+            process = null;
+            process = await Start(account);
+            await WaitFor(() => posted.Any(item => item.Account == account && HasGap(item.Body))
+                && posted.Any(item => item.Account == account && Hosts(item.Body, marker)), "原账号在新进程重放原轨迹与站点批次");
+            Assert.Single(posted.Where(item => Hosts(item.Body, marker)));
+            Assert.All(posted.Where(item => Hosts(item.Body, marker) || HasGap(item.Body)), item => Assert.Equal(account, item.Account));
+            await Exit(process);
+            Assert.Equal(3, pids.Distinct().Count());
+            output.WriteLine($"source EXE sha256={Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(executable)))}; offline/other/original PIDs={string.Join(",", pids)}; both original batches reached only their original owner");
+        }
+        finally
+        {
+            if (process is { HasExited: false }) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
+            process?.Dispose();
+            listener.Close();
+            await serve.WaitAsync(TimeSpan.FromSeconds(10));
+            File.Delete(tokenPath);
+            if (previous is null) File.Delete(statePath); else await File.WriteAllBytesAsync(statePath, previous);
+            root.Delete(recursive: true);
+        }
+
+        async Task<Process> Start(Guid owner)
+        {
+            var data = JsonSerializer.SerializeToUtf8Bytes(new { AccessToken = "fixture-" + owner, RefreshToken = "fixture",
+                UserId = owner.ToString(), ExpiresAt = DateTimeOffset.UtcNow.AddHours(2), ServerBaseUrl = server + "/api/v1",
+                Username = "isolated-fixture", DisplayName = "隔离身份" });
+            await File.WriteAllBytesAsync(tokenPath, PlatformTokenProtector.Instance.Protect(data));
+            var start = new ProcessStartInfo(executable) { UseShellExecute = false };
+            start.Environment["PIM_CONFIG_DIR"] = root.FullName;
+            var child = Process.Start(start)!;
+            process = child;
+            pids.Add(child.Id);
+            await WaitFor(() => Named(child.Id, "PIM 原生工作台") != 0, "使用隔离身份的主窗");
+            return child;
+        }
+
+        async Task PushSite(string host)
+        {
+            using var payload = new StringContent(JsonSerializer.Serialize(new { events = new[] {
+                new { kind = "tick", host, startMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), durationMs = 1000 } } }), Encoding.UTF8, "application/json");
+            using var response = await http.PostAsync($"http://localhost:{bridge}/browser/site/heartbeat", payload);
+            response.EnsureSuccessStatusCode();
+        }
+
+        static async Task Exit(Process child)
+        {
+            var click = await InvokeTrayExit(child.Id);
+            await Answer(child.Id, 6);
+            await click.WaitAsync(TimeSpan.FromSeconds(15));
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Equal(0, child.ExitCode);
+        }
+
+        bool HasGap(string body)
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.GetProperty("events").EnumerateArray().Any(item =>
+                item.TryGetProperty("timestamp", out var time) && time.GetDateTimeOffset() == gapStart);
+        }
+
+        static bool Hosts(string body, string host)
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.GetProperty("events").EnumerateArray().Any(item =>
+                item.TryGetProperty("host", out var value) && value.GetString() == host);
+        }
+
+        static int Port()
+        {
+            using var reservation = new TcpListener(IPAddress.Loopback, 0);
+            reservation.Start();
+            return ((IPEndPoint)reservation.LocalEndpoint).Port;
         }
     }
 
