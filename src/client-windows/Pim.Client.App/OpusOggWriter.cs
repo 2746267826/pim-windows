@@ -209,26 +209,6 @@ public sealed class OpusOggWriter : IRecordingWriter
         }
     }
 
-    public void Checkpoint()
-    {
-        lock (_sync)
-        {
-            if (_completed)
-            {
-                return;
-            }
-
-            if (_packetsInPage > 0)
-            {
-                FlushAudioPage(eos: false, validSamples: _encodedFrameSamples);
-            }
-
-            _stream.Flush(flushToDisk: true);
-            _tail.Flush(flushToDisk: true);
-            PersistManifest(finalized: false);
-        }
-    }
-
     public WavePcmResult Complete()
     {
         lock (_sync)

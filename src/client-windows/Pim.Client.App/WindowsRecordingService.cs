@@ -79,6 +79,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private int _segmentNumber;
     private int _recordingSegment;
     private Exception? _writerFailure;
+    private IRecordingWriter? _sealFailedWriter;
     private readonly bool _useOpus;
     private bool _starting;
     private bool _stopping;
@@ -124,6 +125,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     }
 
     public event EventHandler<WindowsRecordingState>? StateChanged;
+
+    /// <summary>
+    /// Test seam that lets a Windows test wrap the real production writer so
+    /// a single Complete()/encode call can fail without a second code path.
+    /// </summary>
+    internal Func<IRecordingWriter, IRecordingWriter>? RecordingWriterDecorator { get; set; }
 
     public bool IsRecording
     {
@@ -336,9 +343,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
             Exception? captureFailure = null;
             Exception? writerFailure;
+            IRecordingWriter? sealFailedWriter;
             lock (_sync)
             {
                 writerFailure = _writerFailure;
+                sealFailedWriter = _sealFailedWriter;
             }
             if (!retryStoppedSession)
             {
@@ -370,13 +379,25 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     _writer = null;
                 }
 
-                if (writer is not null)
+                // Capture and sealing are independent. A device Stop()
+                // failure must never skip sealing the PCM already received.
+                // A writer retained by an earlier seal failure (pause or
+                // rollover) is retried here too, so its samples are not
+                // dropped by a plain stop.
+                var pendingSeal = writer ?? sealFailedWriter;
+                if (pendingSeal is not null)
                 {
-                    // Capture and sealing are independent. A device Stop()
-                    // failure must never skip sealing the PCM already
-                    // received; retain that segment for an in-place retry.
-                    var sealFailure = SealWriter(writer, recordingSegment);
-                    writerFailure ??= sealFailure;
+                    var sealFailure = SealWriter(pendingSeal, recordingSegment);
+                    writerFailure = sealFailure;
+                    lock (_sync)
+                    {
+                        _writerFailure = sealFailure;
+                        if (sealFailure is null
+                            && ReferenceEquals(_sealFailedWriter, pendingSeal))
+                        {
+                            _sealFailedWriter = null;
+                        }
+                    }
                 }
 
                 lock (_sync)
@@ -390,8 +411,14 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     .ThenBy(segment => segment.Path, StringComparer.Ordinal)
                     .ToList();
 
+                bool hasRetainedWriter;
+                lock (_sync)
+                {
+                    hasRetainedWriter = _sealFailedWriter is not null;
+                }
+
                 if ((captureFailure is not null || writerFailure is not null)
-                    && segments.Count > 0)
+                    && (segments.Count > 0 || hasRetainedWriter))
                 {
                     lock (_sync)
                     {
@@ -410,6 +437,46 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                             ? "录音采集停止异常；已保留已收到的音频，可重试保存。"
                             : "录音封口异常；已保留已收到的音频，可重试保存。",
                         captureFailure ?? writerFailure);
+                    completion.TrySetException(failure);
+                    throw failure;
+                }
+            }
+            else if (sealFailedWriter is not null)
+            {
+                // The first stop already sealed everything it could; the
+                // writer itself failed to complete. Retrying the same stop
+                // must re-run that seal in this process, not skip straight to
+                // persistence of an Ogg that still lacks EOS.
+                var sealFailure = SealWriter(sealFailedWriter, recordingSegment);
+                writerFailure = sealFailure;
+                lock (_sync)
+                {
+                    _writerFailure = sealFailure;
+                    if (sealFailure is null
+                        && ReferenceEquals(_sealFailedWriter, sealFailedWriter))
+                    {
+                        _sealFailedWriter = null;
+                    }
+
+                    segments = [.. _pendingSegments];
+                }
+
+                segments = segments
+                    .OrderBy(segment => segment.SegmentNumber)
+                    .ThenBy(segment => segment.ChunkIndex)
+                    .ThenBy(segment => segment.Path, StringComparer.Ordinal)
+                    .ToList();
+
+                if (sealFailure is not null)
+                {
+                    RetainStopFailure(
+                        segments,
+                        segmentNumber,
+                        recordingSegment,
+                        "录音封口异常，但已收到的音频已保留；请重试保存。");
+                    var failure = new IOException(
+                        "录音封口异常；已保留已收到的音频，可重试保存。",
+                        sealFailure);
                     completion.TrySetException(failure);
                     throw failure;
                 }
@@ -560,6 +627,21 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
+        IRecordingWriter? retainedWriter;
+        lock (_sync)
+        {
+            retainedWriter = _sealFailedWriter;
+            _sealFailedWriter = null;
+        }
+
+        try
+        {
+            retainedWriter?.Dispose();
+        }
+        catch
+        {
+        }
+
         _statusTimer.Dispose();
     }
 
@@ -574,17 +656,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private bool SuspendCore(bool systemSleep)
     {
-        lock (_sync)
-        {
-            if (_stopping)
-            {
-                return false;
-            }
-        }
-
-        IAudioCaptureBackend? capture;
+        Exception? sealFailure = null;
         lock (_transitionSync)
         {
+            IAudioCaptureBackend? capture;
+            IRecordingWriter? writer;
+            int segmentNumber;
             lock (_sync)
             {
                 if (_recordingId is null
@@ -597,7 +674,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 }
 
                 capture = _capture;
+                writer = _writer;
+                segmentNumber = Math.Max(_recordingSegment, 1);
                 _capture = null;
+                _writer = null;
                 _suspendedForSleep = systemSleep;
                 _phase = WindowsRecordingPhase.Suspended;
                 _notice = systemSleep
@@ -607,28 +687,53 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 Interlocked.Increment(ref _captureGeneration);
                 _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             }
-        }
 
-        try
-        {
-            capture.Stop();
-        }
-        catch
-        {
-        }
-        finally
-        {
             try
             {
-                capture.Dispose();
+                capture.Stop();
             }
             catch
             {
             }
+            finally
+            {
+                try
+                {
+                    capture.Dispose();
+                }
+                catch
+                {
+                }
+            }
+
+            // Pausing is a product-visible seal: the current Ogg must reach
+            // EOS before the UI reports success, and the frozen duration is
+            // the already durable sample range. Capture and sealing are
+            // separate, so a device Stop() failure never skips the seal.
+            if (writer is not null)
+            {
+                sealFailure = SealWriter(writer, segmentNumber);
+            }
+
+            lock (_sync)
+            {
+                if (sealFailure is not null)
+                {
+                    _writerFailure = sealFailure;
+                    _suspendedForSleep = false;
+                    _phase = WindowsRecordingPhase.Interrupted;
+                    _notice = "录音已暂停，但封口失败；已保留已收到的音频，可重试保存或继续。";
+                    _lastError = sealFailure.Message;
+                }
+                else
+                {
+                    _writerFailure = null;
+                }
+            }
         }
 
         PublishState();
-        return true;
+        return sealFailure is null;
     }
 
     /// <summary>
@@ -1938,20 +2043,49 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             IRecordingWriter? nextWriter = null;
             try
             {
+                if (_sealFailedWriter is { } failedWriter)
+                {
+                    // A pause or rollover seal failure keeps its writer so a
+                    // continuation can finish that exact unit first. A new
+                    // writer must never start while the old samples are still
+                    // unsealed.
+                    var failedSeal = SealWriter(
+                        failedWriter,
+                        Math.Max(_recordingSegment, 1));
+                    if (failedSeal is not null)
+                    {
+                        throw failedSeal;
+                    }
+
+                    _sealFailedWriter = null;
+                    _writerFailure = null;
+                }
+
                 if (previousWriter is not null)
                 {
-                    SealWriter(previousWriter, Math.Max(_recordingSegment, 1));
+                    var previousSeal = SealWriter(
+                        previousWriter,
+                        Math.Max(_recordingSegment, 1));
+                    if (previousSeal is not null)
+                    {
+                        throw previousSeal;
+                    }
                 }
 
                 _writer = null;
                 var nextSegment = NextRecordingSegmentLocked();
+                var sealedSamples = _pendingSegments.Sum(segment =>
+                    segment.Wave.DataBytes / sizeof(short));
+                var startSourceSample = checked(
+                    _restoredDataBytes / (Channels * (BitsPerSample / 8))
+                    + sealedSamples);
                 nextWriter = CreateRecordingWriter(
                     _noteId.Value,
                     _recordingId.Value,
                     Math.Max(_segmentNumber, 1),
                     nextSegment,
                     chunkIndex: 1,
-                    startSourceSample: _restoredDataBytes / (Channels * (BitsPerSample / 8)));
+                    startSourceSample: startSourceSample);
                 _writer = nextWriter;
                 _recordingSegment = nextSegment;
                 _writerFailure = null;
@@ -2086,9 +2220,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         Directory.CreateDirectory(_recordingsRoot);
         var prefix = $"{DateTimeOffset.Now:yyyyMMdd-HHmmss}-{noteId:N}-"
             + $"s{recordingNumber:D4}-c{chunkIndex:D6}-{Guid.NewGuid():N}";
+        IRecordingWriter writer;
         if (_useOpus)
         {
-            return new OpusOggWriter(
+            writer = new OpusOggWriter(
                 Path.Combine(_recordingsRoot, prefix + ".opus"),
                 noteId,
                 recordingId,
@@ -2097,28 +2232,31 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 chunkIndex,
                 startSourceSample);
         }
-
-        var path = Path.Combine(_recordingsRoot, prefix + ".wav");
-        var writer = new WavePcmWriter(path, SampleRate, Channels, BitsPerSample)
+        else
         {
-            RecordingSegment = recordingSegment,
-            ChunkIndex = chunkIndex,
-            StartSourceSample = startSourceSample,
-        };
-        RecordingRecoveryFiles.WriteManifest(
-            path,
-            new RecordingManifest
+            var path = Path.Combine(_recordingsRoot, prefix + ".wav");
+            writer = new WavePcmWriter(path, SampleRate, Channels, BitsPerSample)
             {
-                NoteId = noteId,
-                RecordingId = recordingId,
-                RecordingNumber = recordingNumber,
                 RecordingSegment = recordingSegment,
-                FileName = Path.GetFileName(path),
-                CreatedAt = DateTimeOffset.UtcNow,
                 ChunkIndex = chunkIndex,
-                SourceStartSample = startSourceSample,
-            });
-        return writer;
+                StartSourceSample = startSourceSample,
+            };
+            RecordingRecoveryFiles.WriteManifest(
+                path,
+                new RecordingManifest
+                {
+                    NoteId = noteId,
+                    RecordingId = recordingId,
+                    RecordingNumber = recordingNumber,
+                    RecordingSegment = recordingSegment,
+                    FileName = Path.GetFileName(path),
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    ChunkIndex = chunkIndex,
+                    SourceStartSample = startSourceSample,
+                });
+        }
+
+        return RecordingWriterDecorator?.Invoke(writer) ?? writer;
     }
 
     private static void DeleteRecordingArtifacts(string path)
@@ -2133,7 +2271,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private Exception? SealWriter(IRecordingWriter writer, int segmentNumber)
     {
-        Exception? failure = null;
         WavePcmResult wave;
         try
         {
@@ -2141,8 +2278,15 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            failure = ex;
-            wave = BuildWaveResult(writer.DataBytes, writer.PeakLevel);
+            // The writer is deliberately not disposed: its tail file and
+            // manifest are durable, and the same service must be able to
+            // retry Complete() for the product's "重试保存录音" action.
+            lock (_sync)
+            {
+                _sealFailedWriter ??= writer;
+            }
+
+            return ex;
         }
 
         try
@@ -2174,7 +2318,15 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             DeleteRecordingArtifacts(writer.Path);
         }
 
-        return failure;
+        lock (_sync)
+        {
+            if (ReferenceEquals(_sealFailedWriter, writer))
+            {
+                _sealFailedWriter = null;
+            }
+        }
+
+        return null;
     }
 
     private async Task<LocalNoteDocument> PersistSegmentsAsync(
@@ -2316,9 +2468,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         PublishState();
     }
 
-    private static WavePcmResult BuildWaveResult(long dataBytes, double peakLevel)
-        => new(dataBytes, PcmBytesToDuration(dataBytes), peakLevel);
-
     private static TimeSpan PcmBytesToDuration(long dataBytes)
     {
         var bytesPerSecond = SampleRate * Channels * (BitsPerSample / 8);
@@ -2336,6 +2485,14 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             dataBytes += _writer.DataBytes;
         }
 
+        if (_sealFailedWriter is not null)
+        {
+            // The failed writer is still the authoritative sample range; its
+            // tail file must not disappear from the frozen duration just
+            // because Complete() has to be retried.
+            dataBytes += _sealFailedWriter.DataBytes;
+        }
+
         return PcmBytesToDuration(dataBytes);
     }
 
@@ -2350,8 +2507,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         TimeSpan elapsed,
         string? message)
     {
+        IRecordingWriter? retainedWriter;
         lock (_sync)
         {
+            retainedWriter = _sealFailedWriter;
+            _sealFailedWriter = null;
             _capture = null;
             _writer = null;
             _noteId = null;
@@ -2371,6 +2531,14 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             Interlocked.Increment(ref _captureGeneration);
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             _lastError = message;
+        }
+
+        try
+        {
+            retainedWriter?.Dispose();
+        }
+        catch
+        {
         }
     }
 

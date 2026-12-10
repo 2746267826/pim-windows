@@ -158,10 +158,6 @@ public sealed class WavePcmWriter : IRecordingWriter
         }
     }
 
-    public void Checkpoint()
-    {
-    }
-
     public ReadOnlyMemory<byte> TakeOverflow() => ReadOnlyMemory<byte>.Empty;
 
     private WavePcmResult BuildResult()

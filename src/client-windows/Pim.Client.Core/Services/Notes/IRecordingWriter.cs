@@ -24,7 +24,5 @@ public interface IRecordingWriter : IDisposable
 
     WavePcmResult Complete();
 
-    void Checkpoint();
-
     ReadOnlyMemory<byte> TakeOverflow();
 }
