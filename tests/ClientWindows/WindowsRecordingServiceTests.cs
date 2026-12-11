@@ -1362,20 +1362,29 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.False(service.Pause());
             Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
             Assert.Equal(recordingId, service.CurrentState.RecordingId);
-            Assert.Equal(TimeSpan.FromSeconds(60.25), service.CurrentState.Elapsed);
+            // Elapsed counts samples already sealed plus every writer or
+            // queued piece still retained for retry. Chunk 1 (960,000) and
+            // the queued 4,000 overflow samples must both be included.
+            var pausedElapsed = service.CurrentState.Elapsed;
+            _output.WriteLine(
+                $"C12-PAUSE-CONTINUE-SEAL-FAIL atPause elapsed={pausedElapsed}");
+            Assert.Equal(TimeSpan.FromSeconds(60.25), pausedElapsed);
 
             // Continuation first seals the queued chunk 2; make that seal
             // fail once too. Both failed writers must stay retryable.
             Assert.False(service.TryContinue());
             Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
             Assert.Equal(recordingId, service.CurrentState.RecordingId);
-            Assert.Equal(TimeSpan.FromSeconds(60.25), service.CurrentState.Elapsed);
+            var continuedElapsed = service.CurrentState.Elapsed;
+            _output.WriteLine(
+                $"C12-PAUSE-CONTINUE-SEAL-FAIL atContinue elapsed={continuedElapsed}");
+            Assert.Equal(TimeSpan.FromSeconds(60.25), continuedElapsed);
             var retainedFiles = Directory.EnumerateFiles(recordingsRoot, "*.opus")
                 .OrderBy(path => path, StringComparer.Ordinal)
                 .ToArray();
             _output.WriteLine(
                 $"C12-PAUSE-CONTINUE-SEAL-FAIL atPauseAndContinue retainedFiles={retainedFiles.Length} "
-                + $"elapsed={service.CurrentState.Elapsed}");
+                + $"elapsed={continuedElapsed}");
             Assert.Equal(2, retainedFiles.Length);
 
             // With faults cleared, a plain stop must retry every retained
