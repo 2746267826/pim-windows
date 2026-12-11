@@ -177,6 +177,19 @@ public sealed class OpusOggWriter : IRecordingWriter
                 return;
             }
 
+            if (_streamHasEos)
+            {
+                // The EOS page is durable but the seal that followed it
+                // failed, so the pending tail is already empty: the new
+                // samples would outrun the tail cursor if they were moved
+                // into the pending input. Keep them as overflow and finish
+                // the seal state below instead.
+                _overflow.Write(pcm);
+                FinishChunkLocked();
+                RewriteTail();
+                return;
+            }
+
             var aligned = pcm.Length - pcm.Length % sizeof(short);
             if (aligned <= 0)
             {
@@ -192,22 +205,33 @@ public sealed class OpusOggWriter : IRecordingWriter
                 _overflow.Write(pcm[acceptedBytes..aligned]);
             }
 
-            // Every accepted sample is durable in the sidecar until the page
-            // containing it is actually written, so a hard kill cannot drop
-            // complete frames that were still buffered for the next page.
-            _pendingPcm.Write(input);
+            // Cover-case first: once the chunk limit is reached the seal must
+            // run before any tail draining. A previous failed seal may have
+            // encoded a padding frame past the durable tail (see the clamp in
+            // FinishChunkLocked), which would drive the tail cursor past the
+            // pending end. The new samples beyond the limit are already
+            // overflow, so the seal only re-encodes the retained tail.
+            // Accepted PCM accumulates in the in-memory tail first; it is
+            // persisted to the sidecar by RewriteTail() before a page write
+            // or when this append completes, and the sidecar keeps every
+            // sample not yet covered by a durable page.
+            var atChunkLimit = _totalSourceSamples + aligned / sizeof(short)
+                >= ChunkLimitSamples;
+            _pendingPcm.Write(atChunkLimit ? [] : input);
             _totalSourceSamples += acceptedSamples;
             _peak = Math.Max(_peak, CalculatePeak(input));
+            if (atChunkLimit)
+            {
+                FinishChunkLocked();
+                RewriteTail();
+                return;
+            }
+
             // Encode from the accepted-PCM tail rather than directly from this
             // callback. A failed page write can leave earlier accepted samples
             // after the retained frame; draining the tail preserves the exact
             // receive order across callbacks and retries.
             DrainAcceptedPcmLocked();
-
-            if (_totalSourceSamples >= ChunkLimitSamples)
-            {
-                FinishChunkLocked();
-            }
 
             RewriteTail();
         }

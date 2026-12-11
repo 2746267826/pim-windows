@@ -393,39 +393,92 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 var pendingSeal = writer ?? sealFailedWriter;
                 if (pendingSeal is not null)
                 {
+                    // Append accepts overflow before it encodes the chunk
+                    // boundary. If that in-callback EOS fails, the callback
+                    // never reaches TakeOverflow(); the stop path must move
+                    // those already accepted samples into the same
+                    // pending-rollover state before sealing the writer that
+                    // still holds them. The older pending piece, when one
+                    // exists, is consumed by the looping seal below first;
+                    // this piece then becomes the next pending piece instead
+                    // of being stranded inside the finishing writer.
+                    byte[]? sealOverflow = null;
                     lock (_sync)
                     {
-                        if (_pendingRollover is null)
+                        var overflow = pendingSeal.TakeOverflow();
+                        if (overflow.Length > 0)
                         {
-                            // Append accepts overflow before it encodes the
-                            // chunk boundary. If that in-callback EOS fails,
-                            // the callback never reaches TakeOverflow(); the
-                            // stop path must move those already accepted
-                            // samples into the same pending-rollover state
-                            // before sealing the writer that still holds
-                            // them.
-                            var overflow = pendingSeal.TakeOverflow();
-                            if (overflow.Length > 0)
+                            sealOverflow = overflow.ToArray();
+                        }
+                    }
+
+                    var sealFailure = SealWriter(pendingSeal, recordingSegment);
+                    writerFailure = sealFailure;
+                    var sealedPendingSeal = sealFailure is null;
+                    lock (_sync)
+                    {
+                        _writerFailure = sealFailure;
+                        if (sealedPendingSeal
+                            && ReferenceEquals(_sealFailedWriter, pendingSeal))
+                        {
+                            _sealFailedWriter = null;
+                        }
+
+                        if (sealOverflow is not null)
+                        {
+                            if (sealFailure is not null)
+                            {
+                                // TakeOverflow() already removed the samples,
+                                // so the failed writer no longer retains them.
+                                // Put them back as its successor pending piece;
+                                // the stop failure below retains both pieces
+                                // for the same-process retry.
+                                if (_pendingRollover is null)
+                                {
+                                    _pendingRollover = new PendingRollover(
+                                        Math.Max(_recordingSegment, 1),
+                                        pendingSeal.ChunkIndex + 1,
+                                        pendingSeal.StartSourceSample
+                                            + pendingSeal.SourceSamples,
+                                        sealOverflow);
+                                }
+                                else
+                                {
+                                    // An older piece is already queued ahead
+                                    // of this one in receive order. Append this
+                                    // piece directly behind it; the looping
+                                    // seal then re-derives the chunk boundaries
+                                    // from the concatenated receive order. The
+                                    // failed writer stays retained so the
+                                    // retry can seal it before the queue runs.
+                                    _pendingRollover = _pendingRollover with
+                                    {
+                                        Pcm = [.. _pendingRollover.Pcm, .. sealOverflow],
+                                    };
+                                    _sealFailedWriter ??= pendingSeal;
+                                }
+                            }
+                            else if (_pendingRollover is null)
                             {
                                 _pendingRollover = new PendingRollover(
                                     Math.Max(_recordingSegment, 1),
                                     pendingSeal.ChunkIndex + 1,
                                     pendingSeal.StartSourceSample
                                         + pendingSeal.SourceSamples,
-                                    overflow.ToArray());
+                                    sealOverflow);
                             }
-                        }
-                    }
-
-                    var sealFailure = SealWriter(pendingSeal, recordingSegment);
-                    writerFailure = sealFailure;
-                    lock (_sync)
-                    {
-                        _writerFailure = sealFailure;
-                        if (sealFailure is null
-                            && ReferenceEquals(_sealFailedWriter, pendingSeal))
-                        {
-                            _sealFailedWriter = null;
+                            else
+                            {
+                                // The writer is already sealed and disposed, so
+                                // this piece can only continue as queued
+                                // successor PCM. Append it behind the queued
+                                // piece; the looping seal below re-derives the
+                                // chunk boundaries in receive order.
+                                _pendingRollover = _pendingRollover with
+                                {
+                                    Pcm = [.. _pendingRollover.Pcm, .. sealOverflow],
+                                };
+                            }
                         }
                     }
                 }
@@ -491,8 +544,18 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 // must re-run that seal in this process, not skip straight to
                 // persistence of an Ogg that still lacks EOS.
                 writerFailure = null;
+                byte[]? retrySealOverflow = null;
                 if (sealFailedWriter is not null)
                 {
+                    // The same-process retry must rescue any backlog the
+                    // retained writer still holds before it is sealed and
+                    // disposed, mirroring the first stop path.
+                    var overflow = sealFailedWriter.TakeOverflow();
+                    if (overflow.Length > 0)
+                    {
+                        retrySealOverflow = overflow.ToArray();
+                    }
+
                     writerFailure = SealWriter(sealFailedWriter, recordingSegment);
                 }
 
@@ -503,6 +566,26 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         && ReferenceEquals(_sealFailedWriter, sealFailedWriter))
                     {
                         _sealFailedWriter = null;
+                    }
+
+                    if (retrySealOverflow is not null)
+                    {
+                        if (_pendingRollover is null)
+                        {
+                            _pendingRollover = new PendingRollover(
+                                Math.Max(recordingSegment, 1),
+                                sealFailedWriter!.ChunkIndex + 1,
+                                sealFailedWriter.StartSourceSample
+                                    + sealFailedWriter.SourceSamples,
+                                retrySealOverflow);
+                        }
+                        else
+                        {
+                            _pendingRollover = _pendingRollover with
+                            {
+                                Pcm = [.. _pendingRollover.Pcm, .. retrySealOverflow],
+                            };
+                        }
                     }
                 }
 
@@ -782,9 +865,43 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             // EOS before the UI reports success, and the frozen duration is
             // the already durable sample range. Capture and sealing are
             // separate, so a device Stop() failure never skips the seal.
+            // A backlog from a failed in-callback EOS lives in the writer's
+            // overflow, not in _pendingRollover. Move it into service state
+            // before sealing so the pause cannot strand still-accepted
+            // samples inside the writer being completed.
+            if (writer is not null)
+            {
+                lock (_sync)
+                {
+                    if (_pendingRollover is null)
+                    {
+                        var overflow = writer.TakeOverflow();
+                        if (overflow.Length > 0)
+                        {
+                            _pendingRollover = new PendingRollover(
+                                segmentNumber,
+                                writer.ChunkIndex + 1,
+                                writer.StartSourceSample + writer.SourceSamples,
+                                overflow.ToArray());
+                        }
+                    }
+                }
+            }
+
             if (writer is not null)
             {
                 sealFailure = SealWriter(writer, segmentNumber);
+            }
+
+            var hasPendingRollover = false;
+            lock (_sync)
+            {
+                hasPendingRollover = _pendingRollover is not null;
+            }
+
+            if (sealFailure is null && hasPendingRollover)
+            {
+                sealFailure = SealPendingRolloverForStop();
             }
 
             lock (_sync)
@@ -2135,12 +2252,47 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             IRecordingWriter? nextWriter = null;
             try
             {
+                // A backlog queued by a failed seal must be sealed into
+                // _pendingSegments before the continuation writer is
+                // created, otherwise its samples are skipped when the new
+                // segment's start offset is computed below.
+                if (_pendingRollover is not null)
+                {
+                    var pendingFailure = SealPendingRolloverForStop();
+                    if (pendingFailure is not null)
+                    {
+                        throw pendingFailure;
+                    }
+                }
+
                 if (_sealFailedWriter is { } failedWriter)
                 {
                     // A pause or rollover seal failure keeps its writer so a
                     // continuation can finish that exact unit first. A new
                     // writer must never start while the old samples are still
                     // unsealed.
+                    var failedOverflow = failedWriter.TakeOverflow();
+                    if (failedOverflow.Length > 0)
+                    {
+                        var successor = new PendingRollover(
+                            Math.Max(_recordingSegment, 1),
+                            failedWriter.ChunkIndex + 1,
+                            failedWriter.StartSourceSample
+                                + failedWriter.SourceSamples,
+                            failedOverflow.ToArray());
+                        if (_pendingRollover is null)
+                        {
+                            _pendingRollover = successor;
+                        }
+                        else
+                        {
+                            _pendingRollover = _pendingRollover with
+                            {
+                                Pcm = [.. _pendingRollover.Pcm, .. successor.Pcm],
+                            };
+                        }
+                    }
+
                     var failedSeal = SealWriter(
                         failedWriter,
                         Math.Max(_recordingSegment, 1));
@@ -2151,16 +2303,56 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
                     _sealFailedWriter = null;
                     _writerFailure = null;
+
+                    if (_pendingRollover is not null)
+                    {
+                        var pendingFailure = SealPendingRolloverForStop();
+                        if (pendingFailure is not null)
+                        {
+                            throw pendingFailure;
+                        }
+                    }
                 }
 
                 if (previousWriter is not null)
                 {
+                    var previousOverflow = previousWriter.TakeOverflow();
+                    if (previousOverflow.Length > 0)
+                    {
+                        var successor = new PendingRollover(
+                            Math.Max(_recordingSegment, 1),
+                            previousWriter.ChunkIndex + 1,
+                            previousWriter.StartSourceSample
+                                + previousWriter.SourceSamples,
+                            previousOverflow.ToArray());
+                        if (_pendingRollover is null)
+                        {
+                            _pendingRollover = successor;
+                        }
+                        else
+                        {
+                            _pendingRollover = _pendingRollover with
+                            {
+                                Pcm = [.. _pendingRollover.Pcm, .. successor.Pcm],
+                            };
+                        }
+                    }
+
                     var previousSeal = SealWriter(
                         previousWriter,
                         Math.Max(_recordingSegment, 1));
                     if (previousSeal is not null)
                     {
                         throw previousSeal;
+                    }
+
+                    if (_pendingRollover is not null)
+                    {
+                        var pendingFailure = SealPendingRolloverForStop();
+                        if (pendingFailure is not null)
+                        {
+                            throw pendingFailure;
+                        }
                     }
                 }
 
@@ -2452,80 +2644,122 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private Exception? SealPendingRolloverForStop()
     {
-        PendingRollover? pending;
-        Guid noteId;
-        Guid recordingId;
-        int recordingNumber;
-        lock (_sync)
+        // A failed in-callback EOS can leave more than one chunk queued:
+        // every later callback appends to the same overflow while the
+        // rollover is pending. Sealing must loop until the last received
+        // sample is inside a sealed chunk, otherwise the final piece stays
+        // in a successor writer's overflow and is lost.
+        while (true)
         {
-            pending = _pendingRollover;
-            noteId = _noteId ?? Guid.Empty;
-            recordingId = _recordingId ?? Guid.Empty;
-            recordingNumber = Math.Max(_segmentNumber, 1);
-        }
-
-        if (pending is null)
-        {
-            return null;
-        }
-
-        IRecordingWriter writer;
-        try
-        {
-            writer = CreateRecordingWriter(
-                noteId,
-                recordingId,
-                recordingNumber,
-                pending.RecordingSegment,
-                pending.ChunkIndex,
-                pending.StartSourceSample);
-        }
-        catch (Exception ex)
-        {
+            PendingRollover? pending;
+            Guid noteId;
+            Guid recordingId;
+            int recordingNumber;
             lock (_sync)
             {
-                _writerFailure = ex;
+                pending = _pendingRollover;
+                noteId = _noteId ?? Guid.Empty;
+                recordingId = _recordingId ?? Guid.Empty;
+                recordingNumber = Math.Max(_segmentNumber, 1);
             }
 
-            return ex;
-        }
-
-        try
-        {
-            if (pending.Pcm.Length > 0)
+            if (pending is null)
             {
-                writer.Append(pending.Pcm);
+                return null;
             }
-        }
-        catch (Exception ex)
-        {
-            // Append accepts the full input into the writer before encoding
-            // frames, so the retained writer is authoritative once it starts.
+
+            IRecordingWriter writer;
+            try
+            {
+                writer = CreateRecordingWriter(
+                    noteId,
+                    recordingId,
+                    recordingNumber,
+                    pending.RecordingSegment,
+                    pending.ChunkIndex,
+                    pending.StartSourceSample);
+            }
+            catch (Exception ex)
+            {
+                lock (_sync)
+                {
+                    _writerFailure = ex;
+                }
+
+                return ex;
+            }
+
+            try
+            {
+                if (pending.Pcm.Length > 0)
+                {
+                    writer.Append(pending.Pcm);
+                }
+            }
+            catch (Exception ex)
+            {
+                // Append accepts the full input into the writer before encoding
+                // frames, so the retained writer is authoritative once it starts.
+                lock (_sync)
+                {
+                    _pendingRollover = null;
+                    _sealFailedWriter ??= writer;
+                    _writerFailure = ex;
+                }
+
+                return ex;
+            }
+
+            // A multi-chunk backlog stays inside this writer's overflow. Move
+            // it into the next pending rollover before sealing, so sealing
+            // the writer can never strand the samples it already accepted.
+            var overflow = writer.TakeOverflow();
+            PendingRollover? nextPending = null;
+            if (overflow.Length > 0)
+            {
+                nextPending = new PendingRollover(
+                    pending.RecordingSegment,
+                    pending.ChunkIndex + 1,
+                    pending.StartSourceSample + writer.SourceSamples,
+                    overflow.ToArray());
+            }
+
             lock (_sync)
             {
-                _pendingRollover = null;
-                _sealFailedWriter ??= writer;
-                _writerFailure = ex;
+                if (ReferenceEquals(_pendingRollover, pending))
+                {
+                    _pendingRollover = nextPending;
+                }
             }
 
-            return ex;
-        }
-
-        lock (_sync)
-        {
-            if (ReferenceEquals(_pendingRollover, pending))
+            var failure = SealWriter(writer, pending.RecordingSegment);
+            lock (_sync)
             {
-                _pendingRollover = null;
+                _writerFailure = failure;
+            }
+
+            if (failure is not null)
+            {
+                return failure;
+            }
+
+            if (nextPending is null)
+            {
+                lock (_sync)
+                {
+                    // A later callback or stop may have appended a successor
+                    // backlog behind this piece while it was sealing. Keep
+                    // looping until the queue is actually empty instead of
+                    // reporting success with accepted samples still queued.
+                    if (_pendingRollover is null)
+                    {
+                        return null;
+                    }
+                }
+
+                continue;
             }
         }
-
-        var failure = SealWriter(writer, pending.RecordingSegment);
-        lock (_sync)
-        {
-            _writerFailure = failure;
-        }
-
-        return failure;
     }
 
     private async Task<LocalNoteDocument> PersistSegmentsAsync(
