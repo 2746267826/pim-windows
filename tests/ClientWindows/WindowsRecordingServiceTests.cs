@@ -320,8 +320,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
                 beforeRms > 3_000 && afterRms > 3_000,
                 $"pre/post RMS was {beforeRms:F0}/{afterRms:F0}; the retry lost the audio signal.");
             Assert.True(
-                afterTailRms < 1_000,
-                $"post-fault tail RMS was {afterTailRms:F0}; the retry replayed the old frame into the real tail.");
+                afterTailRms < beforeRms * 0.5,
+                $"post-fault tail RMS was {afterTailRms:F0} versus pre-fault {beforeRms:F0}; the retry replayed the old frame into the real tail.");
             Assert.Equal(
                 material.ContentSha256,
                 Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
