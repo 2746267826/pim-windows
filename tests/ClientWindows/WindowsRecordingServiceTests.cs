@@ -257,7 +257,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             captures.Last.Emit(SinePcmSamples(16_000, 200));
             captures.Last.Emit(
                 SinePcmSamples(160, 1_000)
-                    .Concat(SinePcmSamples(160, 1_000, 1_000))
+                    .Concat(SinePcmSamples(160, 1_000, 3_000))
                     .ToArray());
             var result = await service.StopAsync();
 
