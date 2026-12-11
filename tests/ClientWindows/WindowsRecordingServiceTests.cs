@@ -254,8 +254,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.NotNull(recordingId);
             Volatile.Write(ref armed, 1);
 
-            captures.Last.Emit(ConstantPcmSamples(16_000, 8_000));
-            captures.Last.Emit(ConstantPcmSamples(320, -8_000));
+            captures.Last.Emit(SinePcmSamples(16_000, 200));
+            captures.Last.Emit(SinePcmSamples(320, 1_000));
             var result = await service.StopAsync();
 
             Assert.NotNull(result);
@@ -293,30 +293,30 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.True(inspection.HasEos);
             Assert.Equal(16_320L, inspection.ValidSamples);
             Assert.Equal(16_320, decoded.Samples.Length);
-            var beforeFault = decoded.Samples
-                .Take(16_000)
-                .Average(sample => (double)sample);
-            var afterFault = decoded.Samples
-                .Skip(16_000)
-                .Take(320)
-                .Average(sample => (double)sample);
+            var beforeFault = decoded.Samples.AsSpan(0, 16_000);
+            var afterFault = decoded.Samples.AsSpan(16_000, 320);
+            var beforeCrossings = CountSignChanges(beforeFault);
+            var afterCrossings = CountSignChanges(afterFault);
+            var beforeRms = RootMeanSquare(beforeFault);
+            var afterRms = RootMeanSquare(afterFault);
             Assert.True(
-                beforeFault > 5_000,
-                $"pre-fault signal mean was {beforeFault:F1}, expected the positive input.");
+                beforeCrossings > 300,
+                $"pre-fault signal had {beforeCrossings} crossings, expected the 200 Hz input.");
             Assert.True(
-                afterFault < -5_000,
-                $"post-fault signal mean was {afterFault:F1}; the retry replayed old audio or dropped the new tail.");
+                afterCrossings > 20,
+                $"post-fault signal had {afterCrossings} crossings; the retry replayed old audio or dropped the new tail.");
             Assert.True(
-                decoded.Samples[16_000] < 0,
-                $"sample 16000 was {decoded.Samples[16_000]}, expected the post-fault signal.");
+                beforeRms > 3_000 && afterRms > 3_000,
+                $"pre/post RMS was {beforeRms:F0}/{afterRms:F0}; the retry lost the audio signal.");
             Assert.Equal(
                 material.ContentSha256,
                 Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
             _output.WriteLine(
                 $"C12-ORDINARY-PAGE-SIGNAL note={note.NoteId} recording={recordingId} "
                 + $"material={material.MaterialId} pages={inspection.Pages.Count} "
-                + $"samples={decoded.Samples.Length} beforeMean={beforeFault:F1} "
-                + $"afterMean={afterFault:F1} sha256={material.ContentSha256}");
+                + $"samples={decoded.Samples.Length} beforeCrossings={beforeCrossings} "
+                + $"afterCrossings={afterCrossings} beforeRms={beforeRms:F0} "
+                + $"afterRms={afterRms:F0} sha256={material.ContentSha256}");
 
             Assert.Null(await service.StopAsync());
             Assert.Single((await store.LoadAsync(note.NoteId)).Materials);
@@ -435,8 +435,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.NotNull(recordingId);
 
             captures.Last.Emit(
-                ConstantPcmSamples(960_000, 8_000)
-                    .Concat(ConstantPcmSamples(4_000, -8_000))
+                SinePcmSamples(960_000, 200)
+                    .Concat(SinePcmSamples(4_000, 1_000))
                     .ToArray());
             Assert.Equal(1, Volatile.Read(ref eosFailures));
             Assert.True(service.IsRecording);
@@ -518,17 +518,23 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             }
 
             Assert.Equal(964_000, decodedChunks.Sum(chunk => chunk.Length));
-            var firstMean = decodedChunks[0].Average(sample => (double)sample);
-            var overflowMean = decodedChunks[1].Average(sample => (double)sample);
+            var firstCrossings = CountSignChanges(decodedChunks[0]);
+            var overflowCrossings = CountSignChanges(decodedChunks[1]);
+            var firstRms = RootMeanSquare(decodedChunks[0]);
+            var overflowRms = RootMeanSquare(decodedChunks[1]);
             Assert.True(
-                firstMean > 5_000,
-                $"first chunk mean was {firstMean:F1}, expected the pre-rollover signal.");
+                firstCrossings > 300,
+                $"first chunk had {firstCrossings} crossings, expected the 200 Hz input.");
             Assert.True(
-                overflowMean < -5_000,
-                $"overflow chunk mean was {overflowMean:F1}; the 4000 samples accepted by the failed callback were lost or reordered.");
+                overflowCrossings > 300,
+                $"overflow chunk had {overflowCrossings} crossings; the 4000 samples accepted by the failed callback were lost or reordered.");
             Assert.True(
-                decodedChunks[1][0] < 0,
-                $"overflow chunk first sample was {decodedChunks[1][0]}.");
+                firstRms > 3_000 && overflowRms > 3_000,
+                $"first/overflow RMS was {firstRms:F0}/{overflowRms:F0}; the failed callback lost the audio signal.");
+            _output.WriteLine(
+                $"C12-IN-CALLBACK-EOS-SIGNAL firstCrossings={firstCrossings} "
+                + $"overflowCrossings={overflowCrossings} firstRms={firstRms:F0} "
+                + $"overflowRms={overflowRms:F0}");
 
             Assert.Null(await service.StopAsync());
             Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
@@ -1831,16 +1837,64 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         return pcm;
     }
 
-    private static byte[] ConstantPcmSamples(int sampleCount, short value)
+    private static byte[] SinePcmSamples(
+        int sampleCount,
+        double frequency,
+        short amplitude = 12_000)
     {
         var pcm = new byte[sampleCount * 2];
         for (var index = 0; index < sampleCount; index++)
         {
-            pcm[index * 2] = (byte)value;
-            pcm[index * 2 + 1] = (byte)(value >> 8);
+            var sample = (short)Math.Round(
+                amplitude
+                * Math.Sin(2 * Math.PI * frequency * index / 16_000));
+            pcm[index * 2] = (byte)sample;
+            pcm[index * 2 + 1] = (byte)(sample >> 8);
         }
 
         return pcm;
+    }
+
+    private static int CountSignChanges(
+        ReadOnlySpan<short> samples,
+        int threshold = 1_000)
+    {
+        var changes = 0;
+        var sign = 0;
+        foreach (var sample in samples)
+        {
+            if (sample > threshold)
+            {
+                if (sign < 0)
+                {
+                    changes++;
+                }
+
+                sign = 1;
+            }
+            else if (sample < -threshold)
+            {
+                if (sign > 0)
+                {
+                    changes++;
+                }
+
+                sign = -1;
+            }
+        }
+
+        return changes;
+    }
+
+    private static double RootMeanSquare(ReadOnlySpan<short> samples)
+    {
+        double sum = 0;
+        foreach (var sample in samples)
+        {
+            sum += (double)sample * sample;
+        }
+
+        return samples.Length == 0 ? 0 : Math.Sqrt(sum / samples.Length);
     }
 
     private static async Task<byte[]> ReadSharedBytesAsync(string path)
