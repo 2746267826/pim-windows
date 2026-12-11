@@ -198,19 +198,11 @@ public sealed class OpusOggWriter : IRecordingWriter
             _pendingPcm.Write(input);
             _totalSourceSamples += acceptedSamples;
             _peak = Math.Max(_peak, CalculatePeak(input));
-            var offset = 0;
-            while (offset < input.Length)
-            {
-                var take = Math.Min(_framePcm.Length - _frameBytes, input.Length - offset);
-                input.Slice(offset, take).CopyTo(_framePcm.AsSpan(_frameBytes));
-                _frameBytes += take;
-                offset += take;
-                if (_frameBytes == _framePcm.Length)
-                {
-                    EncodeFrame(_framePcm);
-                    _frameBytes = 0;
-                }
-            }
+            // Encode from the accepted-PCM tail rather than directly from this
+            // callback. A failed page write can leave earlier accepted samples
+            // after the retained frame; draining the tail preserves the exact
+            // receive order across callbacks and retries.
+            DrainAcceptedPcmLocked();
 
             if (_totalSourceSamples >= ChunkLimitSamples)
             {
@@ -269,6 +261,54 @@ public sealed class OpusOggWriter : IRecordingWriter
             {
                 _completed = true;
                 _stream.Dispose();
+            }
+        }
+    }
+
+    private void DrainAcceptedPcmLocked()
+    {
+        while (true)
+        {
+            var encodedPendingSamples = _encodedFrameSamples - _pendingStartSample;
+            if (encodedPendingSamples < 0)
+            {
+                throw new InvalidDataException("Opus 待编码样本区间出现负值。");
+            }
+
+            var consumedBytes = checked(
+                (int)encodedPendingSamples * sizeof(short)
+                + _frameBytes);
+            if (consumedBytes < 0 || consumedBytes > _pendingPcm.Length)
+            {
+                throw new InvalidDataException("Opus 待编码 PCM 尾部游标越界。");
+            }
+
+            var remaining = checked((int)_pendingPcm.Length - consumedBytes);
+            if (remaining <= 0)
+            {
+                return;
+            }
+
+            var frameCapacity = _framePcm.Length - _frameBytes;
+            if (frameCapacity == 0)
+            {
+                EncodeFrame(_framePcm);
+                _frameBytes = 0;
+                continue;
+            }
+
+            var take = Math.Min(frameCapacity, remaining);
+            Buffer.BlockCopy(
+                _pendingPcm.GetBuffer(),
+                consumedBytes,
+                _framePcm,
+                _frameBytes,
+                take);
+            _frameBytes += take;
+            if (_frameBytes == _framePcm.Length)
+            {
+                EncodeFrame(_framePcm);
+                _frameBytes = 0;
             }
         }
     }
