@@ -296,15 +296,20 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.True(inspection.HasEos);
             Assert.Equal(16_320L, inspection.ValidSamples);
             Assert.Equal(16_320, decoded.Samples.Length);
-            var beforeFault = decoded.Samples.AsSpan(0, 16_000);
-            var afterFault = decoded.Samples.AsSpan(16_000, 320);
-            var afterHead = decoded.Samples.AsSpan(16_000, 216);
-            var beforeCrossings = CountSignChanges(beforeFault);
-            var afterHeadCrossings = CountSignChanges(afterHead);
-            var beforeRms = RootMeanSquare(beforeFault);
-            var afterRms = RootMeanSquare(afterFault);
+            var beforeCrossings = CountSignChanges(
+                decoded.Samples,
+                0,
+                16_000);
+            var afterHeadCrossings = CountSignChanges(
+                decoded.Samples,
+                16_000,
+                216);
+            var beforeRms = RootMeanSquare(decoded.Samples, 0, 16_000);
+            var afterRms = RootMeanSquare(decoded.Samples, 16_000, 320);
             var afterTailRms = RootMeanSquare(
-                decoded.Samples.AsSpan(16_216, 104));
+                decoded.Samples,
+                16_216,
+                104);
             Assert.True(
                 beforeCrossings > 300,
                 $"pre-fault signal had {beforeCrossings} crossings, expected the 200 Hz input.");
@@ -528,10 +533,22 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             }
 
             Assert.Equal(964_000, decodedChunks.Sum(chunk => chunk.Length));
-            var firstCrossings = CountSignChanges(decodedChunks[0]);
-            var overflowCrossings = CountSignChanges(decodedChunks[1]);
-            var firstRms = RootMeanSquare(decodedChunks[0]);
-            var overflowRms = RootMeanSquare(decodedChunks[1]);
+            var firstCrossings = CountSignChanges(
+                decodedChunks[0],
+                0,
+                decodedChunks[0].Length);
+            var overflowCrossings = CountSignChanges(
+                decodedChunks[1],
+                0,
+                decodedChunks[1].Length);
+            var firstRms = RootMeanSquare(
+                decodedChunks[0],
+                0,
+                decodedChunks[0].Length);
+            var overflowRms = RootMeanSquare(
+                decodedChunks[1],
+                0,
+                decodedChunks[1].Length);
             Assert.True(
                 firstCrossings > 300,
                 $"first chunk had {firstCrossings} crossings, expected the 200 Hz input.");
@@ -1866,13 +1883,16 @@ public sealed class WindowsRecordingServiceTests : IDisposable
     }
 
     private static int CountSignChanges(
-        ReadOnlySpan<short> samples,
+        short[] samples,
+        int offset,
+        int count,
         int threshold = 1_000)
     {
         var changes = 0;
         var sign = 0;
-        foreach (var sample in samples)
+        for (var index = offset; index < offset + count; index++)
         {
+            var sample = samples[index];
             if (sample > threshold)
             {
                 if (sign < 0)
@@ -1896,15 +1916,19 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         return changes;
     }
 
-    private static double RootMeanSquare(ReadOnlySpan<short> samples)
+    private static double RootMeanSquare(
+        short[] samples,
+        int offset,
+        int count)
     {
         double sum = 0;
-        foreach (var sample in samples)
+        for (var index = offset; index < offset + count; index++)
         {
+            var sample = samples[index];
             sum += (double)sample * sample;
         }
 
-        return samples.Length == 0 ? 0 : Math.Sqrt(sum / samples.Length);
+        return count == 0 ? 0 : Math.Sqrt(sum / count);
     }
 
     private static async Task<byte[]> ReadSharedBytesAsync(string path)
