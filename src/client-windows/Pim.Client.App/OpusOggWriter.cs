@@ -282,12 +282,43 @@ public sealed class OpusOggWriter : IRecordingWriter
             throw new IOException("Opus 编码没有产生音频帧。");
         }
 
+        var packetsBefore = _pagePackets.Count;
+        var packetsInPageBefore = _packetsInPage;
+        var encodedSamplesBefore = _encodedFrameSamples;
         _pagePackets.Add(packet[..size]);
         _packetsInPage++;
         _encodedFrameSamples += FrameSamples;
         if (allowPageFlush && _packetsInPage >= SourceRate / FrameSamples)
         {
-            FlushAudioPage(eos: false, validSamples: _encodedFrameSamples);
+            _pageFlushCommitted = false;
+            try
+            {
+                FlushAudioPage(eos: false, validSamples: _encodedFrameSamples);
+            }
+            catch
+            {
+                if (_pageFlushCommitted)
+                {
+                    // The page is durable; do not encode this frame again if
+                    // only the manifest write after the commit failed.
+                    _frameBytes = 0;
+                }
+                else
+                {
+                    // WritePage rolled the file back to the previous durable
+                    // page. Restore the frame/page bookkeeping so the still
+                    // buffered frame is encoded exactly once on retry.
+                    while (_pagePackets.Count > packetsBefore)
+                    {
+                        _pagePackets.RemoveAt(_pagePackets.Count - 1);
+                    }
+
+                    _packetsInPage = packetsInPageBefore;
+                    _encodedFrameSamples = encodedSamplesBefore;
+                }
+
+                throw;
+            }
         }
     }
 
@@ -377,6 +408,7 @@ public sealed class OpusOggWriter : IRecordingWriter
         // otherwise recovery would see a page reaching past the saved tail.
         RewriteTail();
         WritePage(_pagePackets, bos: false, eos, granule);
+        _pageFlushCommitted = true;
         _pagePackets.Clear();
         _packetsInPage = 0;
         if (eos)
@@ -400,6 +432,7 @@ public sealed class OpusOggWriter : IRecordingWriter
     }
 
     private bool _streamHasEos;
+    private bool _pageFlushCommitted;
 
     private void WritePage(
         IReadOnlyList<byte[]> packets,

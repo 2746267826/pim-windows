@@ -393,6 +393,30 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 var pendingSeal = writer ?? sealFailedWriter;
                 if (pendingSeal is not null)
                 {
+                    lock (_sync)
+                    {
+                        if (_pendingRollover is null)
+                        {
+                            // Append accepts overflow before it encodes the
+                            // chunk boundary. If that in-callback EOS fails,
+                            // the callback never reaches TakeOverflow(); the
+                            // stop path must move those already accepted
+                            // samples into the same pending-rollover state
+                            // before sealing the writer that still holds
+                            // them.
+                            var overflow = pendingSeal.TakeOverflow();
+                            if (overflow.Length > 0)
+                            {
+                                _pendingRollover = new PendingRollover(
+                                    Math.Max(_recordingSegment, 1),
+                                    pendingSeal.ChunkIndex + 1,
+                                    pendingSeal.StartSourceSample
+                                        + pendingSeal.SourceSamples,
+                                    overflow.ToArray());
+                            }
+                        }
+                    }
+
                     var sealFailure = SealWriter(pendingSeal, recordingSegment);
                     writerFailure = sealFailure;
                     lock (_sync)
