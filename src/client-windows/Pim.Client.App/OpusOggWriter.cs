@@ -209,19 +209,34 @@ public sealed class OpusOggWriter : IRecordingWriter
             // run before any tail draining. A previous failed seal may have
             // encoded a padding frame past the durable tail (see the clamp in
             // FinishChunkLocked), which would drive the tail cursor past the
-            // pending end. The new samples beyond the limit are already
-            // overflow, so the seal only re-encodes the retained tail.
+            // pending end. Guard the drain with the same cursor arithmetic:
+            // when the cursor is still inside the pending tail, drain first
+            // so ordinary pages flush every second and the EOS page never
+            // has to carry a whole chunk; when a failed seal left the cursor
+            // past the tail, skip the drain and let FinishChunkLocked's
+            // clamp re-encode the retained tail. The new samples beyond the
+            // limit are already overflow, so the seal only re-encodes the
+            // retained tail.
             // Accepted PCM accumulates in the in-memory tail first; it is
             // persisted to the sidecar by RewriteTail() before a page write
             // or when this append completes, and the sidecar keeps every
             // sample not yet covered by a durable page.
             var atChunkLimit = _totalSourceSamples + aligned / sizeof(short)
                 >= ChunkLimitSamples;
-            _pendingPcm.Write(atChunkLimit ? [] : input);
+            _pendingPcm.Write(input);
             _totalSourceSamples += acceptedSamples;
             _peak = Math.Max(_peak, CalculatePeak(input));
             if (atChunkLimit)
             {
+                var encodedPendingSamples = _encodedFrameSamples - _pendingStartSample;
+                var consumedBytes = encodedPendingSamples < 0
+                    ? -1
+                    : checked((int)encodedPendingSamples * sizeof(short) + _frameBytes);
+                if (consumedBytes >= 0 && consumedBytes <= _pendingPcm.Length)
+                {
+                    DrainAcceptedPcmLocked();
+                }
+
                 FinishChunkLocked();
                 RewriteTail();
                 return;
