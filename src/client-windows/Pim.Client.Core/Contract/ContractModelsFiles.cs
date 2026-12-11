@@ -130,6 +130,9 @@ public sealed class FileItemDto
 /// <summary>OpenAPI schema FileItemDtoPagedResult (response).</summary>
 public sealed class FileItemDtoPagedResult
 {
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public string? FolderId { get; set; }
     /// <summary>契约字段 <c>items</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("items")]
     public required System.Collections.Generic.List<FileItemDto> Items { get; set; }
