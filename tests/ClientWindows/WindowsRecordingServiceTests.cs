@@ -255,7 +255,10 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Volatile.Write(ref armed, 1);
 
             captures.Last.Emit(SinePcmSamples(16_000, 200));
-            captures.Last.Emit(SinePcmSamples(320, 1_000));
+            captures.Last.Emit(
+                SinePcmSamples(160, 1_000)
+                    .Concat(SinePcmSamples(160, 1_000, 1_000))
+                    .ToArray());
             var result = await service.StopAsync();
 
             Assert.NotNull(result);
@@ -295,19 +298,25 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Equal(16_320, decoded.Samples.Length);
             var beforeFault = decoded.Samples.AsSpan(0, 16_000);
             var afterFault = decoded.Samples.AsSpan(16_000, 320);
+            var afterHead = decoded.Samples.AsSpan(16_000, 216);
             var beforeCrossings = CountSignChanges(beforeFault);
-            var afterCrossings = CountSignChanges(afterFault);
+            var afterHeadCrossings = CountSignChanges(afterHead);
             var beforeRms = RootMeanSquare(beforeFault);
             var afterRms = RootMeanSquare(afterFault);
+            var afterTailRms = RootMeanSquare(
+                decoded.Samples.AsSpan(16_216, 104));
             Assert.True(
                 beforeCrossings > 300,
                 $"pre-fault signal had {beforeCrossings} crossings, expected the 200 Hz input.");
             Assert.True(
-                afterCrossings > 20,
-                $"post-fault signal had {afterCrossings} crossings; the retry replayed old audio or dropped the new tail.");
+                afterHeadCrossings > 15,
+                $"post-fault head had {afterHeadCrossings} crossings; the retry replayed the old 200 Hz frame before the new tail.");
             Assert.True(
                 beforeRms > 3_000 && afterRms > 3_000,
                 $"pre/post RMS was {beforeRms:F0}/{afterRms:F0}; the retry lost the audio signal.");
+            Assert.True(
+                afterTailRms < 1_000,
+                $"post-fault tail RMS was {afterTailRms:F0}; the retry replayed the old frame into the real tail.");
             Assert.Equal(
                 material.ContentSha256,
                 Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
@@ -315,8 +324,9 @@ public sealed class WindowsRecordingServiceTests : IDisposable
                 $"C12-ORDINARY-PAGE-SIGNAL note={note.NoteId} recording={recordingId} "
                 + $"material={material.MaterialId} pages={inspection.Pages.Count} "
                 + $"samples={decoded.Samples.Length} beforeCrossings={beforeCrossings} "
-                + $"afterCrossings={afterCrossings} beforeRms={beforeRms:F0} "
-                + $"afterRms={afterRms:F0} sha256={material.ContentSha256}");
+                + $"afterHeadCrossings={afterHeadCrossings} beforeRms={beforeRms:F0} "
+                + $"afterRms={afterRms:F0} afterTailRms={afterTailRms:F0} "
+                + $"sha256={material.ContentSha256}");
 
             Assert.Null(await service.StopAsync());
             Assert.Single((await store.LoadAsync(note.NoteId)).Materials);
