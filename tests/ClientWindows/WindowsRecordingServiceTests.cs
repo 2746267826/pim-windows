@@ -234,9 +234,11 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             recordingsRoot,
             useOpus: true);
         var failOrdinaryPage = 1;
+        var armed = 0;
         OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
         {
-            if (!eos
+            if (Volatile.Read(ref armed) == 1
+                && !eos
                 && stage == OpusPageWriteStage.AfterWriteBeforeFlush
                 && Interlocked.Exchange(ref failOrdinaryPage, 0) == 1)
             {
@@ -250,6 +252,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             await service.StartAsync(note.NoteId);
             var recordingId = service.CurrentState.RecordingId;
             Assert.NotNull(recordingId);
+            Volatile.Write(ref armed, 1);
 
             captures.Last.Emit(ConstantPcmSamples(16_000, 8_000));
             captures.Last.Emit(ConstantPcmSamples(320, -8_000));
