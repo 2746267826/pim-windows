@@ -6,7 +6,7 @@ public sealed partial class ContractOperation
     public static readonly ContractOperation GetFileItems =
         new(ContractRequests.GetFileItems.Method, ContractRequests.GetFileItems.Path, "files/items",
             new ContractHeader[] {  },
-            new ContractQueryParameter[] { new("path", "plain-string", false), new("providerId", "uuid", false), new("page", "int32", false), new("pageSize", "int32", false), new("q", "plain-string", false), new("sort", "plain-string", false), new("order", "plain-string", false), new("type", "plain-string", false) },
+            new ContractQueryParameter[] { new("path", "plain-string", false), new("providerId", "uuid", false), new("page", "int32", false), new("pageSize", "int32", false), new("q", "plain-string", false), new("sort", "plain-string", false), new("order", "plain-string", false), new("type", "plain-string", false), new("expectedFolderId", "uuid", false) },
             new ContractHeader[] {  },
             null,
             new string[] { "application/json" },
