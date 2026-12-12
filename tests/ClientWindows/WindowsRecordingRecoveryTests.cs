@@ -197,6 +197,62 @@ public sealed class WindowsRecordingRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task FrozenLegacySealedWaveKeepsIdentitySamplesAndOriginalSha256()
+    {
+        const string frozenHex =
+            "524946463c00000057415645666d74201000000001000100803e0000007d0000020010"
+            + "006461746118000000640038ff2c0170fef401a8fdbc02e0fc840318fc4c0450fb";
+        const string frozenSha256 =
+            "b125de07d480e412689d2b6a662ba31afe5e6bcdd6dd62ce87b77470ffaf4907";
+        var note = await _store.CreateAsync("冻结旧 WAV");
+        var recordingId = Guid.NewGuid();
+        Directory.CreateDirectory(_recordings);
+        var wavPath = Path.Combine(_recordings, "legacy-sealed-01.wav");
+        var frozen = Convert.FromHexString(frozenHex);
+        await File.WriteAllBytesAsync(wavPath, frozen);
+        await File.WriteAllTextAsync(
+            wavPath + ".manifest.json",
+            $$"""
+              {
+                "schemaVersion": 1,
+                "noteId": "{{note.NoteId}}",
+                "recordingId": "{{recordingId}}",
+                "recordingNumber": 1,
+                "recordingSegment": 1,
+                "fileName": "legacy-sealed-01.wav",
+                "createdAt": "2026-11-22T00:00:00+00:00"
+              }
+              """);
+        Assert.Equal(
+            frozenSha256,
+            Convert.ToHexString(SHA256.HashData(frozen)).ToLowerInvariant());
+
+        var service = CreateService();
+        var report = await service.RecoverInterruptedRecordingsAsync();
+
+        Assert.Equal(1, report.RecoveredCount);
+        var reloaded = await _store.LoadAsync(note.NoteId);
+        var material = Assert.Single(reloaded.Materials);
+        Assert.Equal(LocalNoteMaterialKind.Recording, material.Kind);
+        Assert.Equal(recordingId, material.RecordingId);
+        Assert.Equal(1, material.RecordingSegment);
+        Assert.Equal(1, material.RecordingChunkIndex);
+        Assert.Equal(12L, material.RecordingSamples);
+        Assert.Equal("audio/wav", material.MediaType);
+        Assert.Equal(frozenSha256, material.ContentSha256);
+        var resolved = await _store.ResolveMaterialFileAsync(
+            note.NoteId,
+            material.MaterialId);
+        var imported = await File.ReadAllBytesAsync(resolved.AbsolutePath);
+        Assert.Equal(frozen, imported);
+        Assert.Equal(frozenSha256, Convert.ToHexString(SHA256.HashData(imported))
+            .ToLowerInvariant());
+        Assert.Equal(frozenSha256, material.ContentSha256);
+        Assert.False(File.Exists(wavPath));
+        Assert.False(File.Exists(wavPath + ".manifest.json"));
+    }
+
+    [Fact]
     public async Task SaveFailureKeepsOriginalArtifacts()
     {
         var note = await _store.CreateAsync("恢复保存失败");
