@@ -301,7 +301,11 @@ public sealed class OpusOggWriter : IRecordingWriter
         // A previous failed seal may have encoded a padding frame past
         // the tail; draining would run the cursor past the pending end.
         // FinishChunkLocked's clamp re-encodes the retained tail instead.
-        if (encodedPendingSamples <= pendingSamples)
+        // The same guard applies when the cursor sits exactly at the tail
+        // end: those packets are already encoded in full, so flushing them
+        // as ordinary pages below is enough and re-draining would only
+        // re-derive the same boundary.
+        if (encodedPendingSamples < pendingSamples)
         {
             DrainAcceptedPcmLocked();
         }
