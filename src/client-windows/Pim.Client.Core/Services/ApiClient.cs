@@ -132,6 +132,17 @@ public partial class ApiClient
         }
     }
 
+    internal (long Client, long Credential) CurrentScopeGeneration
+    {
+        get
+        {
+            lock (_clientSync)
+            {
+                return (_clientGeneration, _externalCredentialGeneration);
+            }
+        }
+    }
+
     internal bool IsSameDeployment(string baseUrl)
     {
         var normalized = NormalizeServerUrl(baseUrl);
@@ -411,7 +422,7 @@ public partial class ApiClient
 
         var previous = _operationLease.Value;
         _operationLease.Value = lease;
-        return new ApiOperationScope(this, previous);
+        return new ApiOperationScope(this, lease, previous);
     }
 
     internal void EnsureOperationScopeCurrent()
@@ -467,14 +478,19 @@ public partial class ApiClient
     internal sealed class ApiOperationScope : IDisposable
     {
         private readonly ApiClient _owner;
+        private readonly ClientLease _lease;
         private readonly ClientLease? _previous;
         private bool _disposed;
 
-        internal ApiOperationScope(ApiClient owner, ClientLease? previous)
+        internal ApiOperationScope(ApiClient owner, ClientLease lease, ClientLease? previous)
         {
             _owner = owner;
+            _lease = lease;
             _previous = previous;
         }
+
+        internal (long Client, long Credential) Generation
+            => (_lease.Generation, _lease.ExternalCredentialGeneration);
 
         public void Dispose()
         {

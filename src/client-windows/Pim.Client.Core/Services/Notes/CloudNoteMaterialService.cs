@@ -53,6 +53,35 @@ public sealed partial class CloudNoteMaterialService
     private readonly LocalNoteImportLimits _restoreLimits;
     private readonly Func<Guid, bool>? _isNoteRecording;
     private long _accountGeneration;
+    private readonly HashSet<UploadTicket> _uploads = [];
+    private readonly HashSet<UploadTicket> _exitReceipts = [];
+    private readonly HashSet<Guid> _pausedHere = [];
+    private readonly SemaphoreSlim _resumeGate = new(1, 1);
+    private readonly SemaphoreSlim _pauseGate = new(1, 1);
+    private bool _exitHold;
+
+    private sealed class UploadTicket(Guid noteId, Guid versionId, CloudNoteAccountScope account,
+        CancellationToken caller, LocalNoteCloudBinding? resume)
+    {
+        internal Guid NoteId { get; } = noteId;
+        internal Guid VersionId { get; } = versionId;
+        internal CloudNoteAccountScope Account { get; } = account;
+        internal Guid Attempt { get; } = Guid.NewGuid();
+        internal Guid TaskId { get; set; } = resume?.UploadTaskId ?? resume?.UploadAttemptId ?? Guid.NewGuid();
+        internal CancellationToken Caller { get; } = caller;
+        internal CancellationTokenSource Stop { get; } = new();
+        internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal volatile bool Pausing;
+        internal LocalNoteCloudBinding? Resume { get; } = resume;
+        internal LocalNoteCloudBinding? Before { get; set; }
+        internal bool ReadBefore { get; set; }
+        internal LocalNoteCloudBinding? Started { get; set; }
+        internal LocalNoteCloudBinding? Desired { get; set; }
+        internal LocalNoteCloudBinding? Saved { get; set; }
+        internal string? Source { get; set; }
+        internal int? PartSize { get; set; }
+        internal Dictionary<int, HashSet<int>> Parts { get; } = [];
+    }
 
     public CloudNoteMaterialService(ApiClient api, AuthService auth, LocalNoteStore store)
         : this(api, auth, store, null)
@@ -120,7 +149,7 @@ public sealed partial class CloudNoteMaterialService
     /// </summary>
     public event Action<LocalNoteCloudBinding>? UploadStateChanged;
 
-    public async Task<CloudNoteMaterialSyncResult> UploadVersionAsync(
+    public Task<CloudNoteMaterialSyncResult> UploadVersionAsync(
         Guid noteId,
         Guid versionId,
         bool userConfirmedStorage,
@@ -131,16 +160,61 @@ public sealed partial class CloudNoteMaterialService
             throw new InvalidOperationException("上传前必须由用户明确确认本次固定材料存入当前服务器。");
         }
 
+        return RunUploadAsync(noteId, versionId, null, cancellationToken);
+    }
+
+    private async Task<CloudNoteMaterialSyncResult> RunUploadAsync(Guid noteId, Guid versionId,
+        LocalNoteCloudBinding? resume, CancellationToken caller)
+    {
         using var operation = BeginOperation();
-        var account = operation.Account;
-        var attemptId = Guid.NewGuid();
-        var bundle = await _builder.BuildAsync(noteId, versionId, cancellationToken);
-        RequireOperationCurrent(operation);
+        if (resume is not null && (resume.ServerUrl != operation.Account.ServerUrl || resume.AccountId != operation.Account.AccountId))
+            throw new InvalidOperationException("上传回执不属于当前账号或服务器。");
+        var ticket = new UploadTicket(noteId, versionId, operation.Account, caller, resume);
+        lock (_uploads)
+        {
+            if (_exitHold || _uploads.Concat(_exitReceipts).Any(other => other.Account == ticket.Account && other.NoteId == noteId))
+                throw new InvalidOperationException("正在保全或上传这篇笔记，没有启动第二个任务。");
+            _uploads.Add(ticket);
+        }
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(caller, ticket.Stop.Token);
+            return await UploadCoreAsync(ticket, operation, linked.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_uploads)
+            {
+                if (ticket.Desired is not null && ticket.Saved is null) _exitReceipts.Add(ticket);
+                _uploads.Remove(ticket);
+                ticket.Finished.TrySetResult();
+            }
+            ticket.Stop.Dispose();
+        }
+    }
+
+    private async Task<CloudNoteMaterialSyncResult> UploadCoreAsync(UploadTicket ticket, CloudOperation operation,
+        CancellationToken cancellationToken)
+    {
+        var noteId = ticket.NoteId;
+        var versionId = ticket.VersionId;
+        var account = ticket.Account;
+        var attemptId = ticket.Attempt;
         var binding = await _store.LoadCloudBindingAsync(
             noteId,
             account.ServerUrl,
             account.AccountId,
-            cancellationToken);
+            ticket.Caller);
+        ticket.Before = binding;
+        ticket.ReadBefore = true;
+        if (ticket.Resume is { } resume && !SameReceipt(resume, binding))
+            throw new InvalidOperationException("暂停回执已被更新；不重放旧任务。");
+        if (binding?.LastVersionId == versionId)
+            ticket.TaskId = binding.UploadTaskId ?? binding.UploadAttemptId ?? ticket.TaskId;
+        var bundle = await _builder.BuildAsync(noteId, versionId, cancellationToken);
+        ticket.Source = SourceDigest(bundle);
+        if (binding?.LastVersionId == versionId && binding.UploadSourceSha256 is { } expected && expected != ticket.Source)
+            throw new InvalidDataException("固定版本与原上传任务的材料摘要不一致。");
         RequireOperationCurrent(operation);
         if (binding is not null
             && binding.LastVersionId == bundle.VersionId
@@ -163,6 +237,11 @@ public sealed partial class CloudNoteMaterialService
                     UploadAttemptId = null,
                     UploadError = null,
                     UploadCorrelationId = null,
+                    UploadTaskId = ticket.TaskId,
+                    UploadSourceSha256 = ticket.Source,
+                    ConfirmedUploadParts = null,
+                    UploadPartSize = null,
+                    NeedsUploadBaseLookup = false,
                 };
                 if (binding.UploadAttemptId is { } uploadAttemptId
                     && uploadAttemptId != Guid.Empty)
@@ -174,13 +253,17 @@ public sealed partial class CloudNoteMaterialService
                     {
                         NotifyUploadState(completedBinding);
                     }
+                    else throw new InvalidOperationException("旧任务的完成回执没有覆盖较新的上传。");
                 }
                 else if (!string.Equals(binding.Phase, "Uploaded", StringComparison.OrdinalIgnoreCase)
                     || binding.CurrentVersionId != completedBinding.CurrentVersionId)
                 {
-                    await _store.SaveCloudBindingAsync(completedBinding, cancellationToken);
+                    if (!await _store.SaveCloudBindingIfUnchangedAsync(completedBinding, binding, cancellationToken))
+                        throw new InvalidOperationException("旧任务的完成回执没有覆盖较新的上传。");
                     NotifyUploadState(completedBinding);
                 }
+                else completedBinding = binding;
+                ticket.Saved = completedBinding;
 
                 return new CloudNoteMaterialSyncResult(completed, completedBinding, existingVersions);
             }
@@ -188,11 +271,11 @@ public sealed partial class CloudNoteMaterialService
 
         Guid? baseVersionId;
         Guid? currentVersionId = binding?.CurrentVersionId;
-        if (binding?.LastVersionId == versionId)
+        if (binding?.LastVersionId == versionId && !binding.NeedsUploadBaseLookup)
         {
             baseVersionId = binding.BaseVersionId;
         }
-        else if (binding is not null)
+        else if (binding is not null && !binding.NeedsUploadBaseLookup)
         {
             baseVersionId = binding.CurrentVersionId;
         }
@@ -231,10 +314,13 @@ public sealed partial class CloudNoteMaterialService
             UpdatedAt = DateTimeOffset.UtcNow,
             UploadAttemptId = attemptId,
             UploadError = null,
+            UploadTaskId = ticket.TaskId,
+            UploadSourceSha256 = ticket.Source,
         };
-        await SaveUploadStateAsync(
-            uploadingBinding,
-            cancellationToken);
+        if (!await _store.SaveCloudBindingIfUnchangedAsync(uploadingBinding, binding, cancellationToken))
+            throw new InvalidOperationException("启动上传时已有较新的回执，没有覆盖。");
+        ticket.Started = uploadingBinding;
+        NotifyUploadState(uploadingBinding);
         try
         {
             RequireOperationCurrent(operation);
@@ -250,6 +336,7 @@ public sealed partial class CloudNoteMaterialService
             {
                 throw new InvalidDataException("服务器返回了不受支持的材料分片大小；本机固定版本保持不变。");
             }
+            ticket.PartSize = partSize;
 
             if (upload.Files.Count != bundle.Files.Count
                 || upload.Files.Select(file => file.Index).Distinct().Count() != bundle.Files.Count)
@@ -257,7 +344,13 @@ public sealed partial class CloudNoteMaterialService
                 throw new InvalidDataException("服务器材料文件数量或索引与本机固定清单不一致。");
             }
 
-            foreach (var serverFile in upload.Files.OrderBy(file => file.Index))
+            var orderedFiles = upload.Files.OrderBy(file => file.Index).ToArray();
+
+            // Capture every file's server-confirmed progress before uploading
+            // the first part. A pause can interrupt part 0 of the first file;
+            // the receipt must still prove what the server already confirmed
+            // for every other file in this exact fixed version.
+            foreach (var serverFile in orderedFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (serverFile.Index < 0 || serverFile.Index >= bundle.Files.Count)
@@ -288,7 +381,16 @@ public sealed partial class CloudNoteMaterialService
                 {
                     throw new InvalidDataException("服务器返回了无效或重复的已完成分片索引。");
                 }
+                ticket.Parts[serverFile.Index] = uploaded;
+            }
 
+            foreach (var serverFile in orderedFiles)
+            {
+                var localFile = bundle.Files[serverFile.Index];
+                var uploaded = ticket.Parts[serverFile.Index];
+                var expectedParts = localFile.SizeBytes == 0
+                    ? 0
+                    : checked((int)((localFile.SizeBytes + partSize - 1) / partSize));
                 for (var partIndex = 0; partIndex < expectedParts; partIndex++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -317,6 +419,7 @@ public sealed partial class CloudNoteMaterialService
                         ?? throw new InvalidDataException("服务器没有返回材料分片状态。");
                     RequireOperationCurrent(operation);
                     RequireSuccess(partResponse.Code, partResponse.Message);
+                    uploaded.Add(partIndex);
                 }
             }
 
@@ -346,6 +449,8 @@ public sealed partial class CloudNoteMaterialService
                 UpdatedAt = DateTimeOffset.UtcNow,
                 UploadAttemptId = null,
                 UploadError = null,
+                UploadTaskId = ticket.TaskId,
+                UploadSourceSha256 = ticket.Source,
             };
             if (!await _store.SaveCloudBindingIfAttemptAsync(
                     updatedBinding,
@@ -355,6 +460,7 @@ public sealed partial class CloudNoteMaterialService
                 throw new InvalidOperationException(
                     "上传期间已有新的上传任务；本次旧任务结果没有覆盖新的本机状态。");
             }
+            ticket.Saved = updatedBinding;
             NotifyUploadState(updatedBinding);
             try
             {
@@ -400,9 +506,9 @@ public sealed partial class CloudNoteMaterialService
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            if (ticket.Pausing || ticket.Saved is not null) throw;
             await SaveUploadFailureAsync(
-                uploadingBinding,
-                attemptId,
+                ticket,
                 "Cancelled",
                 "上传已取消；服务器可能保留已上传分片，可在同一固定版本上重试。",
                 CancellationToken.None);
@@ -410,10 +516,10 @@ public sealed partial class CloudNoteMaterialService
         }
         catch (Exception ex)
         {
+            if (ticket.Pausing || ticket.Saved is not null) throw;
             await SaveUploadFailureAsync(
-                uploadingBinding,
-                attemptId,
-                "Failed",
+                ticket,
+                ticket.Resume is not null && IsTemporaryUploadFailure(ex) ? "PausedForExit" : "Failed",
                 CloudNoteErrorMessage.Describe(ex),
                 CancellationToken.None,
                 (ex as NoteApiResponseException)?.CorrelationId);
@@ -1308,45 +1414,179 @@ public sealed partial class CloudNoteMaterialService
         return RequireResponse(response.Code, response.Message, response.Data);
     }
 
-    private async Task SaveUploadStateAsync(
-        LocalNoteCloudBinding binding,
-        CancellationToken cancellationToken)
+    public async Task PrepareUploadsForExitAsync(CancellationToken cancellationToken)
     {
-        await _store.SaveCloudBindingAsync(binding, cancellationToken);
-        NotifyUploadState(binding);
+        await _pauseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            UploadTicket[] pending;
+            lock (_uploads)
+            {
+                _exitHold = true;
+                foreach (var ticket in _uploads)
+                {
+                    _exitReceipts.Add(ticket);
+                    ticket.Pausing = !ticket.Caller.IsCancellationRequested;
+                }
+                pending = _exitReceipts.ToArray();
+            }
+            foreach (var ticket in pending.Where(item => item.Pausing))
+            {
+                try { ticket.Stop.Cancel(); }
+                catch (ObjectDisposedException) when (ticket.Finished.Task.IsCompleted) { }
+            }
+            foreach (var ticket in pending)
+            {
+                await ticket.Finished.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                await VerifyExitReceiptAsync(ticket, cancellationToken).ConfigureAwait(false);
+                lock (_uploads)
+                {
+                    _exitReceipts.Remove(ticket);
+                    if (ticket.Saved?.Phase == "PausedForExit") _pausedHere.Add(ticket.TaskId);
+                }
+            }
+        }
+        finally { _pauseGate.Release(); }
+    }
+
+    public void PreventNewUploadsForExit()
+    {
+        lock (_uploads) _exitHold = true;
+    }
+
+    public void AllowUploadsAfterExitFailure()
+    {
+        lock (_uploads)
+        {
+            _exitHold = false;
+            // A failed exit leaves the paused rows intact, but the same
+            // process must be able to resume them in place after the fault is
+            // cleared. A successful exit never reaches this method.
+            _pausedHere.Clear();
+        }
+    }
+
+    public async Task ResumePausedUploadsAsync(CancellationToken cancellationToken = default)
+    {
+        var account = CurrentAccountScope;
+        if (account is null) return;
+        var generation = AccountGeneration;
+        if (!await _resumeGate.WaitAsync(0, cancellationToken).ConfigureAwait(false)) return;
+        try
+        {
+            lock (_uploads) if (_exitHold) return;
+            var rows = await _store.ListCloudBindingsAsync(account.ServerUrl, account.AccountId, cancellationToken).ConfigureAwait(false);
+            List<Exception> errors = [];
+            foreach (var row in rows.Where(item => item.Phase == "PausedForExit" && item.UploadAttemptId is not null))
+            {
+                if (CurrentAccountScope != account || AccountGeneration != generation) return;
+                lock (_uploads)
+                {
+                    if (_exitHold) return;
+                    if (row.UploadTaskId is { } taskId && _pausedHere.Contains(taskId)) continue;
+                    if (_uploads.Any(item => item.NoteId == row.NoteId && item.Account == account)) continue;
+                }
+                try { await RunUploadAsync(row.NoteId, row.LastVersionId, row, cancellationToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception error) { errors.Add(error); }
+            }
+            if (errors.Count != 0) throw new AggregateException("部分原上传任务尚未恢复。", errors);
+        }
+        finally { _resumeGate.Release(); }
+    }
+
+    private static bool IsTemporaryUploadFailure(Exception error) =>
+        error is TimeoutException or OperationCanceledException
+        || error is HttpRequestException request && (request.StatusCode is null || (int)request.StatusCode >= 500
+            || (int)request.StatusCode is 408 or 429);
+
+    private static string SourceDigest(ServerNoteMaterialBundle bundle)
+    {
+        var input = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(bundle.InputJson));
+        var manifest = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(bundle.ManifestJson));
+        return Convert.ToHexString(SHA256.HashData([.. input, .. manifest]));
+    }
+
+    private static bool SameReceipt(LocalNoteCloudBinding expected, LocalNoteCloudBinding? actual)
+        => actual is not null && expected.NoteId == actual.NoteId && expected.LastVersionId == actual.LastVersionId
+            && expected.ServerUrl == actual.ServerUrl && expected.AccountId == actual.AccountId
+            && expected.UploadAttemptId == actual.UploadAttemptId && expected.UploadTaskId == actual.UploadTaskId
+            && expected.UpdatedAt == actual.UpdatedAt && expected.Phase == actual.Phase
+            && expected.CurrentVersionId == actual.CurrentVersionId && expected.BaseVersionId == actual.BaseVersionId
+            && expected.HasConflict == actual.HasConflict
+            && expected.UploadSourceSha256 == actual.UploadSourceSha256 && expected.UploadPartSize == actual.UploadPartSize
+            && expected.NeedsUploadBaseLookup == actual.NeedsUploadBaseLookup
+            && (expected.ConfirmedUploadParts is null ? actual.ConfirmedUploadParts is null :
+                actual.ConfirmedUploadParts is { } parts && parts.Count == expected.ConfirmedUploadParts.Count
+                && expected.ConfirmedUploadParts.All(pair => parts.TryGetValue(pair.Key, out var indexes)
+                    && indexes.SequenceEqual(pair.Value)));
+
+    private async Task VerifyExitReceiptAsync(UploadTicket ticket, CancellationToken cancellationToken)
+    {
+        var disk = await _store.LoadCloudBindingAsync(ticket.NoteId, ticket.Account.ServerUrl,
+            ticket.Account.AccountId, cancellationToken).ConfigureAwait(false);
+        if (ticket.Saved is not null && !SameReceipt(ticket.Saved, disk))
+            throw new IOException("原上传任务的持久回执已不同，未覆盖新任务。");
+        if (ticket.Saved is { Phase: not ("Failed" or "Cancelled" or "PausedForExit") }) return;
+
+        var bundle = await _builder.BuildAsync(ticket.NoteId, ticket.VersionId, cancellationToken).ConfigureAwait(false);
+        var source = SourceDigest(bundle);
+        if ((ticket.Source ?? ticket.Resume?.UploadSourceSha256) is { } expected && source != expected)
+            throw new IOException("原笔记固定版本的材料摘要已不同，未确认暂停。");
+        if (ticket.Saved is not null) return;
+        var before = ticket.Started ?? ticket.Before;
+        if (!ticket.ReadBefore && disk is not null)
+            throw new IOException("启动时未能读取原上传绑定，未覆盖现有任务。");
+        var desired = ticket.Desired ??= (ticket.Started ?? new LocalNoteCloudBinding
+        {
+            NoteId = ticket.NoteId, LastVersionId = ticket.VersionId,
+            AccountId = ticket.Account.AccountId, ServerUrl = ticket.Account.ServerUrl,
+            BaseVersionId = before?.LastVersionId == ticket.VersionId ? before.BaseVersionId : before?.CurrentVersionId,
+            CurrentVersionId = before?.CurrentVersionId,
+            NeedsUploadBaseLookup = before is null || before.NeedsUploadBaseLookup,
+            Phase = "Uploading", UpdatedAt = DateTimeOffset.UtcNow
+        }) with
+        {
+            Phase = ticket.Pausing ? "PausedForExit" : "Cancelled",
+            UploadTaskId = ticket.TaskId, UploadAttemptId = ticket.Attempt, UploadSourceSha256 = source,
+            UploadPartSize = ticket.PartSize ?? ticket.Resume?.UploadPartSize,
+            ConfirmedUploadParts = ticket.PartSize is null ? ticket.Resume?.ConfirmedUploadParts :
+                ticket.Parts.ToDictionary(pair => pair.Key, pair => pair.Value.Order().ToArray()),
+            UpdatedAt = DateTimeOffset.UtcNow,
+        };
+        if (!SameReceipt(desired, disk)
+            && !await _store.SaveCloudBindingIfUnchangedAsync(desired, before, cancellationToken).ConfigureAwait(false))
+            throw new IOException("暂停期间原任务已被替换，没有覆盖较新的上传回执。");
+        var readback = await _store.LoadCloudBindingAsync(ticket.NoteId, ticket.Account.ServerUrl,
+            ticket.Account.AccountId, cancellationToken).ConfigureAwait(false);
+        if (!SameReceipt(desired, readback)) throw new IOException("无法回读本次上传暂停的持久状态。");
+        ticket.Saved = desired;
+        NotifyUploadState(desired);
     }
 
     private async Task SaveUploadFailureAsync(
-        LocalNoteCloudBinding uploading,
-        Guid attemptId,
+        UploadTicket ticket,
         string phase,
         string error,
         CancellationToken cancellationToken,
         string? correlationId = null)
     {
-        var failed = uploading with
+        var failed = ticket.Started! with
         {
             Phase = phase,
-            UploadAttemptId = attemptId,
+            UploadAttemptId = ticket.Attempt,
+            UploadPartSize = ticket.PartSize,
+            ConfirmedUploadParts = ticket.PartSize is null ? null :
+                ticket.Parts.ToDictionary(pair => pair.Key, pair => pair.Value.Order().ToArray()),
             UploadError = NoteProcessingStatusView.SanitizeUserVisibleText(error),
             UploadCorrelationId = correlationId,
             UpdatedAt = DateTimeOffset.UtcNow,
         };
-        try
-        {
-            if (await _store.SaveCloudBindingIfAttemptAsync(
-                    failed,
-                    attemptId,
-                    cancellationToken).ConfigureAwait(false))
-            {
-                NotifyUploadState(failed);
-            }
-        }
-        catch
-        {
-            // The upload error must reach the caller even if writing the local
-            // failure state is itself interrupted.
-        }
+        ticket.Desired = failed;
+        if (!await _store.SaveCloudBindingIfAttemptAsync(failed, ticket.Attempt, cancellationToken).ConfigureAwait(false))
+            throw new IOException("上传状态未保存：原任务已被替换。");
+        ticket.Saved = failed;
+        NotifyUploadState(failed);
     }
 
     private void NotifyUploadState(LocalNoteCloudBinding binding)

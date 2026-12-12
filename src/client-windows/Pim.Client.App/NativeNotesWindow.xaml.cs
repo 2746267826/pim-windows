@@ -309,6 +309,7 @@ public partial class NativeNotesWindow : Window
     private sealed class UploadOperation : IDisposable
     {
         private readonly CancellationTokenSource _cts = new();
+        public TaskCompletionSource Settled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public CancellationToken Token => _cts.Token;
 
@@ -396,6 +397,11 @@ public partial class NativeNotesWindow : Window
     {
         ApplyResponsiveLayout();
         await EnsureInitialLibraryLoadAsync();
+        try { await _cloud.ResumePausedUploadsAsync(); }
+        catch (Exception error)
+        {
+            if (!_closed) CloudStatusText.Text = $"原上传任务尚未恢复：{CloudNoteErrorMessage.Describe(error.GetBaseException())}";
+        }
     }
 
     private Task EnsureInitialLibraryLoadAsync()
@@ -691,13 +697,20 @@ public partial class NativeNotesWindow : Window
         }
         finally
         {
+            operation.Settled.TrySetResult();
             _uploadOperations.Remove(noteId);
-            operation.Dispose();
-            FindNoteRow(noteId)?.SetUploadActive(false);
-            if (!_closed)
+            try
             {
-                _noteStatusCache.Clear();
-                await RefreshNotesAsync(SearchBox.Text);
+                FindNoteRow(noteId)?.SetUploadActive(false);
+                if (!_closed)
+                {
+                    _noteStatusCache.Clear();
+                    await RefreshNotesAsync(SearchBox.Text);
+                }
+            }
+            finally
+            {
+                operation.Dispose();
             }
         }
     }
@@ -739,7 +752,8 @@ public partial class NativeNotesWindow : Window
         }
 
         row.SetCloudBinding(binding);
-        row.SetUploadActive(_uploadOperations.ContainsKey(binding.NoteId));
+        row.SetUploadActive(string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase)
+            && _uploadOperations.ContainsKey(binding.NoteId));
         if (_current?.NoteId != binding.NoteId)
         {
             return;
@@ -757,6 +771,10 @@ public partial class NativeNotesWindow : Window
             CloudStatusText.Text = string.IsNullOrWhiteSpace(error)
                 ? "上次上传已取消；已上传分片仍保留，可在本篇重试。"
                 : $"上次上传已取消：{error}";
+        }
+        else if (string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase))
+        {
+            CloudStatusText.Text = "退出时已暂停；重开会核对服务端已确认分片，也可在原篇重试续传。";
         }
     }
 
@@ -5397,6 +5415,31 @@ public partial class NativeNotesWindow : Window
         }
     }
 
+    internal async Task PrepareDraftForExitAsync(CancellationToken cancellationToken = default)
+    {
+        if (_loading || _closing || _finishing || _materialImportInFlight || _operations.IsFinishing)
+            throw new InvalidOperationException("笔记正在打开、保存或导入材料，请稍后重试。");
+        if (_inlineHandwritingOpenInFlight > 0 || HasOpenInlineHandwritingEditor())
+            throw new InvalidOperationException("请先保存或取消当前手写原稿。");
+        if (_cloudUi.IsDraftDirty)
+            throw new InvalidOperationException("云端结果还有未保存的人工修订，请先保存或取消。");
+        _saveTimer.Stop();
+        var result = await _operations.FinishAsync(async () =>
+        {
+            if (!await SavePendingCoreAsync(null, cancellationToken))
+                throw new IOException("笔记正文未保存，原输入仍保留。" + NoticeDetailsText.Text);
+        }, cancellationToken);
+        if (!result.Succeeded)
+            throw result.Failure ?? new InvalidOperationException("笔记仍在保存，尚不能退出。");
+    }
+
+    internal async Task PrepareUploadsForExitAsync(CancellationToken cancellationToken)
+    {
+        var ui = Task.WhenAll(_uploadOperations.Values.Select(upload => upload.Settled.Task));
+        await _cloud.PrepareUploadsForExitAsync(cancellationToken);
+        await ui.WaitAsync(cancellationToken);
+    }
+
     private async Task<bool> SavePendingAsync()
     {
         _saveTimer.Stop();
@@ -5423,7 +5466,9 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    private async Task<bool> SavePendingCoreAsync(Func<Task>? retry = null)
+    private async Task<bool> SavePendingCoreAsync(
+        Func<Task>? retry = null,
+        CancellationToken cancellationToken = default)
     {
         if (_current is null || _loading)
         {
@@ -5451,7 +5496,7 @@ public partial class NativeNotesWindow : Window
         _savingEditorContents = true;
         try
         {
-            _current = await _store.SaveAsync(_current.NoteId, title, markdown);
+            _current = await _store.SaveAsync(_current.NoteId, title, markdown, cancellationToken);
             UpdateMaterials(rebuildFlow: false);
             UpdateWindowChrome();
             SaveStateText.Text = "已保存为新的本机固定版本";
@@ -5459,6 +5504,10 @@ public partial class NativeNotesWindow : Window
             await RefreshNotesAsync(SearchBox.Text);
             await RefreshVersionsAsync(_current.NoteId, _current.CurrentVersionId);
             return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

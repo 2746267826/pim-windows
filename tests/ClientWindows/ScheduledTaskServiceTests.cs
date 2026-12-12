@@ -236,6 +236,7 @@ public class ScheduledTaskServiceTests
         Assert.True(ok);
         Assert.Contains("highest", fake.Calls[0]);
         Assert.Contains(ScheduledTaskService.KeyStatsTaskPath, fake.Calls[0]);
+        Assert.Equal("\"C:\\Program Files\\PIM\\KeyStats.exe\"", fake.Calls[0][Array.IndexOf(fake.Calls[0], "/tr") + 1]);
     }
 
     [Fact]
@@ -286,7 +287,6 @@ public class ScheduledTaskServiceTests
         var trIndex = Array.IndexOf(fake.Calls[0], "/tr");
         Assert.True(trIndex >= 0);
         var trValue = fake.Calls[0][trIndex + 1];
-        Assert.Contains(path, trValue);
-        Assert.StartsWith("\"", trValue);
+        Assert.Equal($"\"{path}\" --background", trValue);
     }
 }

@@ -838,6 +838,16 @@ public partial class StatusWindow : Window
             return;
         }
 
+        // Capture the exact task before Set() can upgrade an enabled legacy
+        // no-argument task to --background. Rolling back with Set(true) would
+        // treat that upgraded action as success even though the original task
+        // definition was replaced.
+        var taskSnapshot = enabled
+            && previousState == ScheduledTaskState.Enabled
+            && AutoStartManager.TestSetter is null
+            ? TaskSchedulerAutoStartManager.TryCaptureDaemonTaskSnapshot()
+            : null;
+
         var ok = AutoStartManager.Set(enabled);
         if (!ok)
         {
@@ -898,7 +908,9 @@ public partial class StatusWindow : Window
 
         Pim.Client.App.Services.Logger.Warn(
             $"Failed to persist auto-start={enabled}: {saveError}");
-        var rollbackOk = AutoStartManager.Set(previousRegistered);
+        var rollbackOk = taskSnapshot is not null
+            ? TaskSchedulerAutoStartManager.TryRestoreDaemonTaskSnapshot(taskSnapshot)
+            : AutoStartManager.Set(previousRegistered);
         var actualState = rollbackOk
             ? previousRegistered
                 ? ScheduledTaskState.Enabled

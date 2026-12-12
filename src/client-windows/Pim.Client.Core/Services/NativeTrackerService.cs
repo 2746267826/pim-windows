@@ -16,7 +16,10 @@ public sealed class NativeTrackerService : IDisposable
     private readonly IWindowResolver _windowResolver;
     private readonly IIdleDetector _idleDetector;
     private readonly BrowserBridgeService _bridge;
-    private readonly TrackerSessionManager _sessionManager;
+    private TrackerSessionManager _sessionManager;
+    private readonly object _captureGate = new();
+    private TrackerExitOutbox? _outbox;
+    private TrackerQueueOwner? _captureOwner;
     private readonly TrackerStateManager _stateManager;
     private readonly TrackerLogger _logger;
     private readonly TrackerHistoryStore? _historyStore;
@@ -54,6 +57,9 @@ public sealed class NativeTrackerService : IDisposable
     private Task? _healthTask;
     private Task? _browserTask;
     private Task? _siteUploadTask;
+    private DateTimeOffset? _exitCheckpoint;
+    private bool _exitStateSaved;
+    private readonly Dictionary<TrackerSession, Task> _historyWrites = new(ReferenceEqualityComparer.Instance);
     private DateTimeOffset _startedAt;
     private DateTimeOffset _lastPollTime;
     private DateTimeOffset _lastEmittedEventEnd = DateTimeOffset.MinValue;
@@ -61,6 +67,17 @@ public sealed class NativeTrackerService : IDisposable
     private IntPtr _hookHandle = IntPtr.Zero;
     private IntPtr _hookHandle2 = IntPtr.Zero;
     private Win32Hook.WinEventProc? _hookCallback;
+    private readonly object _hookReleaseLock = new();
+    private bool _hookOneReleased = true;
+    private bool _hookTwoReleased = true;
+    private bool _hookReleasePending;
+    private string? _hookReleaseError;
+    private bool _hookReleaseRetried;
+
+    // Test seams: the hosted Windows regression drives both hook releases with
+    // one real success and one first-attempt failure. Null in production.
+    internal static Func<(IntPtr First, IntPtr Second)>? TestHookRegistration { get; set; }
+    internal static Func<IntPtr, bool>? TestUnhook { get; set; }
 
     public Action<string>? Log { get; set; }
 
@@ -106,13 +123,13 @@ public sealed class NativeTrackerService : IDisposable
     /// </para>
     /// </summary>
     public int PendingUploadCount =>
-        _uploadQueue.Count
+        (_outbox?.Count ?? 0) + _uploadQueue.Count
         + _siteUploadQueue.Count
         + (int)Interlocked.Read(ref _inFlightUploadCount)
         + _bridge.SiteEventsPendingInChannel;
 
     /// <summary>正在上传中（已出队、尚未确认结果）的事件数。</summary>
-    public long InFlightUploadCount => Interlocked.Read(ref _inFlightUploadCount);
+    public long InFlightUploadCount => Interlocked.Read(ref _inFlightUploadCount) + (_outbox?.InFlight ?? 0);
     public string? SiteLastError { get { lock (_siteStatsLock) return _siteLastError; } }
     public double? SiteLastEventAgeSeconds
     {
@@ -145,7 +162,7 @@ public sealed class NativeTrackerService : IDisposable
         _bridge = bridge ?? new BrowserBridgeService(_config.BrowserBridgePort, _logger);
         _stateManager = stateManager ?? new TrackerStateManager();
         _sessionManager = new TrackerSessionManager(_config, _logger);
-        _sessionManager.SessionClosed += OnSessionClosed;
+        _sessionManager.SessionClosed += session => OnSessionClosed(session, null);
         _startedAt = _timeProvider.GetUtcNow();
         _lastPollTime = _startedAt;
     }
@@ -183,13 +200,41 @@ public sealed class NativeTrackerService : IDisposable
         try { _bridge.Start(); _logger.Info("Tracker", "BrowserBridge started"); } catch (Exception ex) { _logger.Error("Tracker", "BrowserBridge failed to start", ex); }
 
         _pollTask = Task.Run(() => PollLoopAsync(_cts.Token));
-        _hookTask = Task.Run(() => HookLoopAsync(_cts.Token));
+        _hookTask = Task.Factory.StartNew(() => HookLoop(_cts.Token), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
         _uploadTask = Task.Run(() => UploadLoopAsync(_cts.Token));
         _healthTask = Task.Run(() => HealthLoopAsync(_cts.Token));
         _siteUploadTask = Task.Run(() => SiteUploadLoopAsync(_cts.Token));
         _browserTask = Task.Run(() => BrowserLoopAsync(_cts.Token));
 
         _logger.Info("Tracker", "NativeTrackerService started");
+    }
+
+    public void UseExitOutbox(string root, Func<string?> currentAccount)
+    {
+        if (_running || _outbox is not null) throw new InvalidOperationException("采集开始后不能移动待传队列。");
+        _outbox = new TrackerExitOutbox(root, _api, currentAccount);
+        _bridge.CaptureOwner = () => _outbox.Owner;
+        RotateCaptureOwner();
+        _api.ExternalScopeChanged += RotateCaptureOwner;
+    }
+
+    private void RotateCaptureOwner()
+    {
+        lock (_captureGate)
+        {
+            if (_outbox is null || _cts.IsCancellationRequested) return;
+            var owner = _outbox.Owner;
+            if (owner == _captureOwner) return;
+            var now = _timeProvider.GetUtcNow();
+            _sessionManager.CloseCurrent(now);
+            _sessionManager = new TrackerSessionManager(_config, _logger, _timeProvider);
+            _sessionManager.SessionClosed += session => OnSessionClosed(session, owner);
+            _captureOwner = owner;
+            _lastWindow = null;
+            _lastPollTime = now;
+            _lastEmittedEventEnd = DateTimeOffset.MinValue;
+        }
     }
 
     public async Task StopAsync(TimeSpan timeout, CancellationToken ct = default)
@@ -227,6 +272,68 @@ public sealed class NativeTrackerService : IDisposable
             try { _cts.Cancel(); } catch { }
             try { _bridge.Stop(); } catch { }
         }
+    }
+
+    public async Task StopForExitAsync(CancellationToken cancellationToken)
+    {
+        await _bridge.StopForExitAsync(cancellationToken).ConfigureAwait(false);
+        _running = false;
+        _cts.Cancel();
+        var loops = new[] { _pollTask, _hookTask, _uploadTask, _healthTask, _browserTask, _siteUploadTask };
+        var stopped = Task.WhenAll(loops.OfType<Task>());
+        try { await stopped.WaitAsync(cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (stopped.IsCanceled && !cancellationToken.IsCancellationRequested) { }
+
+        if (_hookReleasePending)
+        {
+            // The hook loop recorded which hooks it actually released. The first
+            // exit attempt reports that failure without touching the remaining
+            // hook; a later attempt in the same process retries only the rest.
+            if (!_hookReleaseRetried)
+            {
+                _hookReleaseRetried = true;
+                throw new IOException(
+                    _hookReleaseError ?? "Windows 未确认释放采集钩子。");
+            }
+
+            if (!TryReleaseHooks(out var releaseError))
+            {
+                throw new IOException(
+                    releaseError ?? "Windows 未确认释放采集钩子。");
+            }
+        }
+
+        if (_pollTask is not null && _exitCheckpoint is null)
+        {
+            var now = _timeProvider.GetUtcNow();
+            _sessionManager.CloseCurrent(now);
+            _exitCheckpoint = now;
+        }
+        if (_exitCheckpoint is { } checkpoint && !_exitStateSaved)
+        {
+            _stateManager.SaveState(checkpoint, checkpoint, Environment.MachineName);
+            var saved = _stateManager.LoadState();
+            if (saved?.LastPollTime != checkpoint || saved.LastActiveTime != checkpoint
+                || saved.DeviceId != Environment.MachineName)
+                throw new IOException("无法回读本次采集停止检查点，请检查本机目录后重试。");
+            _exitStateSaved = true;
+        }
+        Task[] history;
+        lock (_historyWrites)
+        {
+            foreach (var failed in _historyWrites.Where(pair => pair.Value.IsFaulted).Select(pair => pair.Key).ToArray())
+                TrackHistoryWrite(failed);
+            history = _historyWrites.Values.ToArray();
+        }
+        await Task.WhenAll(history).WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_outbox is not null)
+        {
+            DrainScopedSiteEvents();
+            await _outbox.SaveAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        if (PendingUploadCount != 0)
+            throw new IOException($"还有 {PendingUploadCount} 条本机采集事件未取得持久队列回执；原队列仍保留。");
     }
 
     public void HandleSuspend()
@@ -267,6 +374,12 @@ public sealed class NativeTrackerService : IDisposable
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         linkedCts.CancelAfter(timeout);
+
+        if (_outbox is not null)
+        {
+            while (await _outbox.SendAsync(false, _config.UploadBatchSize, linkedCts.Token).ConfigureAwait(false) > 0) { }
+            return;
+        }
 
         while (!_uploadQueue.IsEmpty && !linkedCts.IsCancellationRequested)
         {
@@ -325,33 +438,35 @@ public sealed class NativeTrackerService : IDisposable
         }
     }
 
-    private void OnSessionClosed(TrackerSession session)
+    private void OnSessionClosed(TrackerSession session, TrackerQueueOwner? owner)
     {
         var evs = SessionToEvents(session, session.EndedAt ?? DateTimeOffset.UtcNow);
         foreach (var e in evs)
         {
-            EnqueueEventSafely(e);
+            EnqueueEventSafely(e, owner);
         }
 
         if (_historyStore is not null)
         {
-            _ = RecordHistoryAsync(session);
+            lock (_historyWrites) TrackHistoryWrite(session);
         }
     }
 
-    private async Task RecordHistoryAsync(TrackerSession session)
+    private void TrackHistoryWrite(TrackerSession session)
     {
-        try
+        var write = _historyStore!.AppendAsync(session);
+        _historyWrites[session] = write;
+        _ = write.ContinueWith(done =>
         {
-            await _historyStore!.AppendAsync(session).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger.Warn("Tracker", $"History append failed: {ex.Message}");
-        }
+            if (done.IsFaulted)
+                _logger.Warn("Tracker", $"History append failed: {done.Exception!.GetBaseException().Message}");
+            else if (done.IsCompletedSuccessfully)
+                lock (_historyWrites)
+                    if (_historyWrites.GetValueOrDefault(session) == done) _historyWrites.Remove(session);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
-    private void EnqueueEventSafely(TrackerEventDto ev)
+    private void EnqueueEventSafely(TrackerEventDto ev, TrackerQueueOwner? owner = null)
     {
         if (DateTimeOffset.TryParse(ev.Timestamp, out var ts))
         {
@@ -373,7 +488,8 @@ public sealed class NativeTrackerService : IDisposable
                 _lastEmittedEventEnd = end;
             }
         }
-        _uploadQueue.Enqueue(ev);
+        if (_outbox is null) _uploadQueue.Enqueue(ev);
+        else _outbox.Add(owner ?? _captureOwner!, ev);
     }
 
     private void EnqueueGapChunks(DateTimeOffset gapStart, DateTimeOffset gapEnd, bool isStartup)
@@ -595,6 +711,15 @@ public sealed class NativeTrackerService : IDisposable
 
     public Task DoPollAsync(CancellationToken ct = default)
     {
+        lock (_captureGate)
+        {
+            RotateCaptureOwner();
+            return PollCore(ct);
+        }
+    }
+
+    private Task PollCore(CancellationToken ct)
+    {
         try
         {
             var now = _timeProvider.GetUtcNow();
@@ -665,8 +790,17 @@ public sealed class NativeTrackerService : IDisposable
         return Task.CompletedTask;
     }
 
-    private async Task HookLoopAsync(CancellationToken ct)
+    private void HookLoop(CancellationToken ct)
     {
+        lock (_hookReleaseLock)
+        {
+            _hookOneReleased = true;
+            _hookTwoReleased = true;
+            _hookReleasePending = false;
+            _hookReleaseError = null;
+            _hookReleaseRetried = false;
+        }
+
         if (!OperatingSystem.IsWindows())
         {
             _logger.Warn("Tracker", "Hook not supported on non-Windows, using poll-only mode");
@@ -678,8 +812,7 @@ public sealed class NativeTrackerService : IDisposable
         {
             _logger.Info("Tracker", "Registering Win32 hooks EVENT_SYSTEM_FOREGROUND and EVENT_OBJECT_NAMECHANGE");
             _hookCallback = OnWinEvent;
-            var hook1 = Win32Hook.TryRegister(0x0003, 0x0003, _hookCallback);
-            var hook2 = Win32Hook.TryRegister(0x800C, 0x800C, _hookCallback);
+            var (hook1, hook2) = Win32Hook.Register(_hookCallback);
 
             if (hook1 == IntPtr.Zero && hook2 == IntPtr.Zero)
             {
@@ -690,13 +823,18 @@ public sealed class NativeTrackerService : IDisposable
 
             _hookHandle = hook1;
             _hookHandle2 = hook2;
+            lock (_hookReleaseLock)
+            {
+                _hookOneReleased = hook1 == IntPtr.Zero;
+                _hookTwoReleased = hook2 == IntPtr.Zero;
+            }
             lock (_statsLock) _hookActive = true;
             _logger.Info("Tracker", $"Hook registered successfully h1={hook1} h2={hook2}");
 
             while (!ct.IsCancellationRequested)
             {
-                Win32Hook.PumpMessages(100);
-                await Task.Delay(100, ct).ConfigureAwait(false);
+                Win32Hook.PumpMessages();
+                ct.WaitHandle.WaitOne(100);
             }
         }
         catch (OperationCanceledException) { }
@@ -707,8 +845,90 @@ public sealed class NativeTrackerService : IDisposable
         }
         finally
         {
-            try { Win32Hook.Unhook(_hookHandle); } catch { }
-            try { Win32Hook.Unhook(_hookHandle2); } catch { }
+            try
+            {
+                if (!TryReleaseHooks(out var releaseError))
+                {
+                    _logger.Warn(
+                        "Tracker",
+                        releaseError ?? "Windows 未确认释放采集钩子。");
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (_hookReleaseLock)
+                {
+                    _hookReleasePending = true;
+                    _hookReleaseError = $"Windows 未确认释放采集钩子：{ex.Message}";
+                }
+                lock (_statsLock)
+                {
+                    _hookActive = true;
+                    _lastError = ex.Message;
+                }
+                _logger.Error("Tracker", "Hook release failed", ex);
+            }
+        }
+    }
+
+    private bool TryReleaseHooks(out string? error)
+    {
+        lock (_hookReleaseLock)
+        {
+            List<string> failures = [];
+            if (!_hookOneReleased && _hookHandle != IntPtr.Zero)
+            {
+                try
+                {
+                    if (Win32Hook.Unhook(_hookHandle))
+                    {
+                        _hookOneReleased = true;
+                    }
+                    else
+                    {
+                        failures.Add(
+                            $"Windows 未确认释放采集钩子 1（handle={_hookHandle}）。");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(
+                        $"Windows 未确认释放采集钩子 1（handle={_hookHandle}）：{ex.Message}");
+                }
+            }
+
+            if (!_hookTwoReleased && _hookHandle2 != IntPtr.Zero)
+            {
+                try
+                {
+                    if (Win32Hook.Unhook(_hookHandle2))
+                    {
+                        _hookTwoReleased = true;
+                    }
+                    else
+                    {
+                        failures.Add(
+                            $"Windows 未确认释放采集钩子 2（handle={_hookHandle2}）。");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(
+                        $"Windows 未确认释放采集钩子 2（handle={_hookHandle2}）：{ex.Message}");
+                }
+            }
+
+            _hookReleasePending = !_hookOneReleased || !_hookTwoReleased;
+            _hookReleaseError = failures.Count == 0 ? null : string.Join(" ", failures);
+            if (!_hookReleasePending)
+            {
+                _hookHandle = IntPtr.Zero;
+                _hookHandle2 = IntPtr.Zero;
+            }
+
+            lock (_statsLock) _hookActive = _hookReleasePending;
+            error = _hookReleaseError;
+            return !_hookReleasePending;
         }
     }
 
@@ -723,8 +943,12 @@ public sealed class NativeTrackerService : IDisposable
             _lastHookEventTime = now;
             var window = _windowResolver.GetForegroundWindowInfo();
             if (window is null) return;
-            _sessionManager.HandleWindowChange(window, now);
-            _lastWindow = window;
+            lock (_captureGate)
+            {
+                RotateCaptureOwner();
+                _sessionManager.HandleWindowChange(window, now);
+                _lastWindow = window;
+            }
             _logger.Debug("Tracker", $"Hook event {eventType:X} window {window.AppName} title {window.WindowTitle}");
         }
         catch (Exception ex)
@@ -743,6 +967,12 @@ public sealed class NativeTrackerService : IDisposable
             List<TrackerEventDto>? batch = null;
             try
             {
+                if (_outbox is not null)
+                {
+                    var count = await _outbox.SendAsync(false, _config.UploadBatchSize, ct).ConfigureAwait(false);
+                    if (count > 0) lock (_statsLock) { _eventsUploaded += count; _lastError = null; }
+                    continue;
+                }
                 if (_uploadQueue.IsEmpty) continue;
                 batch = new List<TrackerEventDto>();
                 while (batch.Count < _config.UploadBatchSize && _uploadQueue.TryDequeue(out var ev))
@@ -776,7 +1006,11 @@ public sealed class NativeTrackerService : IDisposable
                     batch = null;
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                if (batch is not null) foreach (var item in batch) _uploadQueue.Enqueue(item);
+                break;
+            }
             catch (HttpRequestException ex)
             {
                 lock (_statsLock) { _uploadFailures++; _lastError = ex.Message; }
@@ -850,6 +1084,13 @@ public sealed class NativeTrackerService : IDisposable
             List<SiteEventDto>? batch = null;
             try
             {
+                if (_outbox is not null)
+                {
+                    DrainScopedSiteEvents();
+                    var count = await _outbox.SendAsync(true, _config.UploadBatchSize, ct).ConfigureAwait(false);
+                    if (count > 0) lock (_siteStatsLock) { _siteEventsUploaded += count; _siteLastError = null; }
+                    continue;
+                }
                 var drained = 0;
                 while (drained < 5000 && _bridge.SiteReader.TryRead(out var ev))
                 {
@@ -900,7 +1141,11 @@ public sealed class NativeTrackerService : IDisposable
                     batch = null;
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                if (batch is not null) foreach (var item in batch) _siteUploadQueue.Enqueue(item);
+                break;
+            }
             catch (HttpRequestException ex)
             {
                 lock (_siteStatsLock) { _siteUploadFailures++; _siteLastError = ex.Message; }
@@ -978,7 +1223,12 @@ public sealed class NativeTrackerService : IDisposable
         {
             await foreach (var hb in _bridge.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
-                _sessionManager.UpdateBrowserHeartbeat(hb);
+                lock (_captureGate)
+                {
+                    RotateCaptureOwner();
+                    if (_outbox is null || _bridge.OwnerOf(hb) == _captureOwner)
+                        _sessionManager.UpdateBrowserHeartbeat(hb);
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -990,10 +1240,25 @@ public sealed class NativeTrackerService : IDisposable
 
     public void Dispose()
     {
+        _api.ExternalScopeChanged -= RotateCaptureOwner;
         try { Stop(); } catch { }
         _cts.Dispose();
         _bridge.Dispose();
         _logger.Dispose();
+    }
+
+    private void DrainScopedSiteEvents()
+    {
+        while (_bridge.SiteReader.TryRead(out var item))
+        {
+            if (string.IsNullOrEmpty(item.Date))
+            {
+                var when = item.EndMs ?? item.StartMs;
+                item.Date = (when is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime()
+                    : _timeProvider.GetLocalNow()).ToString("yyyy-MM-dd");
+            }
+            _outbox!.Add(_bridge.OwnerOf(item), ToWireSiteEvent(item));
+        }
     }
 
     /// <summary>上传批次的"在途"作用域：无论成功、重排还是抛异常，退出时都会把计数还原。</summary>
@@ -1014,13 +1279,24 @@ public sealed class NativeTrackerService : IDisposable
 
     private static class Win32Hook
     {
+        public static (IntPtr First, IntPtr Second) Register(WinEventProc proc)
+        {
+            var test = NativeTrackerService.TestHookRegistration;
+            if (test is not null) return test();
+            return (TryRegister(0x0003, 0x0003, proc), TryRegister(0x800C, 0x800C, proc));
+        }
         public static IntPtr TryRegister(uint eventMin, uint eventMax, WinEventProc proc)
         {
             if (!OperatingSystem.IsWindows()) return IntPtr.Zero;
             try { return SetWinEventHook(eventMin, eventMax, IntPtr.Zero, proc, 0, 0, 0); } catch { return IntPtr.Zero; }
         }
-        public static void Unhook(IntPtr h) { if (h != IntPtr.Zero) try { UnhookWinEvent(h); } catch { } }
-        public static void PumpMessages(int timeoutMs)
+        public static bool Unhook(IntPtr handle)
+        {
+            var test = NativeTrackerService.TestUnhook;
+            if (test is not null) return test(handle);
+            return handle == IntPtr.Zero || UnhookWinEvent(handle);
+        }
+        public static void PumpMessages()
         {
             try
             {

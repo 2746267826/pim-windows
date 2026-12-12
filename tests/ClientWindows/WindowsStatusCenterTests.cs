@@ -477,6 +477,86 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [HostedWindowsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void M04SettingsRegistersAndRemovesRealWindowsLogonTask(bool upgradeLegacy)
+    {
+        var scheduler = new ScheduledTaskService();
+        var daemon = ScheduledTaskService.DaemonTaskPath;
+        foreach (var path in new[] { daemon, ScheduledTaskService.KeyStatsTaskPath, ScheduledTaskService.LegacyTaskFull })
+            Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(path));
+        foreach (var hive in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+        {
+            using var run = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            Assert.Null(run?.GetValue("PIM"));
+            Assert.Null(run?.GetValue("KeyStats"));
+        }
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previous = SwapServices(services);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            if (upgradeLegacy)
+            {
+                var legacy = new DefaultSchtasksRunner().Exec("/create", "/tn", daemon, "/tr",
+                    $"\"{Environment.ProcessPath}\"", "/sc", "onlogon", "/rl", "highest");
+                Assert.True(legacy.ExitCode == 0, legacy.Output);
+                Assert.Equal(ScheduledTaskState.Enabled, scheduler.GetTaskState(daemon));
+            }
+            _wpf.Run(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+                    Assert.True(window.AutoStartCheckBox.IsVisible);
+                    Assert.False(window.AutoStartCheckBox.IsChecked);
+                    window.AutoStartCheckBox.IsChecked = true;
+                    Assert.True(DaemonConfig.Load().AutoStart, string.Join("; ", closer.Texts));
+                    Assert.Equal(ScheduledTaskState.Enabled, AutoStartManager.GetState());
+                    var result = new DefaultSchtasksRunner().Exec("/query", "/tn", daemon, "/xml");
+                    Assert.Equal(0, result.ExitCode);
+                    var xmlText = result.Output.Replace("\0", "");
+                    var start = xmlText.IndexOf('<');
+                    Assert.True(start >= 0, "Task Scheduler did not return a task XML document.");
+                    var xml = System.Xml.Linq.XDocument.Parse(xmlText[start..]);
+                    var task = xml.Root!;
+                    var ns = task.Name.Namespace;
+                    Assert.NotNull(task.Element(ns + "Triggers")?.Element(ns + "LogonTrigger"));
+                    var action = Assert.Single(task.Element(ns + "Actions")!.Elements(ns + "Exec"));
+                    var executable = action.Element(ns + "Command")!.Value.Trim('"');
+                    Assert.Equal(Environment.ProcessPath, executable, ignoreCase: true);
+                    Assert.Equal("--background", action.Element(ns + "Arguments")?.Value);
+                    Console.WriteLine($"[M04] registration=enabled trigger=Logon exe={Path.GetFileName(executable)} "
+                        + $"args={action.Element(ns + "Arguments")?.Value ?? "(none)"} pid={Environment.ProcessId}");
+                    window.AutoStartCheckBox.IsChecked = false;
+                    var after = new DefaultSchtasksRunner().Exec("/query", "/tn", daemon);
+                    Assert.False(DaemonConfig.Load().AutoStart, $"checkbox={window.AutoStartCheckBox.IsChecked}; "
+                        + $"actual task query={after.ExitCode}:{after.Output}; dialogs={string.Join("; ", closer.Texts)}");
+                    Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(daemon));
+                    Assert.True(window.IsVisible);
+                    Assert.Equal(0, closer.SeenCount);
+                    Console.WriteLine($"[M04] registration=missing persisted=false settings=visible pid={Environment.ProcessId}");
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+            if (scheduler.TaskExists(daemon))
+                Assert.True(scheduler.TryDeleteTask(daemon));
+        }
+    }
+
     [Fact]
     public async Task AutoStartOffWhileProbeSnapshotPaused_IsNotRestoredByLateProbeCommit()
     {
@@ -595,6 +675,144 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         {
             probeStore.Release.TrySetResult();
             SwapServices(previousServices);
+        }
+    }
+
+    [HostedWindowsTheory]
+    [InlineData(true)]
+    public void M04LegacyTaskUpgrade_RestoresTheOriginalActionWhenConfigWriteFails(bool spacedPath)
+    {
+        Assert.True(spacedPath);
+        var scheduler = new ScheduledTaskService();
+        var daemon = ScheduledTaskService.DaemonTaskPath;
+        Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(daemon));
+        var root = Directory.CreateTempSubdirectory("PIM M04 rollback ");
+        var executable = Path.Combine(root.FullName, "Windows client", "Pim.Client.App.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(executable)!);
+        File.Copy(Environment.ProcessPath!, executable);
+        var executableSha = System.Security.Cryptography.SHA256.HashData(
+            File.ReadAllBytes(executable));
+        var previousExecutable = TaskSchedulerAutoStartManager.TestExecutablePath;
+        TaskSchedulerAutoStartManager.TestExecutablePath = executable;
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            var config = DaemonConfig.Load();
+            config.ServerUrl = "https://pim.example.test";
+            config.AutoStart = false;
+            Assert.True(config.TrySave(out var saveError), saveError);
+
+            var create = new DefaultSchtasksRunner().Exec(
+                "/create",
+                "/tn", daemon,
+                "/tr", $"\"{executable}\"",
+                "/sc", "onlogon",
+                "/rl", "highest");
+            Assert.True(create.ExitCode == 0, create.Output);
+            Assert.Equal(ScheduledTaskState.Enabled, scheduler.GetTaskState(daemon));
+            var before = ReadTaskDefinition(daemon);
+            var beforeAction = Assert.Single(
+                before.Element(before.Name.Namespace + "Actions")!
+                    .Elements(before.Name.Namespace + "Exec"));
+            Assert.Equal(
+                executable,
+                beforeAction.Element(before.Name.Namespace + "Command")!.Value.Trim('"'),
+                ignoreCase: true);
+            Assert.True(
+                string.IsNullOrWhiteSpace(
+                    beforeAction.Element(before.Name.Namespace + "Arguments")?.Value),
+                "the fixture must be an enabled legacy task without --background");
+            Assert.NotNull(
+                before.Element(before.Name.Namespace + "Triggers")?
+                    .Element(before.Name.Namespace + "LogonTrigger"));
+            var beforeRunLevel = before.Element(before.Name.Namespace + "Principals")?
+                .Element(before.Name.Namespace + "Principal")?
+                .Element(before.Name.Namespace + "RunLevel")?.Value;
+
+            _wpf.Run(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+                    Assert.False(window.AutoStartCheckBox.IsChecked == true);
+                    var configBeforeToggle = File.ReadAllBytes(_configPath);
+                    BlockConfigWrites();
+
+                    window.AutoStartCheckBox.IsChecked = true;
+                    window.UpdateLayout();
+
+                    Assert.False(DaemonConfig.Load().AutoStart);
+                    Assert.Equal(ScheduledTaskState.Enabled, scheduler.GetTaskState(daemon));
+                    var after = ReadTaskDefinition(daemon);
+                    var afterAction = Assert.Single(
+                        after.Element(after.Name.Namespace + "Actions")!
+                            .Elements(after.Name.Namespace + "Exec"));
+                    Assert.Equal(
+                        executable,
+                        afterAction.Element(after.Name.Namespace + "Command")!.Value.Trim('"'),
+                        ignoreCase: true);
+                    var afterArguments = afterAction
+                        .Element(after.Name.Namespace + "Arguments")?.Value;
+                    Assert.True(
+                        string.IsNullOrWhiteSpace(afterArguments),
+                        "配置写失败后必须恢复旧无参动作，不能把已升级的 --background 当作回滚成功："
+                        + $"arguments={afterArguments ?? "(none)"}; xml={after}");
+                    Assert.NotNull(
+                        after.Element(after.Name.Namespace + "Triggers")?
+                            .Element(after.Name.Namespace + "LogonTrigger"));
+                    Assert.Equal(
+                        beforeRunLevel,
+                        after.Element(after.Name.Namespace + "Principals")?
+                            .Element(after.Name.Namespace + "Principal")?
+                            .Element(after.Name.Namespace + "RunLevel")?.Value);
+                    // The exact task was restored and is enabled again; the
+                    // checkbox follows the live system task, while the
+                    // persisted config below must stay at the pre-toggle
+                    // value because the write failed.
+                    Assert.True(window.AutoStartCheckBox.IsChecked == true);
+                    Assert.Equal(configBeforeToggle, File.ReadAllBytes(_configPath));
+                    Assert.Equal(
+                        executableSha,
+                        System.Security.Cryptography.SHA256.HashData(
+                            File.ReadAllBytes(executable)));
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                    Console.WriteLine(
+                        $"[M04] rollback restored legacy action: exe={Path.GetFileName(executable)} "
+                        + $"arguments={afterArguments ?? "(none)"} state=Enabled");
+                }
+                finally
+                {
+                    window.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+        }
+        finally
+        {
+            TaskSchedulerAutoStartManager.TestExecutablePath = previousExecutable;
+            SwapServices(previousServices);
+            UnblockConfigWrites();
+            if (scheduler.TaskExists(daemon))
+            {
+                Assert.True(scheduler.TryDeleteTask(daemon));
+            }
+
+            root.Delete(recursive: true);
         }
     }
 
@@ -2638,6 +2856,16 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         Directory.CreateDirectory(_configPath + ".tmp");
     }
 
+    private static System.Xml.Linq.XElement ReadTaskDefinition(string taskPath)
+    {
+        var result = new DefaultSchtasksRunner().Exec("/query", "/tn", taskPath, "/xml");
+        Assert.Equal(0, result.ExitCode);
+        var text = result.Output.Replace("\0", string.Empty, StringComparison.Ordinal);
+        var start = text.IndexOf('<');
+        Assert.True(start >= 0, "Task Scheduler did not return a task XML document.");
+        return System.Xml.Linq.XDocument.Parse(text[start..]).Root!;
+    }
+
     private void UnblockConfigWrites()
     {
         try
@@ -2869,7 +3097,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                             _texts.Add(text);
                         }
 
-                        PostMessage(hwnd, WmCommand, (IntPtr)IdOk, IntPtr.Zero);
+                        var no = GetDlgItem(hwnd, 7);
+                        PostMessage(hwnd, WmCommand, no == IntPtr.Zero ? (IntPtr)IdOk : (IntPtr)7, no);
                         Thread.Sleep(50);
                         if (IsWindow(hwnd))
                         {
@@ -2912,6 +3141,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr FindWindow(string? className, string? windowName);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDlgItem(IntPtr window, int id);
 
         private delegate bool EnumChildWindowsProc(IntPtr hwnd, IntPtr lParam);
 
@@ -3231,7 +3463,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         private static string TaskXml(bool enabled)
             => "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
-               + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings></Task>";
+               + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings>"
+               + $"<Actions><Exec><Command>{System.Security.SecurityElement.Escape(Environment.ProcessPath)}</Command>"
+               + "<Arguments>--background</Arguments></Exec></Actions></Task>";
     }
 
     private sealed class FakeTaskSchedulerScope : IDisposable

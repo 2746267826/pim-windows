@@ -1,5 +1,17 @@
+using System.IO;
+using System.Net.Http;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
+using Pim.Client.App.Tests;
+using Pim.Client.Core.Services;
 using Xunit;
+using Forms = System.Windows.Forms;
+using Wpf = System.Windows;
 
 namespace Pim.UnitTests.ClientWindows;
 
@@ -231,4 +243,132 @@ public class TrayIconTests
         Assert.Contains("继续笔记录音", texts);
         Assert.Contains("停止并保存本次录音", texts);
     }
+}
+
+[Collection(WpfApplicationCollection.Name)]
+public sealed class TrayWorkbenchLifecycleTests(WpfApplicationFixture wpf, Xunit.Abstractions.ITestOutputHelper output)
+{
+    [Theory]
+    [InlineData("minimize")]
+    [InlineData("close-to-tray")]
+    [InlineData("cancel-exit")]
+    public Task TrayRecallKeepsWorkbenchAndPendingTaskInput(string action) =>
+        wpf.RunAsync(async () =>
+        {
+            var root = Directory.CreateTempSubdirectory("pim-m04-");
+            var api = new ApiClient(() => new NoNetworkHandler());
+            using var provider = new ServiceCollection()
+                .AddSingleton(api)
+                .AddSingleton(new AuthService(api, Path.Combine(root.FullName, "token.json")))
+                .AddSingleton(new CalendarTaskService(api))
+                .BuildServiceProvider();
+            var property = typeof(App).GetProperty(nameof(App.Services))!;
+            var previous = property.GetValue(null);
+            property.SetValue(null, provider);
+            using var tray = new TrayIcon();
+            try
+            {
+                tray.Show();
+                var icon = (Forms.NotifyIcon)typeof(TrayIcon).GetField("_notifyIcon",
+                    BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(tray)!;
+                var menu = icon.ContextMenuStrip!;
+                menu.Items.OfType<Forms.ToolStripMenuItem>().Single(item => item.Text == "原生工作台").PerformClick();
+                var workbench = Assert.Single(Wpf.Application.Current.Windows.OfType<NativeWorkbenchWindow>());
+                workbench.PlannerButton.RaiseEvent(new RoutedEventArgs(Wpf.Controls.Button.ClickEvent));
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var planner = Assert.Single(workbench.OwnedWindows.OfType<NativePlannerWindow>());
+                planner.PlannerTabs.SelectedIndex = 1;
+                planner.UpdateLayout();
+                var input = planner.TaskTitleBox;
+                input.Focus();
+                input.SelectedText = "事项13 未提交任务";
+                input.Select(5, 3);
+                var workbenchHandle = new WindowInteropHelper(workbench).Handle;
+                var plannerHandle = new WindowInteropHelper(planner).Handle;
+                Assert.NotEqual(IntPtr.Zero, workbenchHandle);
+                GetWindowThreadProcessId(workbenchHandle, out var pid);
+                Assert.Equal((uint)Environment.ProcessId, pid);
+                output.WriteLine($"before: action={action}, pid={pid}, workbench={workbenchHandle}, planner={plannerHandle}, page=任务, input={input.Text}");
+                switch (action)
+                {
+                    case "minimize":
+                        SystemCommands.MinimizeWindow(workbench);
+                        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                        Assert.True(IsIconic(workbenchHandle));
+                        Assert.True(IsWindowVisible(workbenchHandle));
+                        Assert.True(workbench.ShowInTaskbar);
+                        break;
+                    case "close-to-tray":
+                        SystemCommands.CloseWindow(workbench);
+                        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                        Assert.False(IsWindowVisible(workbenchHandle));
+                        Assert.False(IsWindowVisible(plannerHandle));
+                        Assert.True(IsWindow(workbenchHandle), "Main X destroyed the workspace HWND instead of hiding it.");
+                        Assert.True(IsWindow(plannerHandle), "Main X destroyed the task page HWND and its unsaved input.");
+                        break;
+                    case "cancel-exit":
+                        var threadId = GetWindowThreadProcessId(workbenchHandle, out _);
+                        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        using (var timer = new Forms.Timer { Interval = 50 })
+                        {
+                            timer.Tick += (_, _) => EnumThreadWindows(threadId, (dialog, _) =>
+                            {
+                                var no = GetDlgItem(dialog, 7);
+                                if (no == IntPtr.Zero || GetDlgItem(dialog, 6) == IntPtr.Zero)
+                                    return true;
+                                if (!PostMessage(dialog, 0x0111, 7, no))
+                                    return true;
+                                answered.TrySetResult();
+                                return false;
+                            }, IntPtr.Zero);
+                            timer.Start();
+                            menu.Items.OfType<Forms.ToolStripMenuItem>().Single(item => item.Text == "退出").PerformClick();
+                            Assert.True(answered.Task.IsCompletedSuccessfully, "No exit confirmation received the No response.");
+                        }
+                        Assert.True(IsWindowVisible(workbenchHandle));
+                        Assert.True(IsWindowVisible(plannerHandle));
+                        break;
+                }
+
+                Assert.True(icon.Visible);
+                typeof(Forms.NotifyIcon).GetMethod("OnDoubleClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(icon, [new Forms.MouseEventArgs(Forms.MouseButtons.Left, 2, 0, 0, 0)]);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Assert.Same(workbench, Assert.Single(Wpf.Application.Current.Windows.OfType<NativeWorkbenchWindow>()));
+                Assert.Same(planner, Assert.Single(workbench.OwnedWindows.OfType<NativePlannerWindow>()));
+                Assert.Equal(workbenchHandle, new WindowInteropHelper(workbench).Handle);
+                Assert.Equal(plannerHandle, new WindowInteropHelper(planner).Handle);
+                GetWindowThreadProcessId(plannerHandle, out var recalledPid);
+                Assert.Equal(pid, recalledPid);
+                Assert.True(IsWindowVisible(workbenchHandle));
+                Assert.False(IsIconic(workbenchHandle));
+                Assert.True(IsWindowVisible(plannerHandle));
+                Assert.Equal(1, planner.PlannerTabs.SelectedIndex);
+                Assert.Equal("事项13 未提交任务", input.Text);
+                Assert.Equal("未提交", input.SelectedText);
+                output.WriteLine($"recalled: pid={recalledPid}, workbench={workbenchHandle}, planner={plannerHandle}, task tab={planner.PlannerTabs.SelectedIndex}, input={input.Text}, selection={input.SelectedText}");
+            }
+            finally
+            {
+                foreach (var window in Wpf.Application.Current.Windows.OfType<NativeWorkbenchWindow>().ToArray())
+                    window.Close();
+                property.SetValue(null, previous);
+                root.Delete(true);
+            }
+        });
+
+    private sealed class NoNetworkHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => throw new InvalidOperationException("Anonymous M04 window should not send a request.");
+    }
+
+    private delegate bool VisitWindow(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint threadId, VisitWindow visit, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, uint message, nint command, IntPtr data);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
 }
