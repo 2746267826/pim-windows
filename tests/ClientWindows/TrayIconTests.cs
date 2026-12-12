@@ -524,6 +524,28 @@ public sealed class TrayExitConfirmationTests(
                     Assert.DoesNotContain(
                         afterSecond.Materials,
                         material => material.RecordingId == secondRecordingId);
+
+                    ClickExit(menu);
+                    await WaitUntilAsync(
+                        () => responder.ConfirmationCount >= 3
+                            && responder.WarningCount >= 2
+                            && !ExitInProgress(tray),
+                        "第三次托盘退出应在针对录音 B 的新确认后处理 B。",
+                        TimeSpan.FromSeconds(30));
+                    Assert.Equal(3, responder.ConfirmationCount);
+                    Assert.Equal(1, responder.NoCount);
+                    Assert.False(
+                        recording.IsRecording,
+                        "用户确认处理录音 B 后，B 应已封口。");
+                    var afterThird = await store.LoadAsync(note.NoteId);
+                    Assert.Single(
+                        afterThird.Materials,
+                        material => material.RecordingId == firstRecordingId);
+                    Assert.Single(
+                        afterThird.Materials,
+                        material => material.RecordingId == secondRecordingId);
+                    Assert.Equal(title, titleBox.Text);
+                    Assert.True(window.IsVisible);
                 }
                 finally
                 {
