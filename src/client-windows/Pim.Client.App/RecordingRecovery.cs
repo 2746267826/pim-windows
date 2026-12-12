@@ -47,6 +47,23 @@ internal sealed record RecordingManifest
     public required int RecordingSegment { get; init; }
     public required string FileName { get; init; }
     public required DateTimeOffset CreatedAt { get; init; }
+    public string Container { get; init; } = "wav";
+    public string Codec { get; init; } = "pcm_s16le";
+    public int ChunkIndex { get; init; } = 1;
+    public long SourceStartSample { get; init; }
+    public long SourceSamples { get; init; }
+    public long ReceivedSamples { get; init; }
+    public int PreSkip { get; init; }
+    public long PaddingSamples { get; init; }
+    public string? Encoder { get; init; }
+    public int SampleRate { get; init; } = 16_000;
+    public int Channels { get; init; } = 1;
+    public int Bitrate { get; init; } = 256_000;
+    public string? TailFileName { get; init; }
+    public long TailSamples { get; init; }
+    public bool Finalized { get; init; }
+    public string SubmissionStatus { get; init; } = "legacy";
+    public string? Sha256 { get; init; }
 }
 
 internal sealed record WavePcmInspection(

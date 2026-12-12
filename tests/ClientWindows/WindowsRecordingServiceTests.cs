@@ -1,16 +1,24 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Pim.Client.App;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Pim.Client.App.Tests;
 
 public sealed class WindowsRecordingServiceTests : IDisposable
 {
+    private readonly ITestOutputHelper _output;
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
         "pim-recording-service-tests-" + Guid.NewGuid().ToString("N"));
+
+    public WindowsRecordingServiceTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
 
     [Fact]
     public async Task MissingInputDeviceFailsClearlyWithoutStayingActive()
@@ -65,6 +73,2467 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         Assert.Equal(
             [versionBeforeStop],
             (await store.ListVersionsAsync(note.NoteId)).Select(version => version.VersionId));
+    }
+
+    [Fact]
+    public async Task OpusRecordingRollsAtSixtySecondsWithoutAddingAUserVisibleSegment()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("六十分钟片");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            captures.Last.Emit(PcmSamples(60 * 16_000 + 4_000));
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(964_000L * 2, result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(60.25), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(2, materials.Length);
+            Assert.All(materials, material =>
+            {
+                Assert.Equal("audio/ogg", material.MediaType);
+                Assert.Equal(1, material.RecordingSegment);
+                Assert.True(material.DisplayName.EndsWith(".opus", StringComparison.Ordinal));
+            });
+            Assert.Equal(LocalNoteMaterialKind.Recording, materials[0].Kind);
+            Assert.Equal(LocalNoteMaterialKind.RecordingSegment, materials[1].Kind);
+            Assert.Equal([1, 2], materials.Select(
+                material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.Single(materials.Select(material => material.RecordingId).Distinct());
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot, "*.wav"));
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot, "*.pcm"));
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot, "*.json"));
+            Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OpusWritePageFaultRetriesSameFileWithoutSequenceGapOrDuplicateEos(
+        bool failAfterFlush)
+    {
+        var failStage = failAfterFlush
+            ? OpusPageWriteStage.AfterFlushBeforeStateCommit
+            : OpusPageWriteStage.AfterWriteBeforeFlush;
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("写页故障同进程重试");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failPage = 1;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (eos
+                && stage == failStage
+                && Interlocked.Exchange(ref failPage, 0) == 1)
+            {
+                throw new IOException(
+                    $"C12 injected Ogg page failure at {stage}.");
+            }
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(PcmSamples(8_000));
+
+            var firstFailure = await Assert.ThrowsAsync<IOException>(
+                () => service.StopAsync());
+
+            Assert.Contains("重试保存", firstFailure.Message, StringComparison.Ordinal);
+            Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
+            Assert.True(service.IsRecording);
+            Assert.Equal(note.NoteId, service.CurrentNoteId);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            var retainedPath = Assert.Single(
+                Directory.EnumerateFiles(recordingsRoot, "*.opus"));
+            var retained = OpusOggInspector.Inspect(
+                await ReadSharedBytesAsync(retainedPath));
+            Assert.DoesNotContain(retained.Pages, page => page.Eos);
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(16_000L, result.Wave.DataBytes);
+            var material = Assert.Single(result.Note.Materials);
+            var saved = await store.ResolveMaterialFileAsync(
+                note.NoteId,
+                material.MaterialId);
+            var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+            var inspection = OpusOggInspector.Inspect(savedBytes);
+            var decoded = OpusRecordingProbe.Decode(savedBytes);
+
+            Assert.Equal(
+                Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                inspection.Pages.Select(page => page.Sequence).ToArray());
+            var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+            Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+            Assert.All(inspection.Pages, page =>
+                Assert.InRange(page.SourceEndSample, 0, 8_000));
+            Assert.Equal(8_000L, inspection.ValidSamples);
+            Assert.Equal(8_000, decoded.Samples.Length);
+            Assert.Equal(8_000L, material.RecordingSamples);
+            Assert.Equal(
+                material.ContentSha256,
+                Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+            _output.WriteLine(
+                $"C12-PAGE-RETRY note={note.NoteId} recording={recordingId} "
+                + $"material={material.MaterialId} stage={failStage} "
+                + $"pages={inspection.Pages.Count} samples={decoded.Samples.Length} "
+                + $"sha256={material.ContentSha256}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Single((await store.LoadAsync(note.NoteId)).Materials);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusOrdinaryPageFaultRetriesBufferedFrameWithoutReorderingSignals()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("普通页写入故障信号连续");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failOrdinaryPage = 1;
+        var armed = 0;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (Volatile.Read(ref armed) == 1
+                && !eos
+                && stage == OpusPageWriteStage.AfterWriteBeforeFlush
+                && Interlocked.Exchange(ref failOrdinaryPage, 0) == 1)
+            {
+                throw new IOException(
+                    "C12 injected ordinary Ogg page failure.");
+            }
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            Volatile.Write(ref armed, 1);
+
+            captures.Last.Emit(SinePcmSamples(16_000, 200));
+            captures.Last.Emit(
+                SinePcmSamples(160, 1_000)
+                    .Concat(SinePcmSamples(160, 1_000, 3_000))
+                    .ToArray());
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(16_320L * sizeof(short), result.Wave.DataBytes);
+            var material = Assert.Single(result.Note.Materials);
+            Assert.Equal(LocalNoteMaterialKind.Recording, material.Kind);
+            Assert.Equal(recordingId, material.RecordingId);
+            Assert.Equal(16_320L, material.RecordingSamples);
+            Assert.Equal("audio/ogg", material.MediaType);
+
+            var saved = await store.ResolveMaterialFileAsync(
+                note.NoteId,
+                material.MaterialId);
+            var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+            var inspection = OpusOggInspector.Inspect(savedBytes);
+            var decoded = OpusRecordingProbe.Decode(savedBytes);
+
+            Assert.Equal(
+                Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                inspection.Pages.Select(page => page.Sequence).ToArray());
+            Assert.All(inspection.Pages, page =>
+                Assert.Equal(inspection.Serial, page.Serial));
+            var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+            Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+            var previousEnd = 0L;
+            foreach (var page in inspection.Pages)
+            {
+                Assert.Equal(previousEnd, page.SourceStartSample);
+                Assert.InRange(page.SourceEndSample, previousEnd, 16_320);
+                previousEnd = page.SourceEndSample;
+            }
+
+            Assert.True(inspection.HasEos);
+            Assert.Equal(16_320L, inspection.ValidSamples);
+            Assert.Equal(16_320, decoded.Samples.Length);
+            var beforeCrossings = CountSignChanges(
+                decoded.Samples,
+                0,
+                16_000);
+            var afterHeadCrossings = CountSignChanges(
+                decoded.Samples,
+                16_000,
+                216);
+            var beforeRms = RootMeanSquare(decoded.Samples, 0, 16_000);
+            var afterRms = RootMeanSquare(decoded.Samples, 16_000, 320);
+            var afterTailRms = RootMeanSquare(
+                decoded.Samples,
+                16_216,
+                104);
+            Assert.True(
+                beforeCrossings > 300,
+                $"pre-fault signal had {beforeCrossings} crossings, expected the 200 Hz input.");
+            Assert.True(
+                afterHeadCrossings > 15,
+                $"post-fault head had {afterHeadCrossings} crossings; the retry replayed the old 200 Hz frame before the new tail.");
+            Assert.True(
+                beforeRms > 3_000 && afterRms > 3_000,
+                $"pre/post RMS was {beforeRms:F0}/{afterRms:F0}; the retry lost the audio signal.");
+            Assert.True(
+                afterTailRms < beforeRms * 0.5,
+                $"post-fault tail RMS was {afterTailRms:F0} versus pre-fault {beforeRms:F0}; the retry replayed the old frame into the real tail.");
+            Assert.Equal(
+                material.ContentSha256,
+                Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+            _output.WriteLine(
+                $"C12-ORDINARY-PAGE-SIGNAL note={note.NoteId} recording={recordingId} "
+                + $"material={material.MaterialId} pages={inspection.Pages.Count} "
+                + $"samples={decoded.Samples.Length} beforeCrossings={beforeCrossings} "
+                + $"afterHeadCrossings={afterHeadCrossings} beforeRms={beforeRms:F0} "
+                + $"afterRms={afterRms:F0} afterTailRms={afterTailRms:F0} "
+                + $"sha256={material.ContentSha256}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Single((await store.LoadAsync(note.NoteId)).Materials);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusOrdinaryPageFaultPreservesCrossCallbackPcmOrder()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("普通页故障跨回调顺序");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failOrdinaryPage = 1;
+        var armed = 0;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (Volatile.Read(ref armed) == 1
+                && !eos
+                && stage == OpusPageWriteStage.AfterWriteBeforeFlush
+                && Interlocked.Exchange(ref failOrdinaryPage, 0) == 1)
+            {
+                throw new IOException(
+                    "C12 injected cross-callback ordinary Ogg page failure.");
+            }
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            Volatile.Write(ref armed, 1);
+
+            captures.Last.Emit(
+                SinePcmSamples(16_000, 200)
+                    .Concat(SinePcmSamples(320, 600))
+                    .ToArray());
+            captures.Last.Emit(SinePcmSamples(320, 1_000));
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(16_640L * sizeof(short), result.Wave.DataBytes);
+            var material = Assert.Single(result.Note.Materials);
+            Assert.Equal(LocalNoteMaterialKind.Recording, material.Kind);
+            Assert.Equal(recordingId, material.RecordingId);
+            Assert.Equal(16_640L, material.RecordingSamples);
+            Assert.Equal("audio/ogg", material.MediaType);
+
+            var saved = await store.ResolveMaterialFileAsync(
+                note.NoteId,
+                material.MaterialId);
+            var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+            var inspection = OpusOggInspector.Inspect(savedBytes);
+            var decoded = OpusRecordingProbe.Decode(savedBytes);
+
+            Assert.Equal(
+                Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                inspection.Pages.Select(page => page.Sequence).ToArray());
+            Assert.All(inspection.Pages, page =>
+                Assert.Equal(inspection.Serial, page.Serial));
+            var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+            Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+            var previousEnd = 0L;
+            foreach (var page in inspection.Pages)
+            {
+                Assert.Equal(previousEnd, page.SourceStartSample);
+                Assert.InRange(page.SourceEndSample, previousEnd, 16_640);
+                previousEnd = page.SourceEndSample;
+            }
+
+            Assert.True(inspection.HasEos);
+            Assert.Equal(16_640L, inspection.ValidSamples);
+            Assert.Equal(16_640, decoded.Samples.Length);
+            var frame200 = CountSignChanges(decoded.Samples, 49 * 320, 320);
+            var frame600 = CountSignChanges(decoded.Samples, 50 * 320, 320);
+            var frame1000 = CountSignChanges(decoded.Samples, 51 * 320, 320);
+            var frame200Rms = RootMeanSquare(decoded.Samples, 49 * 320, 320);
+            var frame600Rms = RootMeanSquare(decoded.Samples, 50 * 320, 320);
+            var frame1000Rms = RootMeanSquare(decoded.Samples, 51 * 320, 320);
+            Assert.InRange(frame200, 4, 13);
+            Assert.InRange(frame600, 16, 32);
+            Assert.InRange(frame1000, 32, 50);
+            Assert.True(
+                frame600 < frame1000 - 6,
+                $"frames 50/51 had {frame600}/{frame1000} crossings; the 600 Hz input was skipped and the 1000 Hz tail was repeated.");
+            Assert.True(
+                frame200Rms > 3_000
+                    && frame600Rms > 3_000
+                    && frame1000Rms > 3_000,
+                $"frame RMS was {frame200Rms:F0}/{frame600Rms:F0}/{frame1000Rms:F0}; a received PCM segment was lost.");
+            Assert.Equal(
+                material.ContentSha256,
+                Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+            _output.WriteLine(
+                $"C12-ORDINARY-PAGE-CROSS-CALLBACK note={note.NoteId} "
+                + $"recording={recordingId} material={material.MaterialId} "
+                + $"pages={inspection.Pages.Count} samples={decoded.Samples.Length} "
+                + $"frame200={frame200} frame600={frame600} frame1000={frame1000} "
+                + $"rms={frame200Rms:F0}/{frame600Rms:F0}/{frame1000Rms:F0} "
+                + $"sha256={material.ContentSha256}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Single((await store.LoadAsync(note.NoteId)).Materials);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusWinMmSizedRetriesPreserveCrossCallbackPcmOrder()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("WinMM 回调跨页重试顺序");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failuresRemaining = 2;
+        var armed = 0;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (Volatile.Read(ref armed) == 1
+                && !eos
+                && stage == OpusPageWriteStage.AfterWriteBeforeFlush
+                && Interlocked.Decrement(ref failuresRemaining) >= 0)
+            {
+                throw new IOException(
+                    "C12 injected repeated WinMM-sized ordinary Ogg page failure.");
+            }
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            Volatile.Write(ref armed, 1);
+
+            captures.Last.Emit(SinePcmSamples(4_000, 200));
+            captures.Last.Emit(SinePcmSamples(4_000, 400));
+            captures.Last.Emit(SinePcmSamples(4_000, 600));
+            captures.Last.Emit(SinePcmSamples(4_000, 800));
+            captures.Last.Emit(SinePcmSamples(4_000, 1_000));
+            captures.Last.Emit(SinePcmSamples(4_000, 1_200));
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(24_000L * sizeof(short), result.Wave.DataBytes);
+            var material = Assert.Single(result.Note.Materials);
+            Assert.Equal(LocalNoteMaterialKind.Recording, material.Kind);
+            Assert.Equal(recordingId, material.RecordingId);
+            Assert.Equal(24_000L, material.RecordingSamples);
+            Assert.Equal("audio/ogg", material.MediaType);
+
+            var saved = await store.ResolveMaterialFileAsync(
+                note.NoteId,
+                material.MaterialId);
+            var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+            var inspection = OpusOggInspector.Inspect(savedBytes);
+            var decoded = OpusRecordingProbe.Decode(savedBytes);
+
+            Assert.Equal(
+                Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                inspection.Pages.Select(page => page.Sequence).ToArray());
+            Assert.All(inspection.Pages, page =>
+                Assert.Equal(inspection.Serial, page.Serial));
+            var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+            Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+            var previousEnd = 0L;
+            foreach (var page in inspection.Pages)
+            {
+                Assert.Equal(previousEnd, page.SourceStartSample);
+                Assert.InRange(page.SourceEndSample, previousEnd, 24_000);
+                previousEnd = page.SourceEndSample;
+            }
+
+            Assert.True(inspection.HasEos);
+            Assert.Equal(24_000L, inspection.ValidSamples);
+            Assert.Equal(24_000, decoded.Samples.Length);
+            var crossings = new int[6];
+            var rms = new double[6];
+            for (var index = 0; index < crossings.Length; index++)
+            {
+                crossings[index] = CountSignChanges(
+                    decoded.Samples,
+                    index * 4_000,
+                    4_000);
+                rms[index] = RootMeanSquare(
+                    decoded.Samples,
+                    index * 4_000,
+                    4_000);
+            }
+
+            Assert.InRange(crossings[0], 60, 140);
+            Assert.InRange(crossings[1], 150, 250);
+            Assert.InRange(crossings[2], 240, 360);
+            Assert.InRange(crossings[3], 330, 470);
+            Assert.InRange(crossings[4], 420, 580);
+            Assert.InRange(crossings[5], 520, 680);
+            Assert.True(
+                crossings[4] < 580,
+                $"segment 5 had {crossings[4]} crossings; the retry skipped the 1000 Hz input and replayed a later segment.");
+            Assert.All(rms, value => Assert.True(
+                value > 3_000,
+                $"segment RMS was {value:F0}; a received PCM segment was lost."));
+            Assert.Equal(
+                material.ContentSha256,
+                Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+            _output.WriteLine(
+                $"C12-WINMM-CROSS-CALLBACK note={note.NoteId} "
+                + $"recording={recordingId} material={material.MaterialId} "
+                + $"pages={inspection.Pages.Count} samples={decoded.Samples.Length} "
+                + $"crossings={string.Join(",", crossings)} "
+                + $"rms={string.Join(",", rms.Select(value => value.ToString("F0")))} "
+                + $"sha256={material.ContentSha256}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Single((await store.LoadAsync(note.NoteId)).Materials);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusRolloverSealFaultRetainsAll964000SamplesAndOriginalIdentity()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("换片封口故障保全溢出");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failComplete = 1;
+        service.RecordingWriterDecorator = writer => new CompleteFaultWriter(
+            writer,
+            () => Interlocked.Exchange(ref failComplete, 0) == 1);
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(PcmSamples(60 * 16_000 + 4_000));
+
+            Assert.Equal(
+                TimeSpan.FromSeconds(60.25),
+                service.CurrentState.Elapsed);
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(964_000L * sizeof(short), result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(60.25), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(2, materials.Length);
+            Assert.All(materials, material =>
+                Assert.Equal(recordingId, material.RecordingId));
+            Assert.Equal(
+                [1, 2],
+                materials.Select(material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            var decoded = new List<int>();
+            foreach (var material in materials)
+            {
+                var file = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                decoded.Add(OpusRecordingProbe.Decode(
+                    await File.ReadAllBytesAsync(file.AbsolutePath)).Samples.Length);
+            }
+
+            Assert.Equal([960_000, 4_000], decoded);
+            Assert.Equal(964_000, decoded.Sum());
+            _output.WriteLine(
+                $"C12-ROLLOVER-SEAL-RETRY note={note.NoteId} recording={recordingId} "
+                + $"materials={string.Join(",", materials.Select(material => material.MaterialId))} "
+                + $"sha256={string.Join(",", materials.Select(material => material.ContentSha256))}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusInCallbackEosFaultRetainsOverflowWhenStopFollowsWithoutAnotherCallback()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("采集内 EOS 故障后立即停止");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failEos = 1;
+        var eosFailures = 0;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (eos
+                && stage == OpusPageWriteStage.AfterFlushBeforeStateCommit
+                && Interlocked.Exchange(ref failEos, 0) == 1)
+            {
+                Interlocked.Increment(ref eosFailures);
+                throw new IOException(
+                    "C12 injected in-callback Ogg EOS failure.");
+            }
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+
+            captures.Last.Emit(
+                SinePcmSamples(960_000, 200)
+                    .Concat(SinePcmSamples(4_000, 1_000))
+                    .ToArray());
+            Assert.Equal(1, Volatile.Read(ref eosFailures));
+            Assert.True(service.IsRecording);
+            Assert.Equal(note.NoteId, service.CurrentNoteId);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(964_000L * sizeof(short), result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(60.25), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(2, materials.Length);
+            Assert.Equal(
+                [1, 2],
+                materials.Select(material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+            {
+                Assert.Equal(recordingId, material.RecordingId);
+                Assert.Equal(1, material.RecordingSegment);
+                Assert.Equal("audio/ogg", material.MediaType);
+                Assert.True(material.DisplayName.EndsWith(
+                    ".opus",
+                    StringComparison.Ordinal));
+            });
+            Assert.Equal(LocalNoteMaterialKind.Recording, materials[0].Kind);
+            Assert.Equal(LocalNoteMaterialKind.RecordingSegment, materials[1].Kind);
+
+            var decodedChunks = new List<short[]>();
+            for (var index = 0; index < materials.Length; index++)
+            {
+                var material = materials[index];
+                var saved = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+                var inspection = OpusOggInspector.Inspect(savedBytes);
+                var decoded = OpusRecordingProbe.Decode(savedBytes);
+
+                Assert.Equal(
+                    Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                    inspection.Pages.Select(page => page.Sequence).ToArray());
+                Assert.All(inspection.Pages, page =>
+                    Assert.Equal(inspection.Serial, page.Serial));
+                var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+                Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+                var expectedSamples = index == 0 ? 960_000L : 4_000L;
+                var previousEnd = 0L;
+                foreach (var page in inspection.Pages)
+                {
+                    Assert.Equal(previousEnd, page.SourceStartSample);
+                    Assert.InRange(
+                        page.SourceEndSample,
+                        previousEnd,
+                        expectedSamples);
+                    previousEnd = page.SourceEndSample;
+                }
+
+                Assert.True(inspection.HasEos);
+                Assert.Equal(expectedSamples, inspection.ValidSamples);
+                Assert.Equal(inspection.ValidSamples, decoded.Samples.Length);
+                Assert.Equal(
+                    material.ContentSha256,
+                    Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+                decodedChunks.Add(decoded.Samples);
+                _output.WriteLine(
+                    $"C12-IN-CALLBACK-EOS note={note.NoteId} recording={recordingId} "
+                    + $"chunk={index + 1} material={material.MaterialId} "
+                    + $"pages={inspection.Pages.Count} eosSequence={eosPage.Sequence} "
+                    + $"granule={eosPage.Granule} samples={decoded.Samples.Length} "
+                    + $"sha256={material.ContentSha256}");
+            }
+
+            Assert.Equal(964_000, decodedChunks.Sum(chunk => chunk.Length));
+            var firstCrossings = CountSignChanges(
+                decodedChunks[0],
+                0,
+                decodedChunks[0].Length);
+            var overflowCrossings = CountSignChanges(
+                decodedChunks[1],
+                0,
+                decodedChunks[1].Length);
+            var firstRms = RootMeanSquare(
+                decodedChunks[0],
+                0,
+                decodedChunks[0].Length);
+            var overflowRms = RootMeanSquare(
+                decodedChunks[1],
+                0,
+                decodedChunks[1].Length);
+            Assert.True(
+                firstCrossings > 300,
+                $"first chunk had {firstCrossings} crossings, expected the 200 Hz input.");
+            Assert.True(
+                overflowCrossings > 300,
+                $"overflow chunk had {overflowCrossings} crossings; the 4000 samples accepted by the failed callback were lost or reordered.");
+            Assert.True(
+                firstRms > 3_000 && overflowRms > 3_000,
+                $"first/overflow RMS was {firstRms:F0}/{overflowRms:F0}; the failed callback lost the audio signal.");
+            _output.WriteLine(
+                $"C12-IN-CALLBACK-EOS-SIGNAL firstCrossings={firstCrossings} "
+                + $"overflowCrossings={overflowCrossings} firstRms={firstRms:F0} "
+                + $"overflowRms={overflowRms:F0}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusInCallbackEosFaultRetryOnNextCallbackPreservesOverflowOrder()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("采集内 EOS 故障后继续采集");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failEos = 1;
+        var eosFailures = 0;
+        var eosAttempts = 0;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (writer.ChunkIndex == 1
+                && eos
+                && stage == OpusPageWriteStage.AfterFlushBeforeStateCommit)
+            {
+                Interlocked.Increment(ref eosAttempts);
+                if (Interlocked.Exchange(ref failEos, 0) == 1)
+                {
+                    Interlocked.Increment(ref eosFailures);
+                    throw new IOException(
+                        "C12 injected in-callback Ogg EOS failure.");
+                }
+            }
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(
+                SinePcmSamples(960_000, 200)
+                    .Concat(SinePcmSamples(4_000, 1_000))
+                    .ToArray());
+            Assert.Equal(1, Volatile.Read(ref eosFailures));
+            Assert.True(service.IsRecording);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            var attemptsBeforeRetry = Volatile.Read(ref eosAttempts);
+
+            captures.Last.Emit(SinePcmSamples(4_000, 1_200));
+            var eosRetryAttempts = Volatile.Read(ref eosAttempts) - attemptsBeforeRetry;
+            _output.WriteLine(
+                $"C12-IN-CALLBACK-EOS-CONTINUE-RETRY retryAttempts={eosRetryAttempts} "
+                + $"totalAttempts={Volatile.Read(ref eosAttempts)}");
+            Assert.Equal(1, eosRetryAttempts);
+            Assert.True(service.IsRecording);
+            Assert.Equal(note.NoteId, service.CurrentNoteId);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            Assert.Equal(TimeSpan.FromSeconds(60.5), service.CurrentState.Elapsed);
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(968_000L * sizeof(short), result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(60.5), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(2, materials.Length);
+            Assert.Equal(
+                [1, 2],
+                materials.Select(material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 8_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+            {
+                Assert.Equal(recordingId, material.RecordingId);
+                Assert.Equal(1, material.RecordingSegment);
+                Assert.Equal("audio/ogg", material.MediaType);
+            });
+
+            var expectedSamples = new long[] { 960_000L, 8_000L };
+            var decodedChunks = new List<short[]>();
+            for (var index = 0; index < materials.Length; index++)
+            {
+                var material = materials[index];
+                var saved = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+                var inspection = OpusOggInspector.Inspect(savedBytes);
+                var decoded = OpusRecordingProbe.Decode(savedBytes);
+
+                Assert.Equal(
+                    Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                    inspection.Pages.Select(page => page.Sequence).ToArray());
+                Assert.All(inspection.Pages, page =>
+                    Assert.Equal(inspection.Serial, page.Serial));
+                var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+                Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+                var previousEnd = 0L;
+                foreach (var page in inspection.Pages)
+                {
+                    Assert.Equal(previousEnd, page.SourceStartSample);
+                    Assert.InRange(
+                        page.SourceEndSample,
+                        previousEnd,
+                        expectedSamples[index]);
+                    previousEnd = page.SourceEndSample;
+                }
+
+                Assert.True(inspection.HasEos);
+                Assert.Equal(expectedSamples[index], inspection.ValidSamples);
+                Assert.Equal(inspection.ValidSamples, decoded.Samples.Length);
+                Assert.Equal(
+                    material.ContentSha256,
+                    Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+                decodedChunks.Add(decoded.Samples);
+                _output.WriteLine(
+                    $"C12-IN-CALLBACK-EOS-CONTINUE note={note.NoteId} recording={recordingId} "
+                    + $"chunk={index + 1} material={material.MaterialId} "
+                    + $"pages={inspection.Pages.Count} eosSequence={eosPage.Sequence} "
+                    + $"granule={eosPage.Granule} samples={decoded.Samples.Length} "
+                    + $"sha256={material.ContentSha256}");
+            }
+
+            Assert.Equal(968_000, decodedChunks.Sum(chunk => chunk.Length));
+            var firstOverflowCrossings = CountSignChanges(decodedChunks[1], 0, 4_000);
+            var secondOverflowCrossings = CountSignChanges(decodedChunks[1], 4_000, 4_000);
+            var firstOverflowRms = RootMeanSquare(decodedChunks[1], 0, 4_000);
+            var secondOverflowRms = RootMeanSquare(decodedChunks[1], 4_000, 4_000);
+            Assert.InRange(firstOverflowCrossings, 400, 600);
+            Assert.InRange(secondOverflowCrossings, 500, 700);
+            Assert.True(
+                secondOverflowCrossings > firstOverflowCrossings + 40,
+                $"overflow crossings were {firstOverflowCrossings}/{secondOverflowCrossings}; the 1000 Hz block was not followed by the 1200 Hz block in receive order.");
+            Assert.True(
+                firstOverflowRms > 3_000 && secondOverflowRms > 3_000,
+                $"overflow RMS was {firstOverflowRms:F0}/{secondOverflowRms:F0}; the failed callback lost the audio signal.");
+            _output.WriteLine(
+                $"C12-IN-CALLBACK-EOS-CONTINUE-SIGNAL firstOverflowCrossings={firstOverflowCrossings} "
+                + $"secondOverflowCrossings={secondOverflowCrossings} "
+                + $"firstOverflowRms={firstOverflowRms:F0} secondOverflowRms={secondOverflowRms:F0}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusInCallbackEosFaultStopSealsBackloggedRolloverChunks()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("采集内 EOS 故障后停止多片保全");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failEos = 1;
+        var eosFailures = 0;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (eos
+                && stage == OpusPageWriteStage.AfterFlushBeforeStateCommit
+                && Interlocked.Exchange(ref failEos, 0) == 1)
+            {
+                Interlocked.Increment(ref eosFailures);
+                throw new IOException(
+                    "C12 injected in-callback Ogg EOS failure.");
+            }
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(
+                SinePcmSamples(960_000, 200)
+                    .Concat(SinePcmSamples(4_000, 1_000))
+                    .ToArray());
+            Assert.Equal(1, Volatile.Read(ref eosFailures));
+
+            var frequencies = new[] { 200, 400, 600, 800, 1_000, 1_200 };
+            for (var index = 0; index < 240; index++)
+            {
+                captures.Last.Emit(
+                    SinePcmSamples(4_000, frequencies[index % frequencies.Length]));
+            }
+
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(1_924_000L * sizeof(short), result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(120.25), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(3, materials.Length);
+            Assert.Equal(
+                [1, 2, 3],
+                materials.Select(material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 960_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+            {
+                Assert.Equal(recordingId, material.RecordingId);
+                Assert.Equal(1, material.RecordingSegment);
+                Assert.Equal("audio/ogg", material.MediaType);
+            });
+
+            var expectedSamples = new long[] { 960_000L, 960_000L, 4_000L };
+            var decodedChunks = new List<short[]>();
+            for (var index = 0; index < materials.Length; index++)
+            {
+                var material = materials[index];
+                var saved = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+                var inspection = OpusOggInspector.Inspect(savedBytes);
+                var decoded = OpusRecordingProbe.Decode(savedBytes);
+
+                Assert.Equal(
+                    Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                    inspection.Pages.Select(page => page.Sequence).ToArray());
+                Assert.All(inspection.Pages, page =>
+                    Assert.Equal(inspection.Serial, page.Serial));
+                var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+                Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+                var previousEnd = 0L;
+                foreach (var page in inspection.Pages)
+                {
+                    Assert.Equal(previousEnd, page.SourceStartSample);
+                    Assert.InRange(
+                        page.SourceEndSample,
+                        previousEnd,
+                        expectedSamples[index]);
+                    previousEnd = page.SourceEndSample;
+                }
+
+                Assert.True(inspection.HasEos);
+                Assert.Equal(expectedSamples[index], inspection.ValidSamples);
+                Assert.Equal(inspection.ValidSamples, decoded.Samples.Length);
+                Assert.Equal(
+                    material.ContentSha256,
+                    Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+                decodedChunks.Add(decoded.Samples);
+                _output.WriteLine(
+                    $"C12-IN-CALLBACK-EOS-STOP-MULTI note={note.NoteId} recording={recordingId} "
+                    + $"chunk={index + 1} material={material.MaterialId} "
+                    + $"pages={inspection.Pages.Count} eosSequence={eosPage.Sequence} "
+                    + $"granule={eosPage.Granule} samples={decoded.Samples.Length} "
+                    + $"sha256={material.ContentSha256}");
+            }
+
+            Assert.Equal([960_000, 960_000, 4_000], decodedChunks.Select(chunk => chunk.Length));
+            Assert.Equal(1_924_000, decodedChunks.Sum(chunk => chunk.Length));
+            var secondChunkFirstCrossings = CountSignChanges(decodedChunks[1], 0, 4_000);
+            var secondChunkSecondCrossings = CountSignChanges(decodedChunks[1], 4_000, 4_000);
+            var secondChunkLastCrossings = CountSignChanges(
+                decodedChunks[1],
+                960_000 - 4_000,
+                4_000);
+            var thirdChunkCrossings = CountSignChanges(decodedChunks[2], 0, 4_000);
+            var secondChunkFirstRms = RootMeanSquare(decodedChunks[1], 0, 4_000);
+            var thirdChunkRms = RootMeanSquare(decodedChunks[2], 0, 4_000);
+            Assert.InRange(secondChunkFirstCrossings, 400, 600);
+            Assert.InRange(secondChunkSecondCrossings, 60, 140);
+            Assert.InRange(secondChunkLastCrossings, 420, 580);
+            Assert.InRange(thirdChunkCrossings, 520, 680);
+            Assert.True(
+                secondChunkFirstRms > 3_000 && thirdChunkRms > 3_000,
+                $"RMS was {secondChunkFirstRms:F0}/{thirdChunkRms:F0}; a backlogged segment was lost.");
+            _output.WriteLine(
+                $"C12-IN-CALLBACK-EOS-STOP-MULTI-SIGNAL secondChunkFirst={secondChunkFirstCrossings} "
+                + $"secondChunkSecond={secondChunkSecondCrossings} "
+                + $"secondChunkLast={secondChunkLastCrossings} thirdChunk={thirdChunkCrossings}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Equal(3, (await store.LoadAsync(note.NoteId)).Materials.Count);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusInCallbackEosFaultPausePreservesBackloggedOverflow()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("采集内 EOS 故障后暂停保全");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failEos = 1;
+        var eosFailures = 0;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (eos
+                && stage == OpusPageWriteStage.AfterFlushBeforeStateCommit
+                && Interlocked.Exchange(ref failEos, 0) == 1)
+            {
+                Interlocked.Increment(ref eosFailures);
+                throw new IOException(
+                    "C12 injected in-callback Ogg EOS failure.");
+            }
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(
+                SinePcmSamples(960_000, 200)
+                    .Concat(SinePcmSamples(4_000, 1_000))
+                    .ToArray());
+            Assert.Equal(1, Volatile.Read(ref eosFailures));
+            captures.Last.Emit(SinePcmSamples(4_000, 1_200));
+
+            Assert.True(service.Pause());
+            Assert.Equal(WindowsRecordingPhase.Suspended, service.CurrentState.Phase);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+
+            var pausedFiles = Directory.EnumerateFiles(recordingsRoot, "*.opus")
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToArray();
+            var pausedInspections = new List<OpusOggInspection>();
+            foreach (var pausedFile in pausedFiles)
+            {
+                pausedInspections.Add(OpusOggInspector.Inspect(
+                    await File.ReadAllBytesAsync(pausedFile)));
+            }
+
+            var pausedSamples = pausedInspections.Sum(inspection => inspection.ValidSamples);
+            _output.WriteLine(
+                $"C12-IN-CALLBACK-EOS-PAUSE-AT-PAUSE files={pausedFiles.Length} "
+                + $"pausedSamples={pausedSamples} "
+                + $"serials={string.Join(",", pausedInspections.Select(inspection => inspection.Serial))}");
+            Assert.Equal(968_000L, pausedSamples);
+            Assert.Equal(2, pausedFiles.Length);
+            foreach (var pausedFile in pausedFiles)
+            {
+                Assert.True(OpusOggInspector.Inspect(
+                    await File.ReadAllBytesAsync(pausedFile)).HasEos);
+                Assert.True(
+                    RecordingRecoveryFiles.TryReadManifest(
+                        pausedFile + RecordingRecoveryFiles.ManifestSuffix,
+                        out var pausedManifest,
+                        out var manifestError),
+                    manifestError);
+                Assert.NotNull(pausedManifest);
+                Assert.True(pausedManifest.Finalized);
+            }
+
+            Assert.Equal(TimeSpan.FromSeconds(60.5), service.CurrentState.Elapsed);
+            Assert.True(service.TryContinue());
+            Assert.Equal(WindowsRecordingPhase.Recording, service.CurrentState.Phase);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            captures.Last.Emit(SinePcmSamples(4_000, 1_400));
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(972_000L * sizeof(short), result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(60.75), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingSegment)
+                .ThenBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(3, materials.Length);
+            Assert.Equal(
+                [1, 1, 2],
+                materials.Select(material => material.RecordingSegment!.Value));
+            Assert.Equal(
+                [1, 2, 1],
+                materials.Select(material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 8_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+            {
+                Assert.Equal(recordingId, material.RecordingId);
+                Assert.Equal("audio/ogg", material.MediaType);
+            });
+
+            var expectedSamples = new long[] { 960_000L, 8_000L, 4_000L };
+            var decodedChunks = new List<short[]>();
+            var serials = new List<int>();
+            for (var index = 0; index < materials.Length; index++)
+            {
+                var material = materials[index];
+                var saved = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+                var inspection = OpusOggInspector.Inspect(savedBytes);
+                var decoded = OpusRecordingProbe.Decode(savedBytes);
+
+                Assert.Equal(
+                    Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                    inspection.Pages.Select(page => page.Sequence).ToArray());
+                Assert.All(inspection.Pages, page =>
+                    Assert.Equal(inspection.Serial, page.Serial));
+                var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+                Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+                var previousEnd = 0L;
+                foreach (var page in inspection.Pages)
+                {
+                    Assert.Equal(previousEnd, page.SourceStartSample);
+                    Assert.InRange(
+                        page.SourceEndSample,
+                        previousEnd,
+                        expectedSamples[index]);
+                    previousEnd = page.SourceEndSample;
+                }
+
+                Assert.True(inspection.HasEos);
+                Assert.Equal(expectedSamples[index], inspection.ValidSamples);
+                Assert.Equal(inspection.ValidSamples, decoded.Samples.Length);
+                Assert.Equal(
+                    material.ContentSha256,
+                    Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+                serials.Add(inspection.Serial);
+                decodedChunks.Add(decoded.Samples);
+                _output.WriteLine(
+                    $"C12-IN-CALLBACK-EOS-PAUSE note={note.NoteId} recording={recordingId} "
+                    + $"segment={material.RecordingSegment} chunk={material.RecordingChunkIndex} "
+                    + $"material={material.MaterialId} serial={inspection.Serial} "
+                    + $"pages={inspection.Pages.Count} eosSequence={eosPage.Sequence} "
+                    + $"granule={eosPage.Granule} samples={decoded.Samples.Length} "
+                    + $"sha256={material.ContentSha256}");
+            }
+
+            Assert.Equal(3, serials.Distinct().Count());
+            Assert.Equal(972_000, decodedChunks.Sum(chunk => chunk.Length));
+            var overflow1000Crossings = CountSignChanges(decodedChunks[1], 0, 4_000);
+            var overflow1200Crossings = CountSignChanges(decodedChunks[1], 4_000, 4_000);
+            var resumed1400Crossings = CountSignChanges(decodedChunks[2], 0, 4_000);
+            var overflow1000Rms = RootMeanSquare(decodedChunks[1], 0, 4_000);
+            var overflow1200Rms = RootMeanSquare(decodedChunks[1], 4_000, 4_000);
+            var resumed1400Rms = RootMeanSquare(decodedChunks[2], 0, 4_000);
+            Assert.InRange(overflow1000Crossings, 400, 600);
+            Assert.InRange(overflow1200Crossings, 500, 700);
+            Assert.InRange(resumed1400Crossings, 560, 840);
+            Assert.True(
+                overflow1200Crossings > overflow1000Crossings + 40,
+                $"paused overflow crossings were {overflow1000Crossings}/{overflow1200Crossings}; the 1000 Hz block was not followed by the 1200 Hz block in receive order.");
+            Assert.True(
+                overflow1000Rms > 3_000
+                    && overflow1200Rms > 3_000
+                    && resumed1400Rms > 3_000,
+                $"RMS was {overflow1000Rms:F0}/{overflow1200Rms:F0}/{resumed1400Rms:F0}; the paused overflow was lost.");
+            _output.WriteLine(
+                $"C12-IN-CALLBACK-EOS-PAUSE-SIGNAL overflow1000={overflow1000Crossings} "
+                + $"overflow1200={overflow1200Crossings} resumed1400={resumed1400Crossings}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Equal(3, (await store.LoadAsync(note.NoteId)).Materials.Count);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusPauseBacklogAndSealFailureRetryPreservesBothChunksAcrossContinuationAndStop()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("暂停积压与续录再失败所有权");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failEos = 1;
+        var eosFailures = 0;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (eos
+                && stage == OpusPageWriteStage.AfterFlushBeforeStateCommit
+                && Interlocked.Exchange(ref failEos, 0) == 1)
+            {
+                Interlocked.Increment(ref eosFailures);
+                throw new IOException(
+                    "C12 injected in-callback Ogg EOS failure.");
+            }
+        };
+        var failChunk1Complete = 1;
+        var failChunk2Complete = 1;
+        service.RecordingWriterDecorator = writer => new CompleteFaultWriter(
+            writer,
+            () =>
+            {
+                if (writer.ChunkIndex == 1
+                    && Interlocked.Exchange(ref failChunk1Complete, 0) == 1)
+                {
+                    return true;
+                }
+
+                return writer.ChunkIndex == 2
+                    && Interlocked.Exchange(ref failChunk2Complete, 0) == 1;
+            });
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(
+                SinePcmSamples(960_000, 200)
+                    .Concat(SinePcmSamples(4_000, 1_000))
+                    .ToArray());
+            Assert.Equal(1, Volatile.Read(ref eosFailures));
+            Assert.True(service.IsRecording);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+
+            // Pause must first move the 4,000 overflow samples into the
+            // chunk-2 pending queue, then fail sealing chunk 1. The service
+            // now holds both the failed chunk-1 writer and the queue.
+            Assert.False(service.Pause());
+            Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            // Elapsed counts samples already sealed plus every writer or
+            // queued piece still retained for retry. Chunk 1 (960,000) and
+            // the queued 4,000 overflow samples must both be included.
+            var pausedElapsed = service.CurrentState.Elapsed;
+            _output.WriteLine(
+                $"C12-PAUSE-CONTINUE-SEAL-FAIL atPause elapsed={pausedElapsed}");
+            Assert.Equal(TimeSpan.FromSeconds(60.25), pausedElapsed);
+
+            // Continuation first seals the queued chunk 2; make that seal
+            // fail once too. Both failed writers must stay retryable.
+            Assert.False(service.TryContinue());
+            Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            var continuedElapsed = service.CurrentState.Elapsed;
+            _output.WriteLine(
+                $"C12-PAUSE-CONTINUE-SEAL-FAIL atContinue elapsed={continuedElapsed}");
+            Assert.Equal(TimeSpan.FromSeconds(60.25), continuedElapsed);
+            var retainedFiles = Directory.EnumerateFiles(recordingsRoot, "*.opus")
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToArray();
+            _output.WriteLine(
+                $"C12-PAUSE-CONTINUE-SEAL-FAIL atPauseAndContinue retainedFiles={retainedFiles.Length} "
+                + $"elapsed={continuedElapsed}");
+            Assert.Equal(2, retainedFiles.Length);
+
+            // With faults cleared, a plain stop must retry every retained
+            // writer, not only chunk 1.
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(964_000L * sizeof(short), result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(60.25), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            _output.WriteLine(
+                $"C12-PAUSE-CONTINUE-SEAL-FAIL result materials={materials.Length} "
+                + $"dataBytes={result.Wave.DataBytes} "
+                + $"samples={string.Join(",", materials.Select(material => material.RecordingSamples))}");
+            Assert.Equal(2, materials.Length);
+            Assert.Equal(
+                [1, 2],
+                materials.Select(material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+            {
+                Assert.Equal(recordingId, material.RecordingId);
+                Assert.Equal(1, material.RecordingSegment);
+                Assert.Equal("audio/ogg", material.MediaType);
+            });
+            Assert.Equal(
+                LocalNoteMaterialKind.Recording,
+                materials[0].Kind);
+            Assert.Equal(
+                LocalNoteMaterialKind.RecordingSegment,
+                materials[1].Kind);
+
+            var expectedSamples = new long[] { 960_000L, 4_000L };
+            var decodedChunks = new List<short[]>();
+            var serials = new List<int>();
+            for (var index = 0; index < materials.Length; index++)
+            {
+                var material = materials[index];
+                var saved = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+                var inspection = OpusOggInspector.Inspect(savedBytes);
+                var decoded = OpusRecordingProbe.Decode(savedBytes);
+
+                Assert.Equal(
+                    Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                    inspection.Pages.Select(page => page.Sequence).ToArray());
+                Assert.All(inspection.Pages, page =>
+                    Assert.Equal(inspection.Serial, page.Serial));
+                var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+                Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+                var previousEnd = 0L;
+                foreach (var page in inspection.Pages)
+                {
+                    Assert.Equal(previousEnd, page.SourceStartSample);
+                    Assert.InRange(
+                        page.SourceEndSample,
+                        previousEnd,
+                        expectedSamples[index]);
+                    previousEnd = page.SourceEndSample;
+                }
+
+                Assert.True(inspection.HasEos);
+                Assert.Equal(expectedSamples[index], inspection.ValidSamples);
+                Assert.Equal(inspection.ValidSamples, decoded.Samples.Length);
+                Assert.Equal(
+                    material.ContentSha256,
+                    Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+                serials.Add(inspection.Serial);
+                decodedChunks.Add(decoded.Samples);
+                _output.WriteLine(
+                    $"C12-PAUSE-CONTINUE-SEAL-FAIL note={note.NoteId} recording={recordingId} "
+                    + $"chunk={index + 1} material={material.MaterialId} serial={inspection.Serial} "
+                    + $"pages={inspection.Pages.Count} eosSequence={eosPage.Sequence} "
+                    + $"granule={eosPage.Granule} samples={decoded.Samples.Length} "
+                    + $"sha256={material.ContentSha256}");
+            }
+
+            Assert.Equal(2, serials.Distinct().Count());
+            Assert.Equal([960_000, 4_000], decodedChunks.Select(chunk => chunk.Length));
+            Assert.Equal(964_000, decodedChunks.Sum(chunk => chunk.Length));
+            var chunk1Crossings = CountSignChanges(decodedChunks[0], 0, 960_000);
+            var chunk2Crossings = CountSignChanges(decodedChunks[1], 0, 4_000);
+            var chunk1Rms = RootMeanSquare(decodedChunks[0], 0, 960_000);
+            var chunk2Rms = RootMeanSquare(decodedChunks[1], 0, 4_000);
+            _output.WriteLine(
+                $"C12-PAUSE-CONTINUE-SEAL-FAIL-SIGNAL chunk1Crossings={chunk1Crossings} "
+                + $"chunk2Crossings={chunk2Crossings} chunk1Rms={chunk1Rms:F0} chunk2Rms={chunk2Rms:F0}");
+            Assert.InRange(chunk1Crossings, 20_000, 28_000);
+            Assert.InRange(chunk2Crossings, 400, 600);
+            Assert.True(
+                chunk1Rms > 3_000 && chunk2Rms > 3_000,
+                $"RMS was {chunk1Rms:F0}/{chunk2Rms:F0}; a retained chunk was lost.");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusRolloverWriterCreationFaultRetainsOverflowSamples()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("换片新 writer 创建故障");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failCreation = 1;
+        service.RecordingWriterCreationFault = (recordingId, segment, chunk) =>
+            chunk == 2 && Interlocked.Exchange(ref failCreation, 0) == 1
+                ? new IOException("C12 injected second writer creation failure.")
+                : null;
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(PcmSamples(60 * 16_000 + 4_000));
+
+            Assert.Equal(
+                TimeSpan.FromSeconds(60.25),
+                service.CurrentState.Elapsed);
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(964_000L * sizeof(short), result.Wave.DataBytes);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(2, materials.Length);
+            Assert.Equal(
+                [1, 2],
+                materials.Select(material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+                Assert.Equal(recordingId, material.RecordingId));
+            var decoded = new List<int>();
+            foreach (var material in materials)
+            {
+                var file = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                decoded.Add(OpusRecordingProbe.Decode(
+                    await File.ReadAllBytesAsync(file.AbsolutePath)).Samples.Length);
+            }
+
+            Assert.Equal([960_000, 4_000], decoded);
+            _output.WriteLine(
+                $"C12-ROLLOVER-CREATE-RETRY note={note.NoteId} recording={recordingId} "
+                + $"materials={string.Join(",", materials.Select(material => material.MaterialId))} "
+                + $"samples={string.Join("+", decoded)}=964000");
+            Assert.Null(await service.StopAsync());
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusStopFailedRetrySealsPendingRolloverAfterTwoCreationFailures()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("停止重试后继队列");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var creationAttempts = 0;
+        service.RecordingWriterCreationFault = (recordingId, segment, chunk) =>
+            chunk == 2 && Interlocked.Increment(ref creationAttempts) <= 2
+                ? new IOException("C12 controlled successor writer creation failure.")
+                : null;
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(
+                SinePcmSamples(960_000, 200)
+                    .Concat(SinePcmSamples(4_000, 1_000))
+                    .ToArray());
+            Assert.Equal(1, Volatile.Read(ref creationAttempts));
+            _output.WriteLine(
+                $"C12-STOPFAILED-QUEUE afterCallback attempts={Volatile.Read(ref creationAttempts)} "
+                + $"elapsed={service.CurrentState.Elapsed}");
+            Assert.Equal(TimeSpan.FromSeconds(60.25), service.CurrentState.Elapsed);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+
+            await Assert.ThrowsAsync<IOException>(() => service.StopAsync());
+            Assert.Equal(2, Volatile.Read(ref creationAttempts));
+            Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
+            Assert.Equal(TimeSpan.FromSeconds(60.25), service.CurrentState.Elapsed);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            _output.WriteLine(
+                $"C12-STOPFAILED-QUEUE afterFirstStop attempts={Volatile.Read(ref creationAttempts)} "
+                + $"phase={service.CurrentState.Phase} elapsed={service.CurrentState.Elapsed}");
+
+            var result = await service.StopAsync();
+
+            Assert.Equal(3, Volatile.Read(ref creationAttempts));
+            _output.WriteLine(
+                $"C12-STOPFAILED-QUEUE afterRetry attempts={Volatile.Read(ref creationAttempts)} "
+                + $"result={(result is null ? "null" : result.Wave.DataBytes.ToString())}");
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(1_928_000L, result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(60.25), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(2, materials.Length);
+            Assert.Equal(
+                [960_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+            {
+                Assert.Equal(note.NoteId, result.NoteId);
+                Assert.Equal(recordingId, material.RecordingId);
+                Assert.Equal("audio/ogg", material.MediaType);
+            });
+            var decodedChunks = new List<short[]>();
+            var serials = new List<int>();
+            foreach (var material in materials)
+            {
+                var file = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var savedBytes = await File.ReadAllBytesAsync(file.AbsolutePath);
+                var inspection = OpusOggInspector.Inspect(savedBytes);
+                decodedChunks.Add(OpusRecordingProbe.Decode(savedBytes).Samples);
+                Assert.Equal(
+                    Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                    inspection.Pages.Select(page => page.Sequence).ToArray());
+                Assert.All(inspection.Pages, page =>
+                    Assert.Equal(inspection.Serial, page.Serial));
+                var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+                Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+                Assert.True(inspection.HasEos);
+                var expectedChunkSamples = material.RecordingSamples!.Value;
+                var previousEnd = 0L;
+                var previousGranule = 0L;
+                foreach (var page in inspection.Pages)
+                {
+                    Assert.Equal(previousEnd, page.SourceStartSample);
+                    Assert.InRange(
+                        page.SourceEndSample,
+                        previousEnd,
+                        expectedChunkSamples);
+                    Assert.True(
+                        page.Granule >= previousGranule,
+                        $"page {page.Sequence} granule regressed.");
+                    previousGranule = page.Granule;
+                    previousEnd = page.SourceEndSample;
+                }
+
+                Assert.Equal(expectedChunkSamples, previousEnd);
+                Assert.Equal(
+                    material.RecordingSamples!.Value,
+                    inspection.ValidSamples);
+                Assert.Equal(
+                    material.ContentSha256,
+                    Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+                serials.Add(inspection.Serial);
+            }
+
+            Assert.Equal(2, serials.Distinct().Count());
+            Assert.Equal(964_000, decodedChunks.Sum(chunk => chunk.Length));
+            var chunk1Crossings = CountSignChanges(decodedChunks[0], 0, 960_000);
+            var chunk2Crossings = CountSignChanges(decodedChunks[1], 0, 4_000);
+            Assert.InRange(chunk1Crossings, 20_000, 28_000);
+            Assert.InRange(chunk2Crossings, 400, 600);
+            _output.WriteLine(
+                $"C12-STOPFAILED-QUEUE-SIGNAL attempts={Volatile.Read(ref creationAttempts)} "
+                + $"chunk1Crossings={chunk1Crossings} chunk2Crossings={chunk2Crossings} "
+                + $"materials={materials.Length} dataBytes={result.Wave.DataBytes}");
+            Assert.Null(await service.StopAsync());
+            Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusOrdinaryPageBacklogStopDrainsBeforeEosWithinSegmentLimits()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("普通页积压停止封口");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var armed = 0;
+        var ordinaryFailures = 0;
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (Volatile.Read(ref armed) == 1
+                && !eos
+                && stage == OpusPageWriteStage.AfterWriteBeforeFlush)
+            {
+                Interlocked.Increment(ref ordinaryFailures);
+                throw new IOException("C12 injected sustained ordinary Ogg page failure.");
+            }
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            Volatile.Write(ref armed, 1);
+            for (var callback = 0; callback < 21; callback++)
+            {
+                captures.Last.Emit(SinePcmSamples(4_000, 200));
+            }
+
+            Assert.True(service.IsRecording);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            Assert.Equal(TimeSpan.FromSeconds(5.25), service.CurrentState.Elapsed);
+            _output.WriteLine(
+                $"C12-ORDINARY-BACKLOG-STOP afterCallbacks failures={Volatile.Read(ref ordinaryFailures)} "
+                + $"elapsed={service.CurrentState.Elapsed}");
+
+            Volatile.Write(ref armed, 0);
+            WindowsRecordingResult? result = null;
+            Exception? stopFailure = null;
+            try
+            {
+                result = await service.StopAsync();
+            }
+            catch (Exception ex)
+            {
+                stopFailure = ex;
+            }
+
+            if (stopFailure is not null)
+            {
+                _output.WriteLine(
+                    $"C12-ORDINARY-BACKLOG-STOP firstStopFailure={stopFailure.GetType().Name}: {stopFailure.Message}");
+                try
+                {
+                    result = await service.StopAsync();
+                }
+                catch (Exception retryFailure)
+                {
+                    _output.WriteLine(
+                        $"C12-ORDINARY-BACKLOG-STOP retryFailure={retryFailure.GetType().Name}: {retryFailure.Message}");
+                    throw;
+                }
+            }
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(84_000L * sizeof(short), result.Wave.DataBytes);
+            var material = Assert.Single(result.Note.Materials);
+            Assert.Equal(recordingId, material.RecordingId);
+            Assert.Equal(84_000L, material.RecordingSamples);
+            Assert.Equal("audio/ogg", material.MediaType);
+            var saved = await store.ResolveMaterialFileAsync(
+                note.NoteId,
+                material.MaterialId);
+            var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+            var inspection = OpusOggInspector.Inspect(savedBytes);
+            var decoded = OpusRecordingProbe.Decode(savedBytes);
+            Assert.Equal(
+                Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+                inspection.Pages.Select(page => page.Sequence).ToArray());
+            Assert.All(inspection.Pages, page =>
+                Assert.Equal(inspection.Serial, page.Serial));
+            var eosPage = Assert.Single(inspection.Pages, page => page.Eos);
+            Assert.Equal(inspection.Pages[^1].Sequence, eosPage.Sequence);
+            Assert.True(inspection.HasEos);
+            Assert.Equal(84_000L, inspection.ValidSamples);
+            Assert.Equal(84_000, decoded.Samples.Length);
+            // Page-progress checks apply to the actual audio pages only:
+            // the two head pages (OpusHead/OpusTags) carry no source
+            // samples, so including them made the progress check vacuous.
+            var audioPages = inspection.Pages
+                .Where(page => page.Sequence >= 2)
+                .ToArray();
+            var previousEnd = 0L;
+            var maxPageAdvance = 0L;
+            var previousGranule = -1L;
+            foreach (var page in audioPages)
+            {
+                Assert.Equal(previousEnd, page.SourceStartSample);
+                Assert.True(
+                    page.SourceEndSample > previousEnd,
+                    $"audio page {page.Sequence} carried no source progress.");
+                Assert.InRange(page.SourceEndSample, previousEnd, 84_000);
+                Assert.True(
+                    page.Granule > previousGranule,
+                    $"audio page {page.Sequence} granule regressed.");
+                previousGranule = page.Granule;
+                maxPageAdvance = Math.Max(maxPageAdvance, page.SourceEndSample - previousEnd);
+                previousEnd = page.SourceEndSample;
+            }
+
+            Assert.Equal(84_000L, previousEnd);
+            Assert.Equal(252_312L, eosPage.Granule);
+
+            // 255 segments at one 20 ms packet each cap a page at 81,600
+            // source samples; the drained backlog must advance in several
+            // ordinary pages instead of one over-limit EOS page.
+            Assert.True(maxPageAdvance <= 81_600, $"a page advanced {maxPageAdvance} samples, above the segment limit.");
+            // The measured stream is 8 pages in total: 2 head pages plus
+            // 6 audio pages (5 ordinary pages of 16,000 samples and the
+            // EOS page carrying the remaining 4,000).
+            Assert.True(audioPages.Length >= 6, $"only {audioPages.Length} audio pages carried the backlog.");
+            var crossings = CountSignChanges(decoded.Samples, 0, 84_000);
+            var rms = RootMeanSquare(decoded.Samples, 0, 84_000);
+            Assert.InRange(crossings, 1_500, 5_000);
+            Assert.True(rms > 3_000, $"RMS was {rms:F0}; the backlogged signal was lost.");
+            Assert.Equal(
+                material.ContentSha256,
+                Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+            _output.WriteLine(
+                $"C12-ORDINARY-BACKLOG-STOP note={note.NoteId} recording={recordingId} "
+                + $"material={material.MaterialId} serial={inspection.Serial} "
+                + $"pages={inspection.Pages.Count} audioPages={audioPages.Length} maxPageAdvance={maxPageAdvance} "
+                + $"eosSequence={eosPage.Sequence} granule={eosPage.Granule} "
+                + $"samples={decoded.Samples.Length} crossings={crossings} rms={rms:F0} "
+                + $"sha256={material.ContentSha256}");
+            Assert.Null(await service.StopAsync());
+            Assert.Single((await store.LoadAsync(note.NoteId)).Materials);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    // Review 6311389304 Important 1: a StopFailed retry (and the pause
+    // continuation sharing the same helper) must give the earliest
+    // retained failed writer its seal attempt before touching the queued
+    // successor. Both interleavings are pinned here: chunk 1 still
+    // failing while the successor is writable, and chunk 1 recovered
+    // while successor creation keeps failing.
+    [Fact]
+    public async Task OpusStopRetrySealsEarliestFailedWriterBeforeQueuedSuccessor()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("停止重试先封失败首片");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failChunk1Eos = 1;
+        var chunk1EosAttempts = 0;
+        var chunk2EosAttempts = 0;
+        var creationAttempts = 0;
+        var failSuccessorCreation = 0;
+        var events = new List<string>();
+        object eventsSync = new();
+        void Record(string entry)
+        {
+            lock (eventsSync)
+            {
+                events.Add(entry);
+            }
+        }
+
+        string EventsJoined()
+        {
+            lock (eventsSync)
+            {
+                return string.Join(">", events);
+            }
+        }
+
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (!eos || stage != OpusPageWriteStage.AfterWriteBeforeFlush)
+            {
+                return;
+            }
+
+            if (writer.ChunkIndex == 1)
+            {
+                Interlocked.Increment(ref chunk1EosAttempts);
+                if (Volatile.Read(ref failChunk1Eos) == 1)
+                {
+                    Record("chunk1-eos-fail");
+                    throw new IOException("C12 injected chunk1 EOS failure.");
+                }
+
+                Record("chunk1-eos-ok");
+            }
+            else if (writer.ChunkIndex == 2)
+            {
+                Interlocked.Increment(ref chunk2EosAttempts);
+                Record("chunk2-eos-ok");
+            }
+        };
+        service.RecordingWriterCreationFault = (recordingId, segment, chunk) =>
+        {
+            if (chunk != 2)
+            {
+                return null;
+            }
+
+            var attempt = Interlocked.Increment(ref creationAttempts);
+            Record("create2-attempt" + attempt);
+            return Volatile.Read(ref failSuccessorCreation) == 1
+                ? new IOException("C12 successor creation failure (order probe).")
+                : null;
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(
+                SinePcmSamples(960_000, 200)
+                    .Concat(SinePcmSamples(4_000, 1_000))
+                    .ToArray());
+            Assert.Equal(1, Volatile.Read(ref chunk1EosAttempts));
+            _output.WriteLine(
+                $"C12-STOPRETRY-ORDER afterCallback chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
+                + $"elapsed={service.CurrentState.Elapsed} events={EventsJoined()}");
+
+            // First stop: make chunk 1's EOS fail again while the queued
+            // successor is writable. The retained failed writer must be
+            // retried before the queue is sealed. The first stop seals the
+            // live writer inline; its overflow (the 4,000 queued samples)
+            // is rescued into the pending queue by that same stop, so the
+            // observed elapsed only reaches 60.25 s afterwards.
+            await Assert.ThrowsAsync<IOException>(() => service.StopAsync());
+            Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
+            Assert.Equal(TimeSpan.FromSeconds(60.25), service.CurrentState.Elapsed);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            _output.WriteLine(
+                $"C12-STOPRETRY-ORDER afterFirstStop phase={service.CurrentState.Phase} "
+                + $"chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
+                + $"chunk2Eos={Volatile.Read(ref chunk2EosAttempts)} "
+                + $"creationAttempts={Volatile.Read(ref creationAttempts)} events={EventsJoined()}");
+            Assert.True(
+                Volatile.Read(ref chunk1EosAttempts) >= 2,
+                $"chunk 1 EOS was attempted {Volatile.Read(ref chunk1EosAttempts)} time(s) by the first stop.");
+
+            // Retry with chunk 1 still failing: the queued successor must
+            // NOT be sealed ahead of the earlier failed writer.
+            await Assert.ThrowsAsync<IOException>(() => service.StopAsync());
+            Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
+            _output.WriteLine(
+                $"C12-STOPRETRY-ORDER afterRetryChunk1Failing chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
+                + $"chunk2Eos={Volatile.Read(ref chunk2EosAttempts)} events={EventsJoined()}");
+            Assert.True(
+                Volatile.Read(ref chunk1EosAttempts) >= 3,
+                "chunk 1 received no seal attempt on the StopFailed retry.");
+            Assert.True(
+                Volatile.Read(ref chunk2EosAttempts) == 0,
+                $"successor chunk 2 was sealed {Volatile.Read(ref chunk2EosAttempts)} time(s) before the earlier failed chunk 1 was retried.");
+
+            // Retry with chunk 1 recovered but successor creation failing:
+            // the same round must still seal chunk 1, not abort on creation.
+            Volatile.Write(ref failChunk1Eos, 0);
+            Volatile.Write(ref failSuccessorCreation, 1);
+            var attemptsBefore = Volatile.Read(ref creationAttempts);
+            await Assert.ThrowsAsync<IOException>(() => service.StopAsync());
+            Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
+            _output.WriteLine(
+                $"C12-STOPRETRY-ORDER afterSuccessorFailRetry chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
+                + $"creationAttempts={Volatile.Read(ref creationAttempts)} events={EventsJoined()}");
+            Assert.True(
+                Volatile.Read(ref chunk1EosAttempts) >= 4,
+                "chunk 1 received no seal attempt while successor creation failed.");
+            Assert.True(
+                Volatile.Read(ref creationAttempts) > attemptsBefore,
+                "successor creation must be attempted after chunk 1 seals in the same round.");
+
+            // Full recovery: both pieces persist in receive order.
+            Volatile.Write(ref failSuccessorCreation, 0);
+            var result = await service.StopAsync();
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(1_928_000L, result.Wave.DataBytes);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingSegment)
+                .ThenBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(
+                [(1, 1), (1, 2)],
+                materials.Select(material => (
+                    material.RecordingSegment!.Value,
+                    material.RecordingChunkIndex!.Value)).ToArray());
+            Assert.Equal(
+                [960_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+                Assert.Equal(recordingId, material.RecordingId));
+            var decodedChunks = new List<short[]>();
+            var serials = new List<int>();
+            foreach (var material in materials)
+            {
+                var file = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var savedBytes = await File.ReadAllBytesAsync(file.AbsolutePath);
+                var inspection = OpusOggInspector.Inspect(savedBytes);
+                decodedChunks.Add(OpusRecordingProbe.Decode(savedBytes).Samples);
+                serials.Add(inspection.Serial);
+                var recomputedSha = Convert.ToHexString(
+                    SHA256.HashData(savedBytes)).ToLowerInvariant();
+                Assert.Equal(material.ContentSha256, recomputedSha);
+                _output.WriteLine(
+                    $"C12-STOPRETRY-PIECE segment={material.RecordingSegment} "
+                    + $"chunk={material.RecordingChunkIndex} samples={material.RecordingSamples} "
+                    + $"serial={inspection.Serial} sha256={recomputedSha}");
+            }
+
+            Assert.Equal(2, serials.Distinct().Count());
+            var chunk1Crossings = CountSignChanges(decodedChunks[0], 0, 960_000);
+            var chunk2Crossings = CountSignChanges(decodedChunks[1], 0, 4_000);
+            _output.WriteLine(
+                $"C12-STOPRETRY-ORDER-SIGNAL pieces=(1,1):{chunk1Crossings},(1,2):{chunk2Crossings} "
+                + $"materials={materials.Length} events={EventsJoined()}");
+            Assert.InRange(chunk1Crossings, 20_000, 28_000);
+            Assert.InRange(chunk2Crossings, 400, 600);
+            Assert.Null(await service.StopAsync());
+            Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    // Review 6311389304 Important 1 (pause/continue entry): the same
+    // receive-order rule applies when Pause leaves a failed chunk 1 plus a
+    // queued successor and TryContinue drives the shared seal helper.
+    [Fact]
+    public async Task OpusPauseContinueSealsEarliestFailedWriterBeforeQueuedSuccessor()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("暂停续录先封失败首片");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failChunk1Eos = 1;
+        var chunk1EosAttempts = 0;
+        var chunk2EosAttempts = 0;
+        var failSuccessorCreation = 0;
+        var events = new List<string>();
+        object eventsSync = new();
+        void Record(string entry)
+        {
+            lock (eventsSync)
+            {
+                events.Add(entry);
+            }
+        }
+
+        string EventsJoined()
+        {
+            lock (eventsSync)
+            {
+                return string.Join(">", events);
+            }
+        }
+
+        OpusOggWriter.PageWriteObserver = (writer, stage, eos) =>
+        {
+            if (!eos || stage != OpusPageWriteStage.AfterWriteBeforeFlush)
+            {
+                return;
+            }
+
+            if (writer.ChunkIndex == 1)
+            {
+                Interlocked.Increment(ref chunk1EosAttempts);
+                if (Volatile.Read(ref failChunk1Eos) == 1)
+                {
+                    Record("chunk1-eos-fail");
+                    throw new IOException("C12 injected chunk1 EOS failure (pause probe).");
+                }
+
+                Record("chunk1-eos-ok");
+            }
+            else if (writer.ChunkIndex == 2)
+            {
+                Interlocked.Increment(ref chunk2EosAttempts);
+                Record("chunk2-eos-ok");
+            }
+        };
+        service.RecordingWriterCreationFault = (recordingId, segment, chunk) =>
+            chunk == 2 && Volatile.Read(ref failSuccessorCreation) == 1
+                ? new IOException("C12 successor creation failure (pause probe).")
+                : null;
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(
+                SinePcmSamples(960_000, 200)
+                    .Concat(SinePcmSamples(4_000, 1_000))
+                    .ToArray());
+            Assert.Equal(1, Volatile.Read(ref chunk1EosAttempts));
+
+            // Pause: chunk 1 EOS fails again, successor stays queued.
+            Assert.False(service.Pause());
+            Assert.Equal(WindowsRecordingPhase.Interrupted, service.CurrentState.Phase);
+            _output.WriteLine(
+                $"C12-PAUSE-ORDER afterPause chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
+                + $"chunk2Eos={Volatile.Read(ref chunk2EosAttempts)} events={EventsJoined()}");
+            Assert.True(
+                Volatile.Read(ref chunk1EosAttempts) >= 2,
+                "chunk 1 EOS was not retried by Pause.");
+
+            // Continue with chunk 1 still failing: the queued successor
+            // must not be sealed (or even attempted) first.
+            Assert.False(service.TryContinue());
+            _output.WriteLine(
+                $"C12-PAUSE-ORDER afterContinueFail chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
+                + $"chunk2Eos={Volatile.Read(ref chunk2EosAttempts)} events={EventsJoined()}");
+            Assert.True(
+                Volatile.Read(ref chunk1EosAttempts) >= 3,
+                "continuation gave chunk 1 no seal attempt.");
+            Assert.True(
+                Volatile.Read(ref chunk2EosAttempts) == 0,
+                $"continuation sealed the queued successor {Volatile.Read(ref chunk2EosAttempts)} time(s) before the earlier failed chunk 1.");
+
+            // Chunk 1 recovered, successor creation failing: continuation
+            // must seal chunk 1 in the same round, then surface the
+            // creation failure without losing the queue.
+            Volatile.Write(ref failChunk1Eos, 0);
+            Volatile.Write(ref failSuccessorCreation, 1);
+            var attemptsBefore = Volatile.Read(ref chunk1EosAttempts);
+            Assert.False(service.TryContinue());
+            _output.WriteLine(
+                $"C12-PAUSE-ORDER afterContinueSuccessorFail chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
+                + $"events={EventsJoined()}");
+            Assert.True(
+                Volatile.Read(ref chunk1EosAttempts) > attemptsBefore,
+                "chunk 1 received no seal attempt while successor creation failed.");
+
+            // Clear faults: continuation succeeds and a final distinct
+            // segment lands after the queued successor samples.
+            Volatile.Write(ref failSuccessorCreation, 0);
+            Assert.True(service.TryContinue());
+            captures.Last.Emit(SinePcmSamples(4_000, 1_400));
+            var result = await service.StopAsync();
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(968_000L * sizeof(short), result.Wave.DataBytes);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingSegment)
+                .ThenBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            // Production save order is (RecordingSegment, RecordingChunkIndex):
+            // the queued 1,000 Hz backlog belongs to (1,2) and the fresh
+            // continuation segment is (2,1). Any ordering by chunk alone
+            // would swap the two 4,000-sample tails.
+            Assert.Equal(
+                [(1, 1), (1, 2), (2, 1)],
+                materials.Select(material => (
+                    material.RecordingSegment!.Value,
+                    material.RecordingChunkIndex!.Value)).ToArray());
+            Assert.Equal(
+                [960_000L, 4_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+                Assert.Equal(recordingId, material.RecordingId));
+            var decodedChunks = new List<short[]>();
+            var serials = new List<int>();
+            foreach (var material in materials)
+            {
+                var file = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var savedBytes = await File.ReadAllBytesAsync(file.AbsolutePath);
+                var inspection = OpusOggInspector.Inspect(savedBytes);
+                decodedChunks.Add(OpusRecordingProbe.Decode(savedBytes).Samples);
+                serials.Add(inspection.Serial);
+                var recomputedSha = Convert.ToHexString(
+                    SHA256.HashData(savedBytes)).ToLowerInvariant();
+                Assert.Equal(material.ContentSha256, recomputedSha);
+                _output.WriteLine(
+                    $"C12-PAUSE-ORDER-PIECE segment={material.RecordingSegment} "
+                    + $"chunk={material.RecordingChunkIndex} samples={material.RecordingSamples} "
+                    + $"serial={inspection.Serial} sha256={recomputedSha}");
+            }
+
+            Assert.Equal(3, serials.Distinct().Count());
+            // Strict per-piece signal identity in production order:
+            // (1,1)=200 Hz, (1,2)=queued 1,000 Hz, (2,1)=fresh 1,400 Hz.
+            // Swapping the tails, duplicating either one, or substituting
+            // a signal in the same bands all fail here.
+            var pieceCrossings = decodedChunks
+                .Select(chunk => CountSignChanges(chunk, 0, chunk.Length))
+                .ToArray();
+            Assert.Equal(
+                [960_000, 4_000, 4_000],
+                decodedChunks.Select(chunk => chunk.Length).ToArray());
+            Assert.InRange(pieceCrossings[0], 20_000, 28_000);
+            Assert.InRange(pieceCrossings[1], 490, 510);
+            Assert.InRange(pieceCrossings[2], 690, 710);
+            _output.WriteLine(
+                $"C12-PAUSE-ORDER-SIGNAL pieces=(1,1):{pieceCrossings[0]},"
+                + $"(1,2):{pieceCrossings[1]},(2,1):{pieceCrossings[2]} "
+                + $"events={EventsJoined()} "
+                + $"samples={string.Join("+", decodedChunks.Select(chunk => chunk.Length))}");
+            Assert.Null(await service.StopAsync());
+            Assert.Equal(3, (await store.LoadAsync(note.NoteId)).Materials.Count);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            OpusOggWriter.PageWriteObserver = null;
+            await service.DisposeAsync();
+        }
+    }
+
+    // Review 6311389304 Important 2: exactly 60.000 s leaves a zero-length
+    // pending rollover. Consuming that queue must not create a successor
+    // writer; the single sealed chunk persists directly. (The non-empty
+    // 4,000-sample queue retry stays covered by
+    // OpusStopFailedRetrySealsPendingRolloverAfterTwoCreationFailures.)
+    [Fact]
+    public async Task OpusExactSixtySecondEmptyRolloverQueueDoesNotBlockSingleChunkSave()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("恰六十秒空队列");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var creationAttempts = 0;
+        service.RecordingWriterCreationFault = (recordingId, segment, chunk) =>
+        {
+            if (chunk != 2)
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref creationAttempts);
+            return new IOException("C12 successor creation always fails (empty-queue probe).");
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(SinePcmSamples(960_000, 200));
+            Assert.Equal(TimeSpan.FromSeconds(60), service.CurrentState.Elapsed);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            var attemptsAfterCallback = Volatile.Read(ref creationAttempts);
+            _output.WriteLine(
+                $"C12-EMPTY-QUEUE afterCallback attempts={attemptsAfterCallback} "
+                + $"elapsed={service.CurrentState.Elapsed}");
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(960_000L * sizeof(short), result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromSeconds(60), result.Wave.Duration);
+            var material = Assert.Single(result.Note.Materials);
+            Assert.Equal(recordingId, material.RecordingId);
+            Assert.Equal(960_000L, material.RecordingSamples!.Value);
+            Assert.Equal("audio/ogg", material.MediaType);
+            var file = await store.ResolveMaterialFileAsync(
+                note.NoteId,
+                material.MaterialId);
+            var savedBytes = await File.ReadAllBytesAsync(file.AbsolutePath);
+            var inspection = OpusOggInspector.Inspect(savedBytes);
+            var decoded = OpusRecordingProbe.Decode(savedBytes);
+            Assert.True(inspection.HasEos);
+            Assert.Single(inspection.Pages, page => page.Eos);
+            Assert.Equal(960_000L, inspection.ValidSamples);
+            Assert.Equal(960_000, decoded.Samples.Length);
+            Assert.Equal(
+                material.ContentSha256,
+                Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant());
+            _output.WriteLine(
+                $"C12-EMPTY-QUEUE result attempts={Volatile.Read(ref creationAttempts)} "
+                + $"attemptsAfterCallback={attemptsAfterCallback} "
+                + $"materials=1 dataBytes={result.Wave.DataBytes}");
+            Assert.Null(await service.StopAsync());
+            Assert.Single((await store.LoadAsync(note.NoteId)).Materials);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(15_681)]
+    [InlineData(15_521)]
+    public async Task OpusPartialFrameBoundariesKeepMonotonicGranulesAndExactCoverage(
+        int sampleCount)
+    {
+        var path = Path.Combine(_root, "partial-frame-" + sampleCount + ".opus");
+        byte[] bytes;
+        using (var writer = new OpusOggWriter(
+                   path,
+                   Guid.NewGuid(),
+                   Guid.NewGuid(),
+                   recordingNumber: 1,
+                   recordingSegment: 1,
+                   chunkIndex: 1,
+                   startSourceSample: 0,
+                   writeManifest: false))
+        {
+            writer.Append(PcmSamples(sampleCount));
+            var result = writer.Complete();
+            Assert.Equal(sampleCount * sizeof(short), result.DataBytes);
+            bytes = await File.ReadAllBytesAsync(path);
+        }
+
+        var inspection = OpusOggInspector.Inspect(bytes);
+        var decoded = OpusRecordingProbe.Decode(bytes);
+
+        Assert.Equal(
+            Enumerable.Range(0, inspection.Pages.Count).ToArray(),
+            inspection.Pages.Select(page => page.Sequence).ToArray());
+        Assert.All(inspection.Pages, page =>
+            Assert.Equal(inspection.Serial, page.Serial));
+        var previousEnd = 0L;
+        foreach (var page in inspection.Pages)
+        {
+            Assert.Equal(previousEnd, page.SourceStartSample);
+            Assert.True(
+                page.SourceEndSample >= previousEnd,
+                $"page {page.Sequence} granule regressed from {previousEnd} to {page.SourceEndSample}");
+            Assert.InRange(page.SourceEndSample, previousEnd, sampleCount);
+            previousEnd = page.SourceEndSample;
+        }
+
+        Assert.True(inspection.HasEos);
+        Assert.True(inspection.Pages[^1].Eos);
+        Assert.Equal(sampleCount, inspection.ValidSamples);
+        Assert.Equal(sampleCount, decoded.Samples.Length);
+        _output.WriteLine(
+            $"C12-PARTIAL-FRAME samples={sampleCount} pages={inspection.Pages.Count} "
+            + $"valid={inspection.ValidSamples} decoded={decoded.Samples.Length} "
+            + $"sha256={Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()}");
+    }
+
+    [Fact]
+    public async Task RecoveryAfterCommittedTailMaterialReusesSingleMaterialBeforeInterruptedMarker()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("恢复提交中断的幂等重入");
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        Directory.CreateDirectory(recordingsRoot);
+        var recordingId = Guid.NewGuid();
+        var sourcePath = Path.Combine(recordingsRoot, "recovery-idempotency.opus");
+        using (var writer = new OpusOggWriter(
+                   sourcePath,
+                   note.NoteId,
+                   recordingId,
+                   recordingNumber: 1,
+                   recordingSegment: 1,
+                   chunkIndex: 1,
+                   startSourceSample: 0))
+        {
+            writer.Append(PcmSamples(8_000));
+        }
+
+        var service = new WindowsRecordingService(
+            store,
+            new FakeCaptureFactory(() =>
+                throw new InvalidOperationException("恢复测试不应打开采集设备。")),
+            recordingsRoot,
+            useOpus: true);
+        var failBeforeMarker = 1;
+        service.RecoveryAfterMaterialsCommitted = manifest =>
+        {
+            if (manifest.RecordingId == recordingId
+                && Interlocked.Exchange(ref failBeforeMarker, 0) == 1)
+            {
+                throw new IOException(
+                    "C12 injected failure after material commit and before marker.");
+            }
+        };
+
+        try
+        {
+            var first = await service.RecoverInterruptedRecordingsAsync();
+            Assert.Contains(first.Items, item =>
+                item.RecordingId == recordingId
+                && item.Status == RecordingRecoveryItemStatus.Failed);
+            var firstNote = await store.LoadAsync(note.NoteId);
+            var firstMaterial = Assert.Single(firstNote.Materials);
+            var firstSha = firstMaterial.ContentSha256;
+
+            var second = await service.RecoverInterruptedRecordingsAsync();
+            var recovered = Assert.Single(second.Items, item =>
+                item.RecordingId == recordingId);
+            Assert.Equal(RecordingRecoveryItemStatus.Recovered, recovered.Status);
+            var secondNote = await store.LoadAsync(note.NoteId);
+            var secondMaterial = Assert.Single(secondNote.Materials);
+            Assert.Equal(firstMaterial.MaterialId, secondMaterial.MaterialId);
+            Assert.Equal(firstSha, secondMaterial.ContentSha256);
+            Assert.NotNull(secondNote.InterruptedRecording);
+            Assert.Equal(
+                secondMaterial.RecordingSegment.GetValueOrDefault() + 1,
+                secondNote.InterruptedRecording!.NextRecordingSegment);
+
+            var third = await service.RecoverInterruptedRecordingsAsync();
+            Assert.Empty(third.Items);
+            var thirdNote = await store.LoadAsync(note.NoteId);
+            Assert.Equal(
+                firstMaterial.MaterialId,
+                Assert.Single(thirdNote.Materials).MaterialId);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+            _output.WriteLine(
+                $"C12-RECOVERY-IDEMPOTENT note={note.NoteId} recording={recordingId} "
+                + $"material={firstMaterial.MaterialId} sha256={firstSha}");
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusWriterCompleteFaultRetainsSessionAndRetrySealsInSameProcess()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("封口故障重试");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var failComplete = 1;
+        service.RecordingWriterDecorator = writer => new CompleteFaultWriter(
+            writer,
+            () => Interlocked.Exchange(ref failComplete, 0) == 1);
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(PcmSamples(8_000));
+
+            var firstFailure = await Assert.ThrowsAsync<IOException>(
+                () => service.StopAsync());
+
+            Assert.Contains("封口异常", firstFailure.Message);
+            Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
+            Assert.True(service.IsRecording);
+            Assert.Equal(note.NoteId, service.CurrentNoteId);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            Assert.Equal(TimeSpan.FromMilliseconds(500), service.CurrentState.Elapsed);
+
+            var unsealedPath = Assert.Single(
+                Directory.EnumerateFiles(recordingsRoot, "*.opus"));
+            var unsealed = OpusOggInspector.Inspect(
+                await ReadSharedBytesAsync(unsealedPath));
+            Assert.False(unsealed.HasEos);
+            Assert.True(File.Exists(unsealedPath + ".pcm"));
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(note.NoteId, result.NoteId);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(16_000L, result.Wave.DataBytes);
+            var material = Assert.Single(result.Note.Materials);
+            Assert.Equal(LocalNoteMaterialKind.Recording, material.Kind);
+            Assert.Equal(recordingId, material.RecordingId);
+            Assert.Equal(8_000L, material.RecordingSamples);
+            Assert.Equal("audio/ogg", material.MediaType);
+
+            var saved = await store.ResolveMaterialFileAsync(
+                note.NoteId,
+                material.MaterialId);
+            var savedBytes = await File.ReadAllBytesAsync(saved.AbsolutePath);
+            var sealedInspection = OpusOggInspector.Inspect(savedBytes);
+            Assert.True(sealedInspection.HasEos);
+            Assert.Equal(8_000L, sealedInspection.ValidSamples);
+            Assert.Equal(8_000, OpusRecordingProbe.Decode(savedBytes).Samples.Length);
+            var sha = Convert.ToHexString(SHA256.HashData(savedBytes)).ToLowerInvariant();
+            _output.WriteLine(
+                $"C12-WRITER-FAULT note={note.NoteId} recording={recordingId} "
+                + $"material={material.MaterialId} samples={sealedInspection.ValidSamples} "
+                + $"sha256={sha} phase={service.CurrentState.Phase}");
+
+            Assert.Null(await service.StopAsync());
+            Assert.Single((await store.LoadAsync(note.NoteId)).Materials);
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -225,6 +2694,110 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         Assert.Equal(2, result.Note.Materials.Count);
         Assert.Equal([1, 2], result.Note.Materials.Select(material => material.RecordingSegment));
         Assert.Equal(1, service.CurrentState.SegmentNumber);
+    }
+
+    [Fact]
+    public async Task OpusPauseSealsCurrentOggThenContinueStartsNewSerialInSameRecording()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("暂停封口与续录");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(PcmSamples(8_000));
+
+            Assert.True(service.Pause());
+            Assert.Equal(WindowsRecordingPhase.Suspended, service.CurrentState.Phase);
+            Assert.Equal(TimeSpan.FromMilliseconds(500), service.CurrentState.Elapsed);
+
+            var pausedPath = Assert.Single(
+                Directory.EnumerateFiles(recordingsRoot, "*.opus"));
+            var pausedBytes = await File.ReadAllBytesAsync(pausedPath);
+            var pausedInspection = OpusOggInspector.Inspect(pausedBytes);
+            Assert.True(pausedInspection.HasEos);
+            Assert.Equal(8_000L, pausedInspection.ValidSamples);
+            Assert.True(
+                RecordingRecoveryFiles.TryReadManifest(
+                    pausedPath + RecordingRecoveryFiles.ManifestSuffix,
+                    out var pausedManifest,
+                    out var manifestError),
+                manifestError);
+            Assert.NotNull(pausedManifest);
+            Assert.True(pausedManifest.Finalized);
+            Assert.Equal(8_000L, pausedManifest.ReceivedSamples);
+            Assert.Equal(8_000L, pausedManifest.SourceSamples);
+            Assert.Equal(0L, pausedManifest.TailSamples);
+            var pausedSerial = pausedInspection.Serial;
+            var pausedSha = Convert.ToHexString(SHA256.HashData(pausedBytes)).ToLowerInvariant();
+
+            await Task.Delay(150);
+            Assert.Equal(TimeSpan.FromMilliseconds(500), service.CurrentState.Elapsed);
+
+            Assert.True(service.TryContinue());
+            Assert.Equal(WindowsRecordingPhase.Recording, service.CurrentState.Phase);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            captures.Last.Emit(PcmSamples(4_000));
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(24_000L, result.Wave.DataBytes);
+            Assert.Equal(TimeSpan.FromMilliseconds(750), result.Wave.Duration);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingSegment)
+                .ToArray();
+            Assert.Equal(2, materials.Length);
+            Assert.All(materials, material =>
+                Assert.Equal(recordingId, material.RecordingId));
+            Assert.Equal(
+                [1, 2],
+                materials.Select(material => material.RecordingSegment!.Value));
+            Assert.Equal(
+                [1, 1],
+                materials.Select(material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [8_000L, 4_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+
+            var serials = new List<int>();
+            var decodedSamples = new List<int>();
+            foreach (var material in materials)
+            {
+                var file = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var bytes = await File.ReadAllBytesAsync(file.AbsolutePath);
+                var inspection = OpusOggInspector.Inspect(bytes);
+                Assert.True(inspection.HasEos);
+                serials.Add(inspection.Serial);
+                decodedSamples.Add(OpusRecordingProbe.Decode(bytes).Samples.Length);
+            }
+
+            Assert.NotEqual(serials[0], serials[1]);
+            Assert.Equal([8_000, 4_000], decodedSamples);
+            _output.WriteLine(
+                $"C12-PAUSE-SEAL note={note.NoteId} recording={recordingId} "
+                + $"pausedSerial={pausedSerial} pausedSha256={pausedSha} "
+                + $"resumedSerial={serials[1]} samples=8000+4000 total=12000");
+
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
+            Assert.Empty((await service.RecoverInterruptedRecordingsAsync()).Items);
+            Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -929,6 +3502,40 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         }
     }
 
+    private sealed class CompleteFaultWriter(
+        IRecordingWriter inner,
+        Func<bool> failNextComplete) : IRecordingWriter
+    {
+        public string Path => inner.Path;
+
+        public long DataBytes => inner.DataBytes;
+
+        public double PeakLevel => inner.PeakLevel;
+
+        public long SourceSamples => inner.SourceSamples;
+
+        public int RecordingSegment => inner.RecordingSegment;
+
+        public int ChunkIndex => inner.ChunkIndex;
+
+        public long StartSourceSample => inner.StartSourceSample;
+
+        public string MediaType => inner.MediaType;
+
+        public bool NeedsRollover => inner.NeedsRollover;
+
+        public void Append(ReadOnlySpan<byte> pcm) => inner.Append(pcm);
+
+        public WavePcmResult Complete()
+            => failNextComplete()
+                ? throw new IOException("C12 injected Ogg writer Complete failure.")
+                : inner.Complete();
+
+        public ReadOnlyMemory<byte> TakeOverflow() => inner.TakeOverflow();
+
+        public void Dispose() => inner.Dispose();
+    }
+
     private static byte[] PcmSamples(int sampleCount)
     {
         var pcm = new byte[sampleCount * 2];
@@ -940,6 +3547,89 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         }
 
         return pcm;
+    }
+
+    private static byte[] SinePcmSamples(
+        int sampleCount,
+        double frequency,
+        short amplitude = 12_000)
+    {
+        var pcm = new byte[sampleCount * 2];
+        for (var index = 0; index < sampleCount; index++)
+        {
+            var sample = (short)Math.Round(
+                amplitude
+                * Math.Sin(2 * Math.PI * frequency * index / 16_000));
+            pcm[index * 2] = (byte)sample;
+            pcm[index * 2 + 1] = (byte)(sample >> 8);
+        }
+
+        return pcm;
+    }
+
+    private static int CountSignChanges(
+        short[] samples,
+        int offset,
+        int count,
+        int threshold = 1_000)
+    {
+        var changes = 0;
+        var sign = 0;
+        for (var index = offset; index < offset + count; index++)
+        {
+            var sample = samples[index];
+            if (sample > threshold)
+            {
+                if (sign < 0)
+                {
+                    changes++;
+                }
+
+                sign = 1;
+            }
+            else if (sample < -threshold)
+            {
+                if (sign > 0)
+                {
+                    changes++;
+                }
+
+                sign = -1;
+            }
+        }
+
+        return changes;
+    }
+
+    private static double RootMeanSquare(
+        short[] samples,
+        int offset,
+        int count)
+    {
+        double sum = 0;
+        for (var index = offset; index < offset + count; index++)
+        {
+            var sample = samples[index];
+            sum += (double)sample * sample;
+        }
+
+        return count == 0 ? 0 : Math.Sqrt(sum / count);
+    }
+
+    private static async Task<byte[]> ReadSharedBytesAsync(string path)
+    {
+        // StopFailed deliberately keeps the writer open so the same service
+        // can retry Complete(); the probe must open with shared write access.
+        await using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            64 * 1024,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        using var output = new MemoryStream();
+        await stream.CopyToAsync(output);
+        return output.ToArray();
     }
 
     private static void AssertRecordingManifestHasOneChunkPerSegmentStartingAtOne(

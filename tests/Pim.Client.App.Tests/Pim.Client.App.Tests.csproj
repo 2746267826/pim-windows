@@ -81,6 +81,7 @@
     <Compile Include="../ClientWindows/WindowsRecordingServiceTests.cs" />
     <Compile Include="../ClientWindows/WindowsRecordingRecoveryTests.cs" />
     <Compile Include="../ClientWindows/WindowsRecordingRecoveryProcessTests.cs" />
+    <Compile Include="../ClientWindows/OpusRecordingProbe.cs" />
     <Compile Include="../ClientWindows/RecordingRecoveryTestSupport.cs" />
     <Compile Include="../ClientWindows/WindowsResourceSnapshotProviderTests.cs" />
   </ItemGroup>
@@ -115,6 +116,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="OpusSharp" Version="1.6.8" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
