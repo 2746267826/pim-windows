@@ -129,11 +129,12 @@ internal class DiagnosticExportEnvironment
 internal static class DiagnosticPathPolicy
 {
     public static DiagnosticPathCheck Classify(string? path)
-        => Classify(path, null);
+        => Classify(path, null, null);
 
     internal static DiagnosticPathCheck Classify(
         string? path,
-        Func<string, DriveType>? driveTypeProbe)
+        Func<string, DriveType>? driveTypeProbe,
+        Func<string, string?>? resolveReparseTargetProbe = null)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -213,9 +214,16 @@ internal static class DiagnosticPathPolicy
                     "输出路径被文件占用，无法创建本机诊断目录。");
             }
 
-            var resolvedTarget = ResolveReparseTarget(existingAncestor);
-            if (!string.IsNullOrWhiteSpace(resolvedTarget))
+            foreach (var directory in EnumerateExistingDirectories(fullPath))
             {
+                var resolvedTarget = ResolveReparseTarget(
+                    directory,
+                    resolveReparseTargetProbe);
+                if (string.IsNullOrWhiteSpace(resolvedTarget))
+                {
+                    continue;
+                }
+
                 if (IsUncLike(resolvedTarget))
                 {
                     return DiagnosticPathCheck.Reject(
@@ -249,6 +257,33 @@ internal static class DiagnosticPathPolicy
         }
 
         return DiagnosticPathCheck.Allow(fullPath);
+    }
+
+    private static IEnumerable<string> EnumerateExistingDirectories(string fullPath)
+    {
+        var root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            yield break;
+        }
+
+        if (Directory.Exists(root))
+        {
+            yield return root;
+        }
+
+        var remainder = fullPath[root.Length..];
+        var current = root;
+        foreach (var part in remainder.Split(
+                     [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            if (Directory.Exists(current))
+            {
+                yield return current;
+            }
+        }
     }
 
     private static bool IsUncLike(string value)
@@ -309,8 +344,15 @@ internal static class DiagnosticPathPolicy
         return !string.IsNullOrWhiteSpace(root) && Directory.Exists(root) ? root : null;
     }
 
-    private static string? ResolveReparseTarget(string path)
+    private static string? ResolveReparseTarget(
+        string path,
+        Func<string, string?>? resolveReparseTargetProbe)
     {
+        if (resolveReparseTargetProbe is not null)
+        {
+            return resolveReparseTargetProbe(path);
+        }
+
         try
         {
             var info = new DirectoryInfo(path);
@@ -1384,15 +1426,9 @@ internal sealed class DiagnosticExportService
         for (var matchIndex = matches.Count - 1; matchIndex >= 0; matchIndex--)
         {
             var match = matches[matchIndex];
-            var name = match.Groups["name"].Value;
             var valueStart = match.Index + match.Length;
             var lineEnd = FindLineEnd(text, valueStart);
-            var valueEnd = lineEnd;
-            if (name.Equals("cookie", StringComparison.OrdinalIgnoreCase)
-                || name.Equals("set-cookie", StringComparison.OrdinalIgnoreCase))
-            {
-                valueEnd = FindHeaderTrailingFieldBoundary(text, valueStart, lineEnd);
-            }
+            var valueEnd = FindHeaderTrailingFieldBoundary(text, valueStart, lineEnd);
 
             var continuationLines = new List<(int Start, int End)>();
             var cursor = lineEnd;

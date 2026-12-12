@@ -2,6 +2,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Pim.Client.App;
 using Pim.Client.App.Services;
@@ -279,6 +280,7 @@ public class DaemonLoggerShutdownTests
                 [
                     "[2026-12-13 01:00:00.000] [1234] Authorization: Bearer Q05HEADERFIRST",
                     "  Q05HEADERCONTINUED",
+                    "Authorization: Bearer Q05HEADERSECONDARY | machine=DESKTOP-Q05-AUTHBOUNDARY path=C:\\Users\\alice\\authboundary.dmp",
                     "Proxy-Authorization: Basic Q05PROXY",
                     "Cookie: sid=Q05COOKIE1; theme=Q05COOKIE2 | machine=DESKTOP-Q05 path=C:\\Users\\alice\\dump.dmp",
                     "Set-Cookie: a=Q05SETCOOKIE1; b=Q05SETCOOKIE2",
@@ -327,6 +329,7 @@ public class DaemonLoggerShutdownTests
 
             Assert.DoesNotContain("Q05HEADERFIRST", boot, StringComparison.Ordinal);
             Assert.DoesNotContain("Q05HEADERCONTINUED", boot, StringComparison.Ordinal);
+            Assert.DoesNotContain("Q05HEADERSECONDARY", boot, StringComparison.Ordinal);
             Assert.DoesNotContain("Q05PROXY", boot, StringComparison.Ordinal);
             Assert.DoesNotContain("Q05COOKIE1", boot, StringComparison.Ordinal);
             Assert.DoesNotContain("Q05COOKIE2", boot, StringComparison.Ordinal);
@@ -342,7 +345,9 @@ public class DaemonLoggerShutdownTests
             Assert.DoesNotContain("Q05QUERY2", boot, StringComparison.Ordinal);
             Assert.Contains("username=alice", boot, StringComparison.Ordinal);
             Assert.Contains("machine=DESKTOP-Q05", boot, StringComparison.Ordinal);
+            Assert.Contains("machine=DESKTOP-Q05-AUTHBOUNDARY", boot, StringComparison.Ordinal);
             Assert.Contains("path=C:\\Users\\alice\\dump.dmp", boot, StringComparison.Ordinal);
+            Assert.Contains("path=C:\\Users\\alice\\authboundary.dmp", boot, StringComparison.Ordinal);
             Assert.Contains("app=notepad.exe", boot, StringComparison.Ordinal);
             Assert.Contains("exception=Q05EXCEPTIONTEXT", boot, StringComparison.Ordinal);
             Assert.Contains("https://pim.example.test:8443/tenant-a", boot, StringComparison.Ordinal);
@@ -673,6 +678,37 @@ public sealed class DiagnosticExportReviewRegressionTests
     }
 
     [Fact]
+    public void DiagnosticPathPolicy_RejectsRedirectedDocumentsReparseToNetwork()
+    {
+        var tempRoot = Path.Combine(
+            Path.GetTempPath(),
+            "pim-redirected-documents-tests",
+            Guid.NewGuid().ToString("N"));
+        var documents = Path.Combine(tempRoot, "Documents");
+        var diagnostics = Path.Combine(documents, "PIM", "diagnostics");
+        Directory.CreateDirectory(Path.Combine(documents, "PIM"));
+        try
+        {
+            var check = DiagnosticPathPolicy.Classify(
+                diagnostics,
+                _ => DriveType.Fixed,
+                path => string.Equals(path, documents, StringComparison.OrdinalIgnoreCase)
+                    ? @"\\server\share\Documents"
+                    : null);
+
+            Assert.False(check.IsAllowed);
+            Assert.Contains(
+                "网络",
+                check.Error ?? string.Empty,
+                StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task DiagnosticExport_DefaultOutputRejectsNetworkCandidateAndUsesLocalFallback()
     {
         var originalLoggerDir = Logger.LogDir;
@@ -952,6 +988,133 @@ public sealed class DiagnosticExportReviewRegressionTests
         }
     }
 
+    [Fact]
+    public async Task DiagnosticExport_DoesNotPublishPartialDumpWhenSourceReadFails()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-dump-copy-failure-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var dumpPath = Path.Combine(baseDir, "partial.dmp");
+        var dumpBytes = new byte[] { 0x4D, 0x44, 0x4D, 0x50, 0x00, 0x01, 0x02, 0xFF, 0x10 };
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl"),
+                """{"message":"dump copy failure probe"}""");
+            await File.WriteAllBytesAsync(dumpPath, dumpBytes);
+
+            var service = new DiagnosticExportService(
+                loggerDir,
+                loggerDir,
+                environment: new FailingDumpCopyEnvironment(dumpBytes));
+            var result = await service.ExportAsync(
+                Path.Combine(baseDir, "export"),
+                [dumpPath]);
+
+            Assert.True(result.Success, result.Error);
+            using var archive = ZipFile.OpenRead(result.ZipPath);
+            Assert.DoesNotContain(
+                "dumps/partial.dmp",
+                archive.Entries.Select(entry => entry.FullName));
+            var manifest = JsonSerializer.Deserialize<JsonElement>(
+                ReadEntry(archive, "manifest.json"));
+            var dump = manifest.GetProperty("dumps")[0];
+            Assert.Equal("read-failed", dump.GetProperty("state").GetString());
+            Assert.Contains(
+                "simulated dump copy failure",
+                dump.GetProperty("error").GetString() ?? string.Empty,
+                StringComparison.Ordinal);
+            var warnings = manifest.GetProperty("warnings")
+                .EnumerateArray()
+                .Select(item => item.GetString() ?? string.Empty)
+                .ToArray();
+            Assert.Contains(
+                warnings,
+                text => text.Contains("read-failed", StringComparison.OrdinalIgnoreCase)
+                        && text.Contains("partial.dmp", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_ReadsDayLogWhileWriterHoldsSharedHandle()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-shared-log-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            var dayPath = Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl");
+            await File.WriteAllTextAsync(dayPath, """{"message":"before writer"}""" + "\n");
+
+            using var writer = new FileStream(
+                dayPath,
+                FileMode.Open,
+                FileAccess.Write,
+                FileShare.ReadWrite | FileShare.Delete);
+            writer.Seek(0, SeekOrigin.End);
+            var extra = Encoding.UTF8.GetBytes(
+                """{"message":"while writer holds shared handle"}""" + "\n");
+            writer.Write(extra, 0, extra.Length);
+            writer.Flush();
+
+            var service = new DiagnosticExportService(loggerDir, loggerDir);
+            var result = await service.ExportAsync(Path.Combine(baseDir, "export"), []);
+
+            Assert.True(result.Success, result.Error);
+            using var archive = ZipFile.OpenRead(result.ZipPath);
+            Assert.Contains(
+                "logs/day.jsonl",
+                archive.Entries.Select(entry => entry.FullName));
+            var manifest = JsonSerializer.Deserialize<JsonElement>(
+                ReadEntry(archive, "manifest.json"));
+            Assert.Equal(
+                "included",
+                manifest.GetProperty("logs")[0].GetProperty("state").GetString());
+            Assert.Contains(
+                "while writer holds shared handle",
+                ReadEntry(archive, "logs/day.jsonl"),
+                StringComparison.Ordinal);
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
     private static void AssertLogState(
         DiagnosticExportResult result,
         int index,
@@ -1036,6 +1199,61 @@ public sealed class DiagnosticExportReviewRegressionTests
                 : new DiagnosticFileSnapshot(
                     bytes.LongLength + 1,
                     DateTime.UnixEpoch.AddSeconds(1));
+        }
+    }
+
+    private sealed class FailingDumpCopyEnvironment(byte[] bytes)
+        : DiagnosticExportEnvironment
+    {
+        public override Stream OpenDumpRead(string path)
+            => new FailAfterFirstReadStream(bytes);
+    }
+
+    private sealed class FailAfterFirstReadStream(byte[] bytes) : Stream
+    {
+        private readonly MemoryStream _inner = new(bytes, writable: false);
+        private int _readCount;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => _inner.Length;
+
+        public override long Position
+        {
+            get => _inner.Position;
+            set => _inner.Position = value;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            _readCount++;
+            return _readCount == 1
+                ? _inner.Read(buffer, offset, count)
+                : throw new IOException("simulated dump copy failure");
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+            => _inner.Seek(offset, origin);
+
+        public override void Flush()
+        {
+        }
+
+        public override void SetLength(long value)
+            => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+            => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+
+            base.Dispose(disposing);
         }
     }
 
