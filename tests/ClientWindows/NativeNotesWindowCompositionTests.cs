@@ -346,7 +346,7 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
                     {
                         window.Show();
                         Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
-                        var app = CreateExitApp();
+                        var app = CreateExitApp(window.Dispatcher);
                         RegisterExitWindow(app, window);
                         await scenario(
                             window,
@@ -389,10 +389,11 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
         }
     }
 
-    private static App CreateExitApp()
+    private static App CreateExitApp(Dispatcher dispatcher)
     {
         var app = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(DispatcherObject).GetField("_dispatcher", flags)!.SetValue(app, dispatcher);
         typeof(App).GetField("_startupComplete", flags)!.SetValue(app, true);
         typeof(App).GetField("_workspaceScopes", flags)!.SetValue(
             app,
@@ -409,7 +410,7 @@ public sealed class NativeNotesWindowCompositionTests(WpfApplicationFixture wpf)
     private static void RegisterExitWindow(App app, Window window)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var windows = typeof(WpfApplication)
+        var windows = typeof(System.Windows.Application)
             .GetProperty("WindowsInternal", flags)!
             .GetValue(app)!;
         windows.GetType().GetMethod("Add", flags)!.Invoke(windows, [window]);
