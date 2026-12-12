@@ -2206,12 +2206,12 @@ public sealed class WindowsRecordingServiceTests : IDisposable
                 observedCrossings.Skip(1).All(crossings =>
                     crossings is >= 390 and <= 810),
                 $"tail crossings were {string.Join(",", observedCrossings)}.");
-            Assert.Equal(
-                2,
+            Assert.True(
                 observedCrossings.Skip(1).Count(crossings => crossings is >= 690 and <= 710)
                     + observedCrossings.Skip(1).Count(crossings => crossings is >= 490 and <= 510)
-                    + observedCrossings.Skip(1).Count(crossings => crossings is >= 590 and <= 610),
-                "the queued 1,000 Hz and fresh 1,400 Hz segments were not both preserved.");
+                    + observedCrossings.Skip(1).Count(crossings => crossings is >= 590 and <= 610)
+                == 2,
+                $"the queued 1,000 Hz and fresh 1,400 Hz segments were not both preserved: {string.Join(",", observedCrossings)}.");
             _output.WriteLine(
                 $"C12-PAUSE-ORDER-SIGNAL events={EventsJoined()} "
                 + $"samples={string.Join("+", decodedChunks.Select(chunk => chunk.Length))} "
