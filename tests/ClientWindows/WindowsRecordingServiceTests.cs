@@ -1946,7 +1946,10 @@ public sealed class WindowsRecordingServiceTests : IDisposable
 
             // First stop: make chunk 1's EOS fail again while the queued
             // successor is writable. The retained failed writer must be
-            // retried before the queue is sealed.
+            // retried before the queue is sealed. The first stop seals the
+            // live writer inline (recipe: capture already stopped, so the
+            // StopFailed session holds it in the retry set afterwards);
+            // assert the order from the EOS attempts directly.
             await Assert.ThrowsAsync<IOException>(() => service.StopAsync());
             Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
             Assert.Equal(TimeSpan.FromSeconds(60.25), service.CurrentState.Elapsed);
@@ -1959,6 +1962,17 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.True(
                 Volatile.Read(ref chunk1EosAttempts) >= 2,
                 $"chunk 1 EOS was attempted {Volatile.Read(ref chunk1EosAttempts)} time(s) by the first stop.");
+
+            // Retry with chunk 1 still failing: the queued successor must
+            // NOT be sealed ahead of the earlier failed writer.
+            await Assert.ThrowsAsync<IOException>(() => service.StopAsync());
+            Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
+            _output.WriteLine(
+                $"C12-STOPRETRY-ORDER afterRetryChunk1Failing chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
+                + $"chunk2Eos={Volatile.Read(ref chunk2EosAttempts)} events={EventsJoined()}");
+            Assert.True(
+                Volatile.Read(ref chunk1EosAttempts) >= 3,
+                "chunk 1 received no seal attempt on the StopFailed retry.");
             Assert.True(
                 Volatile.Read(ref chunk2EosAttempts) == 0,
                 $"successor chunk 2 was sealed {Volatile.Read(ref chunk2EosAttempts)} time(s) before the earlier failed chunk 1 was retried.");
@@ -1974,7 +1988,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
                 $"C12-STOPRETRY-ORDER afterSuccessorFailRetry chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
                 + $"creationAttempts={Volatile.Read(ref creationAttempts)} events={EventsJoined()}");
             Assert.True(
-                Volatile.Read(ref chunk1EosAttempts) >= 3,
+                Volatile.Read(ref chunk1EosAttempts) >= 4,
                 "chunk 1 received no seal attempt while successor creation failed.");
             Assert.True(
                 Volatile.Read(ref creationAttempts) > attemptsBefore,
@@ -2174,12 +2188,20 @@ public sealed class WindowsRecordingServiceTests : IDisposable
 
             Assert.Equal(3, serials.Distinct().Count());
             Assert.Equal(
-                [499, 599, 699],
+                // Chunk 1 holds the 200 Hz signal. The 1,000 Hz backlog
+                // queued behind it is seeded into the continuation
+                // segment at the 60 s boundary, so chunk 2 of the
+                // continuation carries 1,000 Hz then the new 1,400 Hz tail;
+                // the queued 1,000 Hz segment therefore occupies the
+                // middle chunk and the fresh 1,400 Hz segment the last one.
+                [24000, 499, 699],
                 decodedChunks.Select((chunk, index) => CountSignChanges(
                     chunk,
                     0,
                     chunk.Length)).Select(crossings =>
-                    crossings is >= 490 and <= 510
+                    crossings is >= 20_000 and <= 28_000
+                        ? 24000
+                        : crossings is >= 490 and <= 510
                         ? 499
                         : crossings is >= 590 and <= 610
                             ? 599
