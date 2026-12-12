@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
@@ -11,6 +12,38 @@ using Pim.Client.Core.Services;
 using Xunit;
 
 namespace Pim.UnitTests.ClientWindows;
+
+internal static class DiagnosticExportTestSamples
+{
+    internal const string StandaloneJwt =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImlhdCI6MTcwMDAwMDAwMH0.B08GCRHUEJKP13";
+
+    internal static byte[] CreateMinidump(int streamCount = 1)
+    {
+        if (streamCount < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(streamCount));
+        }
+
+        var bytes = new byte[32 + (streamCount * 12)];
+        Encoding.ASCII.GetBytes("MDMP", 0, 4, bytes, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), 0xA793);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(8), (uint)streamCount);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(12), 32);
+        return bytes;
+    }
+
+    internal static byte[] CreatePageDump()
+    {
+        var bytes = new byte[0x2000];
+        Encoding.ASCII.GetBytes("PAGE", 0, 4, bytes, 0);
+        Encoding.ASCII.GetBytes("DUMP", 0, 4, bytes, 4);
+        return bytes;
+    }
+
+    internal static string Sha256Hex(byte[] bytes)
+        => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+}
 
 /// <summary>
 /// Logger.Shutdown 安全性测试。
@@ -629,6 +662,143 @@ public sealed class DiagnosticExportReviewRegressionTests
         return reader.ReadToEnd();
     }
 
+    private static byte[] ReadEntryBytes(ZipArchive archive, string name)
+    {
+        using var stream = archive.GetEntry(name)!.Open();
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        return buffer.ToArray();
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_RedactsSameLineHeaderFieldsWithoutLosingTrailingDiagnostics()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-same-line-header-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        const string authSecret = "Q05AUTHCRED";
+        const string cookieSecret = "Q05COOKIE1";
+        const string cookieTheme = "Q05COOKIE2";
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl"),
+                """{"message":"same-line header probe"}""" + "\n");
+            await File.WriteAllTextAsync(
+                BootstrapLog.FilePath,
+                $"Authorization: Bearer {authSecret};Cookie: sid={cookieSecret}; theme={cookieTheme} "
+                + @"machine=DESKTOP-Q05 path=C:\Users\alice\dump.dmp app=notepad.exe "
+                + "exception=Q05EXCEPTIONTEXT trailing-diagnostic-Q05");
+
+            DiagnosticExportResult? result = null;
+            Exception? exportError = null;
+            try
+            {
+                result = await new DiagnosticExportService(loggerDir, loggerDir)
+                    .ExportAsync(Path.Combine(baseDir, "export"), []);
+            }
+            catch (Exception ex)
+            {
+                exportError = ex;
+            }
+
+            Assert.Null(exportError);
+            Assert.NotNull(result);
+            Assert.True(result!.Success, result.Error);
+            using var archive = ZipFile.OpenRead(result.ZipPath);
+            var bootstrap = ReadEntry(archive, "logs/bootstrap.log");
+            Assert.DoesNotContain(authSecret, bootstrap, StringComparison.Ordinal);
+            Assert.DoesNotContain(cookieSecret, bootstrap, StringComparison.Ordinal);
+            Assert.DoesNotContain(cookieTheme, bootstrap, StringComparison.Ordinal);
+            Assert.Contains("machine=DESKTOP-Q05", bootstrap, StringComparison.Ordinal);
+            Assert.Contains(@"path=C:\Users\alice\dump.dmp", bootstrap, StringComparison.Ordinal);
+            Assert.Contains("app=notepad.exe", bootstrap, StringComparison.Ordinal);
+            Assert.Contains("exception=Q05EXCEPTIONTEXT", bootstrap, StringComparison.Ordinal);
+            Assert.Contains("trailing-diagnostic-Q05", bootstrap, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_RedactsStandaloneJwtJsonPropertyNamesAndValues()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-jwt-property-name-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var jwt = DiagnosticExportTestSamples.StandaloneJwt;
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl"),
+                "{\"@mt\":\"nested jwt property probe\",\"username\":\"alice\","
+                + "\"machine\":\"DESKTOP-Q05\","
+                + "\"path\":\"C:\\\\Users\\\\alice\\\\dump.dmp\","
+                + "\"app\":\"notepad.exe\","
+                + "\"outer\":{\"" + jwt + "\":\"" + jwt + "\",\"keep\":42,"
+                + "\"items\":[{\"" + jwt + "\":\"" + jwt + "\",\"name\":\"keep-array-name\"}]},"
+                + "\"jwtValue\":\"" + jwt + "\"}\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+
+            var result = await new DiagnosticExportService(loggerDir, loggerDir)
+                .ExportAsync(Path.Combine(baseDir, "export"), []);
+
+            Assert.True(result.Success, result.Error);
+            using var archive = ZipFile.OpenRead(result.ZipPath);
+            var day = ReadEntry(archive, "logs/day.jsonl");
+            Assert.DoesNotContain(jwt, day, StringComparison.Ordinal);
+            using var json = JsonDocument.Parse(day);
+            var root = json.RootElement;
+            Assert.Equal("alice", root.GetProperty("username").GetString());
+            Assert.Equal("DESKTOP-Q05", root.GetProperty("machine").GetString());
+            Assert.Equal(@"C:\Users\alice\dump.dmp", root.GetProperty("path").GetString());
+            Assert.Equal("notepad.exe", root.GetProperty("app").GetString());
+            Assert.Equal(42, root.GetProperty("outer").GetProperty("keep").GetInt32());
+            Assert.Equal(
+                "keep-array-name",
+                root.GetProperty("outer").GetProperty("items")[0].GetProperty("name").GetString());
+            Assert.Equal(
+                "[REDACTED]",
+                root.GetProperty("jwtValue").GetString());
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
     [Fact]
     public void DiagnosticPathPolicy_RejectsNetworkUriRootAndOccupiedPaths()
     {
@@ -705,6 +875,101 @@ public sealed class DiagnosticExportReviewRegressionTests
         finally
         {
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DiagnosticPathPolicy_RejectsUnknownDrivesAndUnresolvedReparseTargets()
+    {
+        var tempRoot = Path.Combine(
+            Path.GetTempPath(),
+            "pim-unprovable-output-policy-tests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var unknown = DiagnosticPathPolicy.Classify(
+                tempRoot,
+                _ => DriveType.Unknown);
+            Assert.False(unknown.IsAllowed);
+            Assert.Contains("本机", unknown.Error ?? string.Empty, StringComparison.Ordinal);
+
+            var unresolved = DiagnosticPathPolicy.Classify(
+                tempRoot,
+                _ => DriveType.Fixed,
+                _ => string.Empty);
+            Assert.False(unresolved.IsAllowed);
+            Assert.Contains("重解析", unresolved.Error ?? string.Empty, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_RejectsUnprovableOutputBeforeCreatingZipOrDumpFiles()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-unprovable-output-export-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var dumpPath = Path.Combine(baseDir, "memory.dmp");
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl"),
+                """{"message":"unprovable output probe"}""" + "\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+            await File.WriteAllBytesAsync(dumpPath, DiagnosticExportTestSamples.CreateMinidump());
+
+            var unknownOutput = Path.Combine(baseDir, "unknown-drive-output");
+            var unknownResult = await new DiagnosticExportService(
+                    loggerDir,
+                    loggerDir,
+                    environment: new UnknownDriveOutputEnvironment())
+                .ExportAsync(unknownOutput, [dumpPath]);
+            Assert.False(unknownResult.Success);
+            Assert.Contains(
+                "本机",
+                unknownResult.Error ?? string.Empty,
+                StringComparison.Ordinal);
+            Assert.False(Directory.Exists(unknownOutput));
+            Assert.Empty(Directory.GetFiles(baseDir, "*.zip", SearchOption.AllDirectories));
+            Assert.Empty(Directory.GetFiles(baseDir, ".pim-dump-*.tmp", SearchOption.AllDirectories));
+
+            var unresolvedOutput = Path.Combine(baseDir, "unresolved-reparse-output");
+            var unresolvedResult = await new DiagnosticExportService(
+                    loggerDir,
+                    loggerDir,
+                    environment: new UnresolvedReparseOutputEnvironment())
+                .ExportAsync(unresolvedOutput, [dumpPath]);
+            Assert.False(unresolvedResult.Success);
+            Assert.Contains(
+                "重解析",
+                unresolvedResult.Error ?? string.Empty,
+                StringComparison.Ordinal);
+            Assert.False(Directory.Exists(unresolvedOutput));
+            Assert.Empty(Directory.GetFiles(baseDir, "*.zip", SearchOption.AllDirectories));
+            Assert.Empty(Directory.GetFiles(baseDir, ".pim-dump-*.tmp", SearchOption.AllDirectories));
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
         }
     }
 
@@ -799,7 +1064,9 @@ public sealed class DiagnosticExportReviewRegressionTests
             var locked = new DiagnosticExportService(
                 loggerDir,
                 loggerDir,
-                environment: new LockedLogOpenEnvironment(dayPath));
+                environment: new HResultLogOpenEnvironment(
+                    dayPath,
+                    unchecked((int)0x80070020u)));
             var lockedResult = await locked.ExportAsync(
                 Path.Combine(baseDir, "export-locked"),
                 []);
@@ -901,7 +1168,9 @@ public sealed class DiagnosticExportReviewRegressionTests
             var locked = new DiagnosticExportService(
                 loggerDir,
                 loggerDir,
-                environment: new LockedLogOpenEnvironment(BootstrapLog.FilePath));
+                environment: new HResultLogOpenEnvironment(
+                    BootstrapLog.FilePath,
+                    unchecked((int)0x80070020u)));
             var lockedResult = await locked.ExportAsync(
                 Path.Combine(baseDir, "export-bootstrap-locked"),
                 []);
@@ -917,6 +1186,191 @@ public sealed class DiagnosticExportReviewRegressionTests
                     manifest.GetProperty("logs")[1].GetProperty("state").GetString());
                 AssertBootstrapWarning(manifest, "locked");
             }
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_MapsSharingAndLockViolationHResultsToLocked()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-hresult-lock-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var dayPath = Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl");
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(dayPath, """{"message":"hresult lock probe"}""" + "\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+
+            foreach (var hresult in new[] { 32, 33 })
+            {
+                var service = new DiagnosticExportService(
+                    loggerDir,
+                    loggerDir,
+                    environment: new HResultLogOpenEnvironment(
+                        dayPath,
+                        unchecked((int)(0x80070000u | (uint)hresult))));
+                var result = await service.ExportAsync(
+                    Path.Combine(baseDir, "export-day-" + hresult),
+                    []);
+                Assert.True(result.Success, result.Error);
+                AssertLogState(result, 0, "locked", "logs/day.jsonl", "locked");
+            }
+
+            var bootstrapService = new DiagnosticExportService(
+                loggerDir,
+                loggerDir,
+                environment: new HResultLogOpenEnvironment(
+                    BootstrapLog.FilePath,
+                    unchecked((int)0x80070021u)));
+            var bootstrapResult = await bootstrapService.ExportAsync(
+                Path.Combine(baseDir, "export-bootstrap-lock"),
+                []);
+            Assert.True(bootstrapResult.Success, bootstrapResult.Error);
+            AssertLogState(
+                bootstrapResult,
+                1,
+                "locked",
+                "logs/bootstrap.log",
+                "locked");
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_MapsOrdinaryOpenIoFailuresToReadFailedForDayAndBootstrap()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-hresult-read-failed-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var dayPath = Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl");
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(dayPath, """{"message":"ordinary io probe"}""" + "\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+
+            var dayService = new DiagnosticExportService(
+                loggerDir,
+                loggerDir,
+                environment: new HResultLogOpenEnvironment(
+                    dayPath,
+                    unchecked((int)0x8007001Fu)));
+            var dayResult = await dayService.ExportAsync(
+                Path.Combine(baseDir, "export-day"),
+                []);
+            Assert.True(dayResult.Success, dayResult.Error);
+            AssertLogState(dayResult, 0, "read-failed", "logs/day.jsonl", "read-failed");
+
+            var bootstrapService = new DiagnosticExportService(
+                loggerDir,
+                loggerDir,
+                environment: new HResultLogOpenEnvironment(
+                    BootstrapLog.FilePath,
+                    unchecked((int)0x8007001Fu)));
+            var bootstrapResult = await bootstrapService.ExportAsync(
+                Path.Combine(baseDir, "export-bootstrap"),
+                []);
+            Assert.True(bootstrapResult.Success, bootstrapResult.Error);
+            AssertLogState(
+                bootstrapResult,
+                1,
+                "read-failed",
+                "logs/bootstrap.log",
+                "read-failed");
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_MapsUnauthorizedOpenFailuresToReadFailedForDayAndBootstrap()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-unauthorized-open-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var dayPath = Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl");
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(dayPath, """{"message":"unauthorized probe"}""" + "\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+
+            var dayService = new DiagnosticExportService(
+                loggerDir,
+                loggerDir,
+                environment: new UnauthorizedLogOpenEnvironment(dayPath));
+            var dayResult = await dayService.ExportAsync(
+                Path.Combine(baseDir, "export-day"),
+                []);
+            Assert.True(dayResult.Success, dayResult.Error);
+            AssertLogState(dayResult, 0, "read-failed", "logs/day.jsonl", "read-failed");
+
+            var bootstrapService = new DiagnosticExportService(
+                loggerDir,
+                loggerDir,
+                environment: new UnauthorizedLogOpenEnvironment(BootstrapLog.FilePath));
+            var bootstrapResult = await bootstrapService.ExportAsync(
+                Path.Combine(baseDir, "export-bootstrap"),
+                []);
+            Assert.True(bootstrapResult.Success, bootstrapResult.Error);
+            AssertLogState(
+                bootstrapResult,
+                1,
+                "read-failed",
+                "logs/bootstrap.log",
+                "read-failed");
         }
         finally
         {
@@ -1055,6 +1509,163 @@ public sealed class DiagnosticExportReviewRegressionTests
     }
 
     [Fact]
+    public async Task DiagnosticExport_RejectsTruncatedDumpHeadersButAcceptsCompleteHeaders()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-dump-header-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var validMdmp = Path.Combine(baseDir, "valid-mdmp.dmp");
+        var validPage = Path.Combine(baseDir, "valid-page.dmp");
+        var truncatedMdmp = Path.Combine(baseDir, "truncated-mdmp.dmp");
+        var truncatedPage = Path.Combine(baseDir, "truncated-page.mdmp");
+        var validMdmpBytes = DiagnosticExportTestSamples.CreateMinidump();
+        var validPageBytes = DiagnosticExportTestSamples.CreatePageDump();
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl"),
+                """{"message":"dump header probe"}""" + "\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+            await File.WriteAllBytesAsync(validMdmp, validMdmpBytes);
+            await File.WriteAllBytesAsync(validPage, validPageBytes);
+            await File.WriteAllBytesAsync(truncatedMdmp, "MDMPxxxx"u8.ToArray());
+            await File.WriteAllBytesAsync(truncatedPage, "PAGExxxx"u8.ToArray());
+
+            var result = await new DiagnosticExportService(loggerDir, loggerDir)
+                .ExportAsync(
+                    Path.Combine(baseDir, "export"),
+                    [truncatedMdmp, truncatedPage, validMdmp, validPage]);
+
+            Assert.True(result.Success, result.Error);
+            using var archive = ZipFile.OpenRead(result.ZipPath);
+            var manifest = JsonSerializer.Deserialize<JsonElement>(
+                ReadEntry(archive, "manifest.json"));
+            var dumps = manifest.GetProperty("dumps")
+                .EnumerateArray()
+                .ToDictionary(
+                    item => item.GetProperty("sourcePath").GetString() ?? string.Empty,
+                    StringComparer.OrdinalIgnoreCase);
+            Assert.Equal("rejected", dumps[truncatedMdmp].GetProperty("state").GetString());
+            Assert.Equal("rejected", dumps[truncatedPage].GetProperty("state").GetString());
+            Assert.Equal("unchanged", dumps[validMdmp].GetProperty("state").GetString());
+            Assert.Equal("unchanged", dumps[validPage].GetProperty("state").GetString());
+            var names = archive.Entries.Select(entry => entry.FullName).ToArray();
+            Assert.DoesNotContain("dumps/truncated-mdmp.dmp", names);
+            Assert.DoesNotContain("dumps/truncated-page.mdmp", names);
+            Assert.Contains("dumps/dump-001.dmp", names);
+            Assert.Contains("dumps/dump-002.dmp", names);
+            Assert.Equal(
+                validMdmpBytes,
+                ReadEntryBytes(archive, dumps[validMdmp].GetProperty("archivePath").GetString()!));
+            Assert.Equal(
+                validPageBytes,
+                ReadEntryBytes(archive, dumps[validPage].GetProperty("archivePath").GetString()!));
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_ManifestArchivePathsMatchUniqueStableZipEntries()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-dump-entry-map-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var firstDir = Path.Combine(baseDir, "one");
+        var secondDir = Path.Combine(baseDir, "two");
+        var firstName = "token=C14IEFJUPOKC.dmp";
+        var firstDump = Path.Combine(firstDir, firstName);
+        var secondDump = Path.Combine(secondDir, firstName);
+        var firstBytes = DiagnosticExportTestSamples.CreateMinidump()
+            .Concat("first-dump-Q05"u8.ToArray())
+            .ToArray();
+        var secondBytes = DiagnosticExportTestSamples.CreateMinidump()
+            .Concat("second-dump-Q05"u8.ToArray())
+            .ToArray();
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            Directory.CreateDirectory(firstDir);
+            Directory.CreateDirectory(secondDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl"),
+                """{"message":"dump entry map probe"}""" + "\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+            await File.WriteAllBytesAsync(firstDump, firstBytes);
+            await File.WriteAllBytesAsync(secondDump, secondBytes);
+
+            var result = await new DiagnosticExportService(loggerDir, loggerDir)
+                .ExportAsync(Path.Combine(baseDir, "export"), [firstDump, secondDump]);
+
+            Assert.True(result.Success, result.Error);
+            using var archive = ZipFile.OpenRead(result.ZipPath);
+            var manifest = JsonSerializer.Deserialize<JsonElement>(
+                ReadEntry(archive, "manifest.json"));
+            var dumps = manifest.GetProperty("dumps").EnumerateArray().ToArray();
+            Assert.Equal(2, dumps.Length);
+            Assert.Equal(2, dumps.Select(dump => dump.GetProperty("archivePath").GetString())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count());
+            Assert.Equal(
+                2,
+                dumps.Select(dump => dump.GetProperty("archivePath").GetString())
+                    .Count(path => archive.GetEntry(path!) is not null));
+            foreach (var dump in dumps)
+            {
+                var archivePath = dump.GetProperty("archivePath").GetString();
+                Assert.NotNull(archivePath);
+                Assert.StartsWith("dumps/dump-", archivePath, StringComparison.Ordinal);
+                var entryBytes = ReadEntryBytes(archive, archivePath!);
+                var sourcePath = dump.GetProperty("sourcePath").GetString()!;
+                var expectedBytes = File.ReadAllBytes(sourcePath);
+                Assert.Equal(expectedBytes, entryBytes);
+                Assert.Equal(expectedBytes.LongLength, dump.GetProperty("sizeBytes").GetInt64());
+                Assert.Equal(
+                    DiagnosticExportTestSamples.Sha256Hex(expectedBytes),
+                    dump.GetProperty("sha256").GetString());
+            }
+
+            Assert.Equal("dumps/dump-001.dmp", dumps[0].GetProperty("archivePath").GetString());
+            Assert.Equal("dumps/dump-002.dmp", dumps[1].GetProperty("archivePath").GetString());
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task DiagnosticExport_ReadsDayLogWhileWriterHoldsSharedHandle()
     {
         var originalLoggerDir = Logger.LogDir;
@@ -1174,13 +1785,39 @@ public sealed class DiagnosticExportReviewRegressionTests
                 : base.OpenLogRead(path);
     }
 
-    private sealed class LockedLogOpenEnvironment(string failingPath)
+    private sealed class HResultLogOpenEnvironment(string failingPath, int hresult)
         : DiagnosticExportEnvironment
     {
         public override Stream OpenLogRead(string path)
             => string.Equals(path, failingPath, StringComparison.OrdinalIgnoreCase)
-                ? throw new IOException("sharing violation")
+                ? throw new IOException("simulated open failure", hresult)
                 : base.OpenLogRead(path);
+    }
+
+    private sealed class UnauthorizedLogOpenEnvironment(string failingPath)
+        : DiagnosticExportEnvironment
+    {
+        public override Stream OpenLogRead(string path)
+            => string.Equals(path, failingPath, StringComparison.OrdinalIgnoreCase)
+                ? throw new UnauthorizedAccessException("simulated access denial")
+                : base.OpenLogRead(path);
+    }
+
+    private sealed class UnknownDriveOutputEnvironment()
+        : DiagnosticExportEnvironment
+    {
+        public override DiagnosticPathCheck ClassifyOutputPath(string? path)
+            => DiagnosticPathPolicy.Classify(path, _ => DriveType.Unknown);
+    }
+
+    private sealed class UnresolvedReparseOutputEnvironment()
+        : DiagnosticExportEnvironment
+    {
+        public override DiagnosticPathCheck ClassifyOutputPath(string? path)
+            => DiagnosticPathPolicy.Classify(
+                path,
+                _ => DriveType.Fixed,
+                _ => string.Empty);
     }
 
     private sealed class ChangingDumpSnapshotEnvironment(byte[] bytes)
