@@ -446,8 +446,8 @@ internal sealed class DiagnosticExportService
         @"(?i)\bBearer[ \t]+[A-Za-z0-9._~+/=:@-]+",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static readonly Regex JwtCredential = new(
-        @"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b",
+    private static readonly Regex CredentialToken = new(
+        @"\b(?:eyJ[A-Za-z0-9_-]{4,}|ctMuv[A-Za-z0-9_-]{8,})\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> HeaderTailFieldNames = new(StringComparer.OrdinalIgnoreCase)
@@ -571,7 +571,7 @@ internal sealed class DiagnosticExportService
             });
         text = RedactSensitiveAssignments(text);
         text = BearerCredential.Replace(text, "Bearer " + Redacted);
-        text = JwtCredential.Replace(text, Redacted);
+        text = CredentialToken.Replace(text, Redacted);
         return text;
     }
 
@@ -1393,7 +1393,7 @@ internal sealed class DiagnosticExportService
             return true;
         }
 
-        if (BearerCredential.IsMatch(name) || JwtCredential.IsMatch(name))
+        if (BearerCredential.IsMatch(name) || CredentialToken.IsMatch(name))
         {
             return true;
         }
