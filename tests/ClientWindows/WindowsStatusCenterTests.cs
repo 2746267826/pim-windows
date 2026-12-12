@@ -817,6 +817,153 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     }
 
     [Fact]
+    public async Task M04DisableLegacyTask_ConfigWriteFailureRestoresTheExactTaskDefinition()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Enabled);
+        using var closer = new MessageBoxCloser();
+        const string executable = @"C:\Program Files\PIM\Pim.Client.App.exe";
+        tasks.Runner.DaemonXml = M04TaskXml(
+            executable,
+            arguments: null,
+            trigger: "LogonTrigger",
+            runLevel: "HighestAvailable");
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+                    Assert.True(statusWindow.AutoStartCheckBox.IsChecked == true);
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(
+                        FakeScheduledTaskState.Enabled,
+                        tasks.Runner.State);
+                    var restored = System.Xml.Linq.XDocument.Parse(
+                        tasks.Runner.DaemonXml!);
+                    var ns = restored.Root!.Name.Namespace;
+                    var action = Assert.Single(
+                        restored.Root.Element(ns + "Actions")!
+                            .Elements(ns + "Exec"));
+                    Assert.Equal(
+                        executable,
+                        action.Element(ns + "Command")!.Value);
+                    Assert.True(
+                        string.IsNullOrWhiteSpace(
+                            action.Element(ns + "Arguments")?.Value),
+                        "关闭自启后配置写失败必须恢复原无参动作，不能用 --background 重建："
+                        + tasks.Runner.DaemonXml);
+                    Assert.NotNull(
+                        restored.Root.Element(ns + "Triggers")?
+                            .Element(ns + "LogonTrigger"));
+                    Assert.Equal(
+                        "HighestAvailable",
+                        restored.Root.Element(ns + "Principals")?
+                            .Element(ns + "Principal")?
+                            .Element(ns + "RunLevel")?.Value);
+                    Assert.Equal(
+                        "true",
+                        restored.Root.Element(ns + "Settings")?
+                            .Element(ns + "Enabled")?.Value);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task M04UnreadableTaskSnapshot_ConfigWriteFailureDoesNotRebuildTheDefaultTask()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Enabled);
+        using var closer = new MessageBoxCloser();
+        tasks.Runner.DaemonXml =
+            "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+            + "<Settings><Enabled>true</Enabled></Settings></Task>";
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(
+                        FakeScheduledTaskState.Missing,
+                        tasks.Runner.State);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal)
+                            && text.Contains("快照", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
     public async Task StatusWindowSavesAutoStartAndNewTargetBeforeProbeCommit_KeepsLatestState()
     {
         const string oldTarget = "https://a.example.test";
@@ -2866,6 +3013,27 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         return System.Xml.Linq.XDocument.Parse(text[start..]).Root!;
     }
 
+    private static string M04TaskXml(
+        string command,
+        string? arguments,
+        string trigger,
+        string runLevel,
+        bool enabled = true)
+    {
+        var escapedCommand = System.Security.SecurityElement.Escape(command)!;
+        var argumentElement = arguments is null
+            ? string.Empty
+            : $"<Arguments>{System.Security.SecurityElement.Escape(arguments)}</Arguments>";
+        return "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+            + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings>"
+            + $"<Triggers><{trigger}><Enabled>true</Enabled></{trigger}></Triggers>"
+            + "<Principals><Principal>"
+            + $"<RunLevel>{System.Security.SecurityElement.Escape(runLevel)}</RunLevel>"
+            + "</Principal></Principals>"
+            + $"<Actions><Exec><Command>{escapedCommand}</Command>{argumentElement}</Exec></Actions>"
+            + "</Task>";
+    }
+
     private void UnblockConfigWrites()
     {
         try
@@ -3318,6 +3486,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public bool FailCreate { get; set; }
 
+        public string? DaemonXml { get; set; }
+
+        public string? LastCreatedXml { get; private set; }
+
         public FakeScheduledTaskState State
         {
             get
@@ -3436,7 +3608,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                         DisableTask(),
                     "/change" when _state != FakeScheduledTaskState.Missing =>
                         (1, "ERROR: Access is denied."),
-                    "/create" when !FailCreate => CreateTask(),
+                    "/create" when !FailCreate => CreateTask(args),
                     "/create" => (1, "ERROR: Access is denied."),
                     _ => (1, "ERROR: The system cannot find the file specified."),
                 };
@@ -3451,19 +3623,44 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         private (int ExitCode, string Output) DisableTask()
         {
+            if (DaemonXml is not null)
+            {
+                DaemonXml = DaemonXml.Replace(
+                    "<Enabled>true</Enabled>",
+                    "<Enabled>false</Enabled>",
+                    StringComparison.Ordinal);
+            }
             _state = FakeScheduledTaskState.Disabled;
             return (0, "SUCCESS: The scheduled task was successfully changed.");
         }
 
-        private (int ExitCode, string Output) CreateTask()
+        private (int ExitCode, string Output) CreateTask(string[] args)
         {
+            var xmlIndex = Array.IndexOf(args, "/xml");
+            if (xmlIndex >= 0 && xmlIndex + 1 < args.Length)
+            {
+                var xml = File.ReadAllText(args[xmlIndex + 1]);
+                LastCreatedXml = xml;
+                DaemonXml = xml;
+                _state = xml.Contains("<Enabled>false</Enabled>", StringComparison.Ordinal)
+                    ? FakeScheduledTaskState.Disabled
+                    : FakeScheduledTaskState.Enabled;
+                return (0, "SUCCESS: The scheduled task was successfully created.");
+            }
+
             _state = FakeScheduledTaskState.Enabled;
+            DaemonXml = null;
             return (0, "SUCCESS: The scheduled task was successfully created.");
         }
 
-        private static string TaskXml(bool enabled)
+        private string TaskXml(bool enabled)
+            => DaemonXml ?? DefaultTaskXml(enabled);
+
+        private static string DefaultTaskXml(bool enabled)
             => "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
                + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings>"
+               + "<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>"
+               + "<Principals><Principal><RunLevel>HighestAvailable</RunLevel></Principal></Principals>"
                + $"<Actions><Exec><Command>{System.Security.SecurityElement.Escape(Environment.ProcessPath)}</Command>"
                + "<Arguments>--background</Arguments></Exec></Actions></Task>";
     }
