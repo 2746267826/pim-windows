@@ -28,6 +28,7 @@ public partial class App : Application
     private bool _exitPrepared;
     private bool _trackerStopped;
     private bool _collectorStopped;
+    private Guid? _exitRecordingSealedRecordingId;
     private (Guid Note, Guid Recording)? _exitRecording;
     private TrayIcon? _trayIcon;
     private GlobalHotKeyHost? _globalHotKeyHost;
@@ -923,8 +924,7 @@ public partial class App : Application
             }
             pendingWindow = null;
             step = "录音封口";
-            if (_exitRecording is not null || recording.IsRecording)
-                throw new IOException("原录音尚无可核验的 Ogg/Opus 封口回执；已保留原会话，未强制停止。");
+            await SealRecordingForExitAsync(recording);
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             step = "固定版本上传";
@@ -966,6 +966,70 @@ public partial class App : Application
             var detail = error is OperationCanceledException ? "等待实际回执超时" : error.Message;
             throw new InvalidOperationException($"{step}：{detail}", error);
         }
+    }
+
+    private async Task SealRecordingForExitAsync(WindowsRecordingService recording)
+    {
+        var state = recording.CurrentState;
+        if (state.IsRecording && state.NoteId is { } noteId && state.RecordingId is { } recordingId)
+        {
+            if (_exitRecording is not { } current
+                || current.Note != noteId
+                || current.Recording != recordingId)
+            {
+                _exitRecording = (noteId, recordingId);
+                _exitRecordingSealedRecordingId = null;
+            }
+        }
+
+        if (_exitRecording is not { } identity)
+            return;
+
+        if (_exitRecordingSealedRecordingId == identity.Recording)
+            return;
+
+        if (!recording.IsRecording)
+        {
+            var note = await Services.GetRequiredService<LocalNoteStore>().LoadAsync(
+                identity.Note,
+                CancellationToken.None);
+            var hasRecording = note.Materials.Any(
+                material => material.RecordingId == identity.Recording && material.Length > 0);
+            if (!hasRecording && state.Phase != WindowsRecordingPhase.Completed)
+            {
+                throw new IOException(
+                    "原录音尚无可核验的 Ogg/Opus 封口回执；已保留原会话，未强制停止。");
+            }
+
+            _exitRecordingSealedRecordingId = identity.Recording;
+            return;
+        }
+
+        var result = await recording.StopAsync();
+        state = recording.CurrentState;
+        if (result is { } stopped)
+        {
+            if (stopped.NoteId != identity.Note || stopped.RecordingId != identity.Recording)
+            {
+                throw new IOException(
+                    "原录音封口回执身份不符；已保留原会话，未强制停止。");
+            }
+        }
+        else
+        {
+            var note = await Services.GetRequiredService<LocalNoteStore>().LoadAsync(
+                identity.Note,
+                CancellationToken.None);
+            var hasRecording = note.Materials.Any(
+                material => material.RecordingId == identity.Recording && material.Length > 0);
+            if (!hasRecording && state.Phase != WindowsRecordingPhase.Completed)
+            {
+                throw new IOException(
+                    "原录音封口尚未取得可核验回执；已保留原会话，未强制停止。");
+            }
+        }
+
+        _exitRecordingSealedRecordingId = identity.Recording;
     }
 
     protected override void OnExit(ExitEventArgs e)
