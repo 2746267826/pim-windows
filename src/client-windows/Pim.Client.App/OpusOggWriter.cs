@@ -275,9 +275,16 @@ public sealed class OpusOggWriter : IRecordingWriter
 
     // Final-seal backlog drain. A sustained ordinary-page failure can strand
     // hundreds of encoded packets and the rest of the accepted PCM in
-    // memory; the terminal Complete() must first drain that backlog through
-    // ordinary pages, which flush every second under the existing per-page
-    // segment limit, leaving only the true tail for the EOS page. The
+    // memory; sealing then would put every stranded packet on the EOS page
+    // and exceed the 255-segment Ogg page limit. When the projected EOS
+    // page exceeds a safe packet budget, first encode the remaining tail
+    // through the ordinary one-second page rule and flush any older packet
+    // batches as ordinary pages, leaving only the true tail for the EOS
+    // page. When the projected EOS page already fits, do nothing: the
+    // original page structure is preserved exactly, including seals that
+    // already encoded a padding frame past the received tail, where
+    // flushing those packets as an ordinary page would declare a granule
+    // past the final source sample and make the EOS granule regress. The
     // in-callback chunk-limit seal deliberately does not drain: it already
     // drained before reaching the limit, and an extra ordinary page there
     // would move the EOS boundary the existing tests pin down.
@@ -295,20 +302,78 @@ public sealed class OpusOggWriter : IRecordingWriter
             throw new InvalidDataException("Opus 待编码样本区间出现负值。");
         }
 
+        // Project the EOS page that FinishChunkLocked would write without
+        // draining: packets already buffered, frames the tail clamp will
+        // still encode, and padding frames the final-granule loop will add.
+        var unencodedSamples = pendingSamples
+            - Math.Min(encodedPendingSamples, pendingSamples);
+        var tailFrames = (unencodedSamples + FrameSamples - 1) / FrameSamples;
+        var encodedAfterTail = _encodedFrameSamples + tailFrames * FrameSamples;
+        var paddingFrames = encodedAfterTail - _lookaheadSamples < _totalSourceSamples
+            ? (_totalSourceSamples - (encodedAfterTail - _lookaheadSamples)
+                + FrameSamples - 1) / FrameSamples
+            : 0;
+        // One packet can occupy several lacing segments, so drain well
+        // before the 255-segment hard limit.
+        const long maxEosPackets = 200;
+        if (_pagePackets.Count + tailFrames + paddingFrames <= maxEosPackets)
+        {
+            return;
+        }
+
         // A previous failed seal may have encoded a padding frame past the
-        // tail; draining would run the cursor past the pending end. The
-        // clamp below re-encodes the retained tail instead.
+        // tail; encoding would run the cursor past the pending end. The
+        // clamp in FinishChunkLocked re-encodes the retained tail instead.
         if (encodedPendingSamples < pendingSamples)
         {
             DrainAcceptedPcmLocked();
         }
 
-        // Flush every encoded-but-undurable packet as ordinary pages.
-        // Ordinary rules cap a page at one second of packets, so a backlog
-        // of any size drains across sequential pages and never lands in a
-        // single over-limit EOS page. Any partial frame DrainAcceptedPcmLocked
-        // leaves buffered is encoded by the clamp below onto the EOS page.
-        FlushAudioPage(eos: false, validSamples: _encodedFrameSamples);
+        while (_pagePackets.Count > SourceRate / FrameSamples)
+        {
+            var batchCount = SourceRate / FrameSamples;
+            var restCount = _pagePackets.Count - batchCount;
+            var batchValidSamples = Math.Min(
+                _encodedFrameSamples - (long)restCount * FrameSamples,
+                _totalSourceSamples + _lookaheadSamples);
+            FlushOldestPacketsLocked(batchCount, batchValidSamples);
+        }
+    }
+
+    private void FlushOldestPacketsLocked(int count, long validSamples)
+    {
+        var batch = _pagePackets.GetRange(0, count);
+        var rest = _pagePackets.GetRange(count, _pagePackets.Count - count);
+        _pagePackets.Clear();
+        _pagePackets.AddRange(batch);
+        _packetsInPage = batch.Count;
+        _pageFlushCommitted = false;
+        try
+        {
+            FlushAudioPage(eos: false, validSamples: validSamples);
+        }
+        catch
+        {
+            if (!_pageFlushCommitted)
+            {
+                // The page was rolled back; put the uncommitted batch back
+                // ahead of the packets that follow it, in original order.
+                _pagePackets.Clear();
+                _pagePackets.AddRange(batch);
+                _pagePackets.AddRange(rest);
+            }
+            else
+            {
+                _pagePackets.Clear();
+                _pagePackets.AddRange(rest);
+            }
+
+            _packetsInPage = _pagePackets.Count;
+            throw;
+        }
+
+        _pagePackets.AddRange(rest);
+        _packetsInPage = _pagePackets.Count;
     }
 
     public ReadOnlyMemory<byte> TakeOverflow()
