@@ -423,7 +423,7 @@ public sealed class TrayExitConfirmationTests(
         var previousRegistration = NativeTrackerService.TestHookRegistration;
         var previousUnhook = NativeTrackerService.TestUnhook;
         NativeTrackerService.TestHookRegistration = () => (new IntPtr(501), new IntPtr(502));
-        NativeTrackerService.TestUnhook = handle => handle != new IntPtr(502);
+        NativeTrackerService.TestUnhook = _ => false;
         try
         {
             tracker.UseExitOutbox(Path.Combine(root.FullName, "outbox"), () => null);
@@ -709,7 +709,7 @@ public sealed class TrayExitConfirmationTests(
         private const int IdNo = 7;
         private readonly CancellationTokenSource _stop = new();
         private readonly Thread _thread;
-        private readonly HashSet<IntPtr> _handled = [];
+        private readonly Dictionary<IntPtr, string> _handled = [];
         private int _confirmations;
         private int _warnings;
         private int _no;
@@ -739,6 +739,7 @@ public sealed class TrayExitConfirmationTests(
         {
             while (!_stop.IsCancellationRequested)
             {
+                var seen = new HashSet<IntPtr>();
                 EnumWindows((window, _) =>
                 {
                     if (!IsWindowVisible(window)
@@ -751,13 +752,20 @@ public sealed class TrayExitConfirmationTests(
                     }
 
                     GetWindowThreadProcessId(window, out var processId);
-                    if (processId != (uint)Environment.ProcessId
-                        || !_handled.Add(window))
+                    if (processId != (uint)Environment.ProcessId)
                     {
                         return true;
                     }
 
+                    seen.Add(window);
                     var text = ReadDialogText(window);
+                    if (_handled.TryGetValue(window, out var handled)
+                        && string.Equals(handled, text, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+
+                    var posted = false;
                     if (text.Contains("确定退出", StringComparison.Ordinal))
                     {
                         var number = Interlocked.Increment(ref _confirmations);
@@ -771,6 +779,7 @@ public sealed class TrayExitConfirmationTests(
                                 WmCommand,
                                 number == 1 ? (nint)IdYes : (nint)IdNo,
                                 button);
+                            posted = true;
                         }
                         if (number > 1)
                         {
@@ -784,19 +793,26 @@ public sealed class TrayExitConfirmationTests(
                         if (button != IntPtr.Zero)
                         {
                             PostMessage(window, WmCommand, IdOk, button);
+                            posted = true;
                         }
                         else
                         {
                             PostMessage(window, WmClose, 0, IntPtr.Zero);
+                            posted = true;
                         }
                     }
-                    else
+
+                    if (posted)
                     {
-                        _handled.Remove(window);
+                        _handled[window] = text;
                     }
 
                     return true;
                 }, IntPtr.Zero);
+                foreach (var stale in _handled.Keys.Where(window => !seen.Contains(window)).ToList())
+                {
+                    _handled.Remove(stale);
+                }
                 Thread.Sleep(20);
             }
         }
