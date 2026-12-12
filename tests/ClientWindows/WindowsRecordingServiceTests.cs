@@ -1959,10 +1959,9 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.True(
                 Volatile.Read(ref chunk1EosAttempts) >= 2,
                 $"chunk 1 EOS was attempted {Volatile.Read(ref chunk1EosAttempts)} time(s) by the first stop.");
-            Assert.Equal(
-                0,
-                Volatile.Read(ref chunk2EosAttempts),
-                "successor chunk 2 was sealed before the earlier failed chunk 1 was retried.");
+            Assert.True(
+                Volatile.Read(ref chunk2EosAttempts) == 0,
+                $"successor chunk 2 was sealed {Volatile.Read(ref chunk2EosAttempts)} time(s) before the earlier failed chunk 1 was retried.");
 
             // Retry with chunk 1 recovered but successor creation failing:
             // the same round must still seal chunk 1, not abort on creation.
@@ -2124,10 +2123,9 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.True(
                 Volatile.Read(ref chunk1EosAttempts) >= 3,
                 "continuation gave chunk 1 no seal attempt.");
-            Assert.Equal(
-                0,
-                Volatile.Read(ref chunk2EosAttempts),
-                "continuation sealed the queued successor before the earlier failed chunk 1.");
+            Assert.True(
+                Volatile.Read(ref chunk2EosAttempts) == 0,
+                $"continuation sealed the queued successor {Volatile.Read(ref chunk2EosAttempts)} time(s) before the earlier failed chunk 1.");
 
             // Chunk 1 recovered, successor creation failing: continuation
             // must seal chunk 1 in the same round, then surface the
