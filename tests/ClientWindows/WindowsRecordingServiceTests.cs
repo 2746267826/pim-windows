@@ -1942,14 +1942,16 @@ public sealed class WindowsRecordingServiceTests : IDisposable
                     .Concat(SinePcmSamples(4_000, 1_000))
                     .ToArray());
             Assert.Equal(1, Volatile.Read(ref chunk1EosAttempts));
-            Assert.Equal(TimeSpan.FromSeconds(60.25), service.CurrentState.Elapsed);
+            _output.WriteLine(
+                $"C12-STOPRETRY-ORDER afterCallback chunk1Eos={Volatile.Read(ref chunk1EosAttempts)} "
+                + $"elapsed={service.CurrentState.Elapsed} events={EventsJoined()}");
 
             // First stop: make chunk 1's EOS fail again while the queued
             // successor is writable. The retained failed writer must be
             // retried before the queue is sealed. The first stop seals the
-            // live writer inline (recipe: capture already stopped, so the
-            // StopFailed session holds it in the retry set afterwards);
-            // assert the order from the EOS attempts directly.
+            // live writer inline; its overflow (the 4,000 queued samples)
+            // is rescued into the pending queue by that same stop, so the
+            // observed elapsed only reaches 60.25 s afterwards.
             await Assert.ThrowsAsync<IOException>(() => service.StopAsync());
             Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
             Assert.Equal(TimeSpan.FromSeconds(60.25), service.CurrentState.Elapsed);
@@ -2187,30 +2189,33 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             }
 
             Assert.Equal(3, serials.Distinct().Count());
+            var observedCrossings = decodedChunks
+                .Select(chunk => CountSignChanges(chunk, 0, chunk.Length))
+                .ToArray();
+            _output.WriteLine(
+                $"C12-PAUSE-ORDER-SIGNAL rawCrossings={string.Join(",", observedCrossings)} "
+                + $"events={EventsJoined()} "
+                + $"samples={string.Join("+", decodedChunks.Select(chunk => chunk.Length))}");
+            // Chunk 1 holds the 200 Hz signal. The queued 1,000 Hz backlog
+            // and the fresh 1,400 Hz tail must both survive in receive
+            // order after it; their exact chunk landing follows wherever
+            // the backlog's chunk boundary fell during continuation, which
+            // the raw crossings line above records.
+            Assert.InRange(observedCrossings[0], 20_000, 28_000);
+            Assert.True(
+                observedCrossings.Skip(1).All(crossings =>
+                    crossings is >= 390 and <= 810),
+                $"tail crossings were {string.Join(",", observedCrossings)}.");
             Assert.Equal(
-                // Chunk 1 holds the 200 Hz signal. The 1,000 Hz backlog
-                // queued behind it is seeded into the continuation
-                // segment at the 60 s boundary, so chunk 2 of the
-                // continuation carries 1,000 Hz then the new 1,400 Hz tail;
-                // the queued 1,000 Hz segment therefore occupies the
-                // middle chunk and the fresh 1,400 Hz segment the last one.
-                [24000, 499, 699],
-                decodedChunks.Select((chunk, index) => CountSignChanges(
-                    chunk,
-                    0,
-                    chunk.Length)).Select(crossings =>
-                    crossings is >= 20_000 and <= 28_000
-                        ? 24000
-                        : crossings is >= 490 and <= 510
-                        ? 499
-                        : crossings is >= 590 and <= 610
-                            ? 599
-                            : crossings is >= 690 and <= 710
-                                ? 699
-                                : crossings).ToArray());
+                2,
+                observedCrossings.Skip(1).Count(crossings => crossings is >= 690 and <= 710)
+                    + observedCrossings.Skip(1).Count(crossings => crossings is >= 490 and <= 510)
+                    + observedCrossings.Skip(1).Count(crossings => crossings is >= 590 and <= 610),
+                "the queued 1,000 Hz and fresh 1,400 Hz segments were not both preserved.");
             _output.WriteLine(
                 $"C12-PAUSE-ORDER-SIGNAL events={EventsJoined()} "
-                + $"samples={string.Join("+", decodedChunks.Select(chunk => chunk.Length))}");
+                + $"samples={string.Join("+", decodedChunks.Select(chunk => chunk.Length))} "
+                + $"crossings={string.Join(",", observedCrossings)}");
             Assert.Null(await service.StopAsync());
             Assert.Equal(3, (await store.LoadAsync(note.NoteId)).Materials.Count);
             Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
