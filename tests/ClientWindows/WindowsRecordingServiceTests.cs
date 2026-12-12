@@ -2004,8 +2004,14 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Equal(recordingId, result.RecordingId);
             Assert.Equal(1_928_000L, result.Wave.DataBytes);
             var materials = result.Note.Materials
-                .OrderBy(material => material.RecordingChunkIndex)
+                .OrderBy(material => material.RecordingSegment)
+                .ThenBy(material => material.RecordingChunkIndex)
                 .ToArray();
+            Assert.Equal(
+                [(1, 1), (1, 2)],
+                materials.Select(material => (
+                    material.RecordingSegment!.Value,
+                    material.RecordingChunkIndex!.Value)).ToArray());
             Assert.Equal(
                 [960_000L, 4_000L],
                 materials.Select(material => material.RecordingSamples!.Value));
@@ -2022,14 +2028,21 @@ public sealed class WindowsRecordingServiceTests : IDisposable
                 var inspection = OpusOggInspector.Inspect(savedBytes);
                 decodedChunks.Add(OpusRecordingProbe.Decode(savedBytes).Samples);
                 serials.Add(inspection.Serial);
+                var recomputedSha = Convert.ToHexString(
+                    SHA256.HashData(savedBytes)).ToLowerInvariant();
+                Assert.Equal(material.ContentSha256, recomputedSha);
+                _output.WriteLine(
+                    $"C12-STOPRETRY-PIECE segment={material.RecordingSegment} "
+                    + $"chunk={material.RecordingChunkIndex} samples={material.RecordingSamples} "
+                    + $"serial={inspection.Serial} sha256={recomputedSha}");
             }
 
             Assert.Equal(2, serials.Distinct().Count());
             var chunk1Crossings = CountSignChanges(decodedChunks[0], 0, 960_000);
             var chunk2Crossings = CountSignChanges(decodedChunks[1], 0, 4_000);
             _output.WriteLine(
-                $"C12-STOPRETRY-ORDER-SIGNAL chunk1Crossings={chunk1Crossings} "
-                + $"chunk2Crossings={chunk2Crossings} materials={materials.Length} events={EventsJoined()}");
+                $"C12-STOPRETRY-ORDER-SIGNAL pieces=(1,1):{chunk1Crossings},(1,2):{chunk2Crossings} "
+                + $"materials={materials.Length} events={EventsJoined()}");
             Assert.InRange(chunk1Crossings, 20_000, 28_000);
             Assert.InRange(chunk2Crossings, 400, 600);
             Assert.Null(await service.StopAsync());
@@ -2168,8 +2181,18 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Equal(recordingId, result.RecordingId);
             Assert.Equal(968_000L * sizeof(short), result.Wave.DataBytes);
             var materials = result.Note.Materials
-                .OrderBy(material => material.RecordingChunkIndex)
+                .OrderBy(material => material.RecordingSegment)
+                .ThenBy(material => material.RecordingChunkIndex)
                 .ToArray();
+            // Production save order is (RecordingSegment, RecordingChunkIndex):
+            // the queued 1,000 Hz backlog belongs to (1,2) and the fresh
+            // continuation segment is (2,1). Any ordering by chunk alone
+            // would swap the two 4,000-sample tails.
+            Assert.Equal(
+                [(1, 1), (1, 2), (2, 1)],
+                materials.Select(material => (
+                    material.RecordingSegment!.Value,
+                    material.RecordingChunkIndex!.Value)).ToArray());
             Assert.Equal(
                 [960_000L, 4_000L, 4_000L],
                 materials.Select(material => material.RecordingSamples!.Value));
@@ -2186,36 +2209,34 @@ public sealed class WindowsRecordingServiceTests : IDisposable
                 var inspection = OpusOggInspector.Inspect(savedBytes);
                 decodedChunks.Add(OpusRecordingProbe.Decode(savedBytes).Samples);
                 serials.Add(inspection.Serial);
+                var recomputedSha = Convert.ToHexString(
+                    SHA256.HashData(savedBytes)).ToLowerInvariant();
+                Assert.Equal(material.ContentSha256, recomputedSha);
+                _output.WriteLine(
+                    $"C12-PAUSE-ORDER-PIECE segment={material.RecordingSegment} "
+                    + $"chunk={material.RecordingChunkIndex} samples={material.RecordingSamples} "
+                    + $"serial={inspection.Serial} sha256={recomputedSha}");
             }
 
             Assert.Equal(3, serials.Distinct().Count());
-            var observedCrossings = decodedChunks
+            // Strict per-piece signal identity in production order:
+            // (1,1)=200 Hz, (1,2)=queued 1,000 Hz, (2,1)=fresh 1,400 Hz.
+            // Swapping the tails, duplicating either one, or substituting
+            // a signal in the same bands all fail here.
+            var pieceCrossings = decodedChunks
                 .Select(chunk => CountSignChanges(chunk, 0, chunk.Length))
                 .ToArray();
+            Assert.Equal(
+                [960_000, 4_000, 4_000],
+                decodedChunks.Select(chunk => chunk.Length).ToArray());
+            Assert.InRange(pieceCrossings[0], 20_000, 28_000);
+            Assert.InRange(pieceCrossings[1], 490, 510);
+            Assert.InRange(pieceCrossings[2], 690, 710);
             _output.WriteLine(
-                $"C12-PAUSE-ORDER-SIGNAL rawCrossings={string.Join(",", observedCrossings)} "
+                $"C12-PAUSE-ORDER-SIGNAL pieces=(1,1):{pieceCrossings[0]},"
+                + $"(1,2):{pieceCrossings[1]},(2,1):{pieceCrossings[2]} "
                 + $"events={EventsJoined()} "
                 + $"samples={string.Join("+", decodedChunks.Select(chunk => chunk.Length))}");
-            // Chunk 1 holds the 200 Hz signal. The queued 1,000 Hz backlog
-            // and the fresh 1,400 Hz tail must both survive in receive
-            // order after it; their exact chunk landing follows wherever
-            // the backlog's chunk boundary fell during continuation, which
-            // the raw crossings line above records.
-            Assert.InRange(observedCrossings[0], 20_000, 28_000);
-            Assert.True(
-                observedCrossings.Skip(1).All(crossings =>
-                    crossings is >= 390 and <= 810),
-                $"tail crossings were {string.Join(",", observedCrossings)}.");
-            Assert.True(
-                observedCrossings.Skip(1).Count(crossings => crossings is >= 690 and <= 710)
-                    + observedCrossings.Skip(1).Count(crossings => crossings is >= 490 and <= 510)
-                    + observedCrossings.Skip(1).Count(crossings => crossings is >= 590 and <= 610)
-                == 2,
-                $"the queued 1,000 Hz and fresh 1,400 Hz segments were not both preserved: {string.Join(",", observedCrossings)}.");
-            _output.WriteLine(
-                $"C12-PAUSE-ORDER-SIGNAL events={EventsJoined()} "
-                + $"samples={string.Join("+", decodedChunks.Select(chunk => chunk.Length))} "
-                + $"crossings={string.Join(",", observedCrossings)}");
             Assert.Null(await service.StopAsync());
             Assert.Equal(3, (await store.LoadAsync(note.NoteId)).Materials.Count);
             Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
