@@ -63,7 +63,7 @@ public partial class DiagnosticExportWindow : Window
         var dialog = new OpenFileDialog
         {
             Title = "选择内存转储文件",
-            Filter = "内存转储 (*.dmp;*.mdmp)|*.dmp;*.mdmp|所有文件 (*.*)|*.*",
+            Filter = "内存转储 (*.dmp;*.mdmp)|*.dmp;*.mdmp",
             Multiselect = true,
             CheckFileExists = true,
         };
@@ -111,8 +111,7 @@ public partial class DiagnosticExportWindow : Window
 
         _exporting = true;
         ExportButton.IsEnabled = false;
-        OpenFolderButton.IsEnabled = false;
-        ResultStateText.Text = "正在读取日志并生成 ZIP…";
+        BeginExportRequest();
         try
         {
             var options = new DiagnosticExportOptions(
@@ -120,12 +119,12 @@ public partial class DiagnosticExportWindow : Window
                 IncludeDayLog: DayLogCheckBox.IsChecked == true,
                 IncludeBootstrapLog: BootstrapLogCheckBox.IsChecked == true);
             var result = await _service.ExportAsync(
-                DefaultOutputDirectory(),
+                string.Empty,
                 _memoryDumpPaths.ToArray(),
                 options: options);
+            ApplyExportResult(result);
             if (!result.Success)
             {
-                ResultStateText.Text = "生成失败：" + (result.Error ?? "未知错误");
                 MessageBox.Show(
                     ResultStateText.Text,
                     "PIM 诊断导出",
@@ -134,16 +133,6 @@ public partial class DiagnosticExportWindow : Window
                 return;
             }
 
-            _lastZipPath = result.ZipPath;
-            ResultPathText.Text = result.ZipPath;
-            OpenFolderButton.IsEnabled = true;
-            var warnings = result.Warnings is { Count: > 0 }
-                ? "；" + string.Join("；", result.Warnings.Take(3))
-                : "";
-            var dumpNotice = result.ContainsMemoryDumps
-                ? " ZIP 含原样内存转储，可能包含敏感信息，请谨慎保存和转发。"
-                : "";
-            ResultStateText.Text = "已生成本机诊断 ZIP，未上传。" + dumpNotice + warnings;
             MessageBox.Show(
                 "诊断 ZIP 已保存到本机：\n" + result.ZipPath + "\n\n不会上传任何文件。",
                 "PIM 诊断导出",
@@ -152,7 +141,7 @@ public partial class DiagnosticExportWindow : Window
         }
         catch (Exception ex)
         {
-            ResultStateText.Text = "生成失败：" + ex.Message;
+            ApplyExportFailure(ex.Message);
             MessageBox.Show(
                 ResultStateText.Text,
                 "PIM 诊断导出",
@@ -165,6 +154,44 @@ public partial class DiagnosticExportWindow : Window
             ExportButton.IsEnabled = true;
         }
     }
+
+    internal void BeginExportRequest()
+    {
+        _lastZipPath = null;
+        ResultPathText.Text = string.Empty;
+        OpenFolderButton.IsEnabled = false;
+        ResultStateText.Text = "正在读取日志并生成 ZIP…";
+    }
+
+    internal void ApplyExportResult(DiagnosticExportResult result)
+    {
+        if (!result.Success)
+        {
+            ApplyExportFailure(result.Error ?? "未知错误");
+            return;
+        }
+
+        _lastZipPath = result.ZipPath;
+        ResultPathText.Text = result.ZipPath;
+        OpenFolderButton.IsEnabled = true;
+        var warnings = result.Warnings is { Count: > 0 }
+            ? "；" + string.Join("；", result.Warnings.Take(3))
+            : "";
+        var dumpNotice = result.ContainsMemoryDumps
+            ? " ZIP 含原样内存转储，可能包含敏感信息，请谨慎保存和转发。"
+            : "";
+        ResultStateText.Text = "已生成本机诊断 ZIP，未上传。" + dumpNotice + warnings;
+    }
+
+    internal void ApplyExportFailure(string error)
+    {
+        _lastZipPath = null;
+        ResultPathText.Text = string.Empty;
+        OpenFolderButton.IsEnabled = false;
+        ResultStateText.Text = "生成失败：" + error;
+    }
+
+    internal string? LastZipPathForTests => _lastZipPath;
 
     private void OnOpenFolder(object sender, RoutedEventArgs e)
     {
@@ -194,14 +221,4 @@ public partial class DiagnosticExportWindow : Window
 
     private void OnClose(object sender, RoutedEventArgs e) => Close();
 
-    private static string DefaultOutputDirectory()
-    {
-        var root = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (string.IsNullOrWhiteSpace(root))
-        {
-            root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        }
-
-        return Path.Combine(root, "PIM", "diagnostics");
-    }
 }

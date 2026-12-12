@@ -21,6 +21,313 @@ internal sealed record DiagnosticExportResult(
     IReadOnlyList<string>? Warnings = null,
     bool ContainsMemoryDumps = false);
 
+internal sealed record DiagnosticPathCheck(
+    bool IsAllowed,
+    string FullPath,
+    string? Error)
+{
+    public static DiagnosticPathCheck Allow(string fullPath) => new(true, fullPath, null);
+
+    public static DiagnosticPathCheck Reject(string fullPath, string error) => new(false, fullPath, error);
+}
+
+internal sealed record DiagnosticOutputDirectory(string? FullPath, string? Error);
+
+internal readonly record struct DiagnosticFileSnapshot(long Length, DateTime LastWriteTimeUtc);
+
+/// <summary>
+/// 诊断导出使用的本机文件系统边界。默认实现直接访问 Windows 文件系统；
+/// 测试可以覆盖单个方法，证明拒绝、读取失败和复制中变化等代码路径。
+/// </summary>
+internal class DiagnosticExportEnvironment
+{
+    public virtual DiagnosticPathCheck ClassifyOutputPath(string? path)
+        => DiagnosticPathPolicy.Classify(path);
+
+    public virtual DiagnosticOutputDirectory GetDefaultOutputDirectory()
+    {
+        var candidates = new List<string>();
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            candidates.Add(Path.Combine(localAppData, "PIM", "diagnostics"));
+        }
+
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (!string.IsNullOrWhiteSpace(documents))
+        {
+            candidates.Add(Path.Combine(documents, "PIM", "diagnostics"));
+        }
+
+        var temp = Path.GetTempPath();
+        if (!string.IsNullOrWhiteSpace(temp))
+        {
+            candidates.Add(Path.Combine(temp, "PIM", "diagnostics"));
+        }
+
+        var failures = new List<string>();
+        foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var check = ClassifyOutputPath(candidate);
+            if (check.IsAllowed)
+            {
+                return new DiagnosticOutputDirectory(check.FullPath, null);
+            }
+
+            failures.Add(check.Error ?? candidate);
+        }
+
+        return new DiagnosticOutputDirectory(
+            null,
+            "无法找到经过校验的本机输出目录：" + string.Join("；", failures));
+    }
+
+    public virtual string[] EnumerateDayLogFiles(string directory, string pattern)
+        => Directory.GetFiles(directory, pattern, SearchOption.TopDirectoryOnly)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    public virtual Stream OpenLogRead(string path)
+        => new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+
+    public virtual Stream OpenDumpRead(string path)
+        => new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read);
+
+    public virtual DiagnosticFileSnapshot CaptureFileSnapshot(string path)
+    {
+        var info = new FileInfo(path);
+        info.Refresh();
+        if (!info.Exists)
+        {
+            throw new FileNotFoundException("文件不存在。", path);
+        }
+
+        return new DiagnosticFileSnapshot(info.Length, info.LastWriteTimeUtc);
+    }
+
+    public virtual void DeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch
+        {
+            // 清理失败不覆盖原始导出错误。
+        }
+    }
+}
+
+internal static class DiagnosticPathPolicy
+{
+    public static DiagnosticPathCheck Classify(string? path)
+        => Classify(path, null);
+
+    internal static DiagnosticPathCheck Classify(
+        string? path,
+        Func<string, DriveType>? driveTypeProbe)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return DiagnosticPathCheck.Reject(string.Empty, "输出目录为空。");
+        }
+
+        var raw = path.Trim();
+        if (IsUncLike(raw))
+        {
+            return DiagnosticPathCheck.Reject(
+                raw,
+                "UNC 或网络共享路径不能作为诊断输出目录；诊断包只能写入本机目录。");
+        }
+
+        if (LooksLikeUri(raw))
+        {
+            return DiagnosticPathCheck.Reject(
+                raw,
+                "不能使用 URI 作为诊断输出目录；诊断包只能写入本机文件系统路径。");
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(raw);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return DiagnosticPathCheck.Reject(raw, "输出目录无效：" + ex.Message);
+        }
+
+        if (IsDriveRoot(fullPath))
+        {
+            return DiagnosticPathCheck.Reject(
+                fullPath,
+                "不能把诊断包写入驱动器根目录；请选择经过校验的本机目录。");
+        }
+
+        var root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return DiagnosticPathCheck.Reject(fullPath, "无法确定输出目录所在驱动器。");
+        }
+
+        if (OperatingSystem.IsWindows() || driveTypeProbe is not null)
+        {
+            try
+            {
+                var driveType = driveTypeProbe?.Invoke(root) ?? new DriveInfo(root).DriveType;
+                if (driveType == DriveType.Network)
+                {
+                    return DiagnosticPathCheck.Reject(
+                        fullPath,
+                        "映射的网络驱动器不能作为诊断输出目录；诊断包只能写入本机目录。");
+                }
+
+                if (driveType == DriveType.NoRootDirectory)
+                {
+                    return DiagnosticPathCheck.Reject(fullPath, "输出目录所在驱动器不可用。");
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+            {
+                return DiagnosticPathCheck.Reject(
+                    fullPath,
+                    "无法验证输出目录所在驱动器：" + ex.Message);
+            }
+        }
+
+        var existingAncestor = FindExistingAncestor(fullPath);
+        if (!string.IsNullOrWhiteSpace(existingAncestor))
+        {
+            if (File.Exists(existingAncestor))
+            {
+                return DiagnosticPathCheck.Reject(
+                    fullPath,
+                    "输出路径被文件占用，无法创建本机诊断目录。");
+            }
+
+            var resolvedTarget = ResolveReparseTarget(existingAncestor);
+            if (!string.IsNullOrWhiteSpace(resolvedTarget))
+            {
+                if (IsUncLike(resolvedTarget))
+                {
+                    return DiagnosticPathCheck.Reject(
+                        fullPath,
+                        "输出目录解析到网络共享，拒绝写入；诊断包只能落在本机。");
+                }
+
+                var resolvedRoot = Path.GetPathRoot(resolvedTarget);
+                if (!string.IsNullOrWhiteSpace(resolvedRoot)
+                    && (OperatingSystem.IsWindows() || driveTypeProbe is not null))
+                {
+                    try
+                    {
+                        var resolvedDriveType = driveTypeProbe?.Invoke(resolvedRoot)
+                                                ?? new DriveInfo(resolvedRoot).DriveType;
+                        if (resolvedDriveType == DriveType.Network)
+                        {
+                            return DiagnosticPathCheck.Reject(
+                                fullPath,
+                                "输出目录解析到网络驱动器，拒绝写入；诊断包只能落在本机。");
+                        }
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+                    {
+                        return DiagnosticPathCheck.Reject(
+                            fullPath,
+                            "无法验证输出目录的最终位置：" + ex.Message);
+                    }
+                }
+            }
+        }
+
+        return DiagnosticPathCheck.Allow(fullPath);
+    }
+
+    private static bool IsUncLike(string value)
+        => value.StartsWith(@"\\", StringComparison.Ordinal)
+           || value.StartsWith("//", StringComparison.Ordinal);
+
+    private static bool LooksLikeUri(string value)
+    {
+        if (value.Length >= 2 && char.IsLetter(value[0]) && value[1] == ':')
+        {
+            return false;
+        }
+
+        if (Path.IsPathRooted(value) && !value.Contains("://", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return Uri.TryCreate(value, UriKind.Absolute, out var uri)
+               && !string.IsNullOrWhiteSpace(uri.Scheme);
+    }
+
+    private static bool IsDriveRoot(string fullPath)
+    {
+        var root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return false;
+        }
+
+        return string.Equals(
+            fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? FindExistingAncestor(string fullPath)
+    {
+        var current = fullPath;
+        while (!string.IsNullOrWhiteSpace(current))
+        {
+            if (Directory.Exists(current) || File.Exists(current))
+            {
+                return current;
+            }
+
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrWhiteSpace(parent)
+                || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            current = parent;
+        }
+
+        var root = Path.GetPathRoot(fullPath);
+        return !string.IsNullOrWhiteSpace(root) && Directory.Exists(root) ? root : null;
+    }
+
+    private static string? ResolveReparseTarget(string path)
+    {
+        try
+        {
+            var info = new DirectoryInfo(path);
+            if (!info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return null;
+            }
+
+            return info.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+}
+
 /// <summary>
 /// 只在本机生成诊断 ZIP。这里没有任何网络调用：日志按共享读复制，内存转储按原样写入，
 /// 需要脱敏的文本和 JSON 在进入 ZIP 之前完成处理。
@@ -42,26 +349,30 @@ internal sealed class DiagnosticExportService
         "privatekey", "private_key", "jwt", "bearer",
     };
 
-    // Header-style values continue to the end of the line. This must run before
-    // key/value redaction so a value such as "Bearer abc" cannot leave a tail.
-    private static readonly Regex SensitiveHeaderLine = new(
-        @"(?im)^(?<prefix>[ \t]*(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)[ \t]*:[ \t]*).*$",
+    // Header-style values continue to the physical line and, for obsolete HTTP
+    // continuation syntax, through every directly following indented line.
+    private static readonly Regex SensitiveHeaderField = new(
+        @"(?im)(?<![A-Za-z0-9_/=&?.-])(?<name>proxy-authorization|authorization|set-cookie|cookie|x-api-key)[ \t]*[:=][ \t]*",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static readonly Regex SensitiveHeaderAssignment = new(
-        @"(?im)(?<prefix>\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*[:=]\s*)[^\r\n]*",
+    // Matches a sensitive key without assuming any single separator stops the
+    // value. The value tail is determined by the data-boundary scanner below.
+    private static readonly Regex SensitiveKey = new(
+        @"(?i)(?<![A-Za-z0-9_-])(?<key>password|proxy-authorization|client[_-]?secret|access[_-]?token|refresh[_-]?token|private[_-]?key|x[_-]?api[_-]?key|set[_-]?cookie|session(?:[_-]?id)?|authorization|credential(?:s)?|api[_-]?key|passwd|secret|bearer|cookie|token|pwd|jwt)(?![A-Za-z0-9_-])[""']?[ \t]*[:=][ \t]*",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    // JSON fragments in otherwise free-form text may carry the credential in
+    // the property name itself (for example token_<random>). Mask both sides.
+    private static readonly Regex SensitiveJsonProperty = new(
+        @"(?i)(?<name>""[^""]*(?:password|token|secret|passwd|api[_-]?key|authorization|cookie|credential|private[_-]?key|jwt|bearer)[^""]*"")\s*:\s*(?<value>""(?:\\.|[^""\\])*""|[^,}\]\r\n]+)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex BearerCredential = new(
-        @"(?i)\bBearer[ \t]+[A-Za-z0-9._~+/=-]+",
+        @"(?i)\bBearer[ \t]+[A-Za-z0-9._~+/=:@-]+",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex JwtCredential = new(
-        @"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static readonly Regex SensitiveAssignment = new(
-        @"(?i)(?<prefix>[""']?(?:password|passwd|pwd|secret|client[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|token|api[_-]?key|x[_-]?api[_-]?key|authorization|cookie|set-cookie|session(?:[_-]?id)?|credential|private[_-]?key|jwt|bearer)[""']?[ \t]*[:=][ \t]*)(?<value>""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*'|[^\s,;&}]+)",
+        @"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex HttpUrl = new(
@@ -94,6 +405,7 @@ internal sealed class DiagnosticExportService
     private readonly bool? _isAuthenticated;
     private readonly string? _appVersion;
     private readonly TimeProvider _timeProvider;
+    private readonly DiagnosticExportEnvironment _environment;
 
     public DiagnosticExportService()
         : this(null, null, null, null, null)
@@ -107,7 +419,8 @@ internal sealed class DiagnosticExportService
         string? accountUsername = null,
         bool? isAuthenticated = null,
         string? appVersion = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        DiagnosticExportEnvironment? environment = null)
     {
         _logDirectory = logDirectory;
         _bootstrapLogDirectory = bootstrapLogDirectory;
@@ -116,6 +429,7 @@ internal sealed class DiagnosticExportService
         _isAuthenticated = isAuthenticated;
         _appVersion = appVersion;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _environment = environment ?? new DiagnosticExportEnvironment();
     }
 
     public Task<DiagnosticExportResult> ExportAsync(
@@ -138,23 +452,7 @@ internal sealed class DiagnosticExportService
             return string.Empty;
         }
 
-        if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri)
-            || string.IsNullOrWhiteSpace(uri.Host))
-        {
-            return "[invalid server address]";
-        }
-
-        var host = uri.Host;
-        if (!host.StartsWith('[') && host.Contains(':', StringComparison.Ordinal))
-        {
-            host = "[" + host + "]";
-        }
-
-        var port = uri.IsDefaultPort
-            ? string.Empty
-            : ":" + uri.Port.ToString(CultureInfo.InvariantCulture);
-        var path = uri.AbsolutePath;
-        return $"{uri.Scheme}://{host}{port}{path}".TrimEnd('/');
+        return SanitizeHttpUrlText(value.Trim()) ?? "[invalid server address]";
     }
 
     internal static string RedactText(string? value)
@@ -164,12 +462,22 @@ internal sealed class DiagnosticExportService
             return value ?? string.Empty;
         }
 
-        var text = SensitiveHeaderLine.Replace(value, "${prefix}" + Redacted);
-        text = SensitiveHeaderAssignment.Replace(text, "${prefix}" + Redacted);
+        // URLs are handled first so a token= query parameter cannot be mistaken
+        // for a free-form assignment and swallow the diagnostic text after it.
+        var text = HttpUrl.Replace(value, match => SanitizeUrlMatch(match.Value));
+        text = RedactHeaderFields(text);
+        text = SensitiveJsonProperty.Replace(
+            text,
+            match =>
+            {
+                var propertyValue = match.Groups["value"].Value;
+                return propertyValue.StartsWith('"')
+                    ? $"\"{Redacted}\": \"{Redacted}\""
+                    : $"\"{Redacted}\": {Redacted}";
+            });
+        text = RedactSensitiveAssignments(text);
         text = BearerCredential.Replace(text, "Bearer " + Redacted);
         text = JwtCredential.Replace(text, Redacted);
-        text = SensitiveAssignment.Replace(text, "${prefix}" + Redacted);
-        text = HttpUrl.Replace(text, match => SanitizeUrlMatch(match.Value));
         return text;
     }
 
@@ -214,10 +522,66 @@ internal sealed class DiagnosticExportService
         var statusSummary = BuildStatusSummary(now, memoryDumpPaths);
         var statusBytes = Encoding.UTF8.GetBytes(RedactText(statusSummary));
 
-        var outputRoot = string.IsNullOrWhiteSpace(outputDirectory)
-            ? DefaultOutputDirectory()
-            : outputDirectory;
-        Directory.CreateDirectory(outputRoot);
+        DiagnosticPathCheck outputCheck;
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            var defaultOutput = _environment.GetDefaultOutputDirectory();
+            if (string.IsNullOrWhiteSpace(defaultOutput.FullPath))
+            {
+                return new DiagnosticExportResult(
+                    Success: false,
+                    ZipPath: string.Empty,
+                    Error: defaultOutput.Error ?? "无法找到经过校验的本机输出目录。",
+                    Warnings: warnings,
+                    ContainsMemoryDumps: false);
+            }
+
+            outputCheck = _environment.ClassifyOutputPath(defaultOutput.FullPath);
+        }
+        else
+        {
+            outputCheck = _environment.ClassifyOutputPath(outputDirectory);
+        }
+
+        if (!outputCheck.IsAllowed)
+        {
+            return new DiagnosticExportResult(
+                Success: false,
+                ZipPath: string.Empty,
+                Error: outputCheck.Error ?? "诊断包只能写入本机目录。",
+                Warnings: warnings,
+                ContainsMemoryDumps: false);
+        }
+
+        var outputRoot = outputCheck.FullPath;
+        try
+        {
+            Directory.CreateDirectory(outputRoot);
+        }
+        catch (Exception ex) when (ex is IOException
+                                   or UnauthorizedAccessException
+                                   or NotSupportedException
+                                   or ArgumentException)
+        {
+            return new DiagnosticExportResult(
+                Success: false,
+                ZipPath: string.Empty,
+                Error: RedactText("无法创建本机输出目录：" + ex.Message),
+                Warnings: warnings,
+                ContainsMemoryDumps: false);
+        }
+
+        var postCreateCheck = _environment.ClassifyOutputPath(outputRoot);
+        if (!postCreateCheck.IsAllowed)
+        {
+            return new DiagnosticExportResult(
+                Success: false,
+                ZipPath: string.Empty,
+                Error: postCreateCheck.Error ?? "输出目录在创建后不再满足本机限制。",
+                Warnings: warnings,
+                ContainsMemoryDumps: false);
+        }
+
         var zipPath = NextAvailablePath(outputRoot, now);
         var temporaryZip = zipPath + ".tmp-" + Guid.NewGuid().ToString("N");
 
@@ -255,6 +619,7 @@ internal sealed class DiagnosticExportService
                     archive,
                     memoryDumpPaths,
                     now,
+                    outputRoot,
                     dumps,
                     warnings,
                     cancellationToken);
@@ -277,12 +642,13 @@ internal sealed class DiagnosticExportService
             }
 
             File.Move(temporaryZip, zipPath);
+            var containsMemoryDumps = dumps.Any(dump => dump.State == "unchanged");
             return new DiagnosticExportResult(
                 Success: true,
                 ZipPath: zipPath,
                 Error: null,
                 Warnings: warnings,
-                ContainsMemoryDumps: dumps.Count > 0);
+                ContainsMemoryDumps: containsMemoryDumps);
         }
         catch (Exception ex) when (ex is IOException
                                    or UnauthorizedAccessException
@@ -295,11 +661,11 @@ internal sealed class DiagnosticExportService
                 ZipPath: zipPath,
                 Error: RedactText(ex.Message),
                 Warnings: warnings,
-                ContainsMemoryDumps: dumps.Count > 0);
+                ContainsMemoryDumps: dumps.Any(dump => dump.State == "unchanged"));
         }
     }
 
-    private static void AddLogEntries(
+    private void AddLogEntries(
         ZipArchive archive,
         string logDirectory,
         DateTimeOffset now,
@@ -325,14 +691,38 @@ internal sealed class DiagnosticExportService
         string[] candidates;
         try
         {
-            candidates = Directory.Exists(logDirectory)
-                ? Directory.GetFiles(
-                        logDirectory,
-                        $"pim-daemon-{now:yyyyMMdd}*.jsonl",
-                        SearchOption.TopDirectoryOnly)
-                    .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                    .ToArray()
-                : [];
+            candidates = _environment.EnumerateDayLogFiles(
+                logDirectory,
+                $"pim-daemon-{now:yyyyMMdd}*.jsonl");
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            if (File.Exists(logDirectory))
+            {
+                logs.Add(new ManifestLog(
+                    "logs/day.jsonl",
+                    "day-log",
+                    exact,
+                    "read-failed",
+                    0,
+                    null,
+                    RedactText(ex.Message)));
+                warnings.Add(
+                    "当天日志目录无法访问（read-failed）：路径被文件占用，而不是日志目录。"
+                    + RedactText(ex.Message));
+                return;
+            }
+
+            logs.Add(new ManifestLog(
+                "logs/day.jsonl",
+                "day-log",
+                exact,
+                "missing",
+                0,
+                null,
+                RedactText(ex.Message)));
+            warnings.Add("当天日志目录不存在，ZIP 中不会包含该文件。");
+            return;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -344,7 +734,7 @@ internal sealed class DiagnosticExportService
                 0,
                 null,
                 RedactText(ex.Message)));
-            warnings.Add("当天日志目录无法读取：" + RedactText(ex.Message));
+            warnings.Add("当天日志目录无法访问（read-failed）：" + RedactText(ex.Message));
             return;
         }
 
@@ -395,7 +785,7 @@ internal sealed class DiagnosticExportService
         }
     }
 
-    private static void AddBootstrapEntries(
+    private void AddBootstrapEntries(
         ZipArchive archive,
         string bootstrapDirectory,
         DateTimeOffset now,
@@ -457,10 +847,11 @@ internal sealed class DiagnosticExportService
         }
     }
 
-    private static void AddDumpEntries(
+    private void AddDumpEntries(
         ZipArchive archive,
         IReadOnlyList<string> memoryDumpPaths,
         DateTimeOffset now,
+        string outputRoot,
         List<ManifestDump> dumps,
         List<string> warnings,
         CancellationToken cancellationToken)
@@ -469,36 +860,164 @@ internal sealed class DiagnosticExportService
         foreach (var path in memoryDumpPaths.Where(path => !string.IsNullOrWhiteSpace(path)))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var fullPath = Path.GetFullPath(path);
-            var fileName = Path.GetFileName(fullPath);
-            if (string.IsNullOrWhiteSpace(fileName))
-            {
-                fileName = "memory.dmp";
-            }
-
-            var archivePath = UniqueDumpPath(fileName, usedNames);
+            string fullPath;
             try
             {
-                using var source = new FileStream(
+                fullPath = Path.GetFullPath(path);
+            }
+            catch (Exception ex) when (ex is ArgumentException
+                                       or NotSupportedException
+                                       or PathTooLongException)
+            {
+                dumps.Add(new ManifestDump(
+                    null,
+                    path,
+                    "rejected",
+                    0,
+                    null,
+                    RedactText(ex.Message)));
+                warnings.Add("内存转储路径无效，已拒绝（rejected）。");
+                continue;
+            }
+
+            var fileName = SafeDumpFileName(fullPath);
+            if (!IsSupportedDumpExtension(fileName))
+            {
+                dumps.Add(new ManifestDump(
+                    null,
                     fullPath,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete);
-                var entry = archive.CreateEntry(archivePath, CompressionLevel.NoCompression);
-                entry.LastWriteTime = now;
-                long size;
-                string sha256;
+                    "rejected",
+                    0,
+                    null,
+                    "只允许 .dmp 或 .mdmp 内存转储；该文件未打包。"));
+                warnings.Add($"内存转储已拒绝（rejected）：{fullPath} 不是 .dmp/.mdmp 文件。");
+                continue;
+            }
+
+            DiagnosticFileSnapshot before;
+            try
+            {
+                before = _environment.CaptureFileSnapshot(fullPath);
+            }
+            catch (FileNotFoundException)
+            {
+                AddDumpFailure(dumps, warnings, fullPath, "missing", "内存转储文件不存在。");
+                continue;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                AddDumpFailure(dumps, warnings, fullPath, "missing", "内存转储所在目录不存在。");
+                continue;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                AddDumpFailure(dumps, warnings, fullPath, "read-failed", RedactText(ex.Message));
+                continue;
+            }
+            catch (IOException ex)
+            {
+                AddDumpFailure(dumps, warnings, fullPath, "read-failed", RedactText(ex.Message));
+                continue;
+            }
+
+            Stream? source = null;
+            string? stagingPath = null;
+            var writingArchive = false;
+            try
+            {
                 try
                 {
-                    using var target = entry.Open();
-                    (size, sha256) = CopyWithSha256(source, target, cancellationToken);
+                    source = _environment.OpenDumpRead(fullPath);
                 }
-                catch
+                catch (FileNotFoundException)
                 {
-                    entry.Delete();
-                    throw;
+                    AddDumpFailure(
+                        dumps,
+                        warnings,
+                        fullPath,
+                        "missing",
+                        "内存转储文件不存在。");
+                    continue;
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    AddDumpFailure(
+                        dumps,
+                        warnings,
+                        fullPath,
+                        "missing",
+                        "内存转储所在目录不存在。");
+                    continue;
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    AddDumpFailure(
+                        dumps,
+                        warnings,
+                        fullPath,
+                        "read-failed",
+                        RedactText(ex.Message));
+                    continue;
+                }
+                catch (IOException ex)
+                {
+                    AddDumpFailure(
+                        dumps,
+                        warnings,
+                        fullPath,
+                        "locked",
+                        RedactText(ex.Message));
+                    continue;
                 }
 
+                var header = new byte[8];
+                var headerLength = source.Read(header, 0, header.Length);
+                if (!HasDumpHeader(header.AsSpan(0, headerLength)))
+                {
+                    dumps.Add(new ManifestDump(
+                        null,
+                        fullPath,
+                        "rejected",
+                        0,
+                        null,
+                        "文件头不是受支持的内存转储格式（MDMP/PAGE），未打包。"));
+                    warnings.Add(
+                        $"内存转储已拒绝（rejected）：{fullPath} 不是有效的 .dmp/.mdmp 文件。");
+                    continue;
+                }
+
+                source.Seek(0, SeekOrigin.Begin);
+                stagingPath = Path.Combine(
+                    outputRoot,
+                    ".pim-dump-" + Guid.NewGuid().ToString("N") + ".tmp");
+                long size;
+                string sha256;
+                using (var staging = new FileStream(
+                           stagingPath,
+                           FileMode.CreateNew,
+                           FileAccess.Write,
+                           FileShare.None))
+                {
+                    (size, sha256) = CopyWithSha256(source, staging, cancellationToken);
+                }
+
+                var after = _environment.CaptureFileSnapshot(fullPath);
+                if (after != before)
+                {
+                    dumps.Add(new ManifestDump(
+                        null,
+                        fullPath,
+                        "changed",
+                        0,
+                        null,
+                        "内存转储在复制期间发生变化，未打包。"));
+                    warnings.Add($"内存转储在复制期间发生变化（changed）：{fullPath}");
+                    continue;
+                }
+
+                var archivePath = UniqueDumpPath(fileName, usedNames);
+                writingArchive = true;
+                AddFile(archive, archivePath, stagingPath, now, cancellationToken);
                 dumps.Add(new ManifestDump(
                     archivePath,
                     fullPath,
@@ -507,51 +1026,79 @@ internal sealed class DiagnosticExportService
                     sha256,
                     null));
             }
-            catch (FileNotFoundException)
+            catch (Exception ex) when (!writingArchive
+                                       && (ex is FileNotFoundException
+                                           or DirectoryNotFoundException))
             {
-                dumps.Add(new ManifestDump(
-                    archivePath,
+                AddDumpFailure(
+                    dumps,
+                    warnings,
                     fullPath,
                     "missing",
-                    0,
-                    null,
-                    "内存转储文件不存在。"));
-                warnings.Add($"内存转储不存在：{fullPath}");
+                    "内存转储文件或目录在复制期间消失。");
             }
-            catch (DirectoryNotFoundException)
+            catch (UnauthorizedAccessException ex) when (!writingArchive)
             {
-                dumps.Add(new ManifestDump(
-                    archivePath,
-                    fullPath,
-                    "missing",
-                    0,
-                    null,
-                    "内存转储所在目录不存在。"));
-                warnings.Add($"内存转储不存在：{fullPath}");
+                AddDumpFailure(dumps, warnings, fullPath, "read-failed", RedactText(ex.Message));
             }
-            catch (IOException ex)
+            catch (IOException ex) when (!writingArchive)
             {
-                dumps.Add(new ManifestDump(
-                    archivePath,
-                    fullPath,
-                    "locked",
-                    0,
-                    null,
-                    RedactText(ex.Message)));
-                warnings.Add($"内存转储无法读取（locked）：{fullPath}");
+                AddDumpFailure(dumps, warnings, fullPath, "read-failed", RedactText(ex.Message));
             }
-            catch (UnauthorizedAccessException ex)
+            finally
             {
-                dumps.Add(new ManifestDump(
-                    archivePath,
-                    fullPath,
-                    "read-failed",
-                    0,
-                    null,
-                    RedactText(ex.Message)));
-                warnings.Add($"内存转储无法读取（read-failed）：{fullPath}");
+                source?.Dispose();
+                if (stagingPath is not null)
+                {
+                    _environment.DeleteFile(stagingPath);
+                }
             }
         }
+    }
+
+    private static void AddDumpFailure(
+        List<ManifestDump> dumps,
+        List<string> warnings,
+        string sourcePath,
+        string state,
+        string error)
+    {
+        dumps.Add(new ManifestDump(null, sourcePath, state, 0, null, error));
+        warnings.Add($"内存转储未打包（{state}）：{sourcePath}");
+    }
+
+    private static bool IsSupportedDumpExtension(string fileName)
+    {
+        var extension = Path.GetExtension(fileName);
+        return extension.Equals(".dmp", StringComparison.OrdinalIgnoreCase)
+               || extension.Equals(".mdmp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasDumpHeader(ReadOnlySpan<byte> header)
+    {
+        if (header.Length < 4)
+        {
+            return false;
+        }
+
+        return header[..4].SequenceEqual("MDMP"u8)
+               || header[..4].SequenceEqual("PAGE"u8);
+    }
+
+    private static string SafeDumpFileName(string fullPath)
+    {
+        var fileName = Path.GetFileName(fullPath);
+        if (string.IsNullOrWhiteSpace(fileName) || fileName is "." or "..")
+        {
+            return "memory.dmp";
+        }
+
+        foreach (var invalid in Path.GetInvalidFileNameChars())
+        {
+            fileName = fileName.Replace(invalid, '_');
+        }
+
+        return fileName;
     }
 
     private string BuildStatusSummary(DateTimeOffset now, IReadOnlyList<string> memoryDumpPaths)
@@ -622,8 +1169,10 @@ internal sealed class DiagnosticExportService
                 Destination = "local-only",
                 Reason = "本诊断导出只写入用户选择的本地目录，不会上传。",
             },
-            ContainsMemoryDumps = dumps.Count > 0,
-            MemoryDumpRisk = dumps.Count > 0 ? MemoryDumpRiskText : null,
+            ContainsMemoryDumps = dumps.Any(dump => dump.State == "unchanged"),
+            MemoryDumpRisk = dumps.Any(dump => dump.State == "unchanged")
+                ? MemoryDumpRiskText
+                : null,
             StatusSummary = new
             {
                 ArchivePath = "status-summary.txt",
@@ -662,15 +1211,24 @@ internal sealed class DiagnosticExportService
         {
             case JsonValueKind.Object:
                 writer.WriteStartObject();
+                var usedNames = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var property in element.EnumerateObject())
                 {
-                    writer.WritePropertyName(property.Name);
                     if (IsSensitiveName(property.Name))
                     {
+                        var redactedName = Redacted;
+                        for (var suffix = 2; !usedNames.Add(redactedName); suffix++)
+                        {
+                            redactedName = Redacted + "-" + suffix;
+                        }
+
+                        writer.WritePropertyName(redactedName);
                         writer.WriteStringValue(Redacted);
                     }
                     else
                     {
+                        usedNames.Add(property.Name);
+                        writer.WritePropertyName(property.Name);
                         WriteRedacted(property.Value, writer);
                     }
                 }
@@ -697,25 +1255,31 @@ internal sealed class DiagnosticExportService
 
     private static bool IsSensitiveName(string name)
     {
-        var normalized = name.Replace("_", string.Empty, StringComparison.Ordinal)
-            .Replace("-", string.Empty, StringComparison.Ordinal);
+        if (name.Contains("password", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var normalized = new string(name
+            .Where(char.IsLetterOrDigit)
+            .Select(char.ToLowerInvariant)
+            .ToArray());
         if (SensitivePropertyNames.Contains(normalized))
         {
             return true;
         }
 
-        return normalized.EndsWith("password", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("passwd", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("secret", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("token", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("apikey", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("authorization", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("cookie", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("sessionid", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("jwt", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("bearer", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("credential", StringComparison.OrdinalIgnoreCase)
-               || normalized.EndsWith("credentials", StringComparison.OrdinalIgnoreCase);
+        return normalized.Contains("passwd", StringComparison.Ordinal)
+               || normalized.Contains("secret", StringComparison.Ordinal)
+               || normalized.Contains("token", StringComparison.Ordinal)
+               || normalized.Contains("apikey", StringComparison.Ordinal)
+               || normalized.Contains("authorization", StringComparison.Ordinal)
+               || normalized.Contains("cookie", StringComparison.Ordinal)
+               || normalized.Contains("sessionid", StringComparison.Ordinal)
+               || normalized.Contains("credential", StringComparison.Ordinal)
+               || normalized.Contains("privatekey", StringComparison.Ordinal)
+               || normalized.Contains("jwt", StringComparison.Ordinal)
+               || normalized.Contains("bearer", StringComparison.Ordinal);
     }
 
     private static string SanitizeUrlMatch(string match)
@@ -728,37 +1292,456 @@ internal sealed class DiagnosticExportService
             match = match[..^1];
         }
 
-        return SanitizeServerAddress(match) + trailing;
+        return (SanitizeHttpUrlText(match) ?? "[invalid server address]") + trailing;
     }
 
-    private static byte[]? TryReadShared(
+    private static string? SanitizeHttpUrlText(string value)
+    {
+        var schemeSeparator = value.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSeparator <= 0)
+        {
+            return null;
+        }
+
+        var scheme = value[..schemeSeparator];
+        if (!scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
+            && !scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var authorityStart = schemeSeparator + 3;
+        var authorityEnd = value.Length;
+        for (var index = authorityStart; index < value.Length; index++)
+        {
+            if (value[index] is '/' or '?' or '#')
+            {
+                authorityEnd = index;
+                break;
+            }
+        }
+
+        var authority = value[authorityStart..authorityEnd];
+        var userInfoSeparator = authority.LastIndexOf('@');
+        if (userInfoSeparator >= 0)
+        {
+            authority = authority[(userInfoSeparator + 1)..];
+        }
+
+        if (authority.Length == 0 || authority.Any(char.IsWhiteSpace))
+        {
+            return null;
+        }
+
+        var pathEnd = value.Length;
+        for (var index = authorityEnd; index < value.Length; index++)
+        {
+            if (value[index] is '?' or '#')
+            {
+                pathEnd = index;
+                break;
+            }
+        }
+
+        var path = authorityEnd < pathEnd ? value[authorityEnd..pathEnd] : string.Empty;
+        return (scheme.ToLowerInvariant() + "://" + authority + path).TrimEnd('/');
+    }
+
+    private static string RedactHeaderFields(string text)
+    {
+        var matches = SensitiveHeaderField.Matches(text);
+        if (matches.Count == 0)
+        {
+            return text;
+        }
+
+        var builder = new StringBuilder(text);
+        for (var matchIndex = matches.Count - 1; matchIndex >= 0; matchIndex--)
+        {
+            var match = matches[matchIndex];
+            var name = match.Groups["name"].Value;
+            var valueStart = match.Index + match.Length;
+            var lineEnd = FindLineEnd(text, valueStart);
+            var valueEnd = lineEnd;
+            if (name.Equals("cookie", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("set-cookie", StringComparison.OrdinalIgnoreCase))
+            {
+                valueEnd = FindHeaderTrailingFieldBoundary(text, valueStart, lineEnd);
+            }
+
+            var continuationLines = new List<(int Start, int End)>();
+            var cursor = lineEnd;
+            while (true)
+            {
+                var nextLineStart = SkipNewLine(text, cursor);
+                if (nextLineStart == cursor)
+                {
+                    break;
+                }
+
+                var contentStart = nextLineStart;
+                while (contentStart < text.Length
+                       && (text[contentStart] == ' ' || text[contentStart] == '\t'))
+                {
+                    contentStart++;
+                }
+
+                if (contentStart == nextLineStart)
+                {
+                    break;
+                }
+
+                var continuationEnd = FindLineEnd(text, contentStart);
+                if (continuationEnd == contentStart)
+                {
+                    break;
+                }
+
+                continuationLines.Add((contentStart, continuationEnd));
+                cursor = continuationEnd;
+            }
+
+            for (var lineIndex = continuationLines.Count - 1; lineIndex >= 0; lineIndex--)
+            {
+                var line = continuationLines[lineIndex];
+                ReplaceRange(builder, line.Start, line.End, Redacted);
+            }
+
+            ReplaceRange(builder, valueStart, valueEnd, Redacted);
+        }
+
+        return builder.ToString();
+    }
+
+    private static int FindHeaderTrailingFieldBoundary(string text, int start, int end)
+    {
+        var inQuote = false;
+        var quote = '\0';
+        for (var index = start; index < end; index++)
+        {
+            var current = text[index];
+            if (inQuote)
+            {
+                if (current == quote && (index == start || text[index - 1] != '\\'))
+                {
+                    inQuote = false;
+                }
+
+                continue;
+            }
+
+            if (current is '"' or '\'')
+            {
+                inQuote = true;
+                quote = current;
+                continue;
+            }
+
+            if (current == '|'
+                && index > start
+                && index + 1 < end
+                && char.IsWhiteSpace(text[index - 1])
+                && char.IsWhiteSpace(text[index + 1]))
+            {
+                return index - 1;
+            }
+        }
+
+        return end;
+    }
+
+    private static string RedactSensitiveAssignments(string text)
+    {
+        var matches = SensitiveKey.Matches(text);
+        if (matches.Count == 0)
+        {
+            return text;
+        }
+
+        var builder = new StringBuilder(text);
+        for (var matchIndex = matches.Count - 1; matchIndex >= 0; matchIndex--)
+        {
+            var match = matches[matchIndex];
+            var valueStart = match.Index + match.Length;
+            if (valueStart >= text.Length)
+            {
+                continue;
+            }
+
+            var valueEnd = FindAssignmentValueEnd(
+                text,
+                valueStart,
+                FindLineEnd(text, valueStart));
+            if (valueEnd <= valueStart)
+            {
+                continue;
+            }
+
+            if (string.Equals(
+                    text[valueStart..valueEnd],
+                    Redacted,
+                    StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            ReplaceRange(builder, valueStart, valueEnd, Redacted);
+        }
+
+        return builder.ToString();
+    }
+
+    private static int FindAssignmentValueEnd(string text, int start, int end)
+    {
+        if (start >= end)
+        {
+            return start;
+        }
+
+        var first = text[start];
+        if (first is '"' or '\'')
+        {
+            var quote = first;
+            var quotedEscaped = false;
+            for (var index = start + 1; index < end; index++)
+            {
+                var current = text[index];
+                if (quotedEscaped)
+                {
+                    quotedEscaped = false;
+                    continue;
+                }
+
+                if (current == '\\')
+                {
+                    quotedEscaped = true;
+                    continue;
+                }
+
+                if (current == quote)
+                {
+                    return index + 1;
+                }
+            }
+
+            return end;
+        }
+
+        var braceDepth = 0;
+        var bracketDepth = 0;
+        var inQuote = false;
+        var quoteChar = '\0';
+        var escaped = false;
+        for (var index = start; index < end; index++)
+        {
+            var current = text[index];
+            if (inQuote)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (current == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (current == quoteChar)
+                {
+                    inQuote = false;
+                }
+
+                continue;
+            }
+
+            switch (current)
+            {
+                case '"':
+                case '\'':
+                    inQuote = true;
+                    quoteChar = current;
+                    continue;
+                case '{':
+                    braceDepth++;
+                    continue;
+                case '}':
+                    if (braceDepth > 0)
+                    {
+                        braceDepth--;
+                    }
+
+                    continue;
+                case '[':
+                    bracketDepth++;
+                    continue;
+                case ']':
+                    if (bracketDepth > 0)
+                    {
+                        bracketDepth--;
+                    }
+
+                    continue;
+            }
+
+            if (braceDepth != 0 || bracketDepth != 0)
+            {
+                continue;
+            }
+
+            if (current == '|'
+                && index > start
+                && index + 1 < end
+                && char.IsWhiteSpace(text[index - 1])
+                && char.IsWhiteSpace(text[index + 1]))
+            {
+                return index - 1;
+            }
+
+            if (index > start && char.IsWhiteSpace(text[index - 1]) && IsIdentifierStart(current))
+            {
+                var probe = index;
+                while (probe < end && IsIdentifierPart(text[probe]))
+                {
+                    probe++;
+                }
+
+                var separator = probe;
+                while (separator < end && (text[separator] == ' ' || text[separator] == '\t'))
+                {
+                    separator++;
+                }
+
+                if (separator < end
+                    && (text[separator] == '=' || IsFieldColon(text, index, probe, separator)))
+                {
+                    return index - 1;
+                }
+            }
+        }
+
+        return end;
+    }
+
+    private static bool IsFieldColon(string text, int tokenStart, int tokenEnd, int colonIndex)
+    {
+        if (text[colonIndex] != ':')
+        {
+            return false;
+        }
+
+        // Drive letters (C:\) and URL schemes (http://) are values, not fields.
+        if (tokenEnd - tokenStart == 1 && char.IsLetter(text[tokenStart]))
+        {
+            return false;
+        }
+
+        if (colonIndex + 2 < text.Length
+            && text[colonIndex + 1] == '/'
+            && text[colonIndex + 2] == '/')
+        {
+            return false;
+        }
+
+        for (var index = tokenStart; index < tokenEnd; index++)
+        {
+            if (!char.IsDigit(text[index]))
+            {
+                return true;
+            }
+        }
+
+        // A bare timestamp such as 12:34 is not a field assignment.
+        return false;
+    }
+
+    private static bool IsIdentifierStart(char value)
+        => char.IsLetter(value) || value == '_';
+
+    private static bool IsIdentifierPart(char value)
+        => char.IsLetterOrDigit(value) || value is '_' or '-' or '.';
+
+    private static int FindLineEnd(string text, int start)
+    {
+        for (var index = start; index < text.Length; index++)
+        {
+            if (text[index] is '\r' or '\n')
+            {
+                return index;
+            }
+        }
+
+        return text.Length;
+    }
+
+    private static int SkipNewLine(string text, int index)
+    {
+        if (index >= text.Length)
+        {
+            return index;
+        }
+
+        if (text[index] == '\r')
+        {
+            return index + 1 < text.Length && text[index + 1] == '\n'
+                ? index + 2
+                : index + 1;
+        }
+
+        return text[index] == '\n' ? index + 1 : index;
+    }
+
+    private static void ReplaceRange(
+        StringBuilder builder,
+        int start,
+        int end,
+        string replacement)
+    {
+        if (end <= start)
+        {
+            return;
+        }
+
+        builder.Remove(start, end - start);
+        builder.Insert(start, replacement);
+    }
+
+    private byte[]? TryReadShared(
         string path,
         out string state,
         out string? error)
     {
+        Stream? stream = null;
         try
         {
-            using var stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            using var buffer = new MemoryStream();
-            stream.CopyTo(buffer);
-            state = "included";
-            error = null;
-            return buffer.ToArray();
+            stream = _environment.OpenLogRead(path);
+            try
+            {
+                using var buffer = new MemoryStream();
+                stream.CopyTo(buffer);
+                state = "included";
+                error = null;
+                return buffer.ToArray();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                state = "read-failed";
+                error = ex.Message;
+                return null;
+            }
         }
-        catch (FileNotFoundException)
+        catch (FileNotFoundException ex)
         {
             state = "missing";
-            error = "文件不存在。";
+            error = "文件不存在：" + ex.FileName;
             return null;
         }
-        catch (DirectoryNotFoundException)
+        catch (DirectoryNotFoundException ex)
         {
             state = "missing";
-            error = "文件所在目录不存在。";
+            error = "文件所在目录不存在：" + ex.Message;
             return null;
         }
         catch (UnauthorizedAccessException ex)
@@ -773,6 +1756,10 @@ internal sealed class DiagnosticExportService
             error = ex.Message;
             return null;
         }
+        finally
+        {
+            stream?.Dispose();
+        }
     }
 
     private static void AddBytes(
@@ -785,6 +1772,24 @@ internal sealed class DiagnosticExportService
         entry.LastWriteTime = now;
         using var stream = entry.Open();
         stream.Write(bytes);
+    }
+
+    private static void AddFile(
+        ZipArchive archive,
+        string archivePath,
+        string sourcePath,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var entry = archive.CreateEntry(archivePath, CompressionLevel.NoCompression);
+        entry.LastWriteTime = now;
+        using var source = new FileStream(
+            sourcePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read);
+        using var target = entry.Open();
+        CopyWithSha256(source, target, cancellationToken);
     }
 
     private static (long Size, string Sha256) CopyWithSha256(
@@ -844,17 +1849,6 @@ internal sealed class DiagnosticExportService
         return candidate;
     }
 
-    private static string DefaultOutputDirectory()
-    {
-        var root = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (string.IsNullOrWhiteSpace(root))
-        {
-            root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        }
-
-        return Path.Combine(root, "PIM", "diagnostics");
-    }
-
     private static void TryDelete(string path)
     {
         try
@@ -880,7 +1874,7 @@ internal sealed class DiagnosticExportService
         string? Error);
 
     private sealed record ManifestDump(
-        string ArchivePath,
+        string? ArchivePath,
         string SourcePath,
         string State,
         long SizeBytes,
