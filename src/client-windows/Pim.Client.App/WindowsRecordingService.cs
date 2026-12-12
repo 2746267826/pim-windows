@@ -109,12 +109,32 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private IRecordingWriter[] SnapshotSealFailedWritersLocked()
         => [.. _sealFailedWriters];
 
+    // A queued rollover can outlive every retained writer: successor
+    // creation may fail before any writer object exists to retain, so the
+    // pending queue alone is a retryable seal obligation. Returns true only
+    // when the queue is empty AND no retained writer remains, i.e. every
+    // accepted sample is inside a sealed segment.
+    private bool HasUnsealedAcceptedPcmLocked()
+        => _pendingRollover is not null || _sealFailedWriters.Count > 0;
+
     // Seals every retained writer in receive order, rescuing any overflow
     // into the pending queue before its writer is completed. Returns the
     // first failure; writers that fail again stay in the retry set and the
     // caller stops, so no accepted sample is ever sealed out of order.
     private Exception? SealRetainedWritersLocked(int recordingSegment)
     {
+        // The queue may be the only place holding accepted PCM (successor
+        // creation failed before a writer existed). Seal it first so a
+        // queue-only backlog is never skipped by an empty retry set.
+        if (_pendingRollover is not null)
+        {
+            var queuedFailure = SealPendingRolloverForStop();
+            if (queuedFailure is not null)
+            {
+                return queuedFailure;
+            }
+        }
+
         while (_sealFailedWriters.Count > 0)
         {
             var failedWriter = _sealFailedWriters[0];
@@ -151,7 +171,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
         }
 
-        return null;
+        // Sealing a retained writer can leave a successor queue behind;
+        // drain it before reporting success so no accepted sample is
+        // stranded in the queue when the set empties.
+        return _pendingRollover is null
+            ? null
+            : SealPendingRolloverForStop();
     }
     private bool _starting;
     private bool _stopping;
@@ -598,8 +623,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 bool hasRetainedWriter;
                 lock (_sync)
                 {
-                    hasRetainedWriter = _sealFailedWriters.Count > 0
-                        || _pendingRollover is not null;
+                    hasRetainedWriter = HasUnsealedAcceptedPcmLocked();
                 }
 
                 if ((captureFailure is not null || writerFailure is not null)
@@ -655,7 +679,13 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     .ThenBy(segment => segment.Path, StringComparer.Ordinal)
                     .ToList();
 
-                if (writerFailure is not null)
+                bool hasUnsealedAcceptedPcm;
+                lock (_sync)
+                {
+                    hasUnsealedAcceptedPcm = HasUnsealedAcceptedPcmLocked();
+                }
+
+                if (writerFailure is not null || hasUnsealedAcceptedPcm)
                 {
                     RetainStopFailure(
                         segments,
@@ -664,7 +694,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         "录音封口异常，但已收到的音频已保留；请重试保存。");
                     var failure = new IOException(
                         "录音封口异常；已保留已收到的音频，可重试保存。",
-                        writerFailure);
+                        writerFailure
+                        ?? new IOException("queued rollover PCM is still unsealed."));
                     completion.TrySetException(failure);
                     throw failure;
                 }
@@ -2302,22 +2333,14 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 // A backlog queued by a failed seal must be sealed into
                 // _pendingSegments before the continuation writer is
                 // created, otherwise its samples are skipped when the new
-                // segment's start offset is computed below.
-                if (_pendingRollover is not null)
-                {
-                    var pendingFailure = SealPendingRolloverForStop();
-                    if (pendingFailure is not null)
-                    {
-                        throw pendingFailure;
-                    }
-                }
-
-                // Every writer retained by an earlier seal failure must be
-                // sealed before a new writer starts, in receive order. The
-                // helper rescues each writer's overflow into the queue and
-                // keeps any writer that fails again retryable, so a
-                // successor failure can never evict an older retained writer
-                // (or the reverse) from service ownership.
+                // segment's start offset is computed below. The unified
+                // helper covers both shapes of backlog: PCM still queued
+                // with no writer created yet, and writers retained after a
+                // failed seal. Each retained writer's overflow is rescued
+                // into the queue before sealing, and any writer that fails
+                // again stays retryable, so a successor failure can never
+                // evict an older retained writer (or the reverse) from
+                // service ownership.
                 var retainedFailure = SealRetainedWritersLocked(
                     Math.Max(_recordingSegment, 1));
                 if (retainedFailure is not null)
@@ -2359,13 +2382,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         throw previousSeal;
                     }
 
-                    if (_pendingRollover is not null)
+                    var previousPendingFailure = SealRetainedWritersLocked(
+                        Math.Max(_recordingSegment, 1));
+                    if (previousPendingFailure is not null)
                     {
-                        var pendingFailure = SealPendingRolloverForStop();
-                        if (pendingFailure is not null)
-                        {
-                            throw pendingFailure;
-                        }
+                        throw previousPendingFailure;
                     }
                 }
 

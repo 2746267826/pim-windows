@@ -261,6 +261,7 @@ public sealed class OpusOggWriter : IRecordingWriter
                 return _result ?? BuildResult();
             }
 
+            DrainBacklogBeforeSealLocked();
             FinishChunkLocked();
 
             RewriteTail();
@@ -271,6 +272,52 @@ public sealed class OpusOggWriter : IRecordingWriter
             _stream.Dispose();
             return _result;
         }
+    }
+
+    // A sustained ordinary-page failure can strand hundreds of encoded
+    // packets and the rest of the accepted PCM in memory. Sealing must
+    // first drain that backlog through ordinary pages, which flush every
+    // second under the existing per-page segment limit, leaving only the
+    // true tail for the EOS page. The same drained state is also what the
+    // chunk-limit seal in Append relies on, so a retry after a partial
+    // drain resumes from the durable page boundary instead of re-encoding
+    // committed frames. The EOS page itself can reach the segment limit
+    // only when the lookahead padding alone needs it, which one second of
+    // frames already bounds far below the limit.
+    private void DrainBacklogBeforeSealLocked()
+    {
+        if (_finalized || _streamHasEos || _totalSourceSamples == 0)
+        {
+            return;
+        }
+
+        var encodedPendingSamples = _encodedFrameSamples - _pendingStartSample;
+        var pendingSamples = _pendingPcm.Length / sizeof(short);
+        if (encodedPendingSamples < 0)
+        {
+            throw new InvalidDataException("Opus 待编码样本区间出现负值。");
+        }
+
+        // A previous failed seal may have encoded a padding frame past
+        // the tail; draining would run the cursor past the pending end.
+        // FinishChunkLocked's clamp re-encodes the retained tail instead.
+        if (encodedPendingSamples <= pendingSamples)
+        {
+            DrainAcceptedPcmLocked();
+        }
+
+        // Flush the packets that are already encoded but not yet durable.
+        // Ordinary rules cap the page at one second of packets, so a
+        // backlog of any size drains across several sequential pages and
+        // never lands in a single over-limit EOS page.
+        while (_pagePackets.Count > 0)
+        {
+            FlushAudioPage(eos: false, validSamples: _encodedFrameSamples);
+        }
+
+        // Anything DrainAcceptedPcmLocked left as a partial retained frame
+        // stays buffered for FinishChunkLocked, which encodes it (plus any
+        // lookahead padding) onto the EOS page only.
     }
 
     public ReadOnlyMemory<byte> TakeOverflow()
