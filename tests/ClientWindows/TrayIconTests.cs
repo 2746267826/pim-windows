@@ -768,36 +768,34 @@ public sealed class TrayExitConfirmationTests(
                     var posted = false;
                     if (text.Contains("确定退出", StringComparison.Ordinal))
                     {
-                        var number = Interlocked.Increment(ref _confirmations);
+                        var number = Volatile.Read(ref _confirmations) + 1;
                         var button = GetDlgItem(
                             window,
                             number == 1 ? IdYes : IdNo);
-                        if (button != IntPtr.Zero)
-                        {
-                            PostMessage(
+                        if (button != IntPtr.Zero
+                            && PostMessage(
                                 window,
                                 WmCommand,
                                 number == 1 ? (nint)IdYes : (nint)IdNo,
-                                button);
-                            posted = true;
-                        }
-                        if (number > 1)
+                                button))
                         {
-                            Interlocked.Increment(ref _no);
+                            Interlocked.Increment(ref _confirmations);
+                            if (number > 1)
+                            {
+                                Interlocked.Increment(ref _no);
+                            }
+                            posted = true;
                         }
                     }
                     else if (text.Contains("未退出 PIM", StringComparison.Ordinal))
                     {
-                        Interlocked.Increment(ref _warnings);
                         var button = GetDlgItem(window, IdOk);
-                        if (button != IntPtr.Zero)
+                        var postedWarning = button != IntPtr.Zero
+                            ? PostMessage(window, WmCommand, IdOk, button)
+                            : PostMessage(window, WmClose, 0, IntPtr.Zero);
+                        if (postedWarning)
                         {
-                            PostMessage(window, WmCommand, IdOk, button);
-                            posted = true;
-                        }
-                        else
-                        {
-                            PostMessage(window, WmClose, 0, IntPtr.Zero);
+                            Interlocked.Increment(ref _warnings);
                             posted = true;
                         }
                     }
