@@ -79,9 +79,80 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private int _segmentNumber;
     private int _recordingSegment;
     private Exception? _writerFailure;
-    private IRecordingWriter? _sealFailedWriter;
+    private readonly List<IRecordingWriter> _sealFailedWriters = [];
     private PendingRollover? _pendingRollover;
     private readonly bool _useOpus;
+
+    private void RetainSealFailedWriterLocked(IRecordingWriter writer)
+    {
+        if (!_sealFailedWriters.Any(existing => ReferenceEquals(existing, writer)))
+        {
+            _sealFailedWriters.Add(writer);
+        }
+    }
+
+    private bool RemoveSealFailedWriterLocked(IRecordingWriter writer)
+    {
+        var removed = false;
+        for (var index = _sealFailedWriters.Count - 1; index >= 0; index--)
+        {
+            if (ReferenceEquals(_sealFailedWriters[index], writer))
+            {
+                _sealFailedWriters.RemoveAt(index);
+                removed = true;
+            }
+        }
+
+        return removed;
+    }
+
+    private IRecordingWriter[] SnapshotSealFailedWritersLocked()
+        => [.. _sealFailedWriters];
+
+    // Seals every retained writer in receive order, rescuing any overflow
+    // into the pending queue before its writer is completed. Returns the
+    // first failure; writers that fail again stay in the retry set and the
+    // caller stops, so no accepted sample is ever sealed out of order.
+    private Exception? SealRetainedWritersLocked(int recordingSegment)
+    {
+        while (_sealFailedWriters.Count > 0)
+        {
+            var failedWriter = _sealFailedWriters[0];
+            var overflow = failedWriter.TakeOverflow();
+            if (overflow.Length > 0)
+            {
+                var successor = new PendingRollover(
+                    Math.Max(recordingSegment, 1),
+                    failedWriter.ChunkIndex + 1,
+                    failedWriter.StartSourceSample + failedWriter.SourceSamples,
+                    overflow.ToArray());
+                _pendingRollover = _pendingRollover is null
+                    ? successor
+                    : _pendingRollover with
+                    {
+                        Pcm = [.. _pendingRollover.Pcm, .. successor.Pcm],
+                    };
+            }
+
+            var failure = SealWriter(failedWriter, recordingSegment);
+            if (failure is not null)
+            {
+                return failure;
+            }
+
+            RemoveSealFailedWriterLocked(failedWriter);
+            if (_pendingRollover is not null)
+            {
+                var pendingFailure = SealPendingRolloverForStop();
+                if (pendingFailure is not null)
+                {
+                    return pendingFailure;
+                }
+            }
+        }
+
+        return null;
+    }
     private bool _starting;
     private bool _stopping;
     private bool _disposed;
@@ -349,11 +420,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
             Exception? captureFailure = null;
             Exception? writerFailure;
-            IRecordingWriter? sealFailedWriter;
+            IRecordingWriter[] sealFailedWriters;
             lock (_sync)
             {
                 writerFailure = _writerFailure;
-                sealFailedWriter = _sealFailedWriter;
+                sealFailedWriters = SnapshotSealFailedWritersLocked();
             }
             if (!retryStoppedSession)
             {
@@ -390,7 +461,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 // A writer retained by an earlier seal failure (pause or
                 // rollover) is retried here too, so its samples are not
                 // dropped by a plain stop.
-                var pendingSeal = writer ?? sealFailedWriter;
+                var pendingSeal = writer ?? sealFailedWriters.FirstOrDefault();
                 if (pendingSeal is not null)
                 {
                     // Append accepts overflow before it encodes the chunk
@@ -418,10 +489,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     lock (_sync)
                     {
                         _writerFailure = sealFailure;
-                        if (sealedPendingSeal
-                            && ReferenceEquals(_sealFailedWriter, pendingSeal))
+                        if (sealedPendingSeal)
                         {
-                            _sealFailedWriter = null;
+                            RemoveSealFailedWriterLocked(pendingSeal);
                         }
 
                         if (sealOverflow is not null)
@@ -455,7 +525,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                                     {
                                         Pcm = [.. _pendingRollover.Pcm, .. sealOverflow],
                                     };
-                                    _sealFailedWriter ??= pendingSeal;
+                                    RetainSealFailedWriterLocked(pendingSeal);
                                 }
                             }
                             else if (_pendingRollover is null)
@@ -495,6 +565,25 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     writerFailure = SealPendingRolloverForStop();
                 }
 
+                // A pause or continuation can leave more than one retained
+                // writer behind. The first stop must seal every retained
+                // writer that still holds received samples, not only the
+                // writer sealed above, or the later pieces would be dropped
+                // while the first piece persists as if the stop succeeded.
+                bool hasRetainedWriters;
+                lock (_sync)
+                {
+                    hasRetainedWriters = _sealFailedWriters.Count > 0;
+                }
+
+                if (writerFailure is null && hasRetainedWriters)
+                {
+                    lock (_sync)
+                    {
+                        writerFailure = SealRetainedWritersLocked(recordingSegment);
+                    }
+                }
+
                 lock (_sync)
                 {
                     segments = [.. _pendingSegments];
@@ -509,7 +598,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 bool hasRetainedWriter;
                 lock (_sync)
                 {
-                    hasRetainedWriter = _sealFailedWriter is not null
+                    hasRetainedWriter = _sealFailedWriters.Count > 0
                         || _pendingRollover is not null;
                 }
 
@@ -544,61 +633,16 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 // must re-run that seal in this process, not skip straight to
                 // persistence of an Ogg that still lacks EOS.
                 writerFailure = null;
-                byte[]? retrySealOverflow = null;
-                if (sealFailedWriter is not null)
-                {
-                    // The same-process retry must rescue any backlog the
-                    // retained writer still holds before it is sealed and
-                    // disposed, mirroring the first stop path.
-                    var overflow = sealFailedWriter.TakeOverflow();
-                    if (overflow.Length > 0)
-                    {
-                        retrySealOverflow = overflow.ToArray();
-                    }
-
-                    writerFailure = SealWriter(sealFailedWriter, recordingSegment);
-                }
-
                 lock (_sync)
                 {
+                    // The same-process retry must rescue the backlog held by
+                    // every retained writer before sealing it, mirroring the
+                    // first stop path. A writer that fails again stays in the
+                    // retry set, so a later retry can seal it in place.
+                    writerFailure = SealRetainedWritersLocked(recordingSegment);
                     _writerFailure = writerFailure;
-                    if (writerFailure is null
-                        && ReferenceEquals(_sealFailedWriter, sealFailedWriter))
-                    {
-                        _sealFailedWriter = null;
-                    }
-
-                    if (retrySealOverflow is not null)
-                    {
-                        if (_pendingRollover is null)
-                        {
-                            _pendingRollover = new PendingRollover(
-                                Math.Max(recordingSegment, 1),
-                                sealFailedWriter!.ChunkIndex + 1,
-                                sealFailedWriter.StartSourceSample
-                                    + sealFailedWriter.SourceSamples,
-                                retrySealOverflow);
-                        }
-                        else
-                        {
-                            _pendingRollover = _pendingRollover with
-                            {
-                                Pcm = [.. _pendingRollover.Pcm, .. retrySealOverflow],
-                            };
-                        }
-                    }
                 }
-
-                bool hasPendingRollover;
-                lock (_sync)
-                {
-                    hasPendingRollover = _pendingRollover is not null;
-                }
-
-                if (writerFailure is null && hasPendingRollover)
-                {
-                    writerFailure = SealPendingRolloverForStop();
-                }
+                _ = sealFailedWriters;
 
                 lock (_sync)
                 {
@@ -771,19 +815,22 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
-        IRecordingWriter? retainedWriter;
+        IRecordingWriter[] retainedWriters;
         lock (_sync)
         {
-            retainedWriter = _sealFailedWriter;
-            _sealFailedWriter = null;
+            retainedWriters = SnapshotSealFailedWritersLocked();
+            _sealFailedWriters.Clear();
         }
 
-        try
+        foreach (var retainedWriter in retainedWriters)
         {
-            retainedWriter?.Dispose();
-        }
-        catch
-        {
+            try
+            {
+                retainedWriter.Dispose();
+            }
+            catch
+            {
+            }
         }
 
         _statusTimer.Dispose();
@@ -2265,54 +2312,20 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     }
                 }
 
-                if (_sealFailedWriter is { } failedWriter)
+                // Every writer retained by an earlier seal failure must be
+                // sealed before a new writer starts, in receive order. The
+                // helper rescues each writer's overflow into the queue and
+                // keeps any writer that fails again retryable, so a
+                // successor failure can never evict an older retained writer
+                // (or the reverse) from service ownership.
+                var retainedFailure = SealRetainedWritersLocked(
+                    Math.Max(_recordingSegment, 1));
+                if (retainedFailure is not null)
                 {
-                    // A pause or rollover seal failure keeps its writer so a
-                    // continuation can finish that exact unit first. A new
-                    // writer must never start while the old samples are still
-                    // unsealed.
-                    var failedOverflow = failedWriter.TakeOverflow();
-                    if (failedOverflow.Length > 0)
-                    {
-                        var successor = new PendingRollover(
-                            Math.Max(_recordingSegment, 1),
-                            failedWriter.ChunkIndex + 1,
-                            failedWriter.StartSourceSample
-                                + failedWriter.SourceSamples,
-                            failedOverflow.ToArray());
-                        if (_pendingRollover is null)
-                        {
-                            _pendingRollover = successor;
-                        }
-                        else
-                        {
-                            _pendingRollover = _pendingRollover with
-                            {
-                                Pcm = [.. _pendingRollover.Pcm, .. successor.Pcm],
-                            };
-                        }
-                    }
-
-                    var failedSeal = SealWriter(
-                        failedWriter,
-                        Math.Max(_recordingSegment, 1));
-                    if (failedSeal is not null)
-                    {
-                        throw failedSeal;
-                    }
-
-                    _sealFailedWriter = null;
-                    _writerFailure = null;
-
-                    if (_pendingRollover is not null)
-                    {
-                        var pendingFailure = SealPendingRolloverForStop();
-                        if (pendingFailure is not null)
-                        {
-                            throw pendingFailure;
-                        }
-                    }
+                    throw retainedFailure;
                 }
+
+                _writerFailure = null;
 
                 if (previousWriter is not null)
                 {
@@ -2596,7 +2609,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             // retry Complete() for the product's "重试保存录音" action.
             lock (_sync)
             {
-                _sealFailedWriter ??= writer;
+                RetainSealFailedWriterLocked(writer);
             }
 
             return ex;
@@ -2633,10 +2646,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
         lock (_sync)
         {
-            if (ReferenceEquals(_sealFailedWriter, writer))
-            {
-                _sealFailedWriter = null;
-            }
+            RemoveSealFailedWriterLocked(writer);
         }
 
         return null;
@@ -2703,7 +2713,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 lock (_sync)
                 {
                     _pendingRollover = null;
-                    _sealFailedWriter ??= writer;
+                    RetainSealFailedWriterLocked(writer);
                     _writerFailure = ex;
                 }
 
@@ -2918,13 +2928,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             dataBytes += _writer.DataBytes;
         }
 
-        if (_sealFailedWriter is not null)
-        {
-            // The failed writer is still the authoritative sample range; its
-            // tail file must not disappear from the frozen duration just
-            // because Complete() has to be retried.
-            dataBytes += _sealFailedWriter.DataBytes;
-        }
+        // Every retained failed writer is still an authoritative sample
+        // range; its tail file must not disappear from the frozen
+        // duration just because Complete() has to be retried.
+        dataBytes += _sealFailedWriters.Sum(failedWriter => failedWriter.DataBytes);
 
         if (_pendingRollover is { } pendingRollover)
         {
@@ -2945,11 +2952,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         TimeSpan elapsed,
         string? message)
     {
-        IRecordingWriter? retainedWriter;
+        IRecordingWriter[] retainedWriters;
         lock (_sync)
         {
-            retainedWriter = _sealFailedWriter;
-            _sealFailedWriter = null;
+            retainedWriters = SnapshotSealFailedWritersLocked();
+            _sealFailedWriters.Clear();
             _capture = null;
             _writer = null;
             _noteId = null;
@@ -2972,12 +2979,15 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _lastError = message;
         }
 
-        try
+        foreach (var retainedWriter in retainedWriters)
         {
-            retainedWriter?.Dispose();
-        }
-        catch
-        {
+            try
+            {
+                retainedWriter.Dispose();
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -3245,7 +3255,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                                     // into their PCM tail before encoding, so
                                     // the new writer is authoritative once
                                     // Append starts.
-                                    _sealFailedWriter ??= writer;
+                                    RetainSealFailedWriterLocked(writer);
                                     _writer = null;
                                     _writerFailure = ex;
                                     _pendingRollover = null;
