@@ -313,9 +313,18 @@ public sealed class OpusOggWriter : IRecordingWriter
         // Flush the packets that are already encoded but not yet durable.
         // Ordinary rules cap the page at one second of packets, so a
         // backlog of any size drains across several sequential pages and
-        // never lands in a single over-limit EOS page.
+        // never lands in a single over-limit EOS page. Stop at the first
+        // page that would declare no source progress: such a page only
+        // carries encoder lookahead, and the normal seal path has always
+        // left those packets on the EOS page.
         while (_pagePackets.Count > 0)
         {
+            var durableEnd = Math.Max(0, _encodedFrameSamples - _lookaheadSamples);
+            if (durableEnd <= _pendingStartSample)
+            {
+                break;
+            }
+
             FlushAudioPage(eos: false, validSamples: _encodedFrameSamples);
         }
 
