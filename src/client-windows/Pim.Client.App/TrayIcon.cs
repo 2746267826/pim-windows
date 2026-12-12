@@ -14,6 +14,7 @@ public partial class TrayIcon : IDisposable
     private WindowsRecordingService? _recording;
     private bool _exitInProgress;
     private bool _exitConfirmed;
+    private Guid? _exitConfirmedRecordingId;
     private System.Windows.Forms.ToolStripMenuItem? _returnToRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _pauseRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _continueRecordingItem;
@@ -376,7 +377,13 @@ public partial class TrayIcon : IDisposable
         var menu = _notifyIcon?.ContextMenuStrip;
         try
         {
-            if (!_exitConfirmed)
+            var recording = _recording?.CurrentState;
+            var activeRecordingId = recording is { IsRecording: true }
+                ? recording.RecordingId
+                : null;
+            if (!_exitConfirmed
+                || (activeRecordingId is not null
+                    && activeRecordingId != _exitConfirmedRecordingId))
             {
                 if (System.Windows.Forms.MessageBox.Show(
                     "确定退出 PIM 吗？将保存本机输入、结束并保存活动录音，待任务与采集安全收尾后退出。",
@@ -384,6 +391,7 @@ public partial class TrayIcon : IDisposable
                     System.Windows.Forms.MessageBoxIcon.Question, System.Windows.Forms.MessageBoxDefaultButton.Button2)
                     != System.Windows.Forms.DialogResult.Yes) return;
                 _exitConfirmed = true;
+                _exitConfirmedRecordingId = activeRecordingId;
             }
             if (menu is not null) menu.Enabled = false;
             if (System.Windows.Application.Current is not App app)
@@ -394,10 +402,6 @@ public partial class TrayIcon : IDisposable
         catch (Exception error)
         {
             Logger.Warn($"Explicit exit incomplete: {error.GetType().Name}");
-            // A failed exit attempt did not finish the original recording. The old
-            // confirmation cannot authorize stopping a later recording, so the
-            // next tray exit must ask again.
-            _exitConfirmed = false;
             System.Windows.Forms.MessageBox.Show($"未退出 PIM。{error.Message}\n处理后再选托盘“退出”重试。",
                 "PIM", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
         }
