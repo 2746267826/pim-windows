@@ -246,6 +246,124 @@ public sealed class ScheduledTaskService
             || output.Contains("找不到指定的模块", StringComparison.Ordinal);
     }
 
+    private readonly record struct TaskDefinitionView(
+        string[] Actions,
+        string[] Triggers,
+        string[] Principals,
+        ScheduledTaskState State);
+
+    private static bool TryReadDefinition(
+        string xml,
+        out TaskDefinitionView definition)
+    {
+        definition = default;
+        try
+        {
+            var root = XDocument.Parse(xml).Root;
+            if (root is null)
+            {
+                return false;
+            }
+
+            var ns = root.Name.Namespace;
+            var actions = root.Element(ns + "Actions")?
+                .Elements(ns + "Exec")
+                .Select(NormalizeElement)
+                .OrderBy(value => value, StringComparer.Ordinal)
+                .ToArray() ?? [];
+            var triggers = root.Element(ns + "Triggers")?
+                .Elements()
+                .Select(NormalizeElement)
+                .OrderBy(value => value, StringComparer.Ordinal)
+                .ToArray() ?? [];
+            var principals = root.Element(ns + "Principals")?
+                .Elements(ns + "Principal")
+                .Select(NormalizeElement)
+                .OrderBy(value => value, StringComparer.Ordinal)
+                .ToArray() ?? [];
+            if (actions.Length == 0 || triggers.Length == 0 || principals.Length == 0)
+            {
+                return false;
+            }
+
+            definition = new TaskDefinitionView(
+                actions,
+                triggers,
+                principals,
+                IsTaskDisabled(xml)
+                    ? ScheduledTaskState.Disabled
+                    : ScheduledTaskState.Enabled);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TaskDefinitionMatches(string expectedXml, string actualXml)
+    {
+        if (!TryReadDefinition(expectedXml, out var expected)
+            || !TryReadDefinition(actualXml, out var actual))
+        {
+            return false;
+        }
+
+        return expected.State == actual.State
+            && expected.Actions.SequenceEqual(actual.Actions, StringComparer.Ordinal)
+            && expected.Triggers.SequenceEqual(actual.Triggers, StringComparer.Ordinal)
+            && expected.Principals.SequenceEqual(actual.Principals, StringComparer.Ordinal);
+    }
+
+    private static string NormalizeElement(XElement element)
+    {
+        var content = new List<object>();
+        foreach (var node in element.Nodes())
+        {
+            switch (node)
+            {
+                case XElement child:
+                    content.Add(NormalizeElementObject(child));
+                    break;
+                case XText text when !string.IsNullOrWhiteSpace(text.Value):
+                    content.Add(new XText(text.Value.Trim()));
+                    break;
+            }
+        }
+
+        return new XElement(
+                element.Name,
+                element.Attributes()
+                    .OrderBy(attribute => attribute.Name.ToString(), StringComparer.Ordinal)
+                    .Select(attribute => new XAttribute(attribute.Name, attribute.Value)),
+                content)
+            .ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static XElement NormalizeElementObject(XElement element)
+    {
+        var content = new List<object>();
+        foreach (var node in element.Nodes())
+        {
+            switch (node)
+            {
+                case XElement child:
+                    content.Add(NormalizeElementObject(child));
+                    break;
+                case XText text when !string.IsNullOrWhiteSpace(text.Value):
+                    content.Add(new XText(text.Value.Trim()));
+                    break;
+            }
+        }
+
+        return new XElement(
+            element.Name,
+            element.Attributes()
+                .OrderBy(attribute => attribute.Name.ToString(), StringComparer.Ordinal)
+                .Select(attribute => new XAttribute(attribute.Name, attribute.Value)),
+            content);
+    }
+
     public bool IsAvailable()
         => GetAvailability() == SchtasksAvailability.Available;
 
@@ -356,7 +474,7 @@ public sealed class ScheduledTaskService
             var (code, output) = _runner.Exec("/query", "/tn", taskPath, "/xml");
             if (code != 0) return null;
             var xml = output.Replace("\0", string.Empty, StringComparison.Ordinal).Trim();
-            if (xml.Length == 0 || !xml.Contains("<Task", StringComparison.Ordinal)) return null;
+            if (xml.Length == 0 || !TryReadDefinition(xml, out _)) return null;
             return new ScheduledTaskSnapshot(
                 taskPath,
                 xml,
@@ -369,12 +487,20 @@ public sealed class ScheduledTaskService
     }
 
     /// <summary>
-    /// Restore a captured task XML and confirm the resulting enabled state.
-    /// schtasks imports XML only from a Unicode file, so the snapshot is written
-    /// with a UTF-16 LE BOM into a disposable temp file.
+    /// Restore a captured task and confirm the resulting action, triggers,
+    /// principal and enabled state, not only a successful process exit. When
+    /// the live task already matches the snapshot (a disable of an already
+    /// disabled task does not mutate it), no import is needed.
+    /// schtasks imports XML only from a Unicode file, so the snapshot is
+    /// written with a UTF-16 LE BOM into a disposable temp file.
     /// </summary>
     public bool TryRestoreTaskSnapshot(ScheduledTaskSnapshot snapshot)
     {
+        if (SnapshotMatchesCurrent(snapshot))
+        {
+            return true;
+        }
+
         var path = Path.Combine(
             Path.GetTempPath(),
             $"pim-task-{Guid.NewGuid():N}.xml");
@@ -387,8 +513,7 @@ public sealed class ScheduledTaskService
                 "/xml", path,
                 "/f");
             if (code != 0) return false;
-            var restored = GetTaskState(snapshot.TaskPath);
-            return restored == snapshot.State;
+            return SnapshotMatchesCurrent(snapshot);
         }
         catch
         {
@@ -398,6 +523,18 @@ public sealed class ScheduledTaskService
         {
             try { File.Delete(path); } catch { }
         }
+    }
+
+    private bool SnapshotMatchesCurrent(ScheduledTaskSnapshot snapshot)
+    {
+        var (code, output) = _runner.Exec("/query", "/tn", snapshot.TaskPath, "/xml");
+        if (code != 0) return false;
+        var actualXml = output
+            .Replace("\0", string.Empty, StringComparison.Ordinal)
+            .Trim();
+        return TryReadDefinition(actualXml, out var actual)
+            && actual.State == snapshot.State
+            && TaskDefinitionMatches(snapshot.Xml, actualXml);
     }
 
     public bool EnsureDaemonTask(string exePath)

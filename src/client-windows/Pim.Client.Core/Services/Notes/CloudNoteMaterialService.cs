@@ -80,6 +80,8 @@ public sealed partial class CloudNoteMaterialService
         internal LocalNoteCloudBinding? Saved { get; set; }
         internal string? Source { get; set; }
         internal int? PartSize { get; set; }
+        internal int? CarriedPartSize { get; set; }
+        internal Dictionary<int, int[]>? CarriedParts { get; set; }
         internal Dictionary<int, HashSet<int>> Parts { get; } = [];
     }
 
@@ -215,6 +217,14 @@ public sealed partial class CloudNoteMaterialService
         ticket.Source = SourceDigest(bundle);
         if (binding?.LastVersionId == versionId && binding.UploadSourceSha256 is { } expected && expected != ticket.Source)
             throw new InvalidDataException("固定版本与原上传任务的材料摘要不一致。");
+        var carriedReceipt = ticket.Resume ?? binding;
+        if (carriedReceipt is { UploadPartSize: > 0 }
+            && carriedReceipt.LastVersionId == versionId
+            && carriedReceipt.UploadSourceSha256 == ticket.Source)
+        {
+            ticket.CarriedPartSize = carriedReceipt.UploadPartSize;
+            ticket.CarriedParts = CloneParts(carriedReceipt.ConfirmedUploadParts);
+        }
         RequireOperationCurrent(operation);
         if (binding is not null
             && binding.LastVersionId == bundle.VersionId
@@ -316,6 +326,8 @@ public sealed partial class CloudNoteMaterialService
             UploadError = null,
             UploadTaskId = ticket.TaskId,
             UploadSourceSha256 = ticket.Source,
+            UploadPartSize = ticket.CarriedPartSize,
+            ConfirmedUploadParts = CloneParts(ticket.CarriedParts),
         };
         if (!await _store.SaveCloudBindingIfUnchangedAsync(uploadingBinding, binding, cancellationToken))
             throw new InvalidOperationException("启动上传时已有较新的回执，没有覆盖。");
@@ -1521,6 +1533,12 @@ public sealed partial class CloudNoteMaterialService
                 && expected.ConfirmedUploadParts.All(pair => parts.TryGetValue(pair.Key, out var indexes)
                     && indexes.SequenceEqual(pair.Value)));
 
+    private static Dictionary<int, int[]>? CloneParts(
+        IReadOnlyDictionary<int, int[]>? parts)
+        => parts?.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value.ToArray());
+
     private async Task VerifyExitReceiptAsync(UploadTicket ticket, CancellationToken cancellationToken)
     {
         var disk = await _store.LoadCloudBindingAsync(ticket.NoteId, ticket.Account.ServerUrl,
@@ -1549,8 +1567,8 @@ public sealed partial class CloudNoteMaterialService
         {
             Phase = ticket.Pausing ? "PausedForExit" : "Cancelled",
             UploadTaskId = ticket.TaskId, UploadAttemptId = ticket.Attempt, UploadSourceSha256 = source,
-            UploadPartSize = ticket.PartSize ?? ticket.Resume?.UploadPartSize,
-            ConfirmedUploadParts = ticket.PartSize is null ? ticket.Resume?.ConfirmedUploadParts :
+            UploadPartSize = ticket.PartSize ?? ticket.CarriedPartSize,
+            ConfirmedUploadParts = ticket.PartSize is null ? CloneParts(ticket.CarriedParts) :
                 ticket.Parts.ToDictionary(pair => pair.Key, pair => pair.Value.Order().ToArray()),
             UpdatedAt = DateTimeOffset.UtcNow,
         };
@@ -1575,8 +1593,8 @@ public sealed partial class CloudNoteMaterialService
         {
             Phase = phase,
             UploadAttemptId = ticket.Attempt,
-            UploadPartSize = ticket.PartSize,
-            ConfirmedUploadParts = ticket.PartSize is null ? null :
+            UploadPartSize = ticket.PartSize ?? ticket.CarriedPartSize,
+            ConfirmedUploadParts = ticket.PartSize is null ? CloneParts(ticket.CarriedParts) :
                 ticket.Parts.ToDictionary(pair => pair.Key, pair => pair.Value.Order().ToArray()),
             UploadError = NoteProcessingStatusView.SanitizeUserVisibleText(error),
             UploadCorrelationId = correlationId,

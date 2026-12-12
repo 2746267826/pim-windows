@@ -73,6 +73,10 @@ public sealed class NativeTrackerService : IDisposable
     private bool _hookReleasePending;
     private string? _hookReleaseError;
     private bool _hookReleaseRetried;
+    private TaskCompletionSource _hookReleaseAttempt =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ManualResetEventSlim _hookRetrySignal = new(false);
+    private volatile bool _hookAbandoned;
 
     // Test seams: the hosted Windows regression drives both hook releases with
     // one real success and one first-attempt failure. Null in production.
@@ -279,16 +283,30 @@ public sealed class NativeTrackerService : IDisposable
         await _bridge.StopForExitAsync(cancellationToken).ConfigureAwait(false);
         _running = false;
         _cts.Cancel();
-        var loops = new[] { _pollTask, _hookTask, _uploadTask, _healthTask, _browserTask, _siteUploadTask };
+        // The hook loop keeps its dedicated registration thread alive while a
+        // failed release waits for the next exit attempt, so it cannot join
+        // the generic loop settlement here.
+        var loops = new[] { _pollTask, _uploadTask, _healthTask, _browserTask, _siteUploadTask };
         var stopped = Task.WhenAll(loops.OfType<Task>());
         try { await stopped.WaitAsync(cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException) when (stopped.IsCanceled && !cancellationToken.IsCancellationRequested) { }
 
-        if (_hookReleasePending)
+        if (_hookTask is not null)
         {
-            // The hook loop recorded which hooks it actually released. The first
-            // exit attempt reports that failure without touching the remaining
-            // hook; a later attempt in the same process retries only the rest.
+            Task attempt;
+            lock (_hookReleaseLock)
+            {
+                attempt = _hookReleaseAttempt.Task;
+            }
+            await Task.WhenAny(attempt, _hookTask)
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (HookReleasePending)
+        {
+            // UnhookWinEvent must run on the thread that registered the hooks.
+            // The first exit attempt reports the recorded failure; every later
+            // attempt asks that same thread to retry only the remaining hooks.
             if (!_hookReleaseRetried)
             {
                 _hookReleaseRetried = true;
@@ -296,10 +314,19 @@ public sealed class NativeTrackerService : IDisposable
                     _hookReleaseError ?? "Windows 未确认释放采集钩子。");
             }
 
-            if (!TryReleaseHooks(out var releaseError))
+            Task retry;
+            lock (_hookReleaseLock)
+            {
+                _hookReleaseAttempt =
+                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                retry = _hookReleaseAttempt.Task;
+                _hookRetrySignal.Set();
+            }
+            await retry.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (HookReleasePending)
             {
                 throw new IOException(
-                    releaseError ?? "Windows 未确认释放采集钩子。");
+                    _hookReleaseError ?? "Windows 未确认释放采集钩子。");
             }
         }
 
@@ -845,9 +872,19 @@ public sealed class NativeTrackerService : IDisposable
         }
         finally
         {
+            ReleaseHooksOnRegistrationThread();
+        }
+    }
+
+    private void ReleaseHooksOnRegistrationThread()
+    {
+        while (true)
+        {
+            var released = false;
             try
             {
-                if (!TryReleaseHooks(out var releaseError))
+                released = TryReleaseHooks(out var releaseError);
+                if (!released)
                 {
                     _logger.Warn(
                         "Tracker",
@@ -867,6 +904,39 @@ public sealed class NativeTrackerService : IDisposable
                     _lastError = ex.Message;
                 }
                 _logger.Error("Tracker", "Hook release failed", ex);
+            }
+
+            TaskCompletionSource attempt;
+            lock (_hookReleaseLock)
+            {
+                attempt = _hookReleaseAttempt;
+            }
+            attempt.TrySetResult();
+            if (released)
+            {
+                return;
+            }
+
+            if (_hookAbandoned)
+            {
+                return;
+            }
+            _hookRetrySignal.Wait();
+            _hookRetrySignal.Reset();
+            if (_hookAbandoned)
+            {
+                return;
+            }
+        }
+    }
+
+    private bool HookReleasePending
+    {
+        get
+        {
+            lock (_hookReleaseLock)
+            {
+                return _hookReleasePending;
             }
         }
     }
@@ -1241,6 +1311,8 @@ public sealed class NativeTrackerService : IDisposable
     public void Dispose()
     {
         _api.ExternalScopeChanged -= RotateCaptureOwner;
+        _hookAbandoned = true;
+        _hookRetrySignal.Set();
         try { Stop(); } catch { }
         _cts.Dispose();
         _bridge.Dispose();

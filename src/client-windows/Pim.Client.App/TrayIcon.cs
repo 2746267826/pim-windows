@@ -394,6 +394,10 @@ public partial class TrayIcon : IDisposable
         catch (Exception error)
         {
             Logger.Warn($"Explicit exit incomplete: {error.GetType().Name}");
+            // A failed exit attempt did not finish the original recording. The old
+            // confirmation cannot authorize stopping a later recording, so the
+            // next tray exit must ask again.
+            _exitConfirmed = false;
             System.Windows.Forms.MessageBox.Show($"未退出 PIM。{error.Message}\n处理后再选托盘“退出”重试。",
                 "PIM", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
         }
