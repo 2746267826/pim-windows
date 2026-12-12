@@ -423,7 +423,7 @@ public sealed class TrayExitConfirmationTests(
         var previousRegistration = NativeTrackerService.TestHookRegistration;
         var previousUnhook = NativeTrackerService.TestUnhook;
         NativeTrackerService.TestHookRegistration = () => (new IntPtr(501), new IntPtr(502));
-        NativeTrackerService.TestUnhook = handle => handle != new IntPtr(502);
+        NativeTrackerService.TestUnhook = _ => false;
         try
         {
             tracker.UseExitOutbox(Path.Combine(root.FullName, "outbox"), () => null);
