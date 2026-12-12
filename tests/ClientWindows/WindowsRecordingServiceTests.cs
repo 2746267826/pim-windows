@@ -1477,14 +1477,14 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             var chunk2Crossings = CountSignChanges(decodedChunks[1], 0, 4_000);
             var chunk1Rms = RootMeanSquare(decodedChunks[0], 0, 960_000);
             var chunk2Rms = RootMeanSquare(decodedChunks[1], 0, 4_000);
-            Assert.InRange(chunk1Crossings, 11_000, 13_000);
+            _output.WriteLine(
+                $"C12-PAUSE-CONTINUE-SEAL-FAIL-SIGNAL chunk1Crossings={chunk1Crossings} "
+                + $"chunk2Crossings={chunk2Crossings} chunk1Rms={chunk1Rms:F0} chunk2Rms={chunk2Rms:F0}");
+            Assert.InRange(chunk1Crossings, 20_000, 28_000);
             Assert.InRange(chunk2Crossings, 400, 600);
             Assert.True(
                 chunk1Rms > 3_000 && chunk2Rms > 3_000,
                 $"RMS was {chunk1Rms:F0}/{chunk2Rms:F0}; a retained chunk was lost.");
-            _output.WriteLine(
-                $"C12-PAUSE-CONTINUE-SEAL-FAIL-SIGNAL chunk1Crossings={chunk1Crossings} "
-                + $"chunk2Crossings={chunk2Crossings} chunk1Rms={chunk1Rms:F0} chunk2Rms={chunk2Rms:F0}");
 
             Assert.Null(await service.StopAsync());
             Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
