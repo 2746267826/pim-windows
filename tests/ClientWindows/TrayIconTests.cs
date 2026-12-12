@@ -1,14 +1,19 @@
 using System.IO;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
 using Pim.Client.App.Tests;
+using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Forms = System.Windows.Forms;
 using Wpf = System.Windows;
@@ -371,4 +376,473 @@ public sealed class TrayWorkbenchLifecycleTests(WpfApplicationFixture wpf, Xunit
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+}
+
+[Collection(WpfApplicationCollection.Name)]
+public sealed class TrayExitConfirmationTests(
+    WpfApplicationFixture wpf,
+    Xunit.Abstractions.ITestOutputHelper output)
+{
+    [Fact]
+    public async Task FailedExitConfirmationCannotEndANewRecording()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-m04-confirmation-");
+        var store = new LocalNoteStore(Path.Combine(root.FullName, "notes"));
+        var note = await store.CreateAsync("M04 确认交错");
+        var captures = new ExitCaptureFactory();
+        var recording = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(root.FullName, "recordings"),
+            useOpus: true);
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        var tracker = new NativeTrackerService(
+            api,
+            new TrackerConfig
+            {
+                BrowserBridgePort = FreePort(),
+                PollIntervalSeconds = 60,
+                UploadIntervalSeconds = 60,
+                HealthReportIntervalSeconds = 60,
+            },
+            stateManager: new TrackerStateManager(
+                Path.Combine(root.FullName, "tracker-state.json")));
+        var collector = new KeyStatsCollectorService(api);
+        var processManager = new KeyStatsProcessManager();
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .AddSingleton(api)
+            .AddSingleton(tracker)
+            .AddSingleton(collector)
+            .AddSingleton(processManager)
+            .BuildServiceProvider();
+        var previousServices = SwapServices(provider);
+        var previousRegistration = NativeTrackerService.TestHookRegistration;
+        var previousUnhook = NativeTrackerService.TestUnhook;
+        NativeTrackerService.TestHookRegistration = () => (new IntPtr(501), new IntPtr(502));
+        NativeTrackerService.TestUnhook = handle => handle != new IntPtr(502);
+        try
+        {
+            tracker.UseExitOutbox(Path.Combine(root.FullName, "outbox"), () => null);
+            tracker.Start();
+            await WaitUntilAsync(
+                () => tracker.HookActive,
+                "Windows 采集钩子已经登记。",
+                TimeSpan.FromSeconds(15));
+
+            await wpf.RunAsync(async () =>
+            {
+                var dispatcher = Wpf.Application.Current.Dispatcher;
+                var app = CreateExitApp(dispatcher);
+                var applicationField = typeof(Wpf.Application).GetField(
+                    "_appInstance",
+                    BindingFlags.Static | BindingFlags.NonPublic)!;
+                var previousApplication = applicationField.GetValue(null);
+                var window = new NativeNotesWindow();
+                using var tray = new TrayIcon();
+                using var responder = new TrayDialogResponder();
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    RegisterExitWindow(app, window);
+                    applicationField.SetValue(null, app);
+                    tray.Show();
+                    var icon = (Forms.NotifyIcon)typeof(TrayIcon)
+                        .GetField("_notifyIcon", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .GetValue(tray)!;
+                    var menu = icon.ContextMenuStrip!;
+                    var titleBox = Assert.IsType<System.Windows.Controls.TextBox>(
+                        window.FindName("TitleBox"));
+                    var title = "M04 A/B 未提交";
+                    titleBox.Text = title;
+
+                    await window.ToggleRecordingAsync();
+                    Assert.True(recording.IsRecording);
+                    captures.Last.Emit(PcmSamples(3_200));
+                    var firstRecordingId = recording.CurrentState.RecordingId!.Value;
+
+                    ClickExit(menu);
+                    await WaitUntilAsync(
+                        () => responder.ConfirmationCount == 1
+                            && responder.WarningCount >= 1
+                            && !ExitInProgress(tray),
+                        "首次退出应完成确认、录音封口并停在后续失败步骤。",
+                        TimeSpan.FromSeconds(30));
+                    var afterFirst = await store.LoadAsync(note.NoteId);
+                    Assert.Single(
+                        afterFirst.Materials,
+                        material => material.RecordingId == firstRecordingId);
+                    Assert.True(window.IsVisible);
+                    Assert.True(window.IsEnabled);
+                    Assert.Equal(title, titleBox.Text);
+
+                    await window.ToggleRecordingAsync();
+                    Assert.True(recording.IsRecording);
+                    captures.Last.Emit(PcmSamples(1_600));
+                    var secondRecordingId = recording.CurrentState.RecordingId!.Value;
+                    Assert.NotEqual(firstRecordingId, secondRecordingId);
+
+                    ClickExit(menu);
+                    await WaitUntilAsync(
+                        () => responder.ConfirmationCount >= 2
+                            || responder.WarningCount >= 2,
+                        "第二次托盘退出必须有结果，不能没有确认也没有失败。",
+                        TimeSpan.FromSeconds(30));
+                    await WaitUntilAsync(
+                        () => !ExitInProgress(tray),
+                        "第二次托盘退出已经结束。",
+                        TimeSpan.FromSeconds(30));
+                    output.WriteLine(
+                        $"A={firstRecordingId:N} B={secondRecordingId:N} "
+                        + $"confirmations={responder.ConfirmationCount} "
+                        + $"warnings={responder.WarningCount} "
+                        + $"recording={recording.CurrentState.Phase}");
+
+                    Assert.True(
+                        responder.ConfirmationCount >= 2,
+                        "录音 A 的失败退出确认被复用，录音 B 未取得新的明确确认："
+                        + $"confirmations={responder.ConfirmationCount}; "
+                        + $"warnings={responder.WarningCount}; "
+                        + $"recording={recording.CurrentState.Phase}");
+                    Assert.Equal(1, responder.NoCount);
+                    Assert.True(
+                        recording.IsRecording,
+                        "用户取消录音 B 的新确认后，B 必须继续录制。");
+                    Assert.Equal(
+                        secondRecordingId,
+                        recording.CurrentState.RecordingId!.Value);
+                    Assert.Equal(title, titleBox.Text);
+                    Assert.True(window.IsVisible);
+                    var afterSecond = await store.LoadAsync(note.NoteId);
+                    Assert.Single(
+                        afterSecond.Materials,
+                        material => material.RecordingId == firstRecordingId);
+                    Assert.DoesNotContain(
+                        afterSecond.Materials,
+                        material => material.RecordingId == secondRecordingId);
+                }
+                finally
+                {
+                    applicationField.SetValue(null, previousApplication);
+                    try
+                    {
+                        typeof(NativeNotesWindow)
+                            .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+                            .SetValue(window, true);
+                        window.Close();
+                    }
+                    catch
+                    {
+                    }
+                }
+            });
+        }
+        finally
+        {
+            NativeTrackerService.TestHookRegistration = previousRegistration;
+            NativeTrackerService.TestUnhook = previousUnhook;
+            SwapServices(previousServices);
+            try
+            {
+                root.Delete(recursive: true);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static void ClickExit(Forms.ContextMenuStrip menu)
+    {
+        var exit = menu.Items
+            .OfType<Forms.ToolStripMenuItem>()
+            .Single(item => item.Text == "退出");
+        Wpf.Application.Current.Dispatcher.BeginInvoke(
+            () => exit.PerformClick(),
+            DispatcherPriority.Send);
+    }
+
+    private static bool ExitInProgress(TrayIcon tray)
+        => (bool)typeof(TrayIcon)
+            .GetField("_exitInProgress", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(tray)!;
+
+    private static App CreateExitApp(Dispatcher dispatcher)
+    {
+        var app = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(DispatcherObject).GetField("_dispatcher", flags)!.SetValue(app, dispatcher);
+        typeof(App).GetField("_startupComplete", flags)!.SetValue(app, true);
+        typeof(App).GetField("_workspaceScopes", flags)!.SetValue(
+            app,
+            new Dictionary<Window, string>());
+        typeof(App).GetField("_lastPages", flags)!.SetValue(
+            app,
+            new Dictionary<string, string>(StringComparer.Ordinal));
+        typeof(App).GetField("_shutdown", flags)!.SetValue(
+            app,
+            new CancellationTokenSource());
+        return app;
+    }
+
+    private static void RegisterExitWindow(App app, Window window)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var windows = typeof(Wpf.Application)
+            .GetProperty("WindowsInternal", flags)!
+            .GetValue(app)!;
+        windows.GetType()
+            .GetMethod("Add", flags)!
+            .Invoke(windows, [window]);
+    }
+
+    private static IServiceProvider? SwapServices(IServiceProvider? provider)
+    {
+        var property = typeof(App).GetProperty(
+            nameof(App.Services),
+            BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)property.GetValue(null);
+        property.SetValue(null, provider);
+        return previous;
+    }
+
+    private static int FreePort()
+    {
+        var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    private static byte[] PcmSamples(int sampleCount)
+    {
+        var pcm = new byte[sampleCount * 2];
+        for (var index = 0; index < sampleCount; index++)
+        {
+            var sample = (short)(index % 200 - 100);
+            pcm[index * 2] = (byte)sample;
+            pcm[index * 2 + 1] = (byte)(sample >> 8);
+        }
+
+        return pcm;
+    }
+
+    private static async Task WaitUntilAsync(
+        Func<bool> condition,
+        string description,
+        TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (!condition())
+        {
+            if (DateTime.UtcNow >= deadline)
+            {
+                throw new Xunit.Sdk.XunitException($"等待超时：{description}");
+            }
+
+            await Task.Delay(20);
+        }
+    }
+
+    private sealed class ExitCaptureFactory : IAudioCaptureBackendFactory
+    {
+        public ExitCapture Last { get; private set; } = null!;
+
+        public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample)
+        {
+            Last = new ExitCapture();
+            return Last;
+        }
+    }
+
+    private sealed class ExitCapture : IAudioCaptureBackend
+    {
+        public event Action<byte[]>? DataAvailable;
+
+        public void Start()
+        {
+        }
+
+        public void Emit(byte[] pcm) => DataAvailable?.Invoke(pcm);
+
+        public void Stop()
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class ThrowingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+            => throw new InvalidOperationException("本用例不访问网络。");
+    }
+
+    private sealed class TrayDialogResponder : IDisposable
+    {
+        private const uint WmCommand = 0x0111;
+        private const uint WmClose = 0x0010;
+        private const int IdOk = 1;
+        private const int IdYes = 6;
+        private const int IdNo = 7;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Thread _thread;
+        private readonly HashSet<IntPtr> _handled = [];
+        private int _confirmations;
+        private int _warnings;
+        private int _no;
+
+        public TrayDialogResponder()
+        {
+            _thread = new Thread(Run)
+            {
+                IsBackground = true,
+                Name = "PIM M04 tray dialog responder",
+            };
+            _thread.Start();
+        }
+
+        public int ConfirmationCount => Volatile.Read(ref _confirmations);
+        public int WarningCount => Volatile.Read(ref _warnings);
+        public int NoCount => Volatile.Read(ref _no);
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _thread.Join(TimeSpan.FromSeconds(2));
+            _stop.Dispose();
+        }
+
+        private void Run()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                EnumWindows((window, _) =>
+                {
+                    if (!IsWindowVisible(window)
+                        || !string.Equals(
+                            ReadWindowText(window),
+                            "PIM",
+                            StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+
+                    GetWindowThreadProcessId(window, out var processId);
+                    if (processId != (uint)Environment.ProcessId
+                        || !_handled.Add(window))
+                    {
+                        return true;
+                    }
+
+                    var text = ReadDialogText(window);
+                    if (text.Contains("确定退出", StringComparison.Ordinal))
+                    {
+                        var number = Interlocked.Increment(ref _confirmations);
+                        var button = GetDlgItem(
+                            window,
+                            number == 1 ? IdYes : IdNo);
+                        if (button != IntPtr.Zero)
+                        {
+                            PostMessage(
+                                window,
+                                WmCommand,
+                                number == 1 ? (nint)IdYes : (nint)IdNo,
+                                button);
+                        }
+                        if (number > 1)
+                        {
+                            Interlocked.Increment(ref _no);
+                        }
+                    }
+                    else if (text.Contains("未退出 PIM", StringComparison.Ordinal))
+                    {
+                        Interlocked.Increment(ref _warnings);
+                        var button = GetDlgItem(window, IdOk);
+                        if (button != IntPtr.Zero)
+                        {
+                            PostMessage(window, WmCommand, IdOk, button);
+                        }
+                        else
+                        {
+                            PostMessage(window, WmClose, 0, IntPtr.Zero);
+                        }
+                    }
+                    else
+                    {
+                        _handled.Remove(window);
+                    }
+
+                    return true;
+                }, IntPtr.Zero);
+                Thread.Sleep(20);
+            }
+        }
+
+        private static string ReadDialogText(IntPtr window)
+        {
+            var parts = new List<string>();
+            EnumChildWindows(window, (child, _) =>
+            {
+                var text = ReadWindowText(child);
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    parts.Add(text);
+                }
+                return true;
+            }, IntPtr.Zero);
+            return string.Join("\n", parts);
+        }
+
+        private static string ReadWindowText(IntPtr window)
+        {
+            var text = new StringBuilder(512);
+            GetWindowText(window, text, text.Capacity);
+            return text.ToString();
+        }
+
+        private delegate bool VisitWindow(IntPtr window, IntPtr parameter);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(VisitWindow visit, IntPtr parameter);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumChildWindows(
+            IntPtr parent,
+            VisitWindow visit,
+            IntPtr parameter);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowText(
+            IntPtr window,
+            StringBuilder text,
+            int length);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDlgItem(IntPtr window, int id);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(
+            IntPtr window,
+            out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(
+            IntPtr window,
+            uint message,
+            nint command,
+            IntPtr data);
+    }
 }

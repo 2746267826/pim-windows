@@ -72,6 +72,78 @@ public sealed class NativeTrackerHookExitTests
         }
     }
 
+    [HostedWindowsTheory]
+    [InlineData(true)]
+    public async Task HookRetryKeepsTheOriginalRegistrationThread(bool _)
+    {
+        var root = Directory.CreateTempSubdirectory("pim-hook-thread-");
+        var first = new IntPtr(303);
+        var second = new IntPtr(404);
+        var releases = new ConcurrentQueue<(IntPtr Handle, int ThreadId)>();
+        var registrationThread = 0;
+        var secondAttempts = 0;
+        var previousRegistration = NativeTrackerService.TestHookRegistration;
+        var previousUnhook = NativeTrackerService.TestUnhook;
+        NativeTrackerService.TestHookRegistration = () =>
+        {
+            registrationThread = Environment.CurrentManagedThreadId;
+            return (first, second);
+        };
+        NativeTrackerService.TestUnhook = handle =>
+        {
+            releases.Enqueue((handle, Environment.CurrentManagedThreadId));
+            return handle != second || Interlocked.Increment(ref secondAttempts) > 1;
+        };
+        var api = new ApiClient(() => new EmptyApiHandler());
+        var config = new TrackerConfig
+        {
+            BrowserBridgePort = FreePort(),
+            PollIntervalSeconds = 60,
+            UploadIntervalSeconds = 60,
+            HealthReportIntervalSeconds = 60,
+        };
+        using var tracker = new NativeTrackerService(
+            api,
+            config,
+            stateManager: new TrackerStateManager(Path.Combine(root.FullName, "state.json")));
+        try
+        {
+            tracker.UseExitOutbox(Path.Combine(root.FullName, "outbox"), () => null);
+            tracker.Start();
+            await WaitForAsync(
+                () => tracker.HookActive,
+                "both Windows hooks registered",
+                TimeSpan.FromSeconds(15));
+            Assert.NotEqual(0, registrationThread);
+            Assert.NotEqual(Environment.CurrentManagedThreadId, registrationThread);
+
+            var firstError = await Record.ExceptionAsync(() =>
+                tracker.StopForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token));
+            Assert.NotNull(firstError);
+            Assert.Contains("钩子", firstError!.Message, StringComparison.Ordinal);
+            Assert.Equal(1, secondAttempts);
+
+            await tracker.StopForExitAsync(
+                new CancellationTokenSource(TimeSpan.FromSeconds(20)).Token);
+
+            Assert.Equal(2, secondAttempts);
+            Assert.All(
+                releases,
+                release => Assert.Equal(
+                    registrationThread,
+                    release.ThreadId));
+            Assert.Equal(
+                new[] { first, second, second },
+                releases.Select(release => release.Handle).ToArray());
+        }
+        finally
+        {
+            NativeTrackerService.TestHookRegistration = previousRegistration;
+            NativeTrackerService.TestUnhook = previousUnhook;
+            root.Delete(recursive: true);
+        }
+    }
+
     private static async Task WaitForAsync(
         Func<bool> condition,
         string description,

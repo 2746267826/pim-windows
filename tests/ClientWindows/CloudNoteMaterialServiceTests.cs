@@ -995,6 +995,112 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ManualRetryBeforeBeginKeepsThePersistedPartReceiptAcrossExitAndFailure()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("Begin 前保留分片确认");
+        note = await store.SaveAsync(note.NoteId, note.Title, "固定版本正文");
+        using (var photo = new MemoryStream(OnePixelPng))
+        {
+            note = await store.AddMaterialsAsync(
+                note.NoteId,
+                [new LocalNoteMaterialInput(
+                    photo, "原件.png", LocalNoteMaterialKind.Photo, "image/png")]);
+        }
+
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var source = SourceDigest(bundle);
+        var taskId = Guid.NewGuid();
+        var confirmed = new Dictionary<int, int[]>
+        {
+            [0] = [0],
+            [1] = [],
+            [2] = [],
+        };
+        await store.SaveCloudBindingAsync(new LocalNoteCloudBinding
+        {
+            NoteId = note.NoteId,
+            ServerUrl = ServerUrl,
+            AccountId = AccountId,
+            LastVersionId = note.CurrentVersionId,
+            Phase = "PausedForExit",
+            UpdatedAt = DateTimeOffset.UtcNow,
+            UploadTaskId = taskId,
+            UploadAttemptId = Guid.NewGuid(),
+            UploadSourceSha256 = source,
+            UploadPartSize = 1_048_576,
+            ConfirmedUploadParts = confirmed,
+        });
+
+        var handler = new NoteCloudHandler(bundle);
+        var beginStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.BeforeBeginResponse = async token =>
+        {
+            beginStarted.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        };
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        var service = new CloudNoteMaterialService(
+            api,
+            store,
+            () => new CloudNoteAccountScope(ServerUrl, AccountId));
+
+        var retry = service.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+        await beginStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await service.PrepareUploadsForExitAsync(
+            new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token);
+        await Record.ExceptionAsync(() => retry);
+
+        var reopened = new LocalNoteStore(_root);
+        var paused = await reopened.LoadCloudBindingAsync(
+            note.NoteId, ServerUrl, AccountId);
+        Assert.NotNull(paused);
+        Assert.Equal("PausedForExit", paused!.Phase);
+        Assert.Equal(taskId, paused.UploadTaskId);
+        Assert.Equal(note.CurrentVersionId, paused.LastVersionId);
+        Assert.Equal(source, paused.UploadSourceSha256);
+        Assert.Equal(1_048_576, paused.UploadPartSize);
+        AssertParts(confirmed, paused.ConfirmedUploadParts);
+
+        service.AllowUploadsAfterExitFailure();
+        handler.BeforeBeginResponse = _ => throw new HttpRequestException(
+            "synthetic temporary network failure");
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            service.UploadVersionAsync(
+                note.NoteId,
+                note.CurrentVersionId,
+                userConfirmedStorage: true));
+
+        var afterFailure = await new LocalNoteStore(_root).LoadCloudBindingAsync(
+            note.NoteId, ServerUrl, AccountId);
+        Assert.NotNull(afterFailure);
+        Assert.Equal("Failed", afterFailure!.Phase);
+        Assert.Equal(taskId, afterFailure.UploadTaskId);
+        Assert.Equal(source, afterFailure.UploadSourceSha256);
+        Assert.Equal(1_048_576, afterFailure.UploadPartSize);
+        AssertParts(confirmed, afterFailure.ConfirmedUploadParts);
+
+        static void AssertParts(
+            IReadOnlyDictionary<int, int[]> expected,
+            IReadOnlyDictionary<int, int[]>? actual)
+        {
+            Assert.NotNull(actual);
+            Assert.Equal(expected.Keys.Order().ToArray(), actual!.Keys.Order().ToArray());
+            foreach (var (fileIndex, indexes) in expected)
+            {
+                Assert.True(actual.TryGetValue(fileIndex, out var persisted));
+                Assert.Equal(indexes, persisted);
+            }
+        }
+    }
+
+    [Fact]
     public async Task NaturalTokenRenewalKeepsThePinnedOperationScope()
     {
         var store = new LocalNoteStore(_root);
