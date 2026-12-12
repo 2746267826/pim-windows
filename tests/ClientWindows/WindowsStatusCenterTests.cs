@@ -3649,7 +3649,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             }
 
             _state = FakeScheduledTaskState.Enabled;
-            DaemonXml = null;
+            // A real schtasks /create is followed by /query /xml. Keep the
+            // created default definition readable so a failed rollback can be
+            // asserted on its action instead of failing to parse null XML.
+            DaemonXml = DefaultTaskXml(true);
             return (0, "SUCCESS: The scheduled task was successfully created.");
         }
 
