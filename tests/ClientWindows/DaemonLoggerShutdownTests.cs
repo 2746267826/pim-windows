@@ -54,6 +54,9 @@ public class DaemonLoggerShutdownTests
             await File.WriteAllTextAsync(
                 BootstrapLog.FilePath,
                 "server=https://pim.example.test?token=unknown#fragment password=hunter2 cookie=_sid=7");
+            await File.WriteAllTextAsync(
+                BootstrapLog.OldFilePath,
+                "old server=https://legacy.example.test?token=archived password=old-secret");
             await File.WriteAllTextAsync(dumpPath, "DUMP-ABC123");
 
             var service = new DiagnosticExportService();
@@ -71,6 +74,7 @@ public class DaemonLoggerShutdownTests
             Assert.Contains("dumps/memory.dmp", names);
             var day = ReadEntry(archive, "logs/day.jsonl");
             var bootstrap = ReadEntry(archive, "logs/bootstrap.log");
+            var bootstrapOld = ReadEntry(archive, "logs/bootstrap.log.old");
             Assert.DoesNotContain("abc", day, StringComparison.Ordinal);
             Assert.DoesNotContain("fresh", day, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("old", day, StringComparison.OrdinalIgnoreCase);
@@ -78,8 +82,11 @@ public class DaemonLoggerShutdownTests
             Assert.DoesNotContain("unknown", bootstrap, StringComparison.Ordinal);
             Assert.DoesNotContain("hunter2", bootstrap, StringComparison.Ordinal);
             Assert.DoesNotContain("_sid=7", bootstrap, StringComparison.Ordinal);
+            Assert.DoesNotContain("archived", bootstrapOld, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("old-secret", bootstrapOld, StringComparison.Ordinal);
             Assert.Contains("https://pim.example.test", day, StringComparison.Ordinal);
             Assert.Contains("https://pim.example.test", bootstrap, StringComparison.Ordinal);
+            Assert.Contains("https://legacy.example.test", bootstrapOld, StringComparison.Ordinal);
             Assert.DoesNotContain("token=query", day, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("token=unknown", bootstrap, StringComparison.OrdinalIgnoreCase);
             Assert.Equal("DUMP-ABC123", ReadEntry(archive, "dumps/memory.dmp"));
@@ -87,7 +94,7 @@ public class DaemonLoggerShutdownTests
             Assert.Equal("pim-windows-diagnostic", manifest.GetProperty("kind").GetString());
             Assert.Equal("disabled", manifest.GetProperty("upload").GetProperty("state").GetString());
             Assert.Equal("included", manifest.GetProperty("logs")[0].GetProperty("state").GetString());
-            Assert.Equal("missing", manifest.GetProperty("logs")[2].GetProperty("state").GetString());
+            Assert.Equal("included", manifest.GetProperty("logs")[2].GetProperty("state").GetString());
             Assert.Equal("unchanged", manifest.GetProperty("dumps")[0].GetProperty("state").GetString());
         }
         finally
@@ -133,10 +140,11 @@ public class DaemonLoggerShutdownTests
             Assert.Equal("locked", manifest.GetProperty("logs")[0].GetProperty("state").GetString());
             Assert.Equal("missing", manifest.GetProperty("logs")[1].GetProperty("state").GetString());
             Assert.Equal("missing", manifest.GetProperty("logs")[2].GetProperty("state").GetString());
-            Assert.Contains(
-                "未打包",
-                manifest.GetProperty("warnings").ToString(),
-                StringComparison.Ordinal);
+            var warnings = manifest.GetProperty("warnings")
+                .EnumerateArray()
+                .Select(item => item.GetString() ?? string.Empty)
+                .ToArray();
+            Assert.Contains(warnings, text => text.Contains("未打包", StringComparison.Ordinal));
         }
         finally
         {
