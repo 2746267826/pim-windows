@@ -349,6 +349,14 @@ internal sealed class DiagnosticExportService
         "privatekey", "private_key", "jwt", "bearer",
     };
 
+    private static readonly HashSet<string> CanonicalSensitiveNames = new(StringComparer.Ordinal)
+    {
+        "password2pyuze2w", "password", "passwd", "pwd", "secret", "clientsecret",
+        "token", "accesstoken", "refreshtoken", "idtoken", "apitoken", "apikey", "xapikey",
+        "authorization", "proxyauthorization", "cookie", "setcookie", "session", "sessionid",
+        "credential", "credentials", "privatekey", "jwt", "bearer",
+    };
+
     // Header-style values continue to the physical line and, for obsolete HTTP
     // continuation syntax, through every directly following indented line.
     private static readonly Regex SensitiveHeaderField = new(
@@ -1216,10 +1224,18 @@ internal sealed class DiagnosticExportService
                 {
                     if (IsSensitiveName(property.Name))
                     {
-                        var redactedName = Redacted;
-                        for (var suffix = 2; !usedNames.Add(redactedName); suffix++)
+                        var redactedName = property.Name;
+                        if (!IsCanonicalSensitiveName(property.Name))
                         {
-                            redactedName = Redacted + "-" + suffix;
+                            redactedName = Redacted;
+                            for (var suffix = 2; !usedNames.Add(redactedName); suffix++)
+                            {
+                                redactedName = Redacted + "-" + suffix;
+                            }
+                        }
+                        else
+                        {
+                            usedNames.Add(redactedName);
                         }
 
                         writer.WritePropertyName(redactedName);
@@ -1280,6 +1296,15 @@ internal sealed class DiagnosticExportService
                || normalized.Contains("privatekey", StringComparison.Ordinal)
                || normalized.Contains("jwt", StringComparison.Ordinal)
                || normalized.Contains("bearer", StringComparison.Ordinal);
+    }
+
+    private static bool IsCanonicalSensitiveName(string name)
+    {
+        var normalized = new string(name
+            .Where(char.IsLetterOrDigit)
+            .Select(char.ToLowerInvariant)
+            .ToArray());
+        return CanonicalSensitiveNames.Contains(normalized);
     }
 
     private static string SanitizeUrlMatch(string match)
