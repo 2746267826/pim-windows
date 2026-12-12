@@ -113,28 +113,24 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     // creation may fail before any writer object exists to retain, so the
     // pending queue alone is a retryable seal obligation. Returns true only
     // when the queue is empty AND no retained writer remains, i.e. every
-    // accepted sample is inside a sealed segment.
+    // accepted sample is inside a sealed segment. A zero-length queue
+    // (exactly 60 s of audio) carries no samples and is consumed by the
+    // seal paths without creating a successor writer.
     private bool HasUnsealedAcceptedPcmLocked()
-        => _pendingRollover is not null || _sealFailedWriters.Count > 0;
+        => (_pendingRollover is not null && _pendingRollover.Pcm.Length > 0)
+            || _sealFailedWriters.Count > 0;
 
     // Seals every retained writer in receive order, rescuing any overflow
     // into the pending queue before its writer is completed. Returns the
     // first failure; writers that fail again stay in the retry set and the
     // caller stops, so no accepted sample is ever sealed out of order.
+    // Selection is by receive order: an earlier retained failed writer is
+    // always retried before a queued successor, so a successor creation
+    // failure cannot starve chunk 1 of its seal attempt and a writable
+    // successor can never be sealed ahead of a still-failing earlier
+    // writer. A zero-length queue is consumed without creating a writer.
     private Exception? SealRetainedWritersLocked(int recordingSegment)
     {
-        // The queue may be the only place holding accepted PCM (successor
-        // creation failed before a writer existed). Seal it first so a
-        // queue-only backlog is never skipped by an empty retry set.
-        if (_pendingRollover is not null)
-        {
-            var queuedFailure = SealPendingRolloverForStop();
-            if (queuedFailure is not null)
-            {
-                return queuedFailure;
-            }
-        }
-
         while (_sealFailedWriters.Count > 0)
         {
             var failedWriter = _sealFailedWriters[0];
@@ -171,9 +167,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
         }
 
-        // Sealing a retained writer can leave a successor queue behind;
-        // drain it before reporting success so no accepted sample is
-        // stranded in the queue when the set empties.
+        // The queue may be the only place holding accepted PCM (successor
+        // creation failed before a writer existed), or sealing a retained
+        // writer may have left a successor queue behind. Drain it before
+        // reporting success so no accepted sample is stranded in the queue
+        // when the set empties; a zero-length queue is consumed inside.
         return _pendingRollover is null
             ? null
             : SealPendingRolloverForStop();
@@ -2697,6 +2695,23 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             if (pending is null)
             {
                 return null;
+            }
+
+            // Exactly 60 s of audio leaves a zero-length queue: no samples
+            // are waiting, so consume it without creating a successor
+            // writer. A non-empty queue keeps the real creation retry
+            // below; this shortcut never applies to it.
+            if (pending.Pcm.Length == 0)
+            {
+                lock (_sync)
+                {
+                    if (ReferenceEquals(_pendingRollover, pending))
+                    {
+                        _pendingRollover = null;
+                    }
+                }
+
+                continue;
             }
 
             IRecordingWriter writer;
