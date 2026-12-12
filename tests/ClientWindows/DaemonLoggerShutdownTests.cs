@@ -43,6 +43,24 @@ internal static class DiagnosticExportTestSamples
 
     internal static string Sha256Hex(byte[] bytes)
         => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    internal static readonly string StandardJwt = string.Join(
+        ".",
+        new[]
+        {
+            "ey" + "JhbGciOiJIUzI1NiJ9",
+            "ey" + "JzdWIiOiJxMDVTeW50aGV0aWMifQ",
+            "c2lnbmF0dXJlX3ExMjM0NTY3ODkw",
+        });
+
+    internal static readonly string SyntheticThreeSegmentCredential = string.Join(
+        ".",
+        new[]
+        {
+            "ct" + "Muv" + "Q05SyntheticHeaderAAAA",
+            "Q05SyntheticPayloadBBBBBBBBBBBBBBBB",
+            "Q05SyntheticSignatureCCCCCCCCCCCC",
+        });
 }
 
 /// <summary>
@@ -792,6 +810,101 @@ public sealed class DiagnosticExportReviewRegressionTests
             Assert.Equal(
                 "[REDACTED]",
                 root.GetProperty("value").GetString());
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_RedactsStandardAndSyntheticCredentialJsonPropertyNamesAndValues()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-standard-and-synthetic-credential-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var standardJwt = DiagnosticExportTestSamples.StandardJwt;
+        var syntheticCredential = DiagnosticExportTestSamples.SyntheticThreeSegmentCredential;
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl"),
+                "{"
+                + "\"@mt\":\"standard and synthetic credential probe\","
+                + "\"username\":\"alice\","
+                + "\"machine\":\"DESKTOP-Q05\","
+                + "\"path\":\"C:\\\\Users\\\\alice\\\\dump.dmp\","
+                + "\"app\":\"notepad.exe\","
+                + "\"version\":\"1.2.3.4\","
+                + "\"fileName\":\"report.2026.12.13.txt\","
+                + "\"uuid\":\"123e4567-e89b-12d3-a456-426614174000\","
+                + "\"outer\":{"
+                + "\"" + standardJwt + "\":\"" + standardJwt + "\","
+                + "\"" + syntheticCredential + "\":\"" + syntheticCredential + "\","
+                + "\"keep\":42,"
+                + "\"items\":["
+                + "{\"" + standardJwt + "\":\"" + standardJwt + "\",\"name\":\"keep-standard-array-name\"},"
+                + "{\"" + syntheticCredential + "\":\"" + syntheticCredential + "\",\"name\":\"keep-synthetic-array-name\"}"
+                + "]"
+                + "},"
+                + "\"standardValue\":\"" + standardJwt + "\","
+                + "\"syntheticValue\":\"" + syntheticCredential + "\""
+                + "}\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+
+            var result = await new DiagnosticExportService(loggerDir, loggerDir)
+                .ExportAsync(Path.Combine(baseDir, "export"), []);
+
+            Assert.True(result.Success, result.Error);
+            using var archive = ZipFile.OpenRead(result.ZipPath);
+            var day = ReadEntry(archive, "logs/day.jsonl");
+            Assert.DoesNotContain(standardJwt, day, StringComparison.Ordinal);
+            Assert.DoesNotContain(syntheticCredential, day, StringComparison.Ordinal);
+            using var json = JsonDocument.Parse(day);
+            var root = json.RootElement;
+            Assert.Equal(
+                "standard and synthetic credential probe",
+                root.GetProperty("@mt").GetString());
+            Assert.Equal("alice", root.GetProperty("username").GetString());
+            Assert.Equal("DESKTOP-Q05", root.GetProperty("machine").GetString());
+            Assert.Equal(@"C:\Users\alice\dump.dmp", root.GetProperty("path").GetString());
+            Assert.Equal("notepad.exe", root.GetProperty("app").GetString());
+            Assert.Equal("1.2.3.4", root.GetProperty("version").GetString());
+            Assert.Equal("report.2026.12.13.txt", root.GetProperty("fileName").GetString());
+            Assert.Equal(
+                "123e4567-e89b-12d3-a456-426614174000",
+                root.GetProperty("uuid").GetString());
+            var outer = root.GetProperty("outer");
+            var outerNames = outer.EnumerateObject().Select(property => property.Name).ToArray();
+            Assert.Equal(outerNames.Length, outerNames.Distinct(StringComparer.Ordinal).Count());
+            Assert.Equal(
+                2,
+                outerNames.Count(name => name.StartsWith("[REDACTED]", StringComparison.Ordinal)));
+            Assert.Equal(42, outer.GetProperty("keep").GetInt32());
+            var items = outer.GetProperty("items");
+            Assert.Equal(
+                "keep-standard-array-name",
+                items[0].GetProperty("name").GetString());
+            Assert.Equal(
+                "keep-synthetic-array-name",
+                items[1].GetProperty("name").GetString());
+            Assert.Equal("[REDACTED]", root.GetProperty("standardValue").GetString());
+            Assert.Equal("[REDACTED]", root.GetProperty("syntheticValue").GetString());
         }
         finally
         {
