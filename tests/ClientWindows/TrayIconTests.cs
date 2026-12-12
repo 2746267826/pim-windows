@@ -586,6 +586,19 @@ public sealed class TrayExitConfirmationTests(
         typeof(App).GetField("_shutdown", flags)!.SetValue(
             app,
             new CancellationTokenSource());
+        // The real tray exit swaps Application.Current to this fixture app.
+        // NativeNotesWindow resolves theme brushes through Application
+        // resources while saving, so the fake application must carry the same
+        // theme dictionary as the shared WPF fixture.
+        var resources = new ResourceDictionary();
+        resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri(
+                "pack://application:,,,/Pim.Client.App;component/Styles/Theme.xaml"),
+        });
+        typeof(Wpf.Application)
+            .GetProperty(nameof(Wpf.Application.Resources), flags | BindingFlags.Public)!
+            .SetValue(app, resources);
         return app;
     }
 

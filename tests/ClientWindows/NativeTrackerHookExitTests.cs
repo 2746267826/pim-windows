@@ -81,12 +81,15 @@ public sealed class NativeTrackerHookExitTests
         var second = new IntPtr(404);
         var releases = new ConcurrentQueue<(IntPtr Handle, int ThreadId)>();
         var registrationThread = 0;
+        var registered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
         var secondAttempts = 0;
         var previousRegistration = NativeTrackerService.TestHookRegistration;
         var previousUnhook = NativeTrackerService.TestUnhook;
         NativeTrackerService.TestHookRegistration = () =>
         {
-            registrationThread = Environment.CurrentManagedThreadId;
+            Volatile.Write(ref registrationThread, Environment.CurrentManagedThreadId);
+            registered.TrySetResult();
             return (first, second);
         };
         NativeTrackerService.TestUnhook = handle =>
@@ -110,12 +113,10 @@ public sealed class NativeTrackerHookExitTests
         {
             tracker.UseExitOutbox(Path.Combine(root.FullName, "outbox"), () => null);
             tracker.Start();
-            await WaitForAsync(
-                () => tracker.HookActive,
-                "both Windows hooks registered",
-                TimeSpan.FromSeconds(15));
-            Assert.NotEqual(0, registrationThread);
-            Assert.NotEqual(Environment.CurrentManagedThreadId, registrationThread);
+            await registered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            var hookThread = Volatile.Read(ref registrationThread);
+            Assert.NotEqual(0, hookThread);
+            Assert.NotEqual(Environment.CurrentManagedThreadId, hookThread);
 
             var firstError = await Record.ExceptionAsync(() =>
                 tracker.StopForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token));
@@ -130,7 +131,7 @@ public sealed class NativeTrackerHookExitTests
             Assert.All(
                 releases,
                 release => Assert.Equal(
-                    registrationThread,
+                    hookThread,
                     release.ThreadId));
             Assert.Equal(
                 new[] { first, second, second },
