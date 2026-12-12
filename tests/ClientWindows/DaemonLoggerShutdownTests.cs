@@ -87,7 +87,7 @@ public class DaemonLoggerShutdownTests
         var baseDir = Path.Combine(Path.GetTempPath(), "pim-diagnostic-export-tests", Guid.NewGuid().ToString("N"));
         var loggerDir = Path.Combine(baseDir, "logs");
         var dumpPath = Path.Combine(baseDir, "memory.dmp");
-        var dumpBytes = new byte[] { 0x4D, 0x44, 0x4D, 0x50, 0x00, 0x01, 0x02, 0xFF };
+        var dumpBytes = DiagnosticExportTestSamples.CreateMinidump();
         var outputDirectory = Path.Combine(baseDir, "export");
         try
         {
@@ -121,7 +121,7 @@ public class DaemonLoggerShutdownTests
             Assert.Contains("logs/day.jsonl", names);
             Assert.Contains("logs/bootstrap.log", names);
             Assert.Contains("logs/bootstrap.log.old", names);
-            Assert.Contains("dumps/memory.dmp", names);
+            Assert.Contains("dumps/dump-001.dmp", names);
             var day = ReadEntry(archive, "logs/day.jsonl");
             var bootstrap = ReadEntry(archive, "logs/bootstrap.log");
             var bootstrapOld = ReadEntry(archive, "logs/bootstrap.log.old");
@@ -139,7 +139,7 @@ public class DaemonLoggerShutdownTests
             Assert.Contains("https://legacy.example.test", bootstrapOld, StringComparison.Ordinal);
             Assert.DoesNotContain("token=query", day, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("token=unknown", bootstrap, StringComparison.OrdinalIgnoreCase);
-            Assert.Equal(dumpBytes, ReadEntryBytes(archive, "dumps/memory.dmp"));
+            Assert.Equal(dumpBytes, ReadEntryBytes(archive, "dumps/dump-001.dmp"));
             var manifest = JsonSerializer.Deserialize<JsonElement>(ReadEntry(archive, "manifest.json"));
             Assert.Equal("pim-windows-diagnostic", manifest.GetProperty("kind").GetString());
             Assert.Equal("disabled", manifest.GetProperty("upload").GetProperty("state").GetString());
@@ -475,8 +475,12 @@ public class DaemonLoggerShutdownTests
         var secondDump = Path.Combine(baseDir, "two", "memory.dmp");
         var notes = Path.Combine(baseDir, "notes.txt");
         var fakeDump = Path.Combine(baseDir, "fake.dmp");
-        var firstBytes = new byte[] { 0x4D, 0x44, 0x4D, 0x50, 0x00, 0x01, 0x02, 0xFF, 0x10, 0x20 };
-        var secondBytes = new byte[] { 0x4D, 0x44, 0x4D, 0x50, 0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x02 };
+        var firstBytes = DiagnosticExportTestSamples.CreateMinidump()
+            .Concat("first-dump"u8.ToArray())
+            .ToArray();
+        var secondBytes = DiagnosticExportTestSamples.CreateMinidump()
+            .Concat("second-dump"u8.ToArray())
+            .ToArray();
         try
         {
             Logger.LogDir = loggerDir;
@@ -505,10 +509,10 @@ public class DaemonLoggerShutdownTests
             Assert.Equal(2, names.Count(name => name.StartsWith("dumps/", StringComparison.Ordinal)));
             Assert.DoesNotContain("dumps/notes.txt", names);
             Assert.DoesNotContain("dumps/fake.dmp", names);
-            Assert.Contains("dumps/memory.dmp", names);
-            Assert.Contains("dumps/memory (2).dmp", names);
-            Assert.Equal(firstBytes, ReadEntryBytes(archive, "dumps/memory.dmp"));
-            Assert.Equal(secondBytes, ReadEntryBytes(archive, "dumps/memory (2).dmp"));
+            Assert.Contains("dumps/dump-001.dmp", names);
+            Assert.Contains("dumps/dump-002.dmp", names);
+            Assert.Equal(firstBytes, ReadEntryBytes(archive, "dumps/dump-001.dmp"));
+            Assert.Equal(secondBytes, ReadEntryBytes(archive, "dumps/dump-002.dmp"));
 
             var manifest = JsonSerializer.Deserialize<JsonElement>(ReadEntry(archive, "manifest.json"));
             var dumps = manifest.GetProperty("dumps")
@@ -565,7 +569,7 @@ public class DaemonLoggerShutdownTests
                 """{"message":"dump lock probe"}""");
             await File.WriteAllBytesAsync(
                 dumpPath,
-                [0x4D, 0x44, 0x4D, 0x50, 0x00, 0x01, 0x02, 0xFF]);
+                DiagnosticExportTestSamples.CreateMinidump());
 
             using var writer = new FileStream(
                 dumpPath,
@@ -578,7 +582,7 @@ public class DaemonLoggerShutdownTests
             Assert.True(result.Success, result.Error);
             using var archive = ZipFile.OpenRead(result.ZipPath);
             var names = archive.Entries.Select(entry => entry.FullName).ToArray();
-            Assert.DoesNotContain("dumps/memory.dmp", names);
+            Assert.DoesNotContain("dumps/dump-001.dmp", names);
             var manifest = JsonSerializer.Deserialize<JsonElement>(ReadEntry(archive, "manifest.json"));
             Assert.Equal("locked", manifest.GetProperty("dumps")[0].GetProperty("state").GetString());
             var warnings = manifest.GetProperty("warnings")
@@ -765,7 +769,7 @@ public sealed class DiagnosticExportReviewRegressionTests
                 + "\"app\":\"notepad.exe\","
                 + "\"outer\":{\"" + jwt + "\":\"" + jwt + "\",\"keep\":42,"
                 + "\"items\":[{\"" + jwt + "\":\"" + jwt + "\",\"name\":\"keep-array-name\"}]},"
-                + "\"jwtValue\":\"" + jwt + "\"}\n");
+                + "\"value\":\"" + jwt + "\"}\n");
             await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
 
             var result = await new DiagnosticExportService(loggerDir, loggerDir)
@@ -787,7 +791,7 @@ public sealed class DiagnosticExportReviewRegressionTests
                 root.GetProperty("outer").GetProperty("items")[0].GetProperty("name").GetString());
             Assert.Equal(
                 "[REDACTED]",
-                root.GetProperty("jwtValue").GetString());
+                root.GetProperty("value").GetString());
         }
         finally
         {
@@ -1395,7 +1399,7 @@ public sealed class DiagnosticExportReviewRegressionTests
             Guid.NewGuid().ToString("N"));
         var loggerDir = Path.Combine(baseDir, "logs");
         var dumpPath = Path.Combine(baseDir, "memory.dmp");
-        var dumpBytes = new byte[] { 0x4D, 0x44, 0x4D, 0x50, 0x00, 0x01, 0x02, 0xFF };
+        var dumpBytes = DiagnosticExportTestSamples.CreateMinidump();
         try
         {
             Logger.LogDir = loggerDir;
@@ -1419,7 +1423,7 @@ public sealed class DiagnosticExportReviewRegressionTests
             Assert.True(result.Success, result.Error);
             using var archive = ZipFile.OpenRead(result.ZipPath);
             var names = archive.Entries.Select(entry => entry.FullName).ToArray();
-            Assert.DoesNotContain("dumps/memory.dmp", names);
+            Assert.DoesNotContain("dumps/dump-001.dmp", names);
             var manifest = JsonSerializer.Deserialize<JsonElement>(
                 ReadEntry(archive, "manifest.json"));
             Assert.Equal("changed", manifest.GetProperty("dumps")[0].GetProperty("state").GetString());
@@ -1455,7 +1459,9 @@ public sealed class DiagnosticExportReviewRegressionTests
             Guid.NewGuid().ToString("N"));
         var loggerDir = Path.Combine(baseDir, "logs");
         var dumpPath = Path.Combine(baseDir, "partial.dmp");
-        var dumpBytes = new byte[] { 0x4D, 0x44, 0x4D, 0x50, 0x00, 0x01, 0x02, 0xFF, 0x10 };
+        var dumpBytes = DiagnosticExportTestSamples.CreateMinidump()
+            .Concat("partial-dump"u8.ToArray())
+            .ToArray();
         try
         {
             Logger.LogDir = loggerDir;
@@ -1479,7 +1485,7 @@ public sealed class DiagnosticExportReviewRegressionTests
             Assert.True(result.Success, result.Error);
             using var archive = ZipFile.OpenRead(result.ZipPath);
             Assert.DoesNotContain(
-                "dumps/partial.dmp",
+                "dumps/dump-001.dmp",
                 archive.Entries.Select(entry => entry.FullName));
             var manifest = JsonSerializer.Deserialize<JsonElement>(
                 ReadEntry(archive, "manifest.json"));
@@ -1637,14 +1643,15 @@ public sealed class DiagnosticExportReviewRegressionTests
                 2,
                 dumps.Select(dump => dump.GetProperty("archivePath").GetString())
                     .Count(path => archive.GetEntry(path!) is not null));
-            foreach (var dump in dumps)
+            var sourcePaths = new[] { firstDump, secondDump };
+            for (var index = 0; index < dumps.Length; index++)
             {
+                var dump = dumps[index];
                 var archivePath = dump.GetProperty("archivePath").GetString();
                 Assert.NotNull(archivePath);
                 Assert.StartsWith("dumps/dump-", archivePath, StringComparison.Ordinal);
                 var entryBytes = ReadEntryBytes(archive, archivePath!);
-                var sourcePath = dump.GetProperty("sourcePath").GetString()!;
-                var expectedBytes = File.ReadAllBytes(sourcePath);
+                var expectedBytes = File.ReadAllBytes(sourcePaths[index]);
                 Assert.Equal(expectedBytes, entryBytes);
                 Assert.Equal(expectedBytes.LongLength, dump.GetProperty("sizeBytes").GetInt64());
                 Assert.Equal(

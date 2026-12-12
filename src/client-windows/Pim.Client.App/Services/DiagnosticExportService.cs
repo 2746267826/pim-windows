@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -191,6 +192,13 @@ internal static class DiagnosticPathPolicy
                         "映射的网络驱动器不能作为诊断输出目录；诊断包只能写入本机目录。");
                 }
 
+                if (driveType == DriveType.Unknown)
+                {
+                    return DiagnosticPathCheck.Reject(
+                        fullPath,
+                        "无法确认输出目录所在驱动器为本机存储；诊断包只能写入经过确认的本机目录。");
+                }
+
                 if (driveType == DriveType.NoRootDirectory)
                 {
                     return DiagnosticPathCheck.Reject(fullPath, "输出目录所在驱动器不可用。");
@@ -219,9 +227,16 @@ internal static class DiagnosticPathPolicy
                 var resolvedTarget = ResolveReparseTarget(
                     directory,
                     resolveReparseTargetProbe);
-                if (string.IsNullOrWhiteSpace(resolvedTarget))
+                if (resolvedTarget is null)
                 {
                     continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(resolvedTarget))
+                {
+                    return DiagnosticPathCheck.Reject(
+                        fullPath,
+                        "输出目录的重解析点无法解析到最终本机目标；诊断包只能写入经过确认的本机目录。");
                 }
 
                 if (IsUncLike(resolvedTarget))
@@ -244,6 +259,13 @@ internal static class DiagnosticPathPolicy
                             return DiagnosticPathCheck.Reject(
                                 fullPath,
                                 "输出目录解析到网络驱动器，拒绝写入；诊断包只能落在本机。");
+                        }
+
+                        if (resolvedDriveType == DriveType.Unknown)
+                        {
+                            return DiagnosticPathCheck.Reject(
+                                fullPath,
+                                "无法确认重解析目标所在驱动器为本机存储；诊断包只能写入经过确认的本机目录。");
                         }
                     }
                     catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
@@ -361,11 +383,11 @@ internal static class DiagnosticPathPolicy
                 return null;
             }
 
-            return info.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+            return info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? string.Empty;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return null;
+            return string.Empty;
         }
     }
 }
@@ -377,6 +399,9 @@ internal static class DiagnosticPathPolicy
 internal sealed class DiagnosticExportService
 {
     private const string Redacted = "[REDACTED]";
+    private const int MinidumpHeaderSize = 32;
+    private const int PageDumpHeaderSize = 0x1000;
+    private const uint MinidumpVersion = 0xA793;
     private const string MemoryDumpRiskText =
         "内存转储按原样打包，可能包含进程内存中的敏感信息（包括密码、令牌和 Cookie）。"
         + "请仅在受信任的环境中保存和转发；导出过程不会上传任何文件。";
@@ -424,6 +449,25 @@ internal sealed class DiagnosticExportService
     private static readonly Regex JwtCredential = new(
         @"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> HeaderTailFieldNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "machine", "machinename", "computer", "computername", "host", "hostname",
+        "username", "user", "account", "accountname", "windowsuser",
+        "app", "application", "process", "processname", "module", "assembly",
+        "exception", "errormessage", "message", "msg", "event", "eventid", "category",
+        "thread", "threadid", "pid", "tid", "source", "status", "state", "operation", "method",
+        "url", "server", "endpoint", "diagnostic", "trailing", "file", "filename", "filepath",
+        "path", "directory",
+    };
+
+    // Cookie attributes are part of the sensitive cookie value, not diagnostic tail
+    // fields. In particular, Path=/ and Domain=... must be covered by the mask.
+    private static readonly HashSet<string> CookieAttributeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "path", "domain", "expires", "max-age", "secure", "httponly", "samesite",
+        "priority", "partitioned",
+    };
 
     private static readonly Regex HttpUrl = new(
         @"(?i)\bhttps?://[^\s""'<>\\]+",
@@ -907,6 +951,7 @@ internal sealed class DiagnosticExportService
         CancellationToken cancellationToken)
     {
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dumpSequence = 1;
         foreach (var path in memoryDumpPaths.Where(path => !string.IsNullOrWhiteSpace(path)))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -930,7 +975,7 @@ internal sealed class DiagnosticExportService
                 continue;
             }
 
-            var fileName = SafeDumpFileName(fullPath);
+            var fileName = Path.GetFileName(fullPath);
             if (!IsSupportedDumpExtension(fileName))
             {
                 dumps.Add(new ManifestDump(
@@ -1020,9 +1065,30 @@ internal sealed class DiagnosticExportService
                     continue;
                 }
 
-                var header = new byte[8];
-                var headerLength = source.Read(header, 0, header.Length);
-                if (!HasDumpHeader(header.AsSpan(0, headerLength)))
+                long sourceLength;
+                try
+                {
+                    sourceLength = source.Length;
+                }
+                catch (NotSupportedException)
+                {
+                    sourceLength = -1;
+                }
+
+                var header = new byte[MinidumpHeaderSize];
+                var headerLength = 0;
+                while (headerLength < header.Length)
+                {
+                    var read = source.Read(header, headerLength, header.Length - headerLength);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    headerLength += read;
+                }
+
+                if (!HasDumpHeader(header.AsSpan(0, headerLength), sourceLength))
                 {
                     dumps.Add(new ManifestDump(
                         null,
@@ -1065,7 +1131,10 @@ internal sealed class DiagnosticExportService
                     continue;
                 }
 
-                var archivePath = UniqueDumpPath(fileName, usedNames);
+                var archivePath = NextDumpArchivePath(
+                    Path.GetExtension(fileName).ToLowerInvariant(),
+                    dumpSequence++,
+                    usedNames);
                 writingArchive = true;
                 AddFile(archive, archivePath, stagingPath, now, cancellationToken);
                 dumps.Add(new ManifestDump(
@@ -1124,31 +1193,37 @@ internal sealed class DiagnosticExportService
                || extension.Equals(".mdmp", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool HasDumpHeader(ReadOnlySpan<byte> header)
+    private static bool HasDumpHeader(ReadOnlySpan<byte> header, long sourceLength)
     {
-        if (header.Length < 4)
+        if (header.Length < 4 || sourceLength < 0)
         {
             return false;
         }
 
-        return header[..4].SequenceEqual("MDMP"u8)
-               || header[..4].SequenceEqual("PAGE"u8);
-    }
-
-    private static string SafeDumpFileName(string fullPath)
-    {
-        var fileName = Path.GetFileName(fullPath);
-        if (string.IsNullOrWhiteSpace(fileName) || fileName is "." or "..")
+        if (header[..4].SequenceEqual("PAGE"u8))
         {
-            return "memory.dmp";
+            return sourceLength >= PageDumpHeaderSize
+                   && header.Length >= 8
+                   && header[4..8].SequenceEqual("DUMP"u8);
         }
 
-        foreach (var invalid in Path.GetInvalidFileNameChars())
+        if (!header[..4].SequenceEqual("MDMP"u8)
+            || header.Length < MinidumpHeaderSize
+            || sourceLength < MinidumpHeaderSize)
         {
-            fileName = fileName.Replace(invalid, '_');
+            return false;
         }
 
-        return fileName;
+        var version = BinaryPrimitives.ReadUInt32LittleEndian(header[4..8]);
+        var streamCount = BinaryPrimitives.ReadUInt32LittleEndian(header[8..12]);
+        var directoryRva = BinaryPrimitives.ReadUInt32LittleEndian(header[12..16]);
+        if (version != MinidumpVersion || streamCount == 0 || directoryRva < MinidumpHeaderSize)
+        {
+            return false;
+        }
+
+        var directoryEnd = (long)directoryRva + ((long)streamCount * 12);
+        return directoryEnd <= sourceLength;
     }
 
     private string BuildStatusSummary(DateTimeOffset now, IReadOnlyList<string> memoryDumpPaths)
@@ -1318,6 +1393,11 @@ internal sealed class DiagnosticExportService
             return true;
         }
 
+        if (BearerCredential.IsMatch(name) || JwtCredential.IsMatch(name))
+        {
+            return true;
+        }
+
         var normalized = new string(name
             .Where(char.IsLetterOrDigit)
             .Select(char.ToLowerInvariant)
@@ -1422,15 +1502,21 @@ internal sealed class DiagnosticExportService
             return text;
         }
 
-        var builder = new StringBuilder(text);
-        for (var matchIndex = matches.Count - 1; matchIndex >= 0; matchIndex--)
+        var ranges = new List<(int Start, int End)>();
+        foreach (Match match in matches)
         {
-            var match = matches[matchIndex];
             var valueStart = match.Index + match.Length;
             var lineEnd = FindLineEnd(text, valueStart);
-            var valueEnd = FindHeaderTrailingFieldBoundary(text, valueStart, lineEnd);
+            var valueEnd = FindHeaderTrailingFieldBoundary(
+                text,
+                valueStart,
+                lineEnd,
+                match.Groups["name"].Value);
+            if (valueEnd > valueStart)
+            {
+                ranges.Add((valueStart, valueEnd));
+            }
 
-            var continuationLines = new List<(int Start, int End)>();
             var cursor = lineEnd;
             while (true)
             {
@@ -1458,32 +1544,78 @@ internal sealed class DiagnosticExportService
                     break;
                 }
 
-                continuationLines.Add((contentStart, continuationEnd));
+                ranges.Add((contentStart, continuationEnd));
                 cursor = continuationEnd;
             }
-
-            for (var lineIndex = continuationLines.Count - 1; lineIndex >= 0; lineIndex--)
-            {
-                var line = continuationLines[lineIndex];
-                ReplaceRange(builder, line.Start, line.End, Redacted);
-            }
-
-            ReplaceRange(builder, valueStart, valueEnd, Redacted);
         }
 
+        var merged = new List<(int Start, int End)>();
+        foreach (var range in ranges.OrderBy(range => range.Start).ThenBy(range => range.End))
+        {
+            if (range.End <= range.Start)
+            {
+                continue;
+            }
+
+            if (merged.Count > 0 && range.Start <= merged[^1].End)
+            {
+                var previous = merged[^1];
+                merged[^1] = (previous.Start, Math.Max(previous.End, range.End));
+                continue;
+            }
+
+            merged.Add(range);
+        }
+
+        if (merged.Count == 0)
+        {
+            return text;
+        }
+
+        var builder = new StringBuilder(text.Length);
+        var position = 0;
+        foreach (var range in merged)
+        {
+            builder.Append(text, position, range.Start - position);
+            builder.Append(Redacted);
+            position = range.End;
+        }
+
+        builder.Append(text, position, text.Length - position);
         return builder.ToString();
     }
 
-    private static int FindHeaderTrailingFieldBoundary(string text, int start, int end)
+    private static int FindHeaderTrailingFieldBoundary(
+        string text,
+        int start,
+        int end,
+        string headerName)
     {
+        var isCookieHeader = headerName.Equals("cookie", StringComparison.OrdinalIgnoreCase)
+                             || headerName.Equals("set-cookie", StringComparison.OrdinalIgnoreCase);
+        var braceDepth = 0;
+        var bracketDepth = 0;
         var inQuote = false;
         var quote = '\0';
+        var escaped = false;
         for (var index = start; index < end; index++)
         {
             var current = text[index];
             if (inQuote)
             {
-                if (current == quote && (index == start || text[index - 1] != '\\'))
+                if (escaped)
+                {
+                    escaped = false;
+                    continue;
+                }
+
+                if (current == '\\')
+                {
+                    escaped = true;
+                    continue;
+                }
+
+                if (current == quote)
                 {
                     inQuote = false;
                 }
@@ -1498,6 +1630,35 @@ internal sealed class DiagnosticExportService
                 continue;
             }
 
+            switch (current)
+            {
+                case '{':
+                    braceDepth++;
+                    continue;
+                case '}':
+                    if (braceDepth > 0)
+                    {
+                        braceDepth--;
+                    }
+
+                    continue;
+                case '[':
+                    bracketDepth++;
+                    continue;
+                case ']':
+                    if (bracketDepth > 0)
+                    {
+                        bracketDepth--;
+                    }
+
+                    continue;
+            }
+
+            if (braceDepth != 0 || bracketDepth != 0)
+            {
+                continue;
+            }
+
             if (current == '|'
                 && index > start
                 && index + 1 < end
@@ -1505,6 +1666,32 @@ internal sealed class DiagnosticExportService
                 && char.IsWhiteSpace(text[index + 1]))
             {
                 return index - 1;
+            }
+
+            if (index > start
+                && char.IsWhiteSpace(text[index - 1])
+                && IsIdentifierStart(current))
+            {
+                var tokenEnd = index;
+                while (tokenEnd < end && IsIdentifierPart(text[tokenEnd]))
+                {
+                    tokenEnd++;
+                }
+
+                var fieldName = text[index..tokenEnd];
+                var separator = tokenEnd;
+                while (separator < end && (text[separator] == ' ' || text[separator] == '\t'))
+                {
+                    separator++;
+                }
+
+                if (separator < end
+                    && text[separator] is '=' or ':'
+                    && HeaderTailFieldNames.Contains(fieldName)
+                    && !(isCookieHeader && CookieAttributeNames.Contains(fieldName)))
+                {
+                    return index - 1;
+                }
             }
         }
 
@@ -1811,9 +1998,15 @@ internal sealed class DiagnosticExportService
             error = ex.Message;
             return null;
         }
-        catch (IOException ex)
+        catch (IOException ex) when (IsFileLockConflict(ex))
         {
             state = "locked";
+            error = ex.Message;
+            return null;
+        }
+        catch (IOException ex)
+        {
+            state = "read-failed";
             error = ex.Message;
             return null;
         }
@@ -1821,6 +2014,25 @@ internal sealed class DiagnosticExportService
         {
             stream?.Dispose();
         }
+    }
+
+    private static bool IsFileLockConflict(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if ((current.HResult & 0xFFFF) is 32 or 33)
+            {
+                return true;
+            }
+
+            if (current is System.ComponentModel.Win32Exception win32
+                && win32.NativeErrorCode is 32 or 33)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static void AddBytes(
@@ -1878,19 +2090,14 @@ internal sealed class DiagnosticExportService
         return (size, Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant());
     }
 
-    private static string UniqueDumpPath(string fileName, HashSet<string> usedNames)
+    private static string NextDumpArchivePath(
+        string extension,
+        int sequence,
+        HashSet<string> usedNames)
     {
-        var candidate = "dumps/" + fileName;
-        if (usedNames.Add(candidate))
+        for (var index = sequence; ; index++)
         {
-            return candidate;
-        }
-
-        var stem = Path.GetFileNameWithoutExtension(fileName);
-        var extension = Path.GetExtension(fileName);
-        for (var index = 2; ; index++)
-        {
-            candidate = $"dumps/{stem} ({index}){extension}";
+            var candidate = $"dumps/dump-{index:000}{extension}";
             if (usedNames.Add(candidate))
             {
                 return candidate;
