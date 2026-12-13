@@ -971,6 +971,8 @@ public partial class App : Application
             if (pendingWindow is not null && Windows.Cast<Window>().Contains(pendingWindow)
                 && InCurrentWorkspace(pendingWindow))
                 WindowSummoner.BringToFront(pendingWindow);
+            if (error is ExitRecordingConfirmationRequiredException required)
+                throw required;
             var detail = error is OperationCanceledException ? "等待实际回执超时" : error.Message;
             throw new InvalidOperationException($"{step}：{detail}", error);
         }
@@ -980,53 +982,8 @@ public partial class App : Application
         WindowsRecordingService recording,
         ExitRecordingConfirmation? confirmation)
     {
-        if (confirmation is { } confirmed)
-        {
-            var session = recording.CaptureExitSnapshot();
-            if (session.Starting
-                && session.Generation == confirmed.Generation
-                && session.State.RecordingId is null)
-            {
-                using var settle = new CancellationTokenSource(
-                    TimeSpan.FromSeconds(5));
-                try
-                {
-                    while (true)
-                    {
-                        session = recording.CaptureExitSnapshot();
-                        if (!session.Starting
-                            || session.Generation != confirmed.Generation)
-                        {
-                            break;
-                        }
-
-                        await Task.Delay(25, settle.Token);
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    throw new IOException(
-                        "录音仍在启动，尚未取得可核对的录音身份；已保留会话与窗口，请稍后重试。");
-                }
-
-                session = recording.CaptureExitSnapshot();
-            }
-
-            if (session.Starting && session.Generation != confirmed.Generation)
-            {
-                throw new IOException(
-                    "有新的录音正在启动，尚未取得本次退出确认；已保留会话与窗口。");
-            }
-
-            if (session.State.IsRecording
-                && session.State.RecordingId != confirmed.RecordingId)
-            {
-                throw new IOException(
-                    "有新的录音尚未取得本次退出确认；已保留录音与窗口。");
-            }
-        }
-
         var state = recording.CurrentState;
+        RequireConfirmedRecordingUnchanged(recording, confirmation);
         if (state.IsRecording && state.NoteId is { } noteId && state.RecordingId is { } recordingId)
         {
             if (_exitRecording is not { } current
@@ -1093,22 +1050,13 @@ public partial class App : Application
         ExitRecordingConfirmation? confirmation)
     {
         if (confirmation is not { } confirmed)
-        {
             return;
-        }
 
-        var session = recording.CaptureExitSnapshot();
-        if (session.Starting && session.Generation != confirmed.Generation)
+        var state = recording.CurrentState;
+        if (state is { IsRecording: true, RecordingId: { } current }
+            && current != confirmed.RecordingId)
         {
-            throw new IOException(
-                "有新的录音正在启动，尚未取得本次退出确认；已保留会话与窗口。");
-        }
-
-        if (session.State.IsRecording
-            && session.State.RecordingId != confirmed.RecordingId)
-        {
-            throw new IOException(
-                "有新的录音尚未取得本次退出确认；已保留录音与窗口。");
+            throw new ExitRecordingConfirmationRequiredException(current);
         }
     }
 
