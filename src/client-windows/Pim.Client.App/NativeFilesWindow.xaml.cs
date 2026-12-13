@@ -229,22 +229,60 @@ public partial class NativeFilesWindow : Window
         var folder = _directory;
         if (folder is not null)
         {
-            folder = await ConfirmFolderAsync(sourceId, folder, token);
-            CheckCurrent(token);
-            _directory = folder;
+            if (!Guid.TryParse(folder.ProviderId, out var expectedProvider) || sourceId != expectedProvider)
+                throw new DirectoryIdentityException();
+            if (folder.Id is null)
+            {
+                // A parent step names only the provider-side parent ID. Resolve the PIM ID
+                // once so this read, later pages and retries all carry the same identity.
+                folder = await ConfirmFolderAsync(sourceId, folder, token);
+                CheckCurrent(token);
+                _directory = folder;
+            }
         }
 
-        var response = await _api.GetFileItemsAsync(sourceId, folder?.Path ?? "/", page, 100, query: query, ct: token);
+        Guid? expectedFolderId = folder is null ? null : FolderIdOf(folder);
+        FileListResponseApiResponse? response;
+        try
+        {
+            response = await _api.GetFileItemsAsync(
+                sourceId, folder?.Path ?? "/", page, 100, query: query,
+                expectedFolderId: expectedFolderId, ct: token);
+        }
+        catch (NoteApiResponseException ex) when (ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound)
+        {
+            throw DirectoryIdentityFailure(ex);
+        }
         CheckCurrent(token);
         var result = ReadData(response?.Code, response?.Data?.Result);
         if (result.Page != page) throw new FileViewException("目录页码已变化，请刷新目录。");
         if (result.Items is null) throw new FileViewException("文件服务没有返回条目列表。");
         if (folder is null) return result;
 
-        // The service lists by path. Even an empty page needs a second identity check
-        // after the read. Nonempty pages also carry the provider parent ID on each row.
-        await ConfirmFolderAsync(sourceId, folder, token);
-        CheckCurrent(token);
+        if (expectedFolderId is { } selected)
+        {
+            if (result.FolderId is not null)
+            {
+                if (!Guid.TryParse(result.FolderId, out var returned) || returned != selected)
+                    throw new DirectoryIdentityException();
+            }
+            else
+            {
+                // Deployments that predate the folderId field ignore expectedFolderId.
+                // Keep their compatibility read, but never publish a row or an empty
+                // state until the parent listing proves F still owns the path.
+                folder = await ConfirmFolderAsync(sourceId, folder, token);
+                CheckCurrent(token);
+                _directory = folder;
+            }
+        }
+
+        // Only a first page with zero items and zero total is a true empty folder.
+        // An out-of-range or emptied later page must not be shown as F's empty state.
+        if (expectedFolderId is not null && result.Items.Count == 0
+            && (result.TotalCount != 0 || page != 1))
+            throw new DirectoryIdentityException("目录分页已变化，请刷新目录。");
+
         foreach (var item in result.Items)
         {
             if (string.IsNullOrEmpty(item?.ParentExternalFileId))
@@ -254,6 +292,28 @@ public partial class NativeFilesWindow : Window
                 throw new DirectoryIdentityException();
         }
         return result;
+    }
+
+    private static Guid FolderIdOf(FolderTarget folder) =>
+        Guid.TryParse(folder.Id, out var id) && id != Guid.Empty
+            ? id
+            : throw new DirectoryIdentityException("来源未提供目录标识，无法确认目录。请返回上一级重新选择。");
+
+    private static DirectoryIdentityException DirectoryIdentityFailure(NoteApiResponseException ex)
+    {
+        if (ex.StatusCode == HttpStatusCode.Conflict)
+        {
+            var code = ex.Code is { } apiCode ? $" / 业务码 {apiCode}" : "";
+            return new DirectoryIdentityException(
+                $"目录已被同路径的其他目录替换（HTTP 409{code}），已清除不可信条目。请返回上一级重新选择。",
+                ex.StatusCode,
+                ex.Code);
+        }
+
+        return new DirectoryIdentityException(
+            "文件或目录已移动或删除，请刷新或返回上一级。",
+            ex.StatusCode,
+            ex.Code);
     }
 
     private async Task<FolderTarget> ConfirmFolderAsync(Guid providerId, FolderTarget expected, CancellationToken token)
@@ -291,7 +351,13 @@ public partial class NativeFilesWindow : Window
     }
 
     private sealed class DirectoryIdentityException(
-        string message = "目录已移动、删除或被替换。请返回上一级重新选择。") : Exception(message) { }
+        string message = "目录已移动、删除或被替换。请返回上一级重新选择。",
+        HttpStatusCode? status = null,
+        int? code = null) : Exception(message)
+    {
+        public HttpStatusCode? Status { get; } = status;
+        public int? Code { get; } = code;
+    }
 
     private string CountText()
     {
