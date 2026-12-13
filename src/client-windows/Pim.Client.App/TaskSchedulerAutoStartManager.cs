@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using Microsoft.Win32;
 using Pim.Client.App.Services;
 using Pim.Client.Core.Services;
@@ -450,30 +451,108 @@ public static class TaskSchedulerAutoStartManager
             using var key = Registry.CurrentUser.OpenSubKey(run);
             if (key is null)
             {
+                // No Run subkey is the same proved-absence outcome as a subkey
+                // without PIM: the value itself cannot exist under a missing key.
                 return RegistryAutoStartSnapshot.Absent;
             }
 
-            var value = key.GetValue(
-                "PIM",
-                null,
-                RegistryValueOptions.DoNotExpandEnvironmentNames);
-            if (value is null)
+            // GetValue(name, null, ...) cannot be used for existence evidence:
+            // unsupported types and some native query failures return the
+            // supplied default. Prove presence first from the value names,
+            // then classify the value before reading its contents backwards.
+            string[] valueNames;
+            try
             {
-                return RegistryAutoStartSnapshot.Absent;
+                valueNames = key.GetValueNames();
             }
-
-            if (value is not string commandLine)
+            catch (Exception ex)
             {
                 Logger.Warn(
-                    $"Registry auto-start value has unsupported type {value.GetType().Name}.");
+                    $"Failed to enumerate registry auto-start values: {ex.Message}");
                 return null;
             }
 
-            var kind = key.GetValueKind("PIM");
+            if (!valueNames.Contains(
+                    "PIM",
+                    StringComparer.OrdinalIgnoreCase))
+            {
+                // The key exists and its value-name enumeration proves PIM is
+                // absent. Do not fall through to the default-valued GetValue.
+                return RegistryAutoStartSnapshot.Absent;
+            }
+
+            RegistryValueKind kind;
+            try
+            {
+                kind = key.GetValueKind("PIM");
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn(
+                    $"Failed to read registry auto-start value kind: {ex.Message}");
+                return null;
+            }
+
             if (!IsSupportedRegistryValueKind(kind))
             {
                 Logger.Warn(
                     $"Registry auto-start value has unsupported kind {kind}.");
+                return null;
+            }
+
+            object? value;
+            try
+            {
+                value = key.GetValue(
+                    "PIM",
+                    null,
+                    RegistryValueOptions.DoNotExpandEnvironmentNames);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Failed to read registry auto-start value: {ex.Message}");
+                return null;
+            }
+
+            if (value is not string commandLine
+                || string.IsNullOrWhiteSpace(commandLine))
+            {
+                // PIM was present but its contents could not be obtained as a
+                // non-empty command. A null/non-string here is a read failure,
+                // not evidence of absence.
+                Logger.Warn(
+                    "Registry auto-start value could not be read as a command string.");
+                return null;
+            }
+
+            try
+            {
+                // Re-check presence and kind after reading the text. The value
+                // could have been replaced or deleted between the enumeration
+                // and GetValue calls; any drift is unknown rather than absent.
+                RegistryValueKind afterKind;
+                try
+                {
+                    afterKind = key.GetValueKind("PIM");
+                }
+                catch (ArgumentException)
+                {
+                    Logger.Warn(
+                        "Registry auto-start value disappeared during read.");
+                    return null;
+                }
+
+                if (afterKind != kind)
+                {
+                    Logger.Warn(
+                        $"Registry auto-start value kind changed during read: {kind} -> {afterKind}.");
+                    return null;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn(
+                    $"Failed to re-check registry auto-start value: {ex.Message}");
                 return null;
             }
 
