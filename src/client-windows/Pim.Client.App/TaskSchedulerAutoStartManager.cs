@@ -444,6 +444,18 @@ public static class TaskSchedulerAutoStartManager
     {
         try
         {
+            // The low-level seam must win over the snapshot-level seam:
+            // new regressions exercise the production OpenSubKey ->
+            // GetValueNames -> GetValueKind -> GetValue order itself, so a
+            // snapshot fake installed by the same scope must not short-circuit
+            // it. Historical snapshot-only tests clear the low-level seam in
+            // Dispose and keep using TestReadRegistryAutoStart.
+            var testOpenSubKey = TestRegistryKeyReader.TestOpenSubKey;
+            if (testOpenSubKey is not null)
+            {
+                return ReadRegistryAutoStartSnapshotThroughSeam(testOpenSubKey);
+            }
+
             var exactTest = TestReadRegistryAutoStart;
             if (exactTest is not null)
             {
@@ -460,12 +472,6 @@ public static class TaskSchedulerAutoStartManager
             }
 
             const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
-            var testOpenSubKey = TestRegistryKeyReader.TestOpenSubKey;
-            if (testOpenSubKey is not null)
-            {
-                return ReadRegistryAutoStartSnapshotThroughSeam(testOpenSubKey);
-            }
-
             using var key = Registry.CurrentUser.OpenSubKey(run);
             if (key is null)
             {
