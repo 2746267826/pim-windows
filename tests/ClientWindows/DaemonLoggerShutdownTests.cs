@@ -917,6 +917,246 @@ public sealed class DiagnosticExportReviewRegressionTests
     }
 
     [Fact]
+    public async Task DiagnosticExport_PreservesOrdinaryRedactedNamesWhenDynamicCredentialKeysPrecedeThem()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-redacted-name-collision-dynamic-first-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var standardJwt = DiagnosticExportTestSamples.StandardJwt;
+        var syntheticCredential = DiagnosticExportTestSamples.SyntheticThreeSegmentCredential;
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl"),
+                "{"
+                + "\"@mt\":\"redacted name collision probe dynamic first\","
+                + "\"username\":\"alice\","
+                + "\"machine\":\"DESKTOP-Q05\","
+                + "\"path\":\"C:\\\\Users\\\\alice\\\\dump.dmp\","
+                + "\"app\":\"notepad.exe\","
+                + "\"outer\":{"
+                + "\"" + standardJwt + "\":\"" + standardJwt + "\","
+                + "\"" + syntheticCredential + "\":\"" + syntheticCredential + "\","
+                + "\"[REDACTED]\":\"original-marker-one\","
+                + "\"[REDACTED]-2\":17,"
+                + "\"keep\":42,"
+                + "\"items\":["
+                + "{\"" + standardJwt + "\":\"" + standardJwt + "\","
+                + "\"[REDACTED]\":\"array-marker\",\"name\":\"keep-standard-array-name\"}"
+                + "]"
+                + "},"
+                + "\"standardValue\":\"" + standardJwt + "\","
+                + "\"syntheticValue\":\"" + syntheticCredential + "\""
+                + "}\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+
+            var result = await new DiagnosticExportService(loggerDir, loggerDir)
+                .ExportAsync(Path.Combine(baseDir, "export"), []);
+
+            Assert.True(result.Success, result.Error);
+            using var archive = ZipFile.OpenRead(result.ZipPath);
+            var day = ReadEntry(archive, "logs/day.jsonl");
+            Assert.DoesNotContain(standardJwt, day, StringComparison.Ordinal);
+            Assert.DoesNotContain(syntheticCredential, day, StringComparison.Ordinal);
+            using var json = JsonDocument.Parse(day);
+            var root = json.RootElement;
+            Assert.Equal("alice", root.GetProperty("username").GetString());
+            Assert.Equal("DESKTOP-Q05", root.GetProperty("machine").GetString());
+            Assert.Equal(@"C:\Users\alice\dump.dmp", root.GetProperty("path").GetString());
+            Assert.Equal("notepad.exe", root.GetProperty("app").GetString());
+            Assert.Equal("[REDACTED]", root.GetProperty("standardValue").GetString());
+            Assert.Equal("[REDACTED]", root.GetProperty("syntheticValue").GetString());
+
+            var outer = root.GetProperty("outer");
+            var outerProperties = outer.EnumerateObject().ToArray();
+            var outerNames = outerProperties.Select(property => property.Name).ToArray();
+            Assert.Equal(outerNames.Length, outerNames.Distinct(StringComparer.Ordinal).Count());
+
+            var marker = Assert.Single(outerProperties, property => property.Name == "[REDACTED]");
+            Assert.Equal(JsonValueKind.String, marker.Value.ValueKind);
+            Assert.Equal("original-marker-one", marker.Value.GetString());
+            var markerTwo = Assert.Single(outerProperties, property => property.Name == "[REDACTED]-2");
+            Assert.Equal(JsonValueKind.Number, markerTwo.Value.ValueKind);
+            Assert.Equal(17, markerTwo.Value.GetInt32());
+            Assert.Equal(42, outer.GetProperty("keep").GetInt32());
+
+            var generatedNames = outerProperties
+                .Where(property => property.Value.ValueKind == JsonValueKind.String
+                    && property.Value.GetString() == "[REDACTED]")
+                .Select(property => property.Name)
+                .ToArray();
+            Assert.Equal(2, generatedNames.Length);
+            Assert.Equal(generatedNames.Length, generatedNames.Distinct(StringComparer.Ordinal).Count());
+            Assert.DoesNotContain("[REDACTED]", generatedNames);
+            Assert.DoesNotContain("[REDACTED]-2", generatedNames);
+            Assert.All(
+                generatedNames,
+                name => Assert.True(
+                    name.StartsWith("[REDACTED]", StringComparison.Ordinal),
+                    $"unexpected generated name: {name}"));
+
+            var item = outer.GetProperty("items")[0];
+            var itemProperties = item.EnumerateObject().ToArray();
+            var itemNames = itemProperties.Select(property => property.Name).ToArray();
+            Assert.Equal(itemNames.Length, itemNames.Distinct(StringComparer.Ordinal).Count());
+            var itemMarker = Assert.Single(itemProperties, property => property.Name == "[REDACTED]");
+            Assert.Equal("array-marker", itemMarker.Value.GetString());
+            var itemGeneratedNames = itemProperties
+                .Where(property => property.Value.ValueKind == JsonValueKind.String
+                    && property.Value.GetString() == "[REDACTED]")
+                .Select(property => property.Name)
+                .ToArray();
+            Assert.Single(itemGeneratedNames);
+            Assert.NotEqual("[REDACTED]", itemGeneratedNames[0]);
+            Assert.Equal(
+                "keep-standard-array-name",
+                item.GetProperty("name").GetString());
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DiagnosticExport_PreservesOrdinaryRedactedNamesWhenTheyPrecedeDynamicCredentialKeys()
+    {
+        var originalLoggerDir = Logger.LogDir;
+        var originalBootstrapDir = BootstrapLog.LogDir;
+        var originalBootstrapFilePath = BootstrapLog.FilePath;
+        var originalBootstrapOldFilePath = BootstrapLog.OldFilePath;
+        var baseDir = Path.Combine(
+            Path.GetTempPath(),
+            "pim-diagnostic-redacted-name-collision-ordinary-first-tests",
+            Guid.NewGuid().ToString("N"));
+        var loggerDir = Path.Combine(baseDir, "logs");
+        var standardJwt = DiagnosticExportTestSamples.StandardJwt;
+        var syntheticCredential = DiagnosticExportTestSamples.SyntheticThreeSegmentCredential;
+        try
+        {
+            Logger.LogDir = loggerDir;
+            BootstrapLog.LogDir = loggerDir;
+            BootstrapLog.FilePath = Path.Combine(loggerDir, "bootstrap.log");
+            BootstrapLog.OldFilePath = Path.Combine(loggerDir, "bootstrap.log.old");
+            Directory.CreateDirectory(loggerDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(loggerDir, $"pim-daemon-{DateTime.Now:yyyyMMdd}.jsonl"),
+                "{"
+                + "\"@mt\":\"redacted name collision probe ordinary first\","
+                + "\"username\":\"alice\","
+                + "\"machine\":\"DESKTOP-Q05\","
+                + "\"path\":\"C:\\\\Users\\\\alice\\\\dump.dmp\","
+                + "\"app\":\"notepad.exe\","
+                + "\"outer\":{"
+                + "\"[REDACTED]\":\"original-marker-one\","
+                + "\"[REDACTED]-2\":17,"
+                + "\"" + standardJwt + "\":\"" + standardJwt + "\","
+                + "\"" + syntheticCredential + "\":\"" + syntheticCredential + "\","
+                + "\"[REDACTED]-3\":\"original-marker-three\","
+                + "\"keep\":42,"
+                + "\"items\":["
+                + "{\"[REDACTED]\":\"array-marker\","
+                + "\"" + syntheticCredential + "\":\"" + syntheticCredential + "\","
+                + "\"name\":\"keep-synthetic-array-name\"}"
+                + "]"
+                + "},"
+                + "\"standardValue\":\"" + standardJwt + "\","
+                + "\"syntheticValue\":\"" + syntheticCredential + "\""
+                + "}\n");
+            await File.WriteAllTextAsync(BootstrapLog.FilePath, "bootstrap readable");
+
+            var result = await new DiagnosticExportService(loggerDir, loggerDir)
+                .ExportAsync(Path.Combine(baseDir, "export"), []);
+
+            Assert.True(result.Success, result.Error);
+            using var archive = ZipFile.OpenRead(result.ZipPath);
+            var day = ReadEntry(archive, "logs/day.jsonl");
+            Assert.DoesNotContain(standardJwt, day, StringComparison.Ordinal);
+            Assert.DoesNotContain(syntheticCredential, day, StringComparison.Ordinal);
+            using var json = JsonDocument.Parse(day);
+            var root = json.RootElement;
+            Assert.Equal("alice", root.GetProperty("username").GetString());
+            Assert.Equal("DESKTOP-Q05", root.GetProperty("machine").GetString());
+            Assert.Equal(@"C:\Users\alice\dump.dmp", root.GetProperty("path").GetString());
+            Assert.Equal("notepad.exe", root.GetProperty("app").GetString());
+            Assert.Equal("[REDACTED]", root.GetProperty("standardValue").GetString());
+            Assert.Equal("[REDACTED]", root.GetProperty("syntheticValue").GetString());
+
+            var outer = root.GetProperty("outer");
+            var outerProperties = outer.EnumerateObject().ToArray();
+            var outerNames = outerProperties.Select(property => property.Name).ToArray();
+            Assert.Equal(outerNames.Length, outerNames.Distinct(StringComparer.Ordinal).Count());
+
+            var marker = Assert.Single(outerProperties, property => property.Name == "[REDACTED]");
+            Assert.Equal(JsonValueKind.String, marker.Value.ValueKind);
+            Assert.Equal("original-marker-one", marker.Value.GetString());
+            var markerTwo = Assert.Single(outerProperties, property => property.Name == "[REDACTED]-2");
+            Assert.Equal(JsonValueKind.Number, markerTwo.Value.ValueKind);
+            Assert.Equal(17, markerTwo.Value.GetInt32());
+            var markerThree = Assert.Single(outerProperties, property => property.Name == "[REDACTED]-3");
+            Assert.Equal(JsonValueKind.String, markerThree.Value.ValueKind);
+            Assert.Equal("original-marker-three", markerThree.Value.GetString());
+            Assert.Equal(42, outer.GetProperty("keep").GetInt32());
+
+            var generatedNames = outerProperties
+                .Where(property => property.Value.ValueKind == JsonValueKind.String
+                    && property.Value.GetString() == "[REDACTED]")
+                .Select(property => property.Name)
+                .ToArray();
+            Assert.Equal(2, generatedNames.Length);
+            Assert.Equal(generatedNames.Length, generatedNames.Distinct(StringComparer.Ordinal).Count());
+            Assert.DoesNotContain("[REDACTED]", generatedNames);
+            Assert.DoesNotContain("[REDACTED]-2", generatedNames);
+            Assert.DoesNotContain("[REDACTED]-3", generatedNames);
+            Assert.All(
+                generatedNames,
+                name => Assert.True(
+                    name.StartsWith("[REDACTED]", StringComparison.Ordinal),
+                    $"unexpected generated name: {name}"));
+
+            var item = outer.GetProperty("items")[0];
+            var itemProperties = item.EnumerateObject().ToArray();
+            var itemNames = itemProperties.Select(property => property.Name).ToArray();
+            Assert.Equal(itemNames.Length, itemNames.Distinct(StringComparer.Ordinal).Count());
+            var itemMarker = Assert.Single(itemProperties, property => property.Name == "[REDACTED]");
+            Assert.Equal("array-marker", itemMarker.Value.GetString());
+            var itemGeneratedNames = itemProperties
+                .Where(property => property.Value.ValueKind == JsonValueKind.String
+                    && property.Value.GetString() == "[REDACTED]")
+                .Select(property => property.Name)
+                .ToArray();
+            Assert.Single(itemGeneratedNames);
+            Assert.NotEqual("[REDACTED]", itemGeneratedNames[0]);
+            Assert.Equal(
+                "keep-synthetic-array-name",
+                item.GetProperty("name").GetString());
+        }
+        finally
+        {
+            Logger.LogDir = originalLoggerDir;
+            BootstrapLog.LogDir = originalBootstrapDir;
+            BootstrapLog.FilePath = originalBootstrapFilePath;
+            BootstrapLog.OldFilePath = originalBootstrapOldFilePath;
+            try { Directory.Delete(baseDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public void DiagnosticPathPolicy_RejectsNetworkUriRootAndOccupiedPaths()
     {
         var tempRoot = Path.Combine(
