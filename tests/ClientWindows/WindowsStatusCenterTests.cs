@@ -1196,7 +1196,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
         tasks.SetRegistryData(
             rawBytes,
-            RegistryValueKind.ResourceList);
+            RegistryValueKind.Binary);
 
         var state = AutoStartManager.GetState();
 
@@ -1233,7 +1233,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
         tasks.SetRegistryData(
             rawBytes,
-            RegistryValueKind.ResourceList);
+            RegistryValueKind.Binary);
         using var closer = new MessageBoxCloser();
         try
         {
@@ -1257,7 +1257,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                         "the unsupported registry value must remain present after "
                         + "the failed configuration save");
                     Assert.Equal(
-                        RegistryValueKind.ResourceList,
+                        RegistryValueKind.Binary,
                         tasks.RegistryKind);
                     Assert.Equal(rawBytes, tasks.RegistryValue);
                     Assert.DoesNotContain(
@@ -4269,9 +4269,21 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                         return RegistryAutoStartSnapshot.Absent;
                     }
 
-                    return _registryValue is null
-                        ? RegistryAutoStartSnapshot.Absent
-                        : SnapshotForKind(_registryValue, _registryKind);
+                    if (_registryValue is null)
+                    {
+                        return RegistryAutoStartSnapshot.Absent;
+                    }
+
+                    if (!IsSupportedKind(_registryKind))
+                    {
+                        // .NET RegistryKey.GetValue(name, null, ...) returns the
+                        // supplied default for unhandled kinds such as binary
+                        // data. Model that here: the value exists, but the
+                        // default-valued read yields null.
+                        return RegistryAutoStartSnapshot.Absent;
+                    }
+
+                    return SnapshotForKind(_registryValue, _registryKind);
                 }
             };
             TaskSchedulerAutoStartManager.TestWriteRegistryAutoStart = snapshot =>
