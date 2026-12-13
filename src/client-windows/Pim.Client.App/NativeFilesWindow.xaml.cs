@@ -249,7 +249,9 @@ public partial class NativeFilesWindow : Window
                 sourceId, folder?.Path ?? "/", page, 100, query: query,
                 expectedFolderId: expectedFolderId, ct: token);
         }
-        catch (NoteApiResponseException ex) when (ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound)
+        catch (NoteApiResponseException ex) when (folder is not null
+            && (ex.StatusCode == HttpStatusCode.NotFound
+                || (ex.StatusCode == HttpStatusCode.Conflict && ex.Code == 40901)))
         {
             throw DirectoryIdentityFailure(ex);
         }
@@ -274,6 +276,9 @@ public partial class NativeFilesWindow : Window
                 folder = await ConfirmFolderAsync(sourceId, folder, token);
                 CheckCurrent(token);
                 _directory = folder;
+                if (result.Items.Count == 0)
+                    throw new DirectoryIdentityException(
+                        "目录归属未确认：服务未返回目录标识，且空页没有子项可核实归属。请刷新或返回上一级重新选择。");
             }
         }
 
