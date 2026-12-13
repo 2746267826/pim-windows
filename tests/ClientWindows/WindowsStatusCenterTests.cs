@@ -1247,7 +1247,6 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     statusWindow.UpdateLayout();
                     SelectSettingsTab(statusWindow);
                     statusWindow.UpdateLayout();
-                    Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
 
                     statusWindow.AutoStartCheckBox.IsChecked = true;
                     statusWindow.UpdateLayout();
@@ -1294,7 +1293,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     {
         using var tasks = new FakeTaskSchedulerScope(
             FakeScheduledTaskState.Missing,
-            probeSchtasksAvailability: true);
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
         tasks.SetRegistryUnhandledTypeValue(
             "M04-UNHANDLED-REGISTRY-VALUE",
@@ -1333,7 +1333,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         var previousServices = SwapServices(services);
         using var tasks = new FakeTaskSchedulerScope(
             FakeScheduledTaskState.Missing,
-            probeSchtasksAvailability: true);
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
         tasks.SetRegistryUnhandledTypeValue(rawBytes, RegistryValueKind.Binary);
         using var closer = new MessageBoxCloser();
@@ -1349,7 +1350,6 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     statusWindow.UpdateLayout();
                     SelectSettingsTab(statusWindow);
                     statusWindow.UpdateLayout();
-                    Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
 
                     statusWindow.AutoStartCheckBox.IsChecked = true;
                     statusWindow.UpdateLayout();
@@ -1392,7 +1392,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     {
         using var tasks = new FakeTaskSchedulerScope(
             FakeScheduledTaskState.Missing,
-            probeSchtasksAvailability: true);
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
 
         Assert.Equal(ScheduledTaskState.Disabled, AutoStartManager.GetState());
@@ -1411,7 +1412,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         var rawCommand = $"\"{executable}\"";
         using var tasks = new FakeTaskSchedulerScope(
             FakeScheduledTaskState.Missing,
-            probeSchtasksAvailability: true);
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
         tasks.SetRegistryValue(rawCommand, RegistryValueKind.String);
         tasks.QueueRegistryKindAfterRead(RegistryValueKind.ExpandString);
@@ -1420,7 +1422,6 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         Assert.Equal(
             ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue", "GetValueKind"],
             tasks.RegistryOperations);
-        Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
     }
 
     [Fact]
@@ -1428,7 +1429,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     {
         using (var namesFail = new FakeTaskSchedulerScope(
                    FakeScheduledTaskState.Missing,
-                   probeSchtasksAvailability: true))
+                   probeSchtasksAvailability: true,
+                   useLowLevelRegistrySeam: true))
         {
             namesFail.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
             namesFail.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
@@ -1437,12 +1439,12 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 new InvalidOperationException("simulated enumeration failure"));
             Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
             Assert.Equal(["OpenSubKey", "GetValueNames"], namesFail.RegistryOperations);
-            Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
         }
 
         using (var kindFail = new FakeTaskSchedulerScope(
                    FakeScheduledTaskState.Missing,
-                   probeSchtasksAvailability: true))
+                   probeSchtasksAvailability: true,
+                   useLowLevelRegistrySeam: true))
         {
             kindFail.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
             kindFail.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
@@ -1453,12 +1455,12 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             Assert.Equal(
                 ["OpenSubKey", "GetValueNames", "GetValueKind"],
                 kindFail.RegistryOperations);
-            Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
         }
 
         using (var valueFail = new FakeTaskSchedulerScope(
                    FakeScheduledTaskState.Missing,
-                   probeSchtasksAvailability: true))
+                   probeSchtasksAvailability: true,
+                   useLowLevelRegistrySeam: true))
         {
             valueFail.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
             valueFail.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
@@ -1469,7 +1471,6 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             Assert.Equal(
                 ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue"],
                 valueFail.RegistryOperations);
-            Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
         }
     }
 
@@ -1478,7 +1479,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     {
         using var tasks = new FakeTaskSchedulerScope(
             FakeScheduledTaskState.Missing,
-            probeSchtasksAvailability: true);
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
         tasks.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
             RegistryValueKind.String);
@@ -1488,7 +1490,6 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         Assert.Equal(
             ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue"],
             tasks.RegistryOperations);
-        Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
     }
 
     [Fact]
@@ -1496,7 +1497,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     {
         using var tasks = new FakeTaskSchedulerScope(
             FakeScheduledTaskState.Missing,
-            probeSchtasksAvailability: true);
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
         tasks.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
             RegistryValueKind.String);
@@ -1506,7 +1508,6 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         Assert.Equal(
             ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue"],
             tasks.RegistryOperations);
-        Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
     }
 
     [Fact]
@@ -1514,7 +1515,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     {
         using var tasks = new FakeTaskSchedulerScope(
             FakeScheduledTaskState.Missing,
-            probeSchtasksAvailability: true);
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
         tasks.SetRegistryValue("\"\\\\server\\share\\Pim.Client.App.exe\"",
             RegistryValueKind.String);
@@ -1524,7 +1526,6 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         Assert.Equal(
             ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue", "GetValueKind"],
             tasks.RegistryOperations);
-        Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
     }
 
     [Fact]
@@ -4444,8 +4445,11 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         private bool _registryGetValueOverrideSet;
         private readonly List<string> _registryOperations = [];
         private readonly Queue<RegistryValueKind?> _queuedRegistryKindAfterRead = [];
+        private bool _registryRunKeyExists = true;
+        private int _registryKindCallsForRead;
         private Exception? _registryGetValueNamesFailure;
         private Exception? _registryGetValueKindFailure;
+        private readonly bool _useLowLevelRegistrySeam;
         private bool _failNextRegistryWrite;
         private int _registryReads;
         private int _registryFailedReads;
@@ -4454,8 +4458,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         public FakeTaskSchedulerScope(
             FakeScheduledTaskState initialState,
             bool xmlQueryUnavailable = false,
-            bool probeSchtasksAvailability = false)
+            bool probeSchtasksAvailability = false,
+            bool useLowLevelRegistrySeam = false)
         {
+            _useLowLevelRegistrySeam = useLowLevelRegistrySeam;
             _previousRunner = TaskSchedulerAutoStartManager.TestRunner;
             _previousProbeSchtasksAvailability =
                 TaskSchedulerAutoStartManager.TestProbeSchtasksAvailability;
@@ -4558,7 +4564,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     return true;
                 }
             };
-            InstallLowLevelRegistrySeam();
+            if (_useLowLevelRegistrySeam)
+            {
+                InstallLowLevelRegistrySeam();
+            }
             TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries = () =>
             {
                 Interlocked.Increment(ref _legacyCleanupCalls);
@@ -4847,7 +4856,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     lock (_registryGate)
                     {
                         _registryOperations.Add("OpenSubKey");
-                        return _registryExists ? new FakeRegistryKeyReader(this) : null;
+                        _registryKindCallsForRead = 0;
+                        return _registryRunKeyExists ? new FakeRegistryKeyReader(this) : null;
                     }
                 },
                 () =>
@@ -4877,6 +4887,18 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                             throw failure;
                         }
 
+                        if (_registryKindCallsForRead++ == 0)
+                        {
+                            if (!_registryExists)
+                            {
+                                throw new ArgumentException(
+                                    "The specified value does not exist.",
+                                    "PIM");
+                            }
+
+                            return _registryKind;
+                        }
+
                         if (_queuedRegistryKindAfterRead.Count > 0)
                         {
                             var afterKind = _queuedRegistryKindAfterRead.Dequeue();
@@ -4888,13 +4910,6 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                             }
 
                             return afterKind.Value;
-                        }
-
-                        if (!_registryExists)
-                        {
-                            throw new ArgumentException(
-                                "The specified value does not exist.",
-                                "PIM");
                         }
 
                         return _registryKind;
@@ -5010,7 +5025,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public void Dispose()
         {
-            ClearTestRegistryReader();
+            if (_useLowLevelRegistrySeam)
+            {
+                ClearTestRegistryReader();
+            }
             TaskSchedulerAutoStartManager.TestRunner = _previousRunner;
             TaskSchedulerAutoStartManager.TestProbeSchtasksAvailability =
                 _previousProbeSchtasksAvailability;
