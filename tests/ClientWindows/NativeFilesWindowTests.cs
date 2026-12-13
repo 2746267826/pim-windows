@@ -746,7 +746,11 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
                     Assert.Contains("目录归属未确认", status.Text);
                     Assert.Empty(rows.Items);
-                    Assert.Equal(FolderIdentityHandler.Owner.Original, handler.CurrentOwner);
+                    // The strict threshold stops after the first confirmation: the page
+                    // without folderId offers no same-read ownership evidence, so the
+                    // window does not issue the second page read or second confirmation.
+                    // On the pre-fix 839a717 code all four swapped responses were consumed
+                    // and the second empty page was published as F's true-empty state.
                     AssertRequest(handler.LastPage!, FolderIdentityHandler.FolderId,
                         FolderIdentityHandler.FolderPath, 1, 200, 0, null, 0);
                     TraceFolderStep("double-swap-empty-page", handler.LastPage!, files, rows, status);
