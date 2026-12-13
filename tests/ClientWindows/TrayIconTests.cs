@@ -828,7 +828,7 @@ public sealed class TrayExitConfirmationTests(
                     if (text.Contains("确定退出", StringComparison.Ordinal))
                     {
                         var number = Volatile.Read(ref _confirmations) + 1;
-                        var accept = _answers.Count == 0 || _answers.Peek();
+                        var accept = !_answers.TryPeek(out var queued) || queued;
                         var button = GetDlgItem(
                             window,
                             accept ? IdYes : IdNo);
@@ -839,10 +839,7 @@ public sealed class TrayExitConfirmationTests(
                                 accept ? (nint)IdYes : (nint)IdNo,
                                 button))
                         {
-                            if (_answers.Count > 0)
-                            {
-                                _answers.Dequeue();
-                            }
+                            _answers.TryDequeue(out _);
                             Interlocked.Increment(ref _confirmations);
                             if (!accept)
                             {
