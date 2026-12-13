@@ -626,6 +626,10 @@ public sealed class TrayExitConfirmationTests(
             TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseStart = new ManualResetEventSlim(false);
         var previousCreationFault = recording.RecordingWriterCreationFault;
+        var storeGate = (SemaphoreSlim)typeof(LocalNoteStore)
+            .GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(store)!;
+        var gateHeld = false;
         Task? secondStart = null;
         try
         {
@@ -646,7 +650,7 @@ public sealed class TrayExitConfirmationTests(
                 var previousApplication = applicationField.GetValue(null);
                 var window = new NativeNotesWindow();
                 using var tray = new TrayIcon();
-                using var responder = new TrayDialogResponder(true, true, false, true);
+                using var responder = new TrayDialogResponder(true, false, true);
                 try
                 {
                     window.Show();
@@ -662,6 +666,11 @@ public sealed class TrayExitConfirmationTests(
                         window.FindName("TitleBox"));
                     var title = "M04 启动中未提交";
                     titleBox.Text = title;
+                    var operations = (NativeNoteOperationCoordinator)typeof(NativeNotesWindow)
+                        .GetField(
+                            "_operations",
+                            BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .GetValue(window)!;
 
                     await window.ToggleRecordingAsync();
                     Assert.True(recording.IsRecording);
@@ -684,9 +693,10 @@ public sealed class TrayExitConfirmationTests(
                     Assert.True(window.IsVisible);
                     Assert.Equal(title, titleBox.Text);
 
-                    // B is inside StartAsync with _starting set but before
-                    // _recordingId is published. The tray must not reuse A's
-                    // failed-exit confirmation for this new attempt.
+                    // Hold B inside StartAsync after _starting is set but
+                    // before _recordingId is published. A second tray exit
+                    // must enter the draft barrier under A's old confirmation
+                    // while B has no recording identity yet.
                     recording.RecordingWriterCreationFault = (_, _, _) =>
                     {
                         startEntered.TrySetResult();
@@ -700,20 +710,40 @@ public sealed class TrayExitConfirmationTests(
                         "合成门闩必须把录音 B 停在取得录音身份之前。");
                     Assert.Equal(1, responder.ConfirmationCount);
 
+                    // Hold the note store so the draft save cannot finish
+                    // before B publishes its recording identity.
+                    Assert.True(
+                        await storeGate.WaitAsync(TimeSpan.FromSeconds(10)),
+                        "测试必须持有笔记存储门闩，才能在 B 取得身份后放行草稿保存。");
+                    gateHeld = true;
+                    var secondTitle = "M04 B 启动中未提交";
+                    titleBox.Text = secondTitle;
+
                     ClickExit(menu);
                     await WaitUntilAsync(
-                        () => responder.ConfirmationCount >= 2,
-                        "录音 B 启动中的托盘退出必须重新取得确认。",
-                        TimeSpan.FromSeconds(30),
+                        () => operations.IsFinishing,
+                        "第二次托盘退出必须先进入草稿保存屏障。",
+                        TimeSpan.FromSeconds(10),
                         () => responder.Describe()
-                            + $"; recording={recording.CurrentState.Phase}");
+                            + $"; recording={recording.CurrentState.Phase}"
+                            + $"; finishing={operations.IsFinishing}");
+
                     releaseStart.Set();
                     await secondStart.WaitAsync(TimeSpan.FromSeconds(10));
                     Assert.True(recording.IsRecording);
                     var secondRecordingId = recording.CurrentState.RecordingId!.Value;
+                    captures.Last.Emit(PcmSamples(3_200));
+
+                    storeGate.Release();
+                    gateHeld = false;
+
+                    // The draft save now completes while B records. The old
+                    // product reuses A's confirmation and seals B without a
+                    // new prompt; the fixed product must stop at a new
+                    // confirmation and leave B recording when it is declined.
                     await WaitUntilAsync(
-                        () => !ExitInProgress(tray) && responder.WarningCount >= 2,
-                        "第二次托盘退出必须在旧确认不能结束录音 B 后结束。",
+                        () => !ExitInProgress(tray),
+                        "第二次托盘退出应在旧确认不能结束录音 B 后结束。",
                         TimeSpan.FromSeconds(30),
                         () => responder.Describe()
                             + $"; recording={recording.CurrentState.Phase}"
@@ -724,13 +754,15 @@ public sealed class TrayExitConfirmationTests(
                         + $"warnings={responder.WarningCount} "
                         + $"no={responder.NoCount} "
                         + $"recording={recording.CurrentState.Phase}");
+                    Assert.Equal(2, responder.ConfirmationCount);
+                    Assert.Equal(1, responder.NoCount);
                     Assert.True(
                         recording.IsRecording,
                         "旧确认不得结束启动后才取得身份的录音 B。");
                     Assert.Equal(
                         secondRecordingId,
                         recording.CurrentState.RecordingId!.Value);
-                    Assert.Equal(title, titleBox.Text);
+                    Assert.Equal(secondTitle, titleBox.Text);
                     Assert.True(window.IsVisible);
                     var afterSecond = await store.LoadAsync(note.NoteId);
                     Assert.Single(
@@ -742,40 +774,14 @@ public sealed class TrayExitConfirmationTests(
 
                     ClickExit(menu);
                     await WaitUntilAsync(
-                        () => responder.ConfirmationCount >= 3
-                            && !ExitInProgress(tray),
-                        "录音 B 取得身份后，托盘退出必须再次取得新确认。",
+                        () => !ExitInProgress(tray) && responder.ConfirmationCount >= 3,
+                        "用户确认处理录音 B 后，托盘退出才允许封口 B。",
                         TimeSpan.FromSeconds(30),
                         () => responder.Describe()
                             + $"; recording={recording.CurrentState.Phase}"
                             + $"; exit={ExitInProgress(tray)}");
+                    Assert.Equal(3, responder.ConfirmationCount);
                     Assert.Equal(1, responder.NoCount);
-                    Assert.True(
-                        recording.IsRecording,
-                        "用户取消覆盖录音 B 的新确认后，B 必须继续录制。");
-                    Assert.Equal(
-                        secondRecordingId,
-                        recording.CurrentState.RecordingId!.Value);
-                    Assert.Equal(title, titleBox.Text);
-                    Assert.True(window.IsVisible);
-                    var afterCancel = await store.LoadAsync(note.NoteId);
-                    Assert.Single(
-                        afterCancel.Materials,
-                        material => material.RecordingId == firstRecordingId);
-                    Assert.DoesNotContain(
-                        afterCancel.Materials,
-                        material => material.RecordingId == secondRecordingId);
-
-                    ClickExit(menu);
-                    await WaitUntilAsync(
-                        () => responder.ConfirmationCount >= 4
-                            && responder.WarningCount >= 2
-                            && !ExitInProgress(tray),
-                        "用户确认覆盖录音 B 后，才允许封口 B。",
-                        TimeSpan.FromSeconds(30),
-                        () => responder.Describe()
-                            + $"; recording={recording.CurrentState.Phase}"
-                            + $"; exit={ExitInProgress(tray)}");
                     Assert.False(
                         recording.IsRecording,
                         "用户确认处理录音 B 后，B 应已封口。");
@@ -789,7 +795,7 @@ public sealed class TrayExitConfirmationTests(
                     Assert.Single(
                         afterThird.Materials,
                         material => material.RecordingId == secondRecordingId);
-                    Assert.Equal(title, titleBox.Text);
+                    Assert.Equal(secondTitle, titleBox.Text);
                     Assert.True(window.IsVisible);
                 }
                 finally
@@ -810,6 +816,11 @@ public sealed class TrayExitConfirmationTests(
         }
         finally
         {
+            if (gateHeld)
+            {
+                storeGate.Release();
+            }
+
             releaseStart.Set();
             if (secondStart is not null)
             {
