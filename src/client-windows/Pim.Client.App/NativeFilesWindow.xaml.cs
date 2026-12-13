@@ -18,7 +18,6 @@ public partial class NativeFilesWindow : Window
     private readonly AuthService _auth;
     private readonly ApiClient _api;
     private readonly ObservableCollection<FileRow> _rows = new();
-    private readonly HashSet<Guid> _foldersWithChildren = [];
     private FolderTarget? _directory;
     private CancellationTokenSource? _pending;
     private bool _readingPreview;
@@ -271,19 +270,47 @@ public partial class NativeFilesWindow : Window
             }
             else
             {
-                // Deployments that predate the folderId field ignore expectedFolderId.
-                // Keep their compatibility read, but never publish a row or an empty
-                // state until the parent listing proves F still owns the path.
-                folder = await ConfirmFolderAsync(sourceId, folder, token);
-                CheckCurrent(token);
-                _directory = folder;
-                // A legacy server can prove the folder is still present, but not that an
-                // unidentifiable empty page belongs to it. Once this window has seen F with
-                // children, such a page may be G's replacement and must not replace F's state.
-                // A folder that has never had children keeps the legacy empty-folder behavior.
-                if (result.Items.Count == 0 && _foldersWithChildren.Contains(selected))
-                    throw new DirectoryIdentityException(
-                        "目录归属未确认：服务未返回目录标识，且空页没有子项可核实归属。请刷新或返回上一级重新选择。");
+                // A legacy server predating folderId ignores expectedFolderId, so an empty
+                // page carries no row-level ownership evidence. Parent confirmation alone
+                // must not publish it as true-empty either: confirm F, re-read the same
+                // page under F's identity, then confirm again. A fresh page carrying F's
+                // children is published only after the row checks below; a fresh empty
+                // page may be published as true-empty. A synchronous swap between the
+                // reads cannot be excluded atomically by this protocol.
+                if (result.Items.Count == 0)
+                {
+                    folder = await ConfirmFolderAsync(sourceId, folder, token);
+                    CheckCurrent(token);
+                    _directory = folder;
+                    FileListResponseApiResponse? freshResponse;
+                    try
+                    {
+                        freshResponse = await _api.GetFileItemsAsync(
+                            sourceId, folder.Path, page, 100, query: query,
+                            expectedFolderId: selected, ct: token);
+                    }
+                    catch (NoteApiResponseException ex) when (ex.StatusCode == HttpStatusCode.NotFound
+                        || (ex.StatusCode == HttpStatusCode.Conflict && ex.Code == 40901))
+                    {
+                        throw DirectoryIdentityFailure(ex);
+                    }
+                    CheckCurrent(token);
+                    result = ReadData(freshResponse?.Code, freshResponse?.Data?.Result);
+                    if (result.Page != page) throw new FileViewException("目录页码已变化，请刷新目录。");
+                    if (result.Items is null) throw new FileViewException("文件服务没有返回条目列表。");
+                    if (result.FolderId is not null
+                        && (!Guid.TryParse(result.FolderId, out var freshReturned) || freshReturned != selected))
+                        throw new DirectoryIdentityException();
+                    folder = await ConfirmFolderAsync(sourceId, folder, token);
+                    CheckCurrent(token);
+                    _directory = folder;
+                }
+                else
+                {
+                    folder = await ConfirmFolderAsync(sourceId, folder, token);
+                    CheckCurrent(token);
+                    _directory = folder;
+                }
             }
         }
 
@@ -301,8 +328,6 @@ public partial class NativeFilesWindow : Window
                 || string.IsNullOrEmpty(item.Path) || ParentPathOf(item.Path) != folder.Path)
                 throw new DirectoryIdentityException();
         }
-        if (expectedFolderId is { } nonEmptyFolder && result.Items.Count > 0)
-            _foldersWithChildren.Add(nonEmptyFolder);
         return result;
     }
 
