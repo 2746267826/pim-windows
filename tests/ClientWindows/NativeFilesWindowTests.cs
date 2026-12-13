@@ -325,6 +325,188 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     }
 
     [Fact]
+    public async Task WorkbenchFiles_RejectsExplicitForeignFolderIdOnEmptyPage()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-folder-foreign-empty-");
+        using var handler = new FolderIdentityHandler
+        {
+            OriginalIsEmpty = true,
+            ReturnExplicitForeignFolderId = true,
+        };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => status.Text.Contains("失败"), "显式错 folderId 空页拒绝");
+                    Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
+                    Assert.Empty(rows.Items);
+                    var page = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    Assert.Equal(FolderIdentityHandler.FolderId, page.ExpectedFolderId);
+                    Assert.Equal(FolderIdentityHandler.ReplacementId, page.ResponseFolderId);
+                    Assert.Equal(0, page.ItemCount);
+                    TraceFolderStep("explicit-foreign-empty-page", page, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_RejectsExplicitForeignFolderIdOnNonEmptyPage()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-folder-foreign-nonempty-");
+        using var handler = new FolderIdentityHandler
+        {
+            OriginalIsEmpty = false,
+            ReturnExplicitForeignFolderId = true,
+        };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => status.Text.Contains("失败"), "显式错 folderId 非空页拒绝");
+                    Assert.Empty(rows.Items);
+                    var page = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    Assert.Equal(FolderIdentityHandler.FolderId, page.ExpectedFolderId);
+                    Assert.Equal(FolderIdentityHandler.ReplacementId, page.ResponseFolderId);
+                    Assert.Equal(1, page.ItemCount);
+                    TraceFolderStep("explicit-foreign-nonempty-page", page, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_RejectsUnparseableFolderIdOnEmptyPage()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-folder-badid-empty-");
+        using var handler = new FolderIdentityHandler
+        {
+            OriginalIsEmpty = true,
+            ReturnExplicitUnparseableFolderId = true,
+        };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => status.Text.Contains("失败"), "不可解析 folderId 空页拒绝");
+                    Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
+                    Assert.Empty(rows.Items);
+                    var page = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    Assert.Equal(FolderIdentityHandler.FolderId, page.ExpectedFolderId);
+                    Assert.Equal("not-a-guid", page.ResponseFolderId);
+                    Assert.Equal(0, page.ItemCount);
+                    TraceFolderStep("unparseable-empty-page", page, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_RejectsUnparseableFolderIdOnNonEmptyPage()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-folder-badid-nonempty-");
+        using var handler = new FolderIdentityHandler
+        {
+            OriginalIsEmpty = false,
+            ReturnExplicitUnparseableFolderId = true,
+        };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => status.Text.Contains("失败"), "不可解析 folderId 非空页拒绝");
+                    Assert.Empty(rows.Items);
+                    var page = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    Assert.Equal(FolderIdentityHandler.FolderId, page.ExpectedFolderId);
+                    Assert.Equal("not-a-guid", page.ResponseFolderId);
+                    Assert.Equal(1, page.ItemCount);
+                    TraceFolderStep("unparseable-nonempty-page", page, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task WorkbenchFiles_RejectsReplacedFolderAndRestoresTheSameId()
     {
         var root = Directory.CreateTempSubdirectory("pim-files-folder-replaced-");
@@ -501,6 +683,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     handler.CurrentOwner = FolderIdentityHandler.Owner.Replacement;
                     await ClickAsync(files, "OpenButton");
                     await WaitUntil(() => status.Text.Contains("目录归属未确认")
+                        || status.Text == "已载入 0 项，共 0 项。"
                         || status.Text == "已载入 1 项，共 1 项。", "首次缺 folderId 空页结果");
 
                     var confirmation = handler.LastConfirmation;
@@ -583,7 +766,9 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
                     Assert.Equal(FolderIdentityHandler.FolderId, rows.SelectedValue);
                     await ClickAsync(files, "OpenButton");
-                    await WaitUntil(() => status.Text == "已载入 0 项，共 0 项。", "F 清空后的真空态");
+                    await WaitUntil(() => status.Text == "已载入 0 项，共 0 项。"
+                        || status.Text.Contains("目录归属未确认"), "F 清空后的真空态");
+                    Assert.Equal("已载入 0 项，共 0 项。", status.Text);
                     Assert.Empty(rows.Items);
                     var confirmation = handler.LastConfirmation;
                     Assert.NotNull(confirmation);
@@ -1122,6 +1307,8 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         public bool ReplacementIsEmpty { get; set; }
         public bool OmitFolderId { get; set; }
         public bool RestoreOwnerAfterOmittedEmptyPage { get; set; }
+        public bool ReturnExplicitForeignFolderId { get; set; }
+        public bool ReturnExplicitUnparseableFolderId { get; set; }
         public bool HoldNextPage { get; set; }
         public HttpStatusCode? RootFailureStatus { get; set; }
         public int? RootFailureCode { get; set; }
@@ -1263,6 +1450,10 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
 
         private async Task<HttpResponseMessage> FolderPage(string? expected, int page)
         {
+            if (ReturnExplicitForeignFolderId)
+                return Page(FolderPath, expected, null, false, page, ReplacementId, OriginalItems(page));
+            if (ReturnExplicitUnparseableFolderId)
+                return Page(FolderPath, expected, null, false, page, "not-a-guid", OriginalItems(page));
             if (OmitFolderId)
             {
                 // Pre-folderId deployment: expectedFolderId is ignored and folderId is absent.
