@@ -1291,6 +1291,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     [Fact]
     public void M04RegistryUnhandledType_GetValueReturnsDefaultNull_StateIsUnknown()
     {
+        // REG_LINK (kind 6) is the unhandled type in .NET 8: GetValue returns
+        // the caller-supplied default (null) instead of byte[]. REG_BINARY
+        // returns byte[] and would not reproduce the old Absent misread.
+        var regLink = (RegistryValueKind)6;
         using var tasks = new FakeTaskSchedulerScope(
             FakeScheduledTaskState.Missing,
             probeSchtasksAvailability: true,
@@ -1298,7 +1302,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
         tasks.SetRegistryUnhandledTypeValue(
             "M04-UNHANDLED-REGISTRY-VALUE",
-            RegistryValueKind.Binary);
+            regLink);
 
         var state = AutoStartManager.GetState();
 
@@ -1322,6 +1326,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     [Fact]
     public async Task M04RegistryUnhandledType_ConfigWriteFailureKeepsOriginalRegistration()
     {
+        var regLink = (RegistryValueKind)6;
         const string rawBytes = "M04-UNHANDLED-REGISTRY-VALUE";
         var config = DaemonConfig.Load();
         config.ServerUrl = "https://pim.example.test";
@@ -1336,7 +1341,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             probeSchtasksAvailability: true,
             useLowLevelRegistrySeam: true);
         tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
-        tasks.SetRegistryUnhandledTypeValue(rawBytes, RegistryValueKind.Binary);
+        tasks.SetRegistryUnhandledTypeValue(rawBytes, regLink);
         using var closer = new MessageBoxCloser();
         try
         {
@@ -1355,7 +1360,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     statusWindow.UpdateLayout();
 
                     Assert.True(tasks.RegistryExists);
-                    Assert.Equal(RegistryValueKind.Binary, tasks.RegistryKind);
+                    Assert.Equal(regLink, tasks.RegistryKind);
                     Assert.Equal(rawBytes, tasks.RegistryValue);
                     Assert.DoesNotContain(tasks.RegistryWrites, enabled => enabled);
                     Assert.False(DaemonConfig.Load().AutoStart);
