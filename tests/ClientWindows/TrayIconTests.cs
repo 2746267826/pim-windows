@@ -585,6 +585,255 @@ public sealed class TrayExitConfirmationTests(
         }
     }
 
+    [Fact]
+    public async Task StartingRecordingCannotReuseAnEarlierExitConfirmation()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-m04-starting-confirmation-");
+        var store = new LocalNoteStore(Path.Combine(root.FullName, "notes"));
+        var note = await store.CreateAsync("M04 启动中确认交错");
+        var captures = new ExitCaptureFactory();
+        var recording = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(root.FullName, "recordings"),
+            useOpus: true);
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        var tracker = new NativeTrackerService(
+            api,
+            new TrackerConfig
+            {
+                BrowserBridgePort = FreePort(),
+                PollIntervalSeconds = 60,
+                UploadIntervalSeconds = 60,
+                HealthReportIntervalSeconds = 60,
+            },
+            stateManager: new TrackerStateManager(
+                Path.Combine(root.FullName, "tracker-state.json")));
+        var collector = new KeyStatsCollectorService(api);
+        var processManager = new KeyStatsProcessManager();
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .AddSingleton(api)
+            .AddSingleton(tracker)
+            .AddSingleton(collector)
+            .AddSingleton(processManager)
+            .BuildServiceProvider();
+        var previousServices = SwapServices(provider);
+        var startEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseStart = new ManualResetEventSlim(false);
+        var previousCreationFault = recording.RecordingWriterCreationFault;
+        Task? secondStart = null;
+        try
+        {
+            tracker.UseExitOutbox(Path.Combine(root.FullName, "outbox"), () => null);
+
+            await wpf.RunAsync(async () =>
+            {
+                var dispatcher = Wpf.Application.Current.Dispatcher;
+                var app = CreateExitApp(dispatcher);
+                typeof(App).GetField(
+                    "_heartbeatTask",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(
+                    app,
+                    Task.FromException(new IOException("合成的守护程序心跳失败。")));
+                var applicationField = typeof(Wpf.Application).GetField(
+                    "_appInstance",
+                    BindingFlags.Static | BindingFlags.NonPublic)!;
+                var previousApplication = applicationField.GetValue(null);
+                var window = new NativeNotesWindow();
+                using var tray = new TrayIcon();
+                using var responder = new TrayDialogResponder(true, true, false, true);
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    RegisterExitWindow(app, window);
+                    applicationField.SetValue(null, app);
+                    tray.Show();
+                    var icon = (Forms.NotifyIcon)typeof(TrayIcon)
+                        .GetField("_notifyIcon", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .GetValue(tray)!;
+                    var menu = icon.ContextMenuStrip!;
+                    var titleBox = Assert.IsType<System.Windows.Controls.TextBox>(
+                        window.FindName("TitleBox"));
+                    var title = "M04 启动中未提交";
+                    titleBox.Text = title;
+
+                    await window.ToggleRecordingAsync();
+                    Assert.True(recording.IsRecording);
+                    captures.Last.Emit(PcmSamples(3_200));
+                    var firstRecordingId = recording.CurrentState.RecordingId!.Value;
+
+                    ClickExit(menu);
+                    await WaitUntilAsync(
+                        () => responder.ConfirmationCount == 1
+                            && responder.WarningCount >= 1
+                            && !ExitInProgress(tray),
+                        "首次退出应完成录音 A 的封口并停在后续失败步骤。",
+                        TimeSpan.FromSeconds(30),
+                        () => responder.Describe()
+                            + $"; recording={recording.CurrentState.Phase}"
+                            + $"; exit={ExitInProgress(tray)}");
+                    Assert.Single(
+                        (await store.LoadAsync(note.NoteId)).Materials,
+                        material => material.RecordingId == firstRecordingId);
+                    Assert.True(window.IsVisible);
+                    Assert.Equal(title, titleBox.Text);
+
+                    // B is inside StartAsync with _starting set but before
+                    // _recordingId is published. The tray must not reuse A's
+                    // failed-exit confirmation for this new attempt.
+                    recording.RecordingWriterCreationFault = (_, _, _) =>
+                    {
+                        startEntered.TrySetResult();
+                        releaseStart.Wait(TimeSpan.FromSeconds(30));
+                        return null;
+                    };
+                    secondStart = Task.Run(() => recording.StartAsync(note.NoteId));
+                    await startEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.False(
+                        recording.IsRecording,
+                        "合成门闩必须把录音 B 停在取得录音身份之前。");
+                    Assert.Equal(1, responder.ConfirmationCount);
+
+                    ClickExit(menu);
+                    await WaitUntilAsync(
+                        () => responder.ConfirmationCount >= 2,
+                        "录音 B 启动中的托盘退出必须重新取得确认。",
+                        TimeSpan.FromSeconds(30),
+                        () => responder.Describe()
+                            + $"; recording={recording.CurrentState.Phase}");
+                    releaseStart.Set();
+                    await secondStart.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.True(recording.IsRecording);
+                    var secondRecordingId = recording.CurrentState.RecordingId!.Value;
+                    await WaitUntilAsync(
+                        () => !ExitInProgress(tray) && responder.WarningCount >= 2,
+                        "第二次托盘退出必须在旧确认不能结束录音 B 后结束。",
+                        TimeSpan.FromSeconds(30),
+                        () => responder.Describe()
+                            + $"; recording={recording.CurrentState.Phase}"
+                            + $"; exit={ExitInProgress(tray)}");
+                    output.WriteLine(
+                        $"A={firstRecordingId:N} B={secondRecordingId:N} "
+                        + $"confirmations={responder.ConfirmationCount} "
+                        + $"warnings={responder.WarningCount} "
+                        + $"no={responder.NoCount} "
+                        + $"recording={recording.CurrentState.Phase}");
+                    Assert.True(
+                        recording.IsRecording,
+                        "旧确认不得结束启动后才取得身份的录音 B。");
+                    Assert.Equal(
+                        secondRecordingId,
+                        recording.CurrentState.RecordingId!.Value);
+                    Assert.Equal(title, titleBox.Text);
+                    Assert.True(window.IsVisible);
+                    var afterSecond = await store.LoadAsync(note.NoteId);
+                    Assert.Single(
+                        afterSecond.Materials,
+                        material => material.RecordingId == firstRecordingId);
+                    Assert.DoesNotContain(
+                        afterSecond.Materials,
+                        material => material.RecordingId == secondRecordingId);
+
+                    ClickExit(menu);
+                    await WaitUntilAsync(
+                        () => responder.ConfirmationCount >= 3
+                            && !ExitInProgress(tray),
+                        "录音 B 取得身份后，托盘退出必须再次取得新确认。",
+                        TimeSpan.FromSeconds(30),
+                        () => responder.Describe()
+                            + $"; recording={recording.CurrentState.Phase}"
+                            + $"; exit={ExitInProgress(tray)}");
+                    Assert.Equal(1, responder.NoCount);
+                    Assert.True(
+                        recording.IsRecording,
+                        "用户取消覆盖录音 B 的新确认后，B 必须继续录制。");
+                    Assert.Equal(
+                        secondRecordingId,
+                        recording.CurrentState.RecordingId!.Value);
+                    Assert.Equal(title, titleBox.Text);
+                    Assert.True(window.IsVisible);
+                    var afterCancel = await store.LoadAsync(note.NoteId);
+                    Assert.Single(
+                        afterCancel.Materials,
+                        material => material.RecordingId == firstRecordingId);
+                    Assert.DoesNotContain(
+                        afterCancel.Materials,
+                        material => material.RecordingId == secondRecordingId);
+
+                    ClickExit(menu);
+                    await WaitUntilAsync(
+                        () => responder.ConfirmationCount >= 4
+                            && responder.WarningCount >= 2
+                            && !ExitInProgress(tray),
+                        "用户确认覆盖录音 B 后，才允许封口 B。",
+                        TimeSpan.FromSeconds(30),
+                        () => responder.Describe()
+                            + $"; recording={recording.CurrentState.Phase}"
+                            + $"; exit={ExitInProgress(tray)}");
+                    Assert.False(
+                        recording.IsRecording,
+                        "用户确认处理录音 B 后，B 应已封口。");
+                    Assert.Equal(
+                        WindowsRecordingPhase.Completed,
+                        recording.CurrentState.Phase);
+                    var afterThird = await store.LoadAsync(note.NoteId);
+                    Assert.Single(
+                        afterThird.Materials,
+                        material => material.RecordingId == firstRecordingId);
+                    Assert.Single(
+                        afterThird.Materials,
+                        material => material.RecordingId == secondRecordingId);
+                    Assert.Equal(title, titleBox.Text);
+                    Assert.True(window.IsVisible);
+                }
+                finally
+                {
+                    applicationField.SetValue(null, previousApplication);
+                    try
+                    {
+                        typeof(NativeNotesWindow)
+                            .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+                            .SetValue(window, true);
+                        window.Close();
+                    }
+                    catch
+                    {
+                    }
+                }
+            });
+        }
+        finally
+        {
+            releaseStart.Set();
+            if (secondStart is not null)
+            {
+                try
+                {
+                    await secondStart.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch
+                {
+                }
+            }
+
+            recording.RecordingWriterCreationFault = previousCreationFault;
+            SwapServices(previousServices);
+            try
+            {
+                root.Delete(recursive: true);
+            }
+            catch
+            {
+            }
+        }
+    }
+
     private static void ClickExit(Forms.ContextMenuStrip menu)
     {
         var exit = menu.Items
