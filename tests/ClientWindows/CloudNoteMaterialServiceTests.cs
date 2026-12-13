@@ -1101,6 +1101,142 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task PartialBeginResponseMissingFileKeepsTheCarriedPartReceiptAndRetriesOnlyMissingFiles()
+    {
+        var fixture = await CreatePausedUploadFixtureAsync("部分 Begin 缺文件");
+        var handler = new NoteCloudHandler(fixture.Bundle)
+        {
+            BeginResponseMutator = upload =>
+            {
+                upload.Limits.PartSizeBytes = 524_288;
+                upload.Files.RemoveAt(upload.Files.Count - 1);
+                return upload;
+            },
+        };
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        var service = new CloudNoteMaterialService(
+            api,
+            fixture.Store,
+            () => new CloudNoteAccountScope(ServerUrl, AccountId));
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            service.UploadVersionAsync(
+                fixture.Note.NoteId,
+                fixture.Note.CurrentVersionId,
+                userConfirmedStorage: true));
+        Assert.Contains("文件数量", error.Message, StringComparison.Ordinal);
+
+        var reopened = new LocalNoteStore(_root);
+        var failed = await reopened.LoadCloudBindingAsync(
+            fixture.Note.NoteId, ServerUrl, AccountId);
+        Assert.NotNull(failed);
+        Assert.Equal("Failed", failed!.Phase);
+        Assert.Equal(fixture.TaskId, failed.UploadTaskId);
+        Assert.Equal(fixture.Note.CurrentVersionId, failed.LastVersionId);
+        Assert.Equal(fixture.Source, failed.UploadSourceSha256);
+        Assert.Equal(1_048_576, failed.UploadPartSize);
+        AssertConfirmedParts(fixture.Confirmed, failed.ConfirmedUploadParts);
+
+        handler.BeginResponseMutator = null;
+        handler.UploadedPartsForFile = index => index == 0 ? new[] { 0 } : Array.Empty<int>();
+        handler.ResetCounts();
+        var retried = await service.UploadVersionAsync(
+            fixture.Note.NoteId,
+            fixture.Note.CurrentVersionId,
+            userConfirmedStorage: true);
+
+        Assert.Equal("Uploaded", retried.Upload.Phase);
+        Assert.Equal(1, handler.BeginUploads);
+        Assert.Equal(2, handler.PartUploads);
+        Assert.Equal(new[] { 1, 2 }, handler.PartIndexes.ToArray());
+        Assert.Equal(1, handler.CompleteUploads);
+        var uploaded = await new LocalNoteStore(_root).LoadCloudBindingAsync(
+            fixture.Note.NoteId, ServerUrl, AccountId);
+        Assert.NotNull(uploaded);
+        Assert.Equal("Uploaded", uploaded!.Phase);
+        Assert.Equal(fixture.TaskId, uploaded.UploadTaskId);
+        Assert.Equal(fixture.Source, uploaded.UploadSourceSha256);
+    }
+
+    [Fact]
+    public async Task PartialBeginResponseAfterAValidFileDoesNotOverwriteTheCarriedPartReceipt()
+    {
+        var fixture = await CreatePausedUploadFixtureAsync("部分 Begin 后项失败");
+        var handler = new NoteCloudHandler(fixture.Bundle)
+        {
+            BeginResponseMutator = upload =>
+            {
+                upload.Limits.PartSizeBytes = 524_288;
+                upload.Files[^1].PartCount = 2;
+                return upload;
+            },
+        };
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        var service = new CloudNoteMaterialService(
+            api,
+            fixture.Store,
+            () => new CloudNoteAccountScope(ServerUrl, AccountId));
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            service.UploadVersionAsync(
+                fixture.Note.NoteId,
+                fixture.Note.CurrentVersionId,
+                userConfirmedStorage: true));
+        Assert.Contains("分片数量", error.Message, StringComparison.Ordinal);
+
+        var failed = await new LocalNoteStore(_root).LoadCloudBindingAsync(
+            fixture.Note.NoteId, ServerUrl, AccountId);
+        Assert.NotNull(failed);
+        Assert.Equal("Failed", failed!.Phase);
+        Assert.Equal(fixture.TaskId, failed.UploadTaskId);
+        Assert.Equal(fixture.Note.CurrentVersionId, failed.LastVersionId);
+        Assert.Equal(fixture.Source, failed.UploadSourceSha256);
+        Assert.Equal(1_048_576, failed.UploadPartSize);
+        AssertConfirmedParts(fixture.Confirmed, failed.ConfirmedUploadParts);
+        Assert.Equal(0, handler.PartUploads);
+        Assert.Equal(0, handler.CompleteUploads);
+    }
+
+    [Fact]
+    public async Task ExitCancellationDuringBundleBuildKeepsTheCarriedPartReceipt()
+    {
+        // Many materials make the bundle build yield after UploadVersionAsync
+        // has returned, so the exit pause is observed inside BuildAsync before
+        // the carried receipt could be copied by the old implementation.
+        var fixture = await CreatePausedUploadFixtureAsync(
+            "构建阶段退出取消",
+            extraPhotos: 512);
+        var handler = new NoteCloudHandler(fixture.Bundle);
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-test-token");
+        var service = new CloudNoteMaterialService(
+            api,
+            fixture.Store,
+            () => new CloudNoteAccountScope(ServerUrl, AccountId));
+
+        var upload = service.UploadVersionAsync(
+            fixture.Note.NoteId,
+            fixture.Note.CurrentVersionId,
+            userConfirmedStorage: true);
+        await service.PrepareUploadsForExitAsync(
+            new CancellationTokenSource(TimeSpan.FromSeconds(30)).Token);
+        await Record.ExceptionAsync(() => upload);
+
+        Assert.Equal(0, handler.BeginUploads);
+        var paused = await new LocalNoteStore(_root).LoadCloudBindingAsync(
+            fixture.Note.NoteId, ServerUrl, AccountId);
+        Assert.NotNull(paused);
+        Assert.Equal("PausedForExit", paused!.Phase);
+        Assert.Equal(fixture.TaskId, paused.UploadTaskId);
+        Assert.Equal(fixture.Note.CurrentVersionId, paused.LastVersionId);
+        Assert.Equal(fixture.Source, paused.UploadSourceSha256);
+        Assert.Equal(1_048_576, paused.UploadPartSize);
+        AssertConfirmedParts(fixture.Confirmed, paused.ConfirmedUploadParts);
+    }
+
+    [Fact]
     public async Task NaturalTokenRenewalKeepsThePinnedOperationScope()
     {
         var store = new LocalNoteStore(_root);
@@ -1344,6 +1480,91 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         return Convert.ToHexString(SHA256.HashData([.. input, .. manifest]));
     }
 
+    private async Task<PausedUploadFixture> CreatePausedUploadFixtureAsync(
+        string title,
+        int extraPhotos = 0)
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync(title);
+        note = await store.SaveAsync(note.NoteId, note.Title, "固定版本正文");
+        var photoCount = 1 + extraPhotos;
+        var photos = new List<MemoryStream>();
+        try
+        {
+            var inputs = new List<LocalNoteMaterialInput>(photoCount);
+            for (var index = 0; index < photoCount; index++)
+            {
+                var photo = new MemoryStream(OnePixelPng);
+                photos.Add(photo);
+                inputs.Add(new LocalNoteMaterialInput(
+                    photo,
+                    $"原件 {index}.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"));
+            }
+
+            note = await store.AddMaterialsAsync(
+                note.NoteId,
+                inputs);
+        }
+        finally
+        {
+            foreach (var photo in photos)
+            {
+                photo.Dispose();
+            }
+        }
+
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        Assert.Equal(2 + photoCount, bundle.Files.Count);
+        var source = SourceDigest(bundle);
+        var taskId = Guid.NewGuid();
+        var confirmed = bundle.Files
+            .Select((_, index) => index)
+            .ToDictionary(
+                index => index,
+                index => index == 0 ? new[] { 0 } : Array.Empty<int>());
+        await store.SaveCloudBindingAsync(new LocalNoteCloudBinding
+        {
+            NoteId = note.NoteId,
+            ServerUrl = ServerUrl,
+            AccountId = AccountId,
+            LastVersionId = note.CurrentVersionId,
+            Phase = "PausedForExit",
+            UpdatedAt = DateTimeOffset.UtcNow,
+            UploadTaskId = taskId,
+            UploadAttemptId = Guid.NewGuid(),
+            UploadSourceSha256 = source,
+            UploadPartSize = 1_048_576,
+            ConfirmedUploadParts = confirmed,
+        });
+        return new PausedUploadFixture(store, note, bundle, taskId, confirmed, source);
+    }
+
+    private static void AssertConfirmedParts(
+        IReadOnlyDictionary<int, int[]> expected,
+        IReadOnlyDictionary<int, int[]>? actual)
+    {
+        Assert.NotNull(actual);
+        Assert.Equal(expected.Keys.Order().ToArray(), actual!.Keys.Order().ToArray());
+        foreach (var (fileIndex, indexes) in expected)
+        {
+            Assert.True(
+                actual.TryGetValue(fileIndex, out var persisted),
+                $"本机回执缺少文件 {fileIndex} 的已确认分片：{actual.Count} 项");
+            Assert.Equal(indexes, persisted);
+        }
+    }
+
+    private sealed record PausedUploadFixture(
+        LocalNoteStore Store,
+        LocalNoteDocument Note,
+        ServerNoteMaterialBundle Bundle,
+        Guid TaskId,
+        Dictionary<int, int[]> Confirmed,
+        string Source);
+
     private static async Task<string> HashAsync(Stream stream)
         => Convert.ToHexString(await SHA256.HashDataAsync(stream)).ToLowerInvariant();
 
@@ -1365,6 +1586,7 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         public Func<CancellationToken, Task>? BeforeBeginResponse { get; set; }
         public Func<int, CancellationToken, Task>? BeforePart { get; set; }
         public Func<int, IReadOnlyList<int>>? UploadedPartsForFile { get; set; }
+        public Func<NoteMaterialUploadDto, NoteMaterialUploadDto>? BeginResponseMutator { get; set; }
         public Action? AfterPartUploaded { get; set; }
         public string? LastAuthorization { get; private set; }
 
@@ -1411,6 +1633,10 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
                 BeginNoteIds.Add(document.RootElement.GetProperty("noteId").GetString()!);
                 _baseVersionId = document.RootElement.GetProperty("baseVersionId").GetString();
                 _current = UploadDto(phase: "Uploading");
+                if (BeginResponseMutator is not null)
+                {
+                    _current = BeginResponseMutator(_current);
+                }
                 return JsonResponse(new NoteMaterialUploadDtoApiResponse
                 {
                     Code = 0,

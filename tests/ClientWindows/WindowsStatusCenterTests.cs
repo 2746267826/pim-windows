@@ -963,6 +963,82 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task M04RegistryBackendConfigWriteFailureRestoresTheOriginalRegistration(
+        bool initiallyEnabled)
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = initiallyEnabled;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.RegistryRegistered = initiallyEnabled;
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+                    Assert.Equal(
+                        initiallyEnabled,
+                        statusWindow.AutoStartCheckBox.IsChecked == true);
+
+                    statusWindow.AutoStartCheckBox.IsChecked = !initiallyEnabled;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(
+                        initiallyEnabled,
+                        tasks.RegistryRegistered);
+                    Assert.Equal(
+                        initiallyEnabled ? "Enabled" : "Disabled",
+                        tasks.DescribeRegistryState());
+                    Assert.Equal(initiallyEnabled, DaemonConfig.Load().AutoStart);
+                    Assert.Equal(
+                        initiallyEnabled,
+                        statusWindow.AutoStartCheckBox.IsChecked == true);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows
+                                 .OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
     [Fact]
     public async Task StatusWindowSavesAutoStartAndNewTargetBeforeProbeCommit_KeepsLatestState()
     {
@@ -3677,6 +3753,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         private readonly bool? _previousProbeSchtasksAvailability;
         private readonly object _registryGate = new();
         private readonly List<bool> _registryWrites = [];
+        private bool _registryRegistered;
         private int _registryReads;
         private int _legacyCleanupCalls;
 
@@ -3709,12 +3786,16 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 lock (_registryGate)
                 {
                     _registryWrites.Add(enabled);
+                    _registryRegistered = enabled;
                 }
             };
             TaskSchedulerAutoStartManager.TestIsRegistryRegistered = () =>
             {
                 Interlocked.Increment(ref _registryReads);
-                return false;
+                lock (_registryGate)
+                {
+                    return _registryRegistered;
+                }
             };
             TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries = () =>
             {
@@ -3727,6 +3808,25 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         public int RegistryReads => Volatile.Read(ref _registryReads);
 
         public int LegacyCleanupCalls => Volatile.Read(ref _legacyCleanupCalls);
+
+        public bool RegistryRegistered
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryRegistered;
+                }
+            }
+
+            set
+            {
+                lock (_registryGate)
+                {
+                    _registryRegistered = value;
+                }
+            }
+        }
 
         public IReadOnlyList<bool> RegistryWrites
         {
@@ -3741,6 +3841,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public string DescribeRegistryWrites()
             => "[" + string.Join(",", RegistryWrites.Select(value => value ? "true" : "false")) + "]";
+
+        public string DescribeRegistryState()
+            => RegistryRegistered ? "Enabled" : "Disabled";
 
         public void Dispose()
         {
