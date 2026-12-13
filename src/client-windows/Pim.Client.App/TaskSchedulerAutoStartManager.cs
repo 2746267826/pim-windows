@@ -614,9 +614,10 @@ public static class TaskSchedulerAutoStartManager
         string[] valueNames;
         try
         {
-            valueNames = TestRegistryKeyReader.TestGetValueNames?.Invoke()
+            var getValueNames = TestRegistryKeyReader.TestGetValueNames
                 ?? throw new InvalidOperationException(
                     "Test registry reader is incomplete.");
+            valueNames = getValueNames();
         }
         catch (Exception ex)
         {
@@ -633,9 +634,10 @@ public static class TaskSchedulerAutoStartManager
         RegistryValueKind kind;
         try
         {
-            kind = TestRegistryKeyReader.TestGetValueKind?.Invoke()
+            var getValueKind = TestRegistryKeyReader.TestGetValueKind
                 ?? throw new InvalidOperationException(
                     "Test registry reader is incomplete.");
+            kind = getValueKind();
         }
         catch (Exception ex)
         {
@@ -654,9 +656,10 @@ public static class TaskSchedulerAutoStartManager
         object? value;
         try
         {
-            value = TestRegistryKeyReader.TestGetValue?.Invoke()
+            var getValue = TestRegistryKeyReader.TestGetValue
                 ?? throw new InvalidOperationException(
                     "Test registry reader is incomplete.");
+            value = getValue();
         }
         catch (Exception ex)
         {
@@ -675,9 +678,10 @@ public static class TaskSchedulerAutoStartManager
         RegistryValueKind afterKind;
         try
         {
-            afterKind = TestRegistryKeyReader.TestGetValueKind?.Invoke()
+            var getValueKindAfter = TestRegistryKeyReader.TestGetValueKind
                 ?? throw new InvalidOperationException(
                     "Test registry reader is incomplete.");
+            afterKind = getValueKindAfter();
         }
         catch (ArgumentException)
         {
