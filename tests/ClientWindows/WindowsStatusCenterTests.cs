@@ -4276,11 +4276,17 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
                     if (!IsSupportedKind(_registryKind))
                     {
-                        // .NET RegistryKey.GetValue(name, null, ...) returns the
-                        // supplied default for unhandled kinds such as binary
-                        // data. Model that here: the value exists, but the
-                        // default-valued read yields null.
-                        return RegistryAutoStartSnapshot.Absent;
+                        // Production first proves existence and reads the kind
+                        // before asking for a string. The test seam is below
+                        // that strict validation, so hand the raw classified
+                        // snapshot upward and let NormalizeRegistrySnapshot
+                        // reject it as Unknown. Returning Absent here would
+                        // model the old GetValue-default shortcut, not the
+                        // product's strict read.
+                        return new RegistryAutoStartSnapshot(
+                            Exists: true,
+                            Value: _registryValue,
+                            Kind: _registryKind);
                     }
 
                     return SnapshotForKind(_registryValue, _registryKind);
