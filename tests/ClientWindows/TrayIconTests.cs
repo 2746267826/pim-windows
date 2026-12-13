@@ -839,7 +839,7 @@ public sealed class TrayExitConfirmationTests(
                                 accept ? (nint)IdYes : (nint)IdNo,
                                 button))
                         {
-                            _answers.TryDequeue(out _);
+                            _answers.TryDequeue(out var ignoredAnswer);
                             Interlocked.Increment(ref _confirmations);
                             if (!accept)
                             {
