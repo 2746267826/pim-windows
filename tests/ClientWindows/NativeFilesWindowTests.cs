@@ -328,7 +328,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     public async Task WorkbenchFiles_RejectsReplacedFolderAndRestoresTheSameId()
     {
         var root = Directory.CreateTempSubdirectory("pim-files-folder-replaced-");
-        using var handler = new FolderIdentityHandler { OriginalIsEmpty = true };
+        using var handler = new FolderIdentityHandler { OriginalIsEmpty = true, ReplacementIsEmpty = true };
         try
         {
             var api = new ApiClient(() => handler);
@@ -376,6 +376,178 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     AssertRequest(restored, FolderIdentityHandler.FolderId, FolderIdentityHandler.FolderPath, 1,
                         200, 0, FolderIdentityHandler.FolderId, 0);
                     TraceFolderStep("restored", restored, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_RejectsOmittedFolderIdEmptyPageAfterConfirmingTheFolder()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-folder-omitted-empty-");
+        using var handler = new FolderIdentityHandler
+        {
+            OmitFolderId = true,
+            ReplacementIsEmpty = true,
+            RestoreOwnerAfterOmittedEmptyPage = true,
+        };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+                    await WaitUntil(() => rows.Items.Count == 1, "根目录中的 F");
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    Assert.Equal(FolderIdentityHandler.FolderId, rows.SelectedValue);
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => rows.Items.Count == 1
+                        && status.Text == "已载入 1 项，共 1 项。", "F 最初有子项");
+                    var initial = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    AssertRequest(initial, FolderIdentityHandler.FolderId, FolderIdentityHandler.FolderPath, 1,
+                        200, 0, null, 1);
+                    TraceFolderStep("initial-child", initial, files, rows, status);
+                    await ClickAsync(files, "ParentButton");
+                    await WaitUntil(() => rows.Items.Count == 1
+                        && Control<TextBlock>(files, "DirectoryText").Text == "/", "返回根目录");
+
+                    // F has a child. An empty G temporarily owns the same path and answers
+                    // without folderId; the handler restores F before the parent listing runs.
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    handler.CurrentOwner = FolderIdentityHandler.Owner.Replacement;
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => status.Text.Contains("目录归属未确认")
+                        || status.Text == "已载入 0 项，共 0 项。", "缺 folderId 空页结果");
+                    var confirmation = handler.LastConfirmation;
+                    Assert.NotNull(confirmation);
+                    Assert.Equal(FolderIdentityHandler.FolderName, confirmation.Query);
+                    Assert.Equal(1, confirmation.ItemCount);
+                    Assert.Contains("目录归属未确认", status.Text);
+                    Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
+                    Assert.Empty(rows.Items);
+                    var rejected = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    AssertRequest(rejected, FolderIdentityHandler.FolderId, FolderIdentityHandler.FolderPath, 1,
+                        200, 0, null, 0);
+                    TraceFolderStep("omitted-empty-page", rejected, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_KeepsRootRowsWhenLaterPageReturnsPlainNotFound()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-root-404-");
+        using var handler = new FolderIdentityHandler { RootPages = 2 };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+                    await WaitUntil(() => status.Text == "已载入 1 项，共 2 项。", "根目录第一页");
+                    var first = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    AssertRequest(first, null, "/", 1, 200, 0, null, 1);
+                    TraceFolderStep("root-page-1", first, files, rows, status);
+
+                    handler.RootFailureStatus = HttpStatusCode.NotFound;
+                    handler.RootFailureCode = 5304;
+                    handler.RootFailurePage = 2;
+                    handler.RootFailureCorrelationId = "k03-root-page-2-404";
+                    await ClickAsync(files, "MoreButton");
+                    await WaitUntil(() => status.Text.Contains("失败"), "根目录第二页 404");
+                    Assert.Contains("文件或目录已移动或删除", status.Text);
+                    Assert.DoesNotContain("目录已移动、删除或被替换", status.Text);
+                    Assert.Single(rows.Items);
+                    Assert.Equal("/", Control<TextBlock>(files, "DirectoryText").Text);
+                    Assert.Equal(Visibility.Visible, Control<Button>(files, "MoreButton").Visibility);
+                    var failed = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    AssertRequest(failed, null, "/", 2, 404, 5304, null, 0);
+                    TraceFolderStep("root-page-2-404", failed, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_KeepsRootRowsWhenLaterPageReturnsPlainConflict()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-root-409-");
+        using var handler = new FolderIdentityHandler { RootPages = 2 };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+                    await WaitUntil(() => status.Text == "已载入 1 项，共 2 项。", "根目录第一页");
+                    var first = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    AssertRequest(first, null, "/", 1, 200, 0, null, 1);
+                    TraceFolderStep("root-page-1", first, files, rows, status);
+
+                    handler.RootFailureStatus = HttpStatusCode.Conflict;
+                    handler.RootFailureCode = 40901;
+                    handler.RootFailurePage = 2;
+                    handler.RootFailureCorrelationId = "k03-root-page-2-409";
+                    await ClickAsync(files, "MoreButton");
+                    await WaitUntil(() => status.Text.Contains("失败"), "根目录第二页 409");
+                    Assert.Contains("文件服务返回 HTTP 409", status.Text);
+                    Assert.DoesNotContain("同路径", status.Text);
+                    Assert.DoesNotContain("已清除不可信条目", status.Text);
+                    Assert.Single(rows.Items);
+                    Assert.Equal("/", Control<TextBlock>(files, "DirectoryText").Text);
+                    Assert.Equal(Visibility.Visible, Control<Button>(files, "MoreButton").Visibility);
+                    var failed = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    AssertRequest(failed, null, "/", 2, 409, 40901, null, 0);
+                    TraceFolderStep("root-page-2-409", failed, files, rows, status);
                 }
                 finally
                 {
@@ -797,10 +969,17 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
 
         public Owner CurrentOwner { get; set; } = Owner.Original;
         public int FolderPages { get; set; } = 1;
+        public int RootPages { get; set; } = 1;
         public bool IncludeWrongParent { get; set; }
         public bool OriginalIsEmpty { get; set; }
+        public bool ReplacementIsEmpty { get; set; }
         public bool OmitFolderId { get; set; }
+        public bool RestoreOwnerAfterOmittedEmptyPage { get; set; }
         public bool HoldNextPage { get; set; }
+        public HttpStatusCode? RootFailureStatus { get; set; }
+        public int? RootFailureCode { get; set; }
+        public int RootFailurePage { get; set; } = 2;
+        public string? RootFailureCorrelationId { get; set; }
         public TaskCompletionSource HeldStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -811,6 +990,17 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 lock (_gate)
                 {
                     return _requests.LastOrDefault(request => !request.Confirmation);
+                }
+            }
+        }
+
+        public FolderRequest? LastConfirmation
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _requests.LastOrDefault(request => request.Confirmation);
                 }
             }
         }
@@ -881,10 +1071,38 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
 
         private HttpResponseMessage RootPage(int page)
         {
-            object[] items = CurrentOwner == Owner.Missing
-                ? []
-                : [FolderItem(CurrentOwner)];
-            return Page("/", null, null, false, page, null, items);
+            if (RootFailureStatus is { } failureStatus && page == RootFailurePage)
+            {
+                lock (_gate)
+                {
+                    _requests.Add(new FolderRequest(
+                        "/", null, null, false, page, (int)failureStatus, RootFailureCode, null, 0));
+                }
+                var failure = Failure(failureStatus, RootFailureCode ?? 0, "root page failed");
+                if (RootFailureCorrelationId is not null)
+                    failure.Headers.Add("X-Correlation-Id", RootFailureCorrelationId);
+                return failure;
+            }
+
+            object[] items;
+            int pages;
+            int total;
+            if (RootPages > 1)
+            {
+                if (page == 2)
+                    items = [RootFileItem()];
+                else
+                    items = CurrentOwner == Owner.Missing ? [] : [FolderItem(CurrentOwner)];
+                pages = 2;
+                total = 2;
+            }
+            else
+            {
+                items = CurrentOwner == Owner.Missing ? [] : [FolderItem(CurrentOwner)];
+                pages = 1;
+                total = items.Length;
+            }
+            return Page("/", null, null, false, page, null, items, pages, total);
         }
 
         private HttpResponseMessage Confirmation(string keyword, int page)
@@ -907,12 +1125,14 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     Owner.Replacement => ReplacementItems(page),
                     _ => Array.Empty<object>(),
                 };
+                if (RestoreOwnerAfterOmittedEmptyPage && CurrentOwner == Owner.Replacement && items.Length == 0)
+                    CurrentOwner = Owner.Original;
                 return Page(FolderPath, expected, null, false, page, null, items);
             }
 
             if (expected == FolderId)
             {
-                if (CurrentOwner == Owner.Replacement) return Conflict(expected, page);
+                if (CurrentOwner == Owner.Replacement) return Conflict(expected, page, ReplacementItems(page).Length);
                 if (CurrentOwner == Owner.Missing) return Missing(expected, page);
                 if (HoldNextPage)
                 {
@@ -950,6 +1170,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
 
         private object[] ReplacementItems(int page)
         {
+            if (ReplacementIsEmpty) return [];
             if (FolderPages > 1 && page == 2) return [];
             return [FileItem(ReplacementFileId, "g.txt", ReplacementExternalId)];
         }
@@ -961,10 +1182,12 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
             bool confirmation,
             int page,
             string? responseFolderId,
-            object[] items)
+            object[] items,
+            int? totalPages = null,
+            int? totalCount = null)
         {
-            var pages = FolderPages > 1 && !confirmation && path == FolderPath ? 2 : 1;
-            var total = Total(path, items);
+            var pages = totalPages ?? (FolderPages > 1 && !confirmation && path == FolderPath ? 2 : 1);
+            var total = totalCount ?? Total(path, items);
             lock (_gate)
             {
                 _requests.Add(new FolderRequest(
@@ -991,12 +1214,12 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
             return items.Length;
         }
 
-        private HttpResponseMessage Conflict(string? expectedFolderId, int page)
+        private HttpResponseMessage Conflict(string? expectedFolderId, int page, int itemCount = 0)
         {
             lock (_gate)
             {
                 _requests.Add(new FolderRequest(
-                    FolderPath, expectedFolderId, null, false, page, 409, 40901, null, 0));
+                    FolderPath, expectedFolderId, null, false, page, 409, 40901, null, itemCount));
             }
             return Failure(HttpStatusCode.Conflict, 40901, "folder replaced");
         }
@@ -1057,6 +1280,24 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
             itemType = "file",
             name,
             path = FolderPath + "/" + name,
+            mimeType = "text/plain",
+            size = 33L,
+            indexStatus = "indexed",
+            isDeleted = false,
+            createdAt = Timestamp,
+            modifiedAt = Timestamp,
+            syncedAt = Timestamp,
+        };
+
+        private static object RootFileItem() => new
+        {
+            id = "dddddddd-0000-0000-0000-000000000030",
+            providerId = ProviderId,
+            externalFileId = "file-root",
+            parentExternalFileId = "root",
+            itemType = "file",
+            name = "k03-root.txt",
+            path = "/k03-root.txt",
             mimeType = "text/plain",
             size = 33L,
             indexStatus = "indexed",
