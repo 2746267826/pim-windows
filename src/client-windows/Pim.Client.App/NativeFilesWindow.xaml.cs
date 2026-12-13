@@ -18,6 +18,7 @@ public partial class NativeFilesWindow : Window
     private readonly AuthService _auth;
     private readonly ApiClient _api;
     private readonly ObservableCollection<FileRow> _rows = new();
+    private readonly HashSet<Guid> _foldersWithChildren = [];
     private FolderTarget? _directory;
     private CancellationTokenSource? _pending;
     private bool _readingPreview;
@@ -276,7 +277,11 @@ public partial class NativeFilesWindow : Window
                 folder = await ConfirmFolderAsync(sourceId, folder, token);
                 CheckCurrent(token);
                 _directory = folder;
-                if (result.Items.Count == 0)
+                // A legacy server can prove the folder is still present, but not that an
+                // unidentifiable empty page belongs to it. Once this window has seen F with
+                // children, such a page may be G's replacement and must not replace F's state.
+                // A folder that has never had children keeps the legacy empty-folder behavior.
+                if (result.Items.Count == 0 && _foldersWithChildren.Contains(selected))
                     throw new DirectoryIdentityException(
                         "目录归属未确认：服务未返回目录标识，且空页没有子项可核实归属。请刷新或返回上一级重新选择。");
             }
@@ -296,6 +301,8 @@ public partial class NativeFilesWindow : Window
                 || string.IsNullOrEmpty(item.Path) || ParentPathOf(item.Path) != folder.Path)
                 throw new DirectoryIdentityException();
         }
+        if (expectedFolderId is { } nonEmptyFolder && result.Items.Count > 0)
+            _foldersWithChildren.Add(nonEmptyFolder);
         return result;
     }
 
