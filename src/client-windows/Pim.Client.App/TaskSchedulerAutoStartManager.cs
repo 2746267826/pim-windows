@@ -271,16 +271,36 @@ public static class TaskSchedulerAutoStartManager
 
     internal readonly record struct RegistryAutoStartSnapshot(
         bool Exists,
-        string? Value)
+        string? Value,
+        RegistryValueKind Kind)
     {
-        public static RegistryAutoStartSnapshot Existing(string value)
+        public static RegistryAutoStartSnapshot Existing(
+            string value,
+            RegistryValueKind kind)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(value);
-            return new RegistryAutoStartSnapshot(Exists: true, Value: value);
+            if (!IsSupportedRegistryValueKind(kind))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(kind),
+                    kind,
+                    "Only registry string values can be restored as auto-start commands.");
+            }
+
+            return new RegistryAutoStartSnapshot(
+                Exists: true,
+                Value: value,
+                Kind: kind);
         }
 
+        public static RegistryAutoStartSnapshot Existing(string value)
+            => Existing(value, RegistryValueKind.String);
+
         public static RegistryAutoStartSnapshot Absent
-            => new(Exists: false, Value: null);
+            => new(
+                Exists: false,
+                Value: null,
+                Kind: RegistryValueKind.None);
     }
 
     /// <summary>
@@ -394,11 +414,18 @@ public static class TaskSchedulerAutoStartManager
 
         return snapshot.Exists
             && AppLaunchCommand.IsDaemonRunEntry(
-                snapshot.Value,
+                ResolveRegistryCommand(snapshot),
                 ExecutablePath)
             ? ScheduledTaskState.Enabled
             : ScheduledTaskState.Disabled;
     }
+
+    private static string? ResolveRegistryCommand(
+        RegistryAutoStartSnapshot snapshot)
+        => snapshot.Exists
+            && snapshot.Kind == RegistryValueKind.ExpandString
+                ? Environment.ExpandEnvironmentVariables(snapshot.Value!)
+                : snapshot.Value;
 
     private static RegistryAutoStartSnapshot? ReadRegistryAutoStartSnapshot()
     {
@@ -421,7 +448,12 @@ public static class TaskSchedulerAutoStartManager
 
             const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
             using var key = Registry.CurrentUser.OpenSubKey(run);
-            var value = key?.GetValue(
+            if (key is null)
+            {
+                return RegistryAutoStartSnapshot.Absent;
+            }
+
+            var value = key.GetValue(
                 "PIM",
                 null,
                 RegistryValueOptions.DoNotExpandEnvironmentNames);
@@ -437,7 +469,15 @@ public static class TaskSchedulerAutoStartManager
                 return null;
             }
 
-            return RegistryAutoStartSnapshot.Existing(commandLine);
+            var kind = key.GetValueKind("PIM");
+            if (!IsSupportedRegistryValueKind(kind))
+            {
+                Logger.Warn(
+                    $"Registry auto-start value has unsupported kind {kind}.");
+                return null;
+            }
+
+            return RegistryAutoStartSnapshot.Existing(commandLine, kind);
         }
         catch (Exception ex)
         {
@@ -450,21 +490,31 @@ public static class TaskSchedulerAutoStartManager
         RegistryAutoStartSnapshot? snapshot)
         => snapshot is { Exists: false, Value: null } absent
             ? absent
-            : snapshot is { Exists: true, Value: not null } present
+            : (snapshot is { Exists: true, Value: not null } present
+                && IsSupportedRegistryValueKind(present.Kind))
                 ? present
                 : null;
 
     private static bool IsValidRegistrySnapshot(RegistryAutoStartSnapshot snapshot)
         => snapshot.Exists
             ? !string.IsNullOrWhiteSpace(snapshot.Value)
-            : snapshot.Value is null;
+                && IsSupportedRegistryValueKind(snapshot.Kind)
+            : snapshot.Value is null
+                && snapshot.Kind == RegistryValueKind.None;
 
     private static bool RegistrySnapshotsEqual(
         RegistryAutoStartSnapshot expected,
         RegistryAutoStartSnapshot actual)
         => expected.Exists == actual.Exists
             && (!expected.Exists
-                || string.Equals(expected.Value, actual.Value, StringComparison.Ordinal));
+                || (expected.Kind == actual.Kind
+                    && string.Equals(
+                        expected.Value,
+                        actual.Value,
+                        StringComparison.Ordinal)));
+
+    private static bool IsSupportedRegistryValueKind(RegistryValueKind kind)
+        => kind is RegistryValueKind.String or RegistryValueKind.ExpandString;
 
     private static bool TryWriteRegistryAutoStartSnapshot(
         RegistryAutoStartSnapshot snapshot)
@@ -486,7 +536,7 @@ public static class TaskSchedulerAutoStartManager
                     return false;
                 }
 
-                key.SetValue("PIM", snapshot.Value!, RegistryValueKind.String);
+                key.SetValue("PIM", snapshot.Value!, snapshot.Kind);
             }
             else
             {
