@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -420,30 +421,28 @@ public sealed class TrayExitConfirmationTests(
             .AddSingleton(processManager)
             .BuildServiceProvider();
         var previousServices = SwapServices(provider);
-        var previousRegistration = NativeTrackerService.TestHookRegistration;
-        var previousUnhook = NativeTrackerService.TestUnhook;
-        NativeTrackerService.TestHookRegistration = () => (new IntPtr(501), new IntPtr(502));
-        NativeTrackerService.TestUnhook = _ => false;
         try
         {
             tracker.UseExitOutbox(Path.Combine(root.FullName, "outbox"), () => null);
-            tracker.Start();
-            await WaitUntilAsync(
-                () => tracker.HookActive,
-                "Windows 采集钩子已经登记。",
-                TimeSpan.FromSeconds(15));
 
             await wpf.RunAsync(async () =>
             {
                 var dispatcher = Wpf.Application.Current.Dispatcher;
                 var app = CreateExitApp(dispatcher);
+                // Fail a stage that runs after the recording seal without
+                // touching process-wide hook seams shared with other tests.
+                typeof(App).GetField(
+                    "_heartbeatTask",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(
+                    app,
+                    Task.FromException(new IOException("合成的守护程序心跳失败。")));
                 var applicationField = typeof(Wpf.Application).GetField(
                     "_appInstance",
                     BindingFlags.Static | BindingFlags.NonPublic)!;
                 var previousApplication = applicationField.GetValue(null);
                 var window = new NativeNotesWindow();
                 using var tray = new TrayIcon();
-                using var responder = new TrayDialogResponder();
+                using var responder = new TrayDialogResponder(true, false, true);
                 try
                 {
                     window.Show();
@@ -471,7 +470,10 @@ public sealed class TrayExitConfirmationTests(
                             && responder.WarningCount >= 1
                             && !ExitInProgress(tray),
                         "首次退出应完成确认、录音封口并停在后续失败步骤。",
-                        TimeSpan.FromSeconds(30));
+                        TimeSpan.FromSeconds(30),
+                        () => responder.Describe()
+                            + $"; recording={recording.CurrentState.Phase}"
+                            + $"; exit={ExitInProgress(tray)}");
                     var afterFirst = await store.LoadAsync(note.NoteId);
                     Assert.Single(
                         afterFirst.Materials,
@@ -491,11 +493,15 @@ public sealed class TrayExitConfirmationTests(
                         () => responder.ConfirmationCount >= 2
                             || responder.WarningCount >= 2,
                         "第二次托盘退出必须有结果，不能没有确认也没有失败。",
-                        TimeSpan.FromSeconds(30));
+                        TimeSpan.FromSeconds(30),
+                        () => responder.Describe()
+                            + $"; recording={recording.CurrentState.Phase}");
                     await WaitUntilAsync(
                         () => !ExitInProgress(tray),
                         "第二次托盘退出已经结束。",
-                        TimeSpan.FromSeconds(30));
+                        TimeSpan.FromSeconds(30),
+                        () => responder.Describe()
+                            + $"; recording={recording.CurrentState.Phase}");
                     output.WriteLine(
                         $"A={firstRecordingId:N} B={secondRecordingId:N} "
                         + $"confirmations={responder.ConfirmationCount} "
@@ -531,7 +537,10 @@ public sealed class TrayExitConfirmationTests(
                             && responder.WarningCount >= 2
                             && !ExitInProgress(tray),
                         "第三次托盘退出应在针对录音 B 的新确认后处理 B。",
-                        TimeSpan.FromSeconds(30));
+                        TimeSpan.FromSeconds(30),
+                        () => responder.Describe()
+                            + $"; recording={recording.CurrentState.Phase}"
+                            + $"; exit={ExitInProgress(tray)}");
                     Assert.Equal(3, responder.ConfirmationCount);
                     Assert.Equal(1, responder.NoCount);
                     Assert.False(
@@ -565,8 +574,6 @@ public sealed class TrayExitConfirmationTests(
         }
         finally
         {
-            NativeTrackerService.TestHookRegistration = previousRegistration;
-            NativeTrackerService.TestUnhook = previousUnhook;
             SwapServices(previousServices);
             try
             {
@@ -670,14 +677,17 @@ public sealed class TrayExitConfirmationTests(
     private static async Task WaitUntilAsync(
         Func<bool> condition,
         string description,
-        TimeSpan timeout)
+        TimeSpan timeout,
+        Func<string>? details = null)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (!condition())
         {
             if (DateTime.UtcNow >= deadline)
             {
-                throw new Xunit.Sdk.XunitException($"等待超时：{description}");
+                throw new Xunit.Sdk.XunitException(
+                    $"等待超时：{description}"
+                    + (details is null ? string.Empty : $"；现场：{details()}"));
             }
 
             await Task.Delay(20);
@@ -732,12 +742,15 @@ public sealed class TrayExitConfirmationTests(
         private readonly CancellationTokenSource _stop = new();
         private readonly Thread _thread;
         private readonly Dictionary<IntPtr, string> _handled = [];
+        private readonly ConcurrentQueue<bool> _answers;
         private int _confirmations;
         private int _warnings;
         private int _no;
 
-        public TrayDialogResponder()
+        public TrayDialogResponder(params bool[] answers)
         {
+            _answers = new ConcurrentQueue<bool>(
+                answers.Length == 0 ? new[] { true } : answers);
             _thread = new Thread(Run)
             {
                 IsBackground = true,
@@ -749,6 +762,30 @@ public sealed class TrayExitConfirmationTests(
         public int ConfirmationCount => Volatile.Read(ref _confirmations);
         public int WarningCount => Volatile.Read(ref _warnings);
         public int NoCount => Volatile.Read(ref _no);
+
+        public string Describe()
+        {
+            var dialogs = new List<string>();
+            EnumWindows((window, _) =>
+            {
+                if (IsWindowVisible(window)
+                    && string.Equals(
+                        ReadWindowText(window),
+                        "PIM",
+                        StringComparison.Ordinal)
+                    && GetWindowThreadProcessId(window, out var processId) != 0
+                    && processId == (uint)Environment.ProcessId)
+                {
+                    dialogs.Add(
+                        $"0x{window.ToInt64():X}:{ReadDialogText(window)}");
+                }
+
+                return true;
+            }, IntPtr.Zero);
+            return $"confirmations={ConfirmationCount}; warnings={WarningCount}; "
+                + $"no={NoCount}; answers={_answers.Count}; "
+                + $"dialogs=[{string.Join(" | ", dialogs)}]";
+        }
 
         public void Dispose()
         {
@@ -791,18 +828,23 @@ public sealed class TrayExitConfirmationTests(
                     if (text.Contains("确定退出", StringComparison.Ordinal))
                     {
                         var number = Volatile.Read(ref _confirmations) + 1;
+                        var accept = _answers.Count == 0 || _answers.Peek();
                         var button = GetDlgItem(
                             window,
-                            number == 1 ? IdYes : IdNo);
+                            accept ? IdYes : IdNo);
                         if (button != IntPtr.Zero
                             && PostMessage(
                                 window,
                                 WmCommand,
-                                number == 1 ? (nint)IdYes : (nint)IdNo,
+                                accept ? (nint)IdYes : (nint)IdNo,
                                 button))
                         {
+                            if (_answers.Count > 0)
+                            {
+                                _answers.Dequeue();
+                            }
                             Interlocked.Increment(ref _confirmations);
-                            if (number > 1)
+                            if (!accept)
                             {
                                 Interlocked.Increment(ref _no);
                             }
