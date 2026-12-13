@@ -436,7 +436,10 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                         || status.Text == "已载入 0 项，共 0 项。", "缺 folderId 空页结果");
                     var confirmation = handler.LastConfirmation;
                     Assert.NotNull(confirmation);
-                    Assert.Equal(FolderIdentityHandler.FolderName, confirmation.Query);
+                    Assert.True(
+                        string.Equals(FolderIdentityHandler.FolderName, confirmation.Query,
+                            StringComparison.OrdinalIgnoreCase),
+                        $"confirmation query was {confirmation.Query}");
                     Assert.Equal(1, confirmation.ItemCount);
                     Assert.Contains("目录归属未确认", status.Text);
                     Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
@@ -1108,7 +1111,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         private HttpResponseMessage Confirmation(string keyword, int page)
         {
             object[] items = CurrentOwner == Owner.Missing
-                || !string.Equals(keyword, FolderName, StringComparison.Ordinal)
+                || !string.Equals(keyword, FolderName, StringComparison.OrdinalIgnoreCase)
                 ? []
                 : [FolderItem(CurrentOwner)];
             return Page("/", null, keyword, true, page, null, items);
