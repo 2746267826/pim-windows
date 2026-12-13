@@ -1336,31 +1336,43 @@ internal sealed class DiagnosticExportService
         {
             case JsonValueKind.Object:
                 writer.WriteStartObject();
-                var usedNames = new HashSet<string>(StringComparer.Ordinal);
+                var reservedNames = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (!IsSensitiveName(property.Name) || IsCanonicalSensitiveName(property.Name))
+                    {
+                        reservedNames.Add(property.Name);
+                    }
+                }
+
+                var generatedNames = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var property in element.EnumerateObject())
                 {
                     if (IsSensitiveName(property.Name))
                     {
-                        var redactedName = property.Name;
-                        if (!IsCanonicalSensitiveName(property.Name))
+                        if (IsCanonicalSensitiveName(property.Name))
                         {
-                            redactedName = Redacted;
-                            for (var suffix = 2; !usedNames.Add(redactedName); suffix++)
-                            {
-                                redactedName = Redacted + "-" + suffix;
-                            }
+                            writer.WritePropertyName(property.Name);
                         }
                         else
                         {
-                            usedNames.Add(redactedName);
+                            var suffix = 1;
+                            string redactedName;
+                            do
+                            {
+                                redactedName = suffix == 1 ? Redacted : Redacted + "-" + suffix;
+                                suffix++;
+                            }
+                            while (reservedNames.Contains(redactedName)
+                                   || !generatedNames.Add(redactedName));
+
+                            writer.WritePropertyName(redactedName);
                         }
 
-                        writer.WritePropertyName(redactedName);
                         writer.WriteStringValue(Redacted);
                     }
                     else
                     {
-                        usedNames.Add(property.Name);
                         writer.WritePropertyName(property.Name);
                         WriteRedacted(property.Value, writer);
                     }
