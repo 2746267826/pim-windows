@@ -213,17 +213,27 @@ public sealed partial class CloudNoteMaterialService
             throw new InvalidOperationException("暂停回执已被更新；不重放旧任务。");
         if (binding?.LastVersionId == versionId)
             ticket.TaskId = binding.UploadTaskId ?? binding.UploadAttemptId ?? ticket.TaskId;
+        // Keep the old server-confirmed part progress in the ticket before
+        // the bundle build. An exit pause can cancel this same fixed version
+        // during BuildAsync, before a Begin response exists; that pause must
+        // still write the old part size and indexes instead of a blank receipt.
+        var carriedReceipt = ticket.Resume ?? binding;
+        if (carriedReceipt is { UploadPartSize: > 0 }
+            && carriedReceipt.LastVersionId == versionId
+            && carriedReceipt.UploadSourceSha256 is not null)
+        {
+            ticket.CarriedPartSize = carriedReceipt.UploadPartSize;
+            ticket.CarriedParts = CloneParts(carriedReceipt.ConfirmedUploadParts);
+        }
         var bundle = await _builder.BuildAsync(noteId, versionId, cancellationToken);
         ticket.Source = SourceDigest(bundle);
         if (binding?.LastVersionId == versionId && binding.UploadSourceSha256 is { } expected && expected != ticket.Source)
             throw new InvalidDataException("固定版本与原上传任务的材料摘要不一致。");
-        var carriedReceipt = ticket.Resume ?? binding;
-        if (carriedReceipt is { UploadPartSize: > 0 }
-            && carriedReceipt.LastVersionId == versionId
-            && carriedReceipt.UploadSourceSha256 == ticket.Source)
+        if (ticket.CarriedPartSize is not null
+            && carriedReceipt?.UploadSourceSha256 != ticket.Source)
         {
-            ticket.CarriedPartSize = carriedReceipt.UploadPartSize;
-            ticket.CarriedParts = CloneParts(carriedReceipt.ConfirmedUploadParts);
+            ticket.CarriedPartSize = null;
+            ticket.CarriedParts = null;
         }
         RequireOperationCurrent(operation);
         if (binding is not null
@@ -348,7 +358,6 @@ public sealed partial class CloudNoteMaterialService
             {
                 throw new InvalidDataException("服务器返回了不受支持的材料分片大小；本机固定版本保持不变。");
             }
-            ticket.PartSize = partSize;
 
             if (upload.Files.Count != bundle.Files.Count
                 || upload.Files.Select(file => file.Index).Distinct().Count() != bundle.Files.Count)
@@ -362,6 +371,7 @@ public sealed partial class CloudNoteMaterialService
             // the first part. A pause can interrupt part 0 of the first file;
             // the receipt must still prove what the server already confirmed
             // for every other file in this exact fixed version.
+            var validatedParts = new Dictionary<int, HashSet<int>>();
             foreach (var serverFile in orderedFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -393,7 +403,17 @@ public sealed partial class CloudNoteMaterialService
                 {
                     throw new InvalidDataException("服务器返回了无效或重复的已完成分片索引。");
                 }
-                ticket.Parts[serverFile.Index] = uploaded;
+                validatedParts[serverFile.Index] = uploaded;
+            }
+
+            // Only a fully validated Begin response may replace the old
+            // receipt. Until every file and part index has passed, a failure
+            // must keep the carried part size and confirmed indexes intact.
+            ticket.PartSize = partSize;
+            ticket.Parts.Clear();
+            foreach (var (index, uploaded) in validatedParts)
+            {
+                ticket.Parts[index] = uploaded;
             }
 
             foreach (var serverFile in orderedFiles)
@@ -1551,10 +1571,32 @@ public sealed partial class CloudNoteMaterialService
         var source = SourceDigest(bundle);
         if ((ticket.Source ?? ticket.Resume?.UploadSourceSha256) is { } expected && source != expected)
             throw new IOException("原笔记固定版本的材料摘要已不同，未确认暂停。");
+        if (ticket.PartSize is null && ticket.CarriedPartSize is not null)
+        {
+            var carried = ticket.Before;
+            if (carried is null
+                || carried.LastVersionId != ticket.VersionId
+                || carried.UploadSourceSha256 != source
+                || (carried.UploadTaskId ?? carried.UploadAttemptId) != ticket.TaskId)
+            {
+                throw new IOException(
+                    "原上传任务的固定版本、任务或材料摘要已不同，未确认暂停。");
+            }
+        }
         if (ticket.Saved is not null) return;
         var before = ticket.Started ?? ticket.Before;
         if (!ticket.ReadBefore && disk is not null)
             throw new IOException("启动时未能读取原上传绑定，未覆盖现有任务。");
+        // A build-phase exit cancellation can happen before the carried
+        // fields are copied into the ticket. Never replace a same-task,
+        // same-version, same-source receipt with a blank part receipt.
+        var prior = ticket.Before;
+        var preservePrevious = ticket.PartSize is null
+            && ticket.CarriedPartSize is null
+            && prior is { UploadPartSize: > 0 }
+            && prior.LastVersionId == ticket.VersionId
+            && prior.UploadSourceSha256 == source
+            && (prior.UploadTaskId ?? prior.UploadAttemptId) == ticket.TaskId;
         var desired = ticket.Desired ??= (ticket.Started ?? new LocalNoteCloudBinding
         {
             NoteId = ticket.NoteId, LastVersionId = ticket.VersionId,
@@ -1567,9 +1609,13 @@ public sealed partial class CloudNoteMaterialService
         {
             Phase = ticket.Pausing ? "PausedForExit" : "Cancelled",
             UploadTaskId = ticket.TaskId, UploadAttemptId = ticket.Attempt, UploadSourceSha256 = source,
-            UploadPartSize = ticket.PartSize ?? ticket.CarriedPartSize,
-            ConfirmedUploadParts = ticket.PartSize is null ? CloneParts(ticket.CarriedParts) :
-                ticket.Parts.ToDictionary(pair => pair.Key, pair => pair.Value.Order().ToArray()),
+            UploadPartSize = ticket.PartSize ?? ticket.CarriedPartSize
+                ?? (preservePrevious ? prior!.UploadPartSize : null),
+            ConfirmedUploadParts = ticket.PartSize is not null
+                ? ticket.Parts.ToDictionary(pair => pair.Key, pair => pair.Value.Order().ToArray())
+                : ticket.CarriedParts is not null
+                    ? CloneParts(ticket.CarriedParts)
+                    : preservePrevious ? CloneParts(prior!.ConfirmedUploadParts) : null,
             UpdatedAt = DateTimeOffset.UtcNow,
         };
         if (!SameReceipt(desired, disk)
