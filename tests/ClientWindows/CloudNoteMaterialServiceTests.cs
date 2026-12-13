@@ -1202,7 +1202,12 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
     [Fact]
     public async Task ExitCancellationDuringBundleBuildKeepsTheCarriedPartReceipt()
     {
-        var fixture = await CreatePausedUploadFixtureAsync("构建阶段退出取消");
+        // Many materials make the bundle build yield after UploadVersionAsync
+        // has returned, so the exit pause is observed inside BuildAsync before
+        // the carried receipt could be copied by the old implementation.
+        var fixture = await CreatePausedUploadFixtureAsync(
+            "构建阶段退出取消",
+            extraPhotos: 512);
         var handler = new NoteCloudHandler(fixture.Bundle);
         var api = new ApiClient(() => handler);
         api.SetAccessToken("synthetic-test-token");
@@ -1475,30 +1480,51 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         return Convert.ToHexString(SHA256.HashData([.. input, .. manifest]));
     }
 
-    private async Task<PausedUploadFixture> CreatePausedUploadFixtureAsync(string title)
+    private async Task<PausedUploadFixture> CreatePausedUploadFixtureAsync(
+        string title,
+        int extraPhotos = 0)
     {
         var store = new LocalNoteStore(_root);
         var note = await store.CreateAsync(title);
         note = await store.SaveAsync(note.NoteId, note.Title, "固定版本正文");
-        using (var photo = new MemoryStream(OnePixelPng))
+        var photoCount = 1 + extraPhotos;
+        var photos = new List<MemoryStream>();
+        try
         {
+            var inputs = new List<LocalNoteMaterialInput>(photoCount);
+            for (var index = 0; index < photoCount; index++)
+            {
+                var photo = new MemoryStream(OnePixelPng);
+                photos.Add(photo);
+                inputs.Add(new LocalNoteMaterialInput(
+                    photo,
+                    $"原件 {index}.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"));
+            }
+
             note = await store.AddMaterialsAsync(
                 note.NoteId,
-                [new LocalNoteMaterialInput(
-                    photo, "原件.png", LocalNoteMaterialKind.Photo, "image/png")]);
+                inputs);
+        }
+        finally
+        {
+            foreach (var photo in photos)
+            {
+                photo.Dispose();
+            }
         }
 
         var bundle = await new ServerNoteMaterialBundleBuilder(store)
             .BuildAsync(note.NoteId, note.CurrentVersionId);
-        Assert.Equal(3, bundle.Files.Count);
+        Assert.Equal(2 + photoCount, bundle.Files.Count);
         var source = SourceDigest(bundle);
         var taskId = Guid.NewGuid();
-        var confirmed = new Dictionary<int, int[]>
-        {
-            [0] = [0],
-            [1] = [],
-            [2] = [],
-        };
+        var confirmed = bundle.Files
+            .Select((_, index) => index)
+            .ToDictionary(
+                index => index,
+                index => index == 0 ? new[] { 0 } : Array.Empty<int>());
         await store.SaveCloudBindingAsync(new LocalNoteCloudBinding
         {
             NoteId = note.NoteId,
