@@ -617,6 +617,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     handler.CurrentOwner = FolderIdentityHandler.Owner.Replacement;
                     await ClickAsync(files, "OpenButton");
                     await WaitUntil(() => status.Text.Contains("目录归属未确认")
+                        || status.Text == "已载入 0 项，共 0 项。"
                         || status.Text == "已载入 1 项，共 1 项。", "缺 folderId 空页结果");
                     var confirmation = handler.LastConfirmation;
                     Assert.NotNull(confirmation);
@@ -626,15 +627,9 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                         $"confirmation query was {confirmation.Query}");
                     Assert.Equal(1, confirmation.ItemCount);
                     Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
+                    Assert.Contains("目录归属未确认", status.Text);
                     var rejected = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
-                    if (status.Text.Contains("目录归属未确认"))
-                    {
-                        Assert.Empty(rows.Items);
-                    }
-                    else
-                    {
-                        Assert.Equal(1, rows.Items.Count);
-                    }
+                    Assert.Empty(rows.Items);
                     TraceFolderStep("omitted-empty-page", rejected, files, rows, status);
                 }
                 finally
@@ -694,14 +689,8 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                         $"confirmation query was {confirmation.Query}");
                     Assert.Equal(1, confirmation.ItemCount);
                     Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
-                    if (status.Text.Contains("目录归属未确认"))
-                    {
-                        Assert.Empty(rows.Items);
-                    }
-                    else
-                    {
-                        Assert.Equal(1, rows.Items.Count);
-                    }
+                    Assert.Contains("目录归属未确认", status.Text);
+                    Assert.Empty(rows.Items);
                     var page = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
                     Assert.Equal(FolderIdentityHandler.FolderId, page.ExpectedFolderId);
                     Assert.Equal(FolderIdentityHandler.FolderPath, page.Path);
@@ -724,7 +713,58 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     }
 
     [Fact]
-    public async Task WorkbenchFiles_OmittedFolderIdEmptyPageAfterLastChildRemovedCanPublishTrueEmpty()
+    public async Task WorkbenchFiles_OmittedFolderIdDoubleSwapEmptyPagesNeverPublishAsFEmpty()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-folder-double-swap-");
+        using var handler = new FolderIdentityHandler
+        {
+            OmitFolderId = true,
+            ReplacementIsEmpty = true,
+            SwapOwnerOnSecondOmittedEmptyPage = true,
+        };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+                    await WaitUntil(() => rows.Items.Count == 1, "根目录中的 F");
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    Assert.Equal(FolderIdentityHandler.FolderId, rows.SelectedValue);
+                    handler.CurrentOwner = FolderIdentityHandler.Owner.Replacement;
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => status.Text.Contains("目录归属未确认")
+                        || status.Text == "已载入 0 项，共 0 项。", "四段换位空页结果");
+                    Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
+                    Assert.Contains("目录归属未确认", status.Text);
+                    Assert.Empty(rows.Items);
+                    Assert.Equal(FolderIdentityHandler.Owner.Original, handler.CurrentOwner);
+                    AssertRequest(handler.LastPage!, FolderIdentityHandler.FolderId,
+                        FolderIdentityHandler.FolderPath, 1, 200, 0, null, 0);
+                    TraceFolderStep("double-swap-empty-page", handler.LastPage!, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_OmittedFolderIdEmptyPageAfterLastChildRemovedRequiresConfirmation()
     {
         var root = Directory.CreateTempSubdirectory("pim-files-folder-emptied-omitted-");
         using var handler = new FolderIdentityHandler
@@ -761,14 +801,16 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                         && Control<TextBlock>(files, "DirectoryText").Text == "/", "返回根目录");
 
                     // The same F (same internal ID, external ID and path) loses its last
-                    // child. A legacy empty page can now be a genuine true-empty state.
+                    // child. Under the strict threshold a legacy empty page without
+                    // folderId carries no same-read ownership evidence, so it must enter
+                    // the unconfirmed state instead of publishing a true-empty state.
                     handler.OriginalIsEmpty = true;
                     await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
                     Assert.Equal(FolderIdentityHandler.FolderId, rows.SelectedValue);
                     await ClickAsync(files, "OpenButton");
                     await WaitUntil(() => status.Text == "已载入 0 项，共 0 项。"
                         || status.Text.Contains("目录归属未确认"), "F 清空后的真空态");
-                    Assert.Equal("已载入 0 项，共 0 项。", status.Text);
+                    Assert.Contains("目录归属未确认", status.Text);
                     Assert.Empty(rows.Items);
                     var confirmation = handler.LastConfirmation;
                     Assert.NotNull(confirmation);
@@ -1298,6 +1340,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
 
         private readonly object _gate = new();
         private readonly List<FolderRequest> _requests = [];
+        private int _swapStep;
 
         public Owner CurrentOwner { get; set; } = Owner.Original;
         public int FolderPages { get; set; } = 1;
@@ -1307,6 +1350,7 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
         public bool ReplacementIsEmpty { get; set; }
         public bool OmitFolderId { get; set; }
         public bool RestoreOwnerAfterOmittedEmptyPage { get; set; }
+        public bool SwapOwnerOnSecondOmittedEmptyPage { get; set; }
         public bool ReturnExplicitForeignFolderId { get; set; }
         public bool ReturnExplicitUnparseableFolderId { get; set; }
         public bool HoldNextPage { get; set; }
@@ -1445,7 +1489,13 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 || !string.Equals(keyword, FolderName, StringComparison.OrdinalIgnoreCase)
                 ? []
                 : [FolderItem(CurrentOwner)];
-            return Page("/", null, keyword, true, page, null, items);
+            var response = Page("/", null, keyword, true, page, null, items);
+            if (SwapOwnerOnSecondOmittedEmptyPage && _swapStep == 1 && items.Length == 1)
+            {
+                _swapStep = 2;
+                CurrentOwner = Owner.Replacement;
+            }
+            return response;
         }
 
         private async Task<HttpResponseMessage> FolderPage(string? expected, int page)
@@ -1463,7 +1513,19 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                     Owner.Replacement => ReplacementItems(page),
                     _ => Array.Empty<object>(),
                 };
-                if (RestoreOwnerAfterOmittedEmptyPage && CurrentOwner == Owner.Replacement && items.Length == 0)
+                if (SwapOwnerOnSecondOmittedEmptyPage && _swapStep == 0
+                    && CurrentOwner == Owner.Replacement && items.Length == 0)
+                {
+                    _swapStep = 1;
+                    CurrentOwner = Owner.Original;
+                }
+                else if (SwapOwnerOnSecondOmittedEmptyPage && _swapStep == 2
+                    && CurrentOwner == Owner.Replacement && items.Length == 0)
+                {
+                    _swapStep = 3;
+                    CurrentOwner = Owner.Original;
+                }
+                else if (RestoreOwnerAfterOmittedEmptyPage && CurrentOwner == Owner.Replacement && items.Length == 0)
                     CurrentOwner = Owner.Original;
                 return Page(FolderPath, expected, null, false, page, null, items);
             }
