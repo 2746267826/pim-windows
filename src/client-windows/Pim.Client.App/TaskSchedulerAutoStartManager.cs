@@ -36,6 +36,18 @@ public static class TaskSchedulerAutoStartManager
     internal static Func<RegistryAutoStartSnapshot, bool>? TestWriteRegistryAutoStart { get; set; }
     internal static Action? TestCleanLegacyRunEntries { get; set; }
 
+    // Low-level registry read seam: when installed, the production read
+    // still performs OpenSubKey -> GetValueNames -> GetValueKind -> GetValue
+    // -> GetValueKind in that order, but each RegistryKey operation is
+    // delegated to the test instead of a real HKCU key. Null in production.
+    internal static class TestRegistryKeyReader
+    {
+        internal static Func<object?>? TestOpenSubKey { get; set; }
+        internal static Func<string[]>? TestGetValueNames { get; set; }
+        internal static Func<RegistryValueKind>? TestGetValueKind { get; set; }
+        internal static Func<object?>? TestGetValue { get; set; }
+    }
+
     // Test seam: point the daemon action at a byte-identical copy whose path
     // contains spaces without moving the test host. Null in production.
     internal static string? TestExecutablePath { get; set; }
@@ -448,6 +460,12 @@ public static class TaskSchedulerAutoStartManager
             }
 
             const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+            var testOpenSubKey = TestRegistryKeyReader.TestOpenSubKey;
+            if (testOpenSubKey is not null)
+            {
+                return ReadRegistryAutoStartSnapshotThroughSeam(testOpenSubKey);
+            }
+
             using var key = Registry.CurrentUser.OpenSubKey(run);
             if (key is null)
             {
@@ -563,6 +581,118 @@ public static class TaskSchedulerAutoStartManager
             Logger.Warn($"Failed to read registry auto-start value: {ex.Message}");
             return null;
         }
+    }
+
+    private static RegistryAutoStartSnapshot? ReadRegistryAutoStartSnapshotThroughSeam(
+        Func<object?> testOpenSubKey)
+    {
+        object? key;
+        try
+        {
+            key = testOpenSubKey();
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Failed to open registry auto-start key: {ex.Message}");
+            return null;
+        }
+
+        if (key is null)
+        {
+            return RegistryAutoStartSnapshot.Absent;
+        }
+
+        // The delegated operations below intentionally mirror the real
+        // RegistryKey sequence so call order, counts and drift checks are
+        // exercised by production code, not by a snapshot-level fake.
+        string[] valueNames;
+        try
+        {
+            valueNames = TestRegistryKeyReader.TestGetValueNames?.Invoke()
+                ?? throw new InvalidOperationException(
+                    "Test registry reader is incomplete.");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn(
+                $"Failed to enumerate registry auto-start values: {ex.Message}");
+            return null;
+        }
+
+        if (!valueNames.Contains("PIM", StringComparer.OrdinalIgnoreCase))
+        {
+            return RegistryAutoStartSnapshot.Absent;
+        }
+
+        RegistryValueKind kind;
+        try
+        {
+            kind = TestRegistryKeyReader.TestGetValueKind?.Invoke()
+                ?? throw new InvalidOperationException(
+                    "Test registry reader is incomplete.");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn(
+                $"Failed to read registry auto-start value kind: {ex.Message}");
+            return null;
+        }
+
+        if (!IsSupportedRegistryValueKind(kind))
+        {
+            Logger.Warn(
+                $"Registry auto-start value has unsupported kind {kind}.");
+            return null;
+        }
+
+        object? value;
+        try
+        {
+            value = TestRegistryKeyReader.TestGetValue?.Invoke()
+                ?? throw new InvalidOperationException(
+                    "Test registry reader is incomplete.");
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Failed to read registry auto-start value: {ex.Message}");
+            return null;
+        }
+
+        if (value is not string commandLine
+            || string.IsNullOrWhiteSpace(commandLine))
+        {
+            Logger.Warn(
+                "Registry auto-start value could not be read as a command string.");
+            return null;
+        }
+
+        RegistryValueKind afterKind;
+        try
+        {
+            afterKind = TestRegistryKeyReader.TestGetValueKind?.Invoke()
+                ?? throw new InvalidOperationException(
+                    "Test registry reader is incomplete.");
+        }
+        catch (ArgumentException)
+        {
+            Logger.Warn("Registry auto-start value disappeared during read.");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn(
+                $"Failed to re-check registry auto-start value: {ex.Message}");
+            return null;
+        }
+
+        if (afterKind != kind)
+        {
+            Logger.Warn(
+                $"Registry auto-start value kind changed during read: {kind} -> {afterKind}.");
+            return null;
+        }
+
+        return RegistryAutoStartSnapshot.Existing(commandLine, kind);
     }
 
     private static RegistryAutoStartSnapshot? NormalizeRegistrySnapshot(

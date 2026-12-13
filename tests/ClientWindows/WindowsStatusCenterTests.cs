@@ -1424,6 +1424,110 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     }
 
     [Fact]
+    public void M04RegistryLowLevelOperationFailures_StateIsUnknownThroughLowLevelSeam()
+    {
+        using (var namesFail = new FakeTaskSchedulerScope(
+                   FakeScheduledTaskState.Missing,
+                   probeSchtasksAvailability: true))
+        {
+            namesFail.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+            namesFail.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+                RegistryValueKind.String);
+            namesFail.QueueRegistryValueNamesFailure(
+                new InvalidOperationException("simulated enumeration failure"));
+            Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+            Assert.Equal(["OpenSubKey", "GetValueNames"], namesFail.RegistryOperations);
+            Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
+        }
+
+        using (var kindFail = new FakeTaskSchedulerScope(
+                   FakeScheduledTaskState.Missing,
+                   probeSchtasksAvailability: true))
+        {
+            kindFail.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+            kindFail.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+                RegistryValueKind.String);
+            kindFail.QueueRegistryGetValueKindFailure(
+                new InvalidOperationException("simulated kind failure"));
+            Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+            Assert.Equal(
+                ["OpenSubKey", "GetValueNames", "GetValueKind"],
+                kindFail.RegistryOperations);
+            Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
+        }
+
+        using (var valueFail = new FakeTaskSchedulerScope(
+                   FakeScheduledTaskState.Missing,
+                   probeSchtasksAvailability: true))
+        {
+            valueFail.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+            valueFail.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+                RegistryValueKind.String);
+            valueFail.QueueRegistryGetValueFailure(
+                new InvalidOperationException("simulated value failure"));
+            Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+            Assert.Equal(
+                ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue"],
+                valueFail.RegistryOperations);
+            Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
+        }
+    }
+
+    [Fact]
+    public void M04RegistryNonStringGetValue_StateIsUnknownThroughLowLevelSeam()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+            RegistryValueKind.String);
+        tasks.SetRegistryGetValueResult(new byte[] { 1, 2, 3 });
+
+        Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue"],
+            tasks.RegistryOperations);
+        Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
+    }
+
+    [Fact]
+    public void M04RegistryEmptyGetValue_StateIsUnknownThroughLowLevelSeam()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+            RegistryValueKind.String);
+        tasks.SetRegistryGetValueResult("   ");
+
+        Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue"],
+            tasks.RegistryOperations);
+        Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
+    }
+
+    [Fact]
+    public void M04RegistryValueDisappearsAfterRead_StateIsUnknownThroughLowLevelSeam()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryValue("\"\\\\server\\share\\Pim.Client.App.exe\"",
+            RegistryValueKind.String);
+        tasks.QueueRegistryKindAfterReadDisappearance();
+
+        Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue", "GetValueKind"],
+            tasks.RegistryOperations);
+        Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
+    }
+
+    [Fact]
     public void M04RegistryAbsentConfirmation_UsesStrictExistenceEvidence()
     {
         var rawCommand = "\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"";
@@ -4683,6 +4787,14 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             lock (_registryGate)
             {
                 _queuedRegistryKindAfterRead.Enqueue(kind);
+            }
+        }
+
+        public void QueueRegistryKindAfterReadDisappearance()
+        {
+            lock (_registryGate)
+            {
+                _queuedRegistryKindAfterRead.Enqueue(null);
             }
         }
 
