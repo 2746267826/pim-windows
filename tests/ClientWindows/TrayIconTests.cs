@@ -801,11 +801,7 @@ public sealed class TrayExitConfirmationTests(
                 var seen = new HashSet<IntPtr>();
                 EnumWindows((window, _) =>
                 {
-                    if (!IsWindowVisible(window)
-                        || !string.Equals(
-                            ReadWindowText(window),
-                            "PIM",
-                            StringComparison.Ordinal))
+                    if (!IsWindowVisible(window))
                     {
                         return true;
                     }
@@ -817,27 +813,36 @@ public sealed class TrayExitConfirmationTests(
                     }
 
                     seen.Add(window);
-                    var text = ReadDialogText(window);
+                    // GetWindowText on a child control sends WM_GETTEXT to the
+                    // thread that owns the modal dialog. That thread is blocked
+                    // inside MessageBox.Show here, so classify the dialog by
+                    // its standard button ids and only post the answer.
+                    var yes = GetDlgItem(window, IdYes);
+                    var no = GetDlgItem(window, IdNo);
+                    var ok = GetDlgItem(window, IdOk);
+                    var kind = yes != IntPtr.Zero && no != IntPtr.Zero
+                        ? "confirm"
+                        : ok != IntPtr.Zero ? "warning" : null;
+                    if (kind is null)
+                    {
+                        return true;
+                    }
                     if (_handled.TryGetValue(window, out var handled)
-                        && string.Equals(handled, text, StringComparison.Ordinal))
+                        && string.Equals(handled, kind, StringComparison.Ordinal))
                     {
                         return true;
                     }
 
                     var posted = false;
-                    if (text.Contains("确定退出", StringComparison.Ordinal))
+                    if (kind == "confirm")
                     {
-                        var number = Volatile.Read(ref _confirmations) + 1;
                         var accept = !_answers.TryPeek(out var queued) || queued;
-                        var button = GetDlgItem(
+                        var button = accept ? yes : no;
+                        if (PostMessage(
                             window,
-                            accept ? IdYes : IdNo);
-                        if (button != IntPtr.Zero
-                            && PostMessage(
-                                window,
-                                WmCommand,
-                                accept ? (nint)IdYes : (nint)IdNo,
-                                button))
+                            WmCommand,
+                            accept ? (nint)IdYes : (nint)IdNo,
+                            button))
                         {
                             _answers.TryDequeue(out var ignoredAnswer);
                             Interlocked.Increment(ref _confirmations);
@@ -848,12 +853,9 @@ public sealed class TrayExitConfirmationTests(
                             posted = true;
                         }
                     }
-                    else if (text.Contains("未退出 PIM", StringComparison.Ordinal))
+                    else
                     {
-                        var button = GetDlgItem(window, IdOk);
-                        var postedWarning = button != IntPtr.Zero
-                            ? PostMessage(window, WmCommand, IdOk, button)
-                            : PostMessage(window, WmClose, 0, IntPtr.Zero);
+                        var postedWarning = PostMessage(window, WmCommand, IdOk, ok);
                         if (postedWarning)
                         {
                             Interlocked.Increment(ref _warnings);
@@ -863,7 +865,7 @@ public sealed class TrayExitConfirmationTests(
 
                     if (posted)
                     {
-                        _handled[window] = text;
+                        _handled[window] = kind;
                     }
 
                     return true;
