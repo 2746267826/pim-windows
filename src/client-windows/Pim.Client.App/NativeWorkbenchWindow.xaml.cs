@@ -63,6 +63,11 @@ public partial class NativeWorkbenchWindow : Window
         => WindowSummoner.ShowOrActivate(OwnedWindows.OfType<NativeFilesWindow>(),
             () => new NativeFilesWindow(_auth, _api) { Owner = this });
 
+    private void OnOpenDiagnostics(object sender, RoutedEventArgs e)
+        => WindowSummoner.ShowOrActivate(
+            Application.Current.Windows.OfType<DiagnosticExportWindow>(),
+            () => new DiagnosticExportWindow(_auth, _api) { Owner = this });
+
     private void OnOpenComputerHistory(object sender, RoutedEventArgs e)
         => WindowSummoner.ShowOrActivate(
             Application.Current.Windows.OfType<ComputerHistoryWindow>(),

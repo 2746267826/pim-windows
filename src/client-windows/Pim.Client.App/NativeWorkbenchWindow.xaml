@@ -73,9 +73,15 @@
                 </UniformGrid>
 
                 <GroupBox x:Name="CollectionGroup" Header="收集" Margin="0,8,0,0" Padding="8">
-                    <Button x:Name="FilesButton" Content="文件" HorizontalAlignment="Left"
-                            MinWidth="132" Style="{StaticResource PimSecondaryButton}"
-                            Click="OnOpenFiles" />
+                    <WrapPanel>
+                        <Button x:Name="FilesButton" Content="文件"
+                                MinWidth="132" Margin="0,0,8,0"
+                                Style="{StaticResource PimSecondaryButton}"
+                                Click="OnOpenFiles" />
+                        <Button x:Name="DiagnosticsButton" Content="导出诊断包"
+                                MinWidth="132" Style="{StaticResource PimSecondaryButton}"
+                                Click="OnOpenDiagnostics" />
+                    </WrapPanel>
                 </GroupBox>
 
                 <Border Height="1" Margin="0,18,0,16"

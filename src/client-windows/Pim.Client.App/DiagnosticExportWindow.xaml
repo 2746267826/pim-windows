@@ -1,0 +1,129 @@
+<Window x:Class="Pim.Client.App.DiagnosticExportWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="诊断导出" Height="720" Width="760"
+        MinHeight="600" MinWidth="680"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource PimMutedSurfaceBrush}"
+        Loaded="OnLoaded">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel>
+            <TextBlock Text="本机诊断导出" FontSize="24" FontWeight="SemiBold"
+                       Foreground="{StaticResource PimTextBrush}" />
+            <TextBlock Text="在工作台上生成诊断 ZIP 并直接保存到本机；不会上传任何文件。"
+                       Margin="0,5,0,0" TextWrapping="Wrap" FontSize="12"
+                       Foreground="{StaticResource PimMutedTextBrush}" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" Margin="0,16,0,12" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <Border Padding="14,12" Background="{StaticResource PimSurfaceBrush}"
+                        BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                        CornerRadius="12">
+                    <StackPanel>
+                        <TextBlock Text="当前状态摘要" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}" />
+                        <TextBlock x:Name="AccountStateText" Margin="0,6,0,0"
+                                   FontSize="12" Foreground="{StaticResource PimTextBrush}" />
+                        <TextBlock x:Name="ServerStateText" Margin="0,3,0,0"
+                                   FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
+                        <TextBlock x:Name="StatusSummaryText" Margin="0,3,0,0"
+                                   FontSize="11" TextWrapping="Wrap"
+                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                    </StackPanel>
+                </Border>
+
+                <GroupBox Header="导出清单" Margin="0,14,0,0" Padding="10">
+                    <StackPanel>
+                        <CheckBox x:Name="StatusSummaryCheckBox" Content="状态摘要与服务器地址（脱敏后）"
+                                  IsChecked="True" Margin="0,4,0,4" />
+                        <CheckBox x:Name="DayLogCheckBox" Content="当天守护程序日志（JSON 逐行脱敏）"
+                                  IsChecked="True" Margin="0,4,0,4" />
+                        <CheckBox x:Name="BootstrapLogCheckBox" Content="启动日志（含滚动旧文件）"
+                                  IsChecked="True" Margin="0,4,0,4" />
+                        <TextBlock Text="日志按共享读复制，不阻塞正在运行的守护程序；缺失、被锁定或读取失败都会写进 manifest，不会静默丢弃。"
+                                   Margin="0,6,0,0" TextWrapping="Wrap" FontSize="11"
+                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                    </StackPanel>
+                </GroupBox>
+
+                <Border Margin="0,14,0,0" Padding="12,10"
+                        Background="{StaticResource PimSurfaceBrush}"
+                        BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                        CornerRadius="10">
+                    <StackPanel>
+                        <TextBlock Text="脱敏说明" FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}" />
+                        <TextBlock Text="密码、令牌、API Key、Authorization、Cookie、JWT 和 Bearer 凭据会在文本和 JSON 中替换为 [REDACTED]。服务器地址保留协议、主机、端口和基础路径，去除内嵌凭据、查询与片段。用户名、机器名、完整路径、前台应用名和异常原文保留原值。"
+                                   Margin="0,5,0,0" TextWrapping="Wrap" FontSize="11"
+                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                    </StackPanel>
+                </Border>
+
+                <GroupBox Header="内存转储（用户多选，原样打包）" Margin="0,14,0,0" Padding="10">
+                    <StackPanel>
+                        <TextBlock Text="风险提示：内存转储可能包含进程内存中的密码、令牌和 Cookie。ZIP 只保存在本机，绝不会上传；请仅在受信任的环境中保存和转发。"
+                                   TextWrapping="Wrap" FontSize="11"
+                                   Foreground="{StaticResource PimWarningBrush}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,10,0,8">
+                            <Button x:Name="AddDumpButton" Content="添加内存转储…"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Click="OnAddMemoryDumps" />
+                            <Button x:Name="RemoveDumpButton" Content="移除所选"
+                                    Margin="8,0,0,0"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Click="OnRemoveMemoryDumps" />
+                        </StackPanel>
+                        <ListBox x:Name="MemoryDumpsList" Height="92"
+                                 BorderBrush="{StaticResource PimBorderBrush}"
+                                 Background="{StaticResource PimMutedSurfaceBrush}" />
+                        <TextBlock x:Name="MemoryDumpStateText" Text="尚未选择内存转储。"
+                                   Margin="0,6,0,0" FontSize="11"
+                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                    </StackPanel>
+                </GroupBox>
+
+                <Border Margin="0,14,0,0" Padding="12,10"
+                        Background="{StaticResource PimSurfaceBrush}"
+                        BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                        CornerRadius="10">
+                    <StackPanel>
+                        <TextBlock Text="结果" FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}" />
+                        <TextBlock x:Name="ResultStateText" Text="尚未导出。"
+                                   Margin="0,5,0,0" TextWrapping="Wrap" FontSize="12"
+                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                        <TextBox x:Name="ResultPathText" Margin="0,8,0,0"
+                                 IsReadOnly="True" TextWrapping="Wrap" MinHeight="28"
+                                 VerticalContentAlignment="Center" />
+                        <Button x:Name="OpenFolderButton" Content="打开所在文件夹"
+                                Margin="0,8,0,0" HorizontalAlignment="Left"
+                                IsEnabled="False"
+                                Style="{StaticResource PimSecondaryButton}"
+                                Click="OnOpenFolder" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <DockPanel Grid.Row="2">
+            <TextBlock Text="ZIP 内包含 manifest.json，记录每个文件的来源、状态和脱敏结果。"
+                       VerticalAlignment="Center" FontSize="11"
+                       Foreground="{StaticResource PimMutedTextBrush}" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="关闭" Margin="0,0,8,0"
+                        Style="{StaticResource PimSecondaryButton}"
+                        Click="OnClose" />
+                <Button x:Name="ExportButton" Content="生成诊断 ZIP"
+                        Style="{StaticResource PimPrimaryButton}"
+                        Click="OnExport" />
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>
