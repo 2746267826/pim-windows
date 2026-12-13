@@ -885,7 +885,14 @@ public partial class App : Application
         _ => "凭据持久化失败",
     };
 
-    internal async Task PrepareExplicitExitAsync()
+    internal Task PrepareExplicitExitAsync()
+        => PrepareExplicitExitCoreAsync(null);
+
+    internal Task PrepareExplicitExitAsync(ExitRecordingConfirmation confirmation)
+        => PrepareExplicitExitCoreAsync(confirmation);
+
+    private async Task PrepareExplicitExitCoreAsync(
+        ExitRecordingConfirmation? confirmation)
     {
         Dispatcher.VerifyAccess();
         if (!_startupComplete || _exitPreparing)
@@ -924,7 +931,7 @@ public partial class App : Application
             }
             pendingWindow = null;
             step = "录音封口";
-            await SealRecordingForExitAsync(recording);
+            await SealRecordingForExitAsync(recording, confirmation);
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             step = "固定版本上传";
@@ -952,6 +959,7 @@ public partial class App : Application
             step = "守护程序心跳";
             _shutdown.Cancel();
             if (_heartbeatTask is not null) await _heartbeatTask.WaitAsync(timeout.Token);
+            RequireConfirmedRecordingUnchanged(recording, confirmation);
             _exitPrepared = true;
         }
         catch (Exception error)
@@ -968,8 +976,56 @@ public partial class App : Application
         }
     }
 
-    private async Task SealRecordingForExitAsync(WindowsRecordingService recording)
+    private async Task SealRecordingForExitAsync(
+        WindowsRecordingService recording,
+        ExitRecordingConfirmation? confirmation)
     {
+        if (confirmation is { } confirmed)
+        {
+            var session = recording.CaptureExitSnapshot();
+            if (session.Starting
+                && session.Generation == confirmed.Generation
+                && session.State.RecordingId is null)
+            {
+                using var settle = new CancellationTokenSource(
+                    TimeSpan.FromSeconds(5));
+                try
+                {
+                    while (true)
+                    {
+                        session = recording.CaptureExitSnapshot();
+                        if (!session.Starting
+                            || session.Generation != confirmed.Generation)
+                        {
+                            break;
+                        }
+
+                        await Task.Delay(25, settle.Token);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw new IOException(
+                        "录音仍在启动，尚未取得可核对的录音身份；已保留会话与窗口，请稍后重试。");
+                }
+
+                session = recording.CaptureExitSnapshot();
+            }
+
+            if (session.Starting && session.Generation != confirmed.Generation)
+            {
+                throw new IOException(
+                    "有新的录音正在启动，尚未取得本次退出确认；已保留会话与窗口。");
+            }
+
+            if (session.State.IsRecording
+                && session.State.RecordingId != confirmed.RecordingId)
+            {
+                throw new IOException(
+                    "有新的录音尚未取得本次退出确认；已保留录音与窗口。");
+            }
+        }
+
         var state = recording.CurrentState;
         if (state.IsRecording && state.NoteId is { } noteId && state.RecordingId is { } recordingId)
         {
@@ -1030,6 +1086,30 @@ public partial class App : Application
         }
 
         _exitRecordingSealedRecordingId = identity.Recording;
+    }
+
+    private static void RequireConfirmedRecordingUnchanged(
+        WindowsRecordingService recording,
+        ExitRecordingConfirmation? confirmation)
+    {
+        if (confirmation is not { } confirmed)
+        {
+            return;
+        }
+
+        var session = recording.CaptureExitSnapshot();
+        if (session.Starting && session.Generation != confirmed.Generation)
+        {
+            throw new IOException(
+                "有新的录音正在启动，尚未取得本次退出确认；已保留会话与窗口。");
+        }
+
+        if (session.State.IsRecording
+            && session.State.RecordingId != confirmed.RecordingId)
+        {
+            throw new IOException(
+                "有新的录音尚未取得本次退出确认；已保留录音与窗口。");
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)

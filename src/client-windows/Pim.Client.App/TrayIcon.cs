@@ -8,6 +8,10 @@ using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
 
+internal readonly record struct ExitRecordingConfirmation(
+    long Generation,
+    Guid? RecordingId);
+
 public partial class TrayIcon : IDisposable
 {
     private System.Windows.Forms.NotifyIcon? _notifyIcon;
@@ -15,6 +19,7 @@ public partial class TrayIcon : IDisposable
     private bool _exitInProgress;
     private bool _exitConfirmed;
     private Guid? _exitConfirmedRecordingId;
+    private long _exitConfirmedGeneration;
     private System.Windows.Forms.ToolStripMenuItem? _returnToRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _pauseRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _continueRecordingItem;
@@ -377,13 +382,15 @@ public partial class TrayIcon : IDisposable
         var menu = _notifyIcon?.ContextMenuStrip;
         try
         {
-            var recording = _recording?.CurrentState;
-            var activeRecordingId = recording is { IsRecording: true }
-                ? recording.RecordingId
+            var session = _recording?.CaptureExitSnapshot();
+            var activeRecordingId = session is { State.IsRecording: true } captured
+                ? captured.State.RecordingId
                 : null;
             if (!_exitConfirmed
                 || (activeRecordingId is not null
-                    && activeRecordingId != _exitConfirmedRecordingId))
+                    && activeRecordingId != _exitConfirmedRecordingId)
+                || (session is { Starting: true } starting
+                    && starting.Generation != _exitConfirmedGeneration))
             {
                 if (System.Windows.Forms.MessageBox.Show(
                     "确定退出 PIM 吗？将保存本机输入、结束并保存活动录音，待任务与采集安全收尾后退出。",
@@ -392,11 +399,15 @@ public partial class TrayIcon : IDisposable
                     != System.Windows.Forms.DialogResult.Yes) return;
                 _exitConfirmed = true;
                 _exitConfirmedRecordingId = activeRecordingId;
+                _exitConfirmedGeneration = session?.Generation ?? 0;
             }
             if (menu is not null) menu.Enabled = false;
             if (System.Windows.Application.Current is not App app)
                 throw new InvalidOperationException("无法连接本机退出服务。");
-            await app.PrepareExplicitExitAsync();
+            await app.PrepareExplicitExitAsync(
+                new ExitRecordingConfirmation(
+                    _exitConfirmedGeneration,
+                    _exitConfirmedRecordingId));
             app.Shutdown();
         }
         catch (Exception error)

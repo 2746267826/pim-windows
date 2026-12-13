@@ -29,6 +29,11 @@ public sealed record WindowsRecordingState(
     WindowsRecordingPhase Phase = WindowsRecordingPhase.Idle,
     string? Notice = null);
 
+internal readonly record struct RecordingExitSnapshot(
+    long Generation,
+    bool Starting,
+    WindowsRecordingState State);
+
 public sealed record WindowsRecordingResult(
     Guid NoteId,
     string SourcePath,
@@ -177,6 +182,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             : SealPendingRolloverForStop();
     }
     private bool _starting;
+    private long _startGeneration;
     private bool _stopping;
     private bool _disposed;
     private bool _suspendedForSleep;
@@ -264,6 +270,17 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         }
     }
 
+    internal RecordingExitSnapshot CaptureExitSnapshot()
+    {
+        lock (_sync)
+        {
+            return new RecordingExitSnapshot(
+                _startGeneration,
+                _starting,
+                BuildStateLocked());
+        }
+    }
+
     public async Task StartAsync(Guid noteId, CancellationToken cancellationToken = default)
     {
         if (noteId == Guid.Empty)
@@ -284,6 +301,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
 
             _starting = true;
+            _startGeneration++;
         }
 
         try
