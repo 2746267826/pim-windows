@@ -270,47 +270,21 @@ public partial class NativeFilesWindow : Window
             }
             else
             {
-                // A legacy server predating folderId ignores expectedFolderId, so an empty
-                // page carries no row-level ownership evidence. Parent confirmation alone
-                // must not publish it as true-empty either: confirm F, re-read the same
-                // page under F's identity, then confirm again. A fresh page carrying F's
-                // children is published only after the row checks below; a fresh empty
-                // page may be published as true-empty. A synchronous swap between the
-                // reads cannot be excluded atomically by this protocol.
+                // A legacy server predating folderId ignores expectedFolderId, so a page
+                // without folderId has no same-read ownership evidence. Confirm the folder
+                // for diagnosis, but never publish a true-empty state from this page: the
+                // parent listing proves only path ownership at its own query time, and a
+                // re-read can again hit a swapped folder. Without folderId the page cannot
+                // be distinguished from a real empty F, so both enter the unconfirmed state
+                // and the user can refresh or go back. Non-empty pages stay publishable
+                // because their rows carry parentExternalFileId, path, source and deleted
+                // flags to verify ownership.
+                folder = await ConfirmFolderAsync(sourceId, folder, token);
+                CheckCurrent(token);
+                _directory = folder;
                 if (result.Items.Count == 0)
-                {
-                    folder = await ConfirmFolderAsync(sourceId, folder, token);
-                    CheckCurrent(token);
-                    _directory = folder;
-                    FileListResponseApiResponse? freshResponse;
-                    try
-                    {
-                        freshResponse = await _api.GetFileItemsAsync(
-                            sourceId, folder.Path, page, 100, query: query,
-                            expectedFolderId: selected, ct: token);
-                    }
-                    catch (NoteApiResponseException ex) when (ex.StatusCode == HttpStatusCode.NotFound
-                        || (ex.StatusCode == HttpStatusCode.Conflict && ex.Code == 40901))
-                    {
-                        throw DirectoryIdentityFailure(ex);
-                    }
-                    CheckCurrent(token);
-                    result = ReadData(freshResponse?.Code, freshResponse?.Data?.Result);
-                    if (result.Page != page) throw new FileViewException("目录页码已变化，请刷新目录。");
-                    if (result.Items is null) throw new FileViewException("文件服务没有返回条目列表。");
-                    if (result.FolderId is not null
-                        && (!Guid.TryParse(result.FolderId, out var freshReturned) || freshReturned != selected))
-                        throw new DirectoryIdentityException();
-                    folder = await ConfirmFolderAsync(sourceId, folder, token);
-                    CheckCurrent(token);
-                    _directory = folder;
-                }
-                else
-                {
-                    folder = await ConfirmFolderAsync(sourceId, folder, token);
-                    CheckCurrent(token);
-                    _directory = folder;
-                }
+                    throw new DirectoryIdentityException(
+                        "目录归属未确认：服务未返回目录标识，且空页没有子项可核实归属。请刷新或返回上一级重新选择。");
             }
         }
 
