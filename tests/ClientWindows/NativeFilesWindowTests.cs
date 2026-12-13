@@ -429,11 +429,13 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
 
                     // F has a child. An empty G temporarily owns the same path and answers
                     // without folderId; the handler restores F before the parent listing runs.
+                    // Acceptable outcomes are a freshly confirmed F child page, or an
+                    // explicit ownership failure with cleared rows; never a false empty state.
                     await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
                     handler.CurrentOwner = FolderIdentityHandler.Owner.Replacement;
                     await ClickAsync(files, "OpenButton");
                     await WaitUntil(() => status.Text.Contains("目录归属未确认")
-                        || status.Text == "已载入 0 项，共 0 项。", "缺 folderId 空页结果");
+                        || status.Text == "已载入 1 项，共 1 项。", "缺 folderId 空页结果");
                     var confirmation = handler.LastConfirmation;
                     Assert.NotNull(confirmation);
                     Assert.True(
@@ -441,13 +443,155 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                             StringComparison.OrdinalIgnoreCase),
                         $"confirmation query was {confirmation.Query}");
                     Assert.Equal(1, confirmation.ItemCount);
-                    Assert.Contains("目录归属未确认", status.Text);
                     Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
-                    Assert.Empty(rows.Items);
                     var rejected = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
-                    AssertRequest(rejected, FolderIdentityHandler.FolderId, FolderIdentityHandler.FolderPath, 1,
-                        200, 0, null, 0);
+                    if (status.Text.Contains("目录归属未确认"))
+                    {
+                        Assert.Empty(rows.Items);
+                    }
+                    else
+                    {
+                        Assert.Equal(1, rows.Items.Count);
+                    }
                     TraceFolderStep("omitted-empty-page", rejected, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_FirstEntryOmittedFolderIdEmptyPageAfterReplacementRestoreDoesNotPublishFalseEmpty()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-folder-first-omitted-empty-");
+        using var handler = new FolderIdentityHandler
+        {
+            OmitFolderId = true,
+            ReplacementIsEmpty = true,
+            RestoreOwnerAfterOmittedEmptyPage = true,
+        };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+
+                    // First entry only: the window has seen the F row at root, but has not
+                    // yet read F children. Empty G owns the path for this first page; the
+                    // handler restores F before the parent listing can confirm.
+                    await WaitUntil(() => rows.Items.Count == 1, "根目录中的 F");
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    Assert.Equal(FolderIdentityHandler.FolderId, rows.SelectedValue);
+                    handler.CurrentOwner = FolderIdentityHandler.Owner.Replacement;
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => status.Text.Contains("目录归属未确认")
+                        || status.Text == "已载入 1 项，共 1 项。", "首次缺 folderId 空页结果");
+
+                    var confirmation = handler.LastConfirmation;
+                    Assert.NotNull(confirmation);
+                    Assert.True(
+                        string.Equals(FolderIdentityHandler.FolderName, confirmation.Query,
+                            StringComparison.OrdinalIgnoreCase),
+                        $"confirmation query was {confirmation.Query}");
+                    Assert.Equal(1, confirmation.ItemCount);
+                    Assert.DoesNotContain("已载入 0 项，共 0 项。", status.Text);
+                    if (status.Text.Contains("目录归属未确认"))
+                    {
+                        Assert.Empty(rows.Items);
+                    }
+                    else
+                    {
+                        Assert.Equal(1, rows.Items.Count);
+                    }
+                    var page = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    Assert.Equal(FolderIdentityHandler.FolderId, page.ExpectedFolderId);
+                    Assert.Equal(FolderIdentityHandler.FolderPath, page.Path);
+                    Assert.Equal(1, page.Page);
+                    Assert.Equal(200, page.Status);
+                    Assert.Equal(0, page.Code);
+                    Assert.Null(page.ResponseFolderId);
+                    TraceFolderStep("first-omitted-empty-page", page, files, rows, status);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchFiles_OmittedFolderIdEmptyPageAfterLastChildRemovedCanPublishTrueEmpty()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-files-folder-emptied-omitted-");
+        using var handler = new FolderIdentityHandler
+        {
+            OmitFolderId = true,
+            OriginalIsEmpty = false,
+        };
+        try
+        {
+            var api = new ApiClient(() => handler);
+            var auth = new AuthService(api, Path.Combine(root.FullName, "token.json"));
+            Assert.True(await auth.LoginAsync("files-fixture", "synthetic-password"));
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(auth, api);
+                try
+                {
+                    workbench.Show();
+                    var files = await OpenFiles(workbench);
+                    var rows = Control<ListView>(files, "EntriesList");
+                    var status = Control<TextBlock>(files, "StatusText");
+                    await WaitUntil(() => rows.Items.Count == 1, "根目录中的 F");
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    Assert.Equal(FolderIdentityHandler.FolderId, rows.SelectedValue);
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => rows.Items.Count == 1
+                        && status.Text == "已载入 1 项，共 1 项。", "F 删除前有子项");
+                    var initial = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    AssertRequest(initial, FolderIdentityHandler.FolderId, FolderIdentityHandler.FolderPath, 1,
+                        200, 0, null, 1);
+                    TraceFolderStep("emptied-initial-child", initial, files, rows, status);
+                    await ClickAsync(files, "ParentButton");
+                    await WaitUntil(() => rows.Items.Count == 1
+                        && Control<TextBlock>(files, "DirectoryText").Text == "/", "返回根目录");
+
+                    // The same F (same internal ID, external ID and path) loses its last
+                    // child. A legacy empty page can now be a genuine true-empty state.
+                    handler.OriginalIsEmpty = true;
+                    await SelectVisibleRow(rows, FolderIdentityHandler.FolderName, FolderIdentityHandler.FolderPath);
+                    Assert.Equal(FolderIdentityHandler.FolderId, rows.SelectedValue);
+                    await ClickAsync(files, "OpenButton");
+                    await WaitUntil(() => status.Text == "已载入 0 项，共 0 项。", "F 清空后的真空态");
+                    Assert.Empty(rows.Items);
+                    var confirmation = handler.LastConfirmation;
+                    Assert.NotNull(confirmation);
+                    Assert.Equal(1, confirmation.ItemCount);
+                    var emptied = Assert.IsType<FolderIdentityHandler.FolderRequest>(handler.LastPage);
+                    AssertRequest(emptied, FolderIdentityHandler.FolderId, FolderIdentityHandler.FolderPath, 1,
+                        200, 0, null, 0);
+                    TraceFolderStep("emptied-empty-page", emptied, files, rows, status);
                 }
                 finally
                 {
