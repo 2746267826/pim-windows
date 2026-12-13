@@ -847,6 +847,9 @@ public partial class StatusWindow : Window
         var taskSnapshot = snapshotRequired
             ? TaskSchedulerAutoStartManager.TryCaptureDaemonTaskSnapshot()
             : null;
+        var registrySnapshot = snapshotRequired && taskSnapshot is null
+            ? TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot()
+            : null;
 
         var ok = AutoStartManager.Set(enabled);
         if (!ok)
@@ -910,7 +913,10 @@ public partial class StatusWindow : Window
             $"Failed to persist auto-start={enabled}: {saveError}");
         var rollbackOk = snapshotRequired
             ? taskSnapshot is not null
-                && TaskSchedulerAutoStartManager.TryRestoreDaemonTaskSnapshot(taskSnapshot)
+                ? TaskSchedulerAutoStartManager.TryRestoreDaemonTaskSnapshot(taskSnapshot)
+                : registrySnapshot is { } registry
+                    && TaskSchedulerAutoStartManager
+                        .TryRestoreRegistryAutoStartSnapshot(registry)
             : AutoStartManager.Set(previousRegistered);
         var actualState = rollbackOk
             ? previousRegistered
@@ -933,7 +939,8 @@ public partial class StatusWindow : Window
         if (!rollbackOk)
         {
             var reason = snapshotRequired && taskSnapshot is null
-                ? "\n\n无法读取原系统任务快照；未重建默认登记。"
+                && registrySnapshot is null
+                ? "\n\n无法读取原系统任务或注册表快照；未重建默认登记。"
                 : string.Empty;
             var actualText = actualState switch
             {

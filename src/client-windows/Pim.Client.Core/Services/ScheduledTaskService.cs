@@ -269,7 +269,6 @@ public sealed class ScheduledTaskService
             var actions = root.Element(ns + "Actions")?
                 .Elements(ns + "Exec")
                 .Select(NormalizeElement)
-                .OrderBy(value => value, StringComparer.Ordinal)
                 .ToArray() ?? [];
             var triggers = root.Element(ns + "Triggers")?
                 .Elements()

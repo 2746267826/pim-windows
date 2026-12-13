@@ -269,6 +269,65 @@ public static class TaskSchedulerAutoStartManager
         }
     }
 
+    internal readonly record struct RegistryAutoStartSnapshot(bool Registered);
+
+    /// <summary>
+    /// Capture the registry auto-start registration when the registry fallback
+    /// is the active backend. Null means either the task scheduler is active or
+    /// the registration could not be read, so a later rollback must not pretend
+    /// it restored the original state.
+    /// </summary>
+    internal static RegistryAutoStartSnapshot? TryCaptureRegistryAutoStartSnapshot()
+    {
+        try
+        {
+            var svc = CreateService();
+            if (GetSchtasksAvailability(svc) != SchtasksAvailability.Unavailable)
+            {
+                return null;
+            }
+
+            return new RegistryAutoStartSnapshot(IsRegistryRegistered());
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn(
+                $"Failed to capture registry auto-start snapshot: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Restore and re-read the registry auto-start registration captured
+    /// before the change. False means the registry backend is no longer active
+    /// or the registration could not be confirmed back to its original value.
+    /// </summary>
+    internal static bool TryRestoreRegistryAutoStartSnapshot(
+        RegistryAutoStartSnapshot snapshot)
+    {
+        try
+        {
+            var svc = CreateService();
+            if (GetSchtasksAvailability(svc) != SchtasksAvailability.Unavailable)
+            {
+                return false;
+            }
+
+            if (!SetRegistry(snapshot.Registered))
+            {
+                return false;
+            }
+
+            return IsRegistryRegistered() == snapshot.Registered;
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn(
+                $"Failed to restore registry auto-start snapshot: {ex.Message}");
+            return false;
+        }
+    }
+
     /// <summary>
     /// Restore and re-read the exact daemon task definition captured before
     /// the change. False means at least one field or the enabled state could
