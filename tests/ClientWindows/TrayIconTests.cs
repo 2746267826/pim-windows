@@ -735,7 +735,7 @@ public sealed class TrayExitConfirmationTests(
     private sealed class TrayDialogResponder : IDisposable
     {
         private const uint WmCommand = 0x0111;
-        private const uint WmClose = 0x0010;
+        private const uint BmClick = 0x00F5;
         private const int IdOk = 1;
         private const int IdYes = 6;
         private const int IdNo = 7;
@@ -777,7 +777,7 @@ public sealed class TrayExitConfirmationTests(
                     && processId == (uint)Environment.ProcessId)
                 {
                     dialogs.Add(
-                        $"0x{window.ToInt64():X}:{ReadDialogText(window)}");
+                        $"0x{window.ToInt64():X}:{ReadClassName(window)}:{ReadDialogText(window)}");
                 }
 
                 return true;
@@ -811,6 +811,10 @@ public sealed class TrayExitConfirmationTests(
                     {
                         return true;
                     }
+                    if (ReadClassName(window) != "#32770")
+                    {
+                        return true;
+                    }
 
                     seen.Add(window);
                     // GetWindowText on a child control sends WM_GETTEXT to the
@@ -820,9 +824,12 @@ public sealed class TrayExitConfirmationTests(
                     var yes = GetDlgItem(window, IdYes);
                     var no = GetDlgItem(window, IdNo);
                     var ok = GetDlgItem(window, IdOk);
+                    var warningButton = ok != IntPtr.Zero
+                        ? ok
+                        : FindButton(window);
                     var kind = yes != IntPtr.Zero && no != IntPtr.Zero
                         ? "confirm"
-                        : ok != IntPtr.Zero ? "warning" : null;
+                        : warningButton != IntPtr.Zero ? "warning" : null;
                     if (kind is null)
                     {
                         return true;
@@ -855,7 +862,13 @@ public sealed class TrayExitConfirmationTests(
                     }
                     else
                     {
-                        var postedWarning = PostMessage(window, WmCommand, IdOk, ok);
+                        // WinForms has used more than one template for the
+                        // OK-only warning; click the actual Button child.
+                        var postedWarning = PostMessage(
+                            warningButton,
+                            BmClick,
+                            0,
+                            IntPtr.Zero);
                         if (postedWarning)
                         {
                             Interlocked.Increment(ref _warnings);
@@ -884,19 +897,43 @@ public sealed class TrayExitConfirmationTests(
             EnumChildWindows(window, (child, _) =>
             {
                 var text = ReadWindowText(child);
-                if (!string.IsNullOrWhiteSpace(text))
+                var className = ReadClassName(child);
+                if (!string.IsNullOrWhiteSpace(text) || className == "Button")
                 {
-                    parts.Add(text);
+                    parts.Add($"{className}:{text}#{GetDlgCtrlID(child)}");
                 }
                 return true;
             }, IntPtr.Zero);
             return string.Join("\n", parts);
         }
 
+        private static IntPtr FindButton(IntPtr window)
+        {
+            var found = IntPtr.Zero;
+            EnumChildWindows(window, (child, _) =>
+            {
+                if (IsWindowVisible(child) && ReadClassName(child) == "Button")
+                {
+                    found = child;
+                    return false;
+                }
+
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
         private static string ReadWindowText(IntPtr window)
         {
             var text = new StringBuilder(512);
             GetWindowText(window, text, text.Capacity);
+            return text.ToString();
+        }
+
+        private static string ReadClassName(IntPtr window)
+        {
+            var text = new StringBuilder(128);
+            GetClassName(window, text, text.Capacity);
             return text.ToString();
         }
 
@@ -918,7 +955,16 @@ public sealed class TrayExitConfirmationTests(
             int length);
 
         [DllImport("user32.dll")]
+        private static extern int GetClassName(
+            IntPtr window,
+            StringBuilder text,
+            int length);
+
+        [DllImport("user32.dll")]
         private static extern IntPtr GetDlgItem(IntPtr window, int id);
+
+        [DllImport("user32.dll")]
+        private static extern int GetDlgCtrlID(IntPtr window);
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(
