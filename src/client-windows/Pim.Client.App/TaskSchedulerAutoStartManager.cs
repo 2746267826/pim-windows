@@ -31,6 +31,8 @@ public static class TaskSchedulerAutoStartManager
     // restore them in try/finally.
     internal static Action<bool>? TestSetRegistry { get; set; }
     internal static Func<bool>? TestIsRegistryRegistered { get; set; }
+    internal static Func<RegistryAutoStartSnapshot?>? TestReadRegistryAutoStart { get; set; }
+    internal static Func<RegistryAutoStartSnapshot, bool>? TestWriteRegistryAutoStart { get; set; }
     internal static Action? TestCleanLegacyRunEntries { get; set; }
 
     // Test seam: point the daemon action at a byte-identical copy whose path
@@ -88,9 +90,7 @@ public static class TaskSchedulerAutoStartManager
                 return svc.GetTaskState(DaemonTaskPath);
             }
 
-            return IsRegistryRegistered()
-                ? ScheduledTaskState.Enabled
-                : ScheduledTaskState.Disabled;
+            return GetRegistryState();
         }
         catch (Exception ex)
         {
@@ -269,7 +269,19 @@ public static class TaskSchedulerAutoStartManager
         }
     }
 
-    internal readonly record struct RegistryAutoStartSnapshot(bool Registered);
+    internal readonly record struct RegistryAutoStartSnapshot(
+        bool Exists,
+        string? Value)
+    {
+        public static RegistryAutoStartSnapshot Existing(string value)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            return new RegistryAutoStartSnapshot(Exists: true, Value: value);
+        }
+
+        public static RegistryAutoStartSnapshot Absent
+            => new(Exists: false, Value: null);
+    }
 
     /// <summary>
     /// Capture the registry auto-start registration when the registry fallback
@@ -287,7 +299,7 @@ public static class TaskSchedulerAutoStartManager
                 return null;
             }
 
-            return new RegistryAutoStartSnapshot(IsRegistryRegistered());
+            return ReadRegistryAutoStartSnapshot();
         }
         catch (Exception ex)
         {
@@ -313,12 +325,18 @@ public static class TaskSchedulerAutoStartManager
                 return false;
             }
 
-            if (!SetRegistry(snapshot.Registered))
+            if (!IsValidRegistrySnapshot(snapshot))
             {
                 return false;
             }
 
-            return IsRegistryRegistered() == snapshot.Registered;
+            if (!TryWriteRegistryAutoStartSnapshot(snapshot))
+            {
+                return false;
+            }
+
+            return ReadRegistryAutoStartSnapshot() is { } after
+                && RegistrySnapshotsEqual(snapshot, after);
         }
         catch (Exception ex)
         {
@@ -365,22 +383,123 @@ public static class TaskSchedulerAutoStartManager
         }
     }
 
-    private static bool IsRegistryRegistered()
+    private static ScheduledTaskState GetRegistryState()
     {
-        var test = TestIsRegistryRegistered;
+        if (ReadRegistryAutoStartSnapshot() is not { } snapshot)
+        {
+            Logger.Warn(
+                "Failed to read registry auto-start state; state is unknown.");
+            return ScheduledTaskState.Unknown;
+        }
+
+        return snapshot.Exists
+            && AppLaunchCommand.IsDaemonRunEntry(
+                snapshot.Value,
+                ExecutablePath)
+            ? ScheduledTaskState.Enabled
+            : ScheduledTaskState.Disabled;
+    }
+
+    private static RegistryAutoStartSnapshot? ReadRegistryAutoStartSnapshot()
+    {
+        try
+        {
+            var exactTest = TestReadRegistryAutoStart;
+            if (exactTest is not null)
+            {
+                return NormalizeRegistrySnapshot(exactTest());
+            }
+
+            var registeredTest = TestIsRegistryRegistered;
+            if (registeredTest is not null)
+            {
+                return registeredTest()
+                    ? RegistryAutoStartSnapshot.Existing(
+                        AppLaunchCommand.BackgroundCommandLine(ExecutablePath))
+                    : RegistryAutoStartSnapshot.Absent;
+            }
+
+            const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+            using var key = Registry.CurrentUser.OpenSubKey(run);
+            var value = key?.GetValue(
+                "PIM",
+                null,
+                RegistryValueOptions.DoNotExpandEnvironmentNames);
+            if (value is null)
+            {
+                return RegistryAutoStartSnapshot.Absent;
+            }
+
+            if (value is not string commandLine)
+            {
+                Logger.Warn(
+                    $"Registry auto-start value has unsupported type {value.GetType().Name}.");
+                return null;
+            }
+
+            return RegistryAutoStartSnapshot.Existing(commandLine);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Failed to read registry auto-start value: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static RegistryAutoStartSnapshot? NormalizeRegistrySnapshot(
+        RegistryAutoStartSnapshot? snapshot)
+        => snapshot is { Exists: false, Value: null } absent
+            ? absent
+            : snapshot is { Exists: true, Value: not null } present
+                ? present
+                : null;
+
+    private static bool IsValidRegistrySnapshot(RegistryAutoStartSnapshot snapshot)
+        => snapshot.Exists
+            ? !string.IsNullOrWhiteSpace(snapshot.Value)
+            : snapshot.Value is null;
+
+    private static bool RegistrySnapshotsEqual(
+        RegistryAutoStartSnapshot expected,
+        RegistryAutoStartSnapshot actual)
+        => expected.Exists == actual.Exists
+            && (!expected.Exists
+                || string.Equals(expected.Value, actual.Value, StringComparison.Ordinal));
+
+    private static bool TryWriteRegistryAutoStartSnapshot(
+        RegistryAutoStartSnapshot snapshot)
+    {
+        var test = TestWriteRegistryAutoStart;
         if (test is not null)
         {
-            return test();
+            return test(snapshot);
         }
 
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-            var value = key?.GetValue("PIM") as string;
-            return AppLaunchCommand.IsDaemonRunEntry(value, ExecutablePath);
+            const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+            if (snapshot.Exists)
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(run);
+                if (key is null)
+                {
+                    return false;
+                }
+
+                key.SetValue("PIM", snapshot.Value!, RegistryValueKind.String);
+            }
+            else
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(run, writable: true);
+                key?.DeleteValue("PIM", throwOnMissingValue: false);
+            }
+
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Logger.Warn(
+                $"Failed to restore registry auto-start command: {ex.Message}");
             return false;
         }
     }
