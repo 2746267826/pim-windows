@@ -35,6 +35,14 @@ public static class TaskSchedulerAutoStartManager
     internal static Func<RegistryAutoStartSnapshot, bool>? TestWriteRegistryAutoStart { get; set; }
     internal static Action? TestCleanLegacyRunEntries { get; set; }
 
+    internal static class TestRegistryKeyReader
+    {
+        internal static Func<object?>? TestOpenSubKey { get; set; }
+        internal static Func<string[]>? TestGetValueNames { get; set; }
+        internal static Func<RegistryValueKind>? TestGetValueKind { get; set; }
+        internal static Func<object?>? TestGetValue { get; set; }
+    }
+
     // Test seam: point the daemon action at a byte-identical copy whose path
     // contains spaces without moving the test host. Null in production.
     internal static string? TestExecutablePath { get; set; }
@@ -431,6 +439,29 @@ public static class TaskSchedulerAutoStartManager
     {
         try
         {
+            var testOpenSubKey = TestRegistryKeyReader.TestOpenSubKey;
+            if (testOpenSubKey is not null)
+            {
+                if (testOpenSubKey() is null)
+                {
+                    return RegistryAutoStartSnapshot.Absent;
+                }
+
+                var getValueNames = TestRegistryKeyReader.TestGetValueNames
+                    ?? throw new InvalidOperationException(
+                        "Test registry reader is incomplete.");
+                var getValueKind = TestRegistryKeyReader.TestGetValueKind
+                    ?? throw new InvalidOperationException(
+                        "Test registry reader is incomplete.");
+                var getValue = TestRegistryKeyReader.TestGetValue
+                    ?? throw new InvalidOperationException(
+                        "Test registry reader is incomplete.");
+                return ReadRegistryAutoStartSnapshot(
+                    getValueNames,
+                    getValueKind,
+                    getValue);
+            }
+
             var exactTest = TestReadRegistryAutoStart;
             if (exactTest is not null)
             {
@@ -453,10 +484,29 @@ public static class TaskSchedulerAutoStartManager
                 return RegistryAutoStartSnapshot.Absent;
             }
 
-            var value = key.GetValue(
-                "PIM",
-                null,
-                RegistryValueOptions.DoNotExpandEnvironmentNames);
+            return ReadRegistryAutoStartSnapshot(
+                key.GetValueNames,
+                () => key.GetValueKind("PIM"),
+                () => key.GetValue(
+                    "PIM",
+                    null,
+                    RegistryValueOptions.DoNotExpandEnvironmentNames));
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Failed to read registry auto-start value: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static RegistryAutoStartSnapshot? ReadRegistryAutoStartSnapshot(
+        Func<string[]> getValueNames,
+        Func<RegistryValueKind> getValueKind,
+        Func<object?> getValue)
+    {
+        try
+        {
+            var value = getValue();
             if (value is null)
             {
                 return RegistryAutoStartSnapshot.Absent;
@@ -469,7 +519,7 @@ public static class TaskSchedulerAutoStartManager
                 return null;
             }
 
-            var kind = key.GetValueKind("PIM");
+            var kind = getValueKind();
             if (!IsSupportedRegistryValueKind(kind))
             {
                 Logger.Warn(
