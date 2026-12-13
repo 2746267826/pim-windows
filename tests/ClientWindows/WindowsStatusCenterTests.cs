@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
 using Pim.Client.App.Services;
@@ -1065,6 +1066,124 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             "a registry read failure must stay Unknown instead of becoming Disabled: "
             + $"state={state}; value={tasks.RegistryValue ?? "(none)"}; "
             + $"failedReads={tasks.RegistryFailedReads}");
+    }
+
+    [Fact]
+    public void M04RegistryExpandString_GetStateUsesWindowsDefaultExpansion()
+    {
+        const string executable = FakeTaskSchedulerScope.RegistryExecutable;
+        var variableName = "PIM_M04_EXPAND_" + Guid.NewGuid().ToString("N");
+        var rawCommand = $"\"%{variableName}%\"";
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        var previousExecutable = TaskSchedulerAutoStartManager.TestExecutablePath;
+        var previousVariable = Environment.GetEnvironmentVariable(variableName);
+        try
+        {
+            Environment.SetEnvironmentVariable(variableName, executable);
+            TaskSchedulerAutoStartManager.TestExecutablePath = executable;
+            tasks.SetRegistryValue(rawCommand, RegistryValueKind.ExpandString);
+
+            var state = AutoStartManager.GetState();
+
+            Assert.True(
+                state == ScheduledTaskState.Enabled,
+                "REG_EXPAND_SZ must be compared using the Windows default "
+                + "environment expansion instead of being treated as Disabled: "
+                + $"state={state}; raw={tasks.RegistryValue}; "
+                + $"kind={tasks.RegistryKind}; "
+                + $"expanded={tasks.ExpandedRegistryValue}");
+        }
+        finally
+        {
+            TaskSchedulerAutoStartManager.TestExecutablePath = previousExecutable;
+            Environment.SetEnvironmentVariable(variableName, previousVariable);
+        }
+    }
+
+    [Fact]
+    public async Task M04RegistryExpandString_ConfigWriteFailureRestoresKindRawTextAndExpansion()
+    {
+        const string executable = FakeTaskSchedulerScope.RegistryExecutable;
+        var variableName = "PIM_M04_EXPAND_" + Guid.NewGuid().ToString("N");
+        var rawCommand = $"\"%{variableName}%\"";
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryValue(rawCommand, RegistryValueKind.ExpandString);
+        var previousExecutable = TaskSchedulerAutoStartManager.TestExecutablePath;
+        var previousVariable = Environment.GetEnvironmentVariable(variableName);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            Environment.SetEnvironmentVariable(variableName, executable);
+            TaskSchedulerAutoStartManager.TestExecutablePath = executable;
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+                    Assert.True(statusWindow.AutoStartCheckBox.IsChecked == true);
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(rawCommand, tasks.RegistryValue);
+                    Assert.True(
+                        tasks.RegistryKind == RegistryValueKind.ExpandString,
+                        "rollback must restore REG_EXPAND_SZ, not downgrade it to "
+                        + "REG_SZ: "
+                        + $"value={tasks.RegistryValue}; kind={tasks.RegistryKind}");
+                    Assert.Equal($"\"{executable}\"", tasks.ExpandedRegistryValue);
+                    var lastWrite = tasks.LastRegistryWrite;
+                    Assert.NotNull(lastWrite);
+                    Assert.Equal(
+                        RegistryValueKind.ExpandString,
+                        tasks.LastRegistryWriteKind!.Value);
+                    Assert.Equal(rawCommand, lastWrite.Value.Value);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows
+                                 .OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            TaskSchedulerAutoStartManager.TestExecutablePath = previousExecutable;
+            Environment.SetEnvironmentVariable(variableName, previousVariable);
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
     }
 
     [Fact]
@@ -3949,6 +4068,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         private readonly List<RegistryAutoStartSnapshot> _registryCommandWrites = [];
         private readonly Queue<RegistryAutoStartSnapshot?> _queuedRegistryReads = [];
         private string? _registryValue;
+        private RegistryValueKind _registryKind = RegistryValueKind.String;
         private bool _failNextRegistryWrite;
         private int _registryReads;
         private int _registryFailedReads;
@@ -4010,7 +4130,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
                     return _registryValue is null
                         ? RegistryAutoStartSnapshot.Absent
-                        : RegistryAutoStartSnapshot.Existing(_registryValue);
+                        : SnapshotForKind(_registryValue, _registryKind);
                 }
             };
             TaskSchedulerAutoStartManager.TestWriteRegistryAutoStart = snapshot =>
@@ -4025,6 +4145,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     }
 
                     _registryValue = snapshot.Exists ? snapshot.Value : null;
+                    _registryKind = snapshot.Exists
+                        ? KindOf(snapshot)
+                        : RegistryValueKind.None;
                     return true;
                 }
             };
@@ -4048,9 +4171,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             {
                 lock (_registryGate)
                 {
-                    return _registryValue is not null
+                    return ExpandedRegistryValueLocked() is { } expanded
                         && AppLaunchCommand.IsDaemonRunEntry(
-                            _registryValue,
+                            expanded,
                             RegistryExecutable);
                 }
             }
@@ -4071,6 +4194,31 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 lock (_registryGate)
                 {
                     _registryValue = value;
+                    _registryKind = value is null
+                        ? RegistryValueKind.None
+                        : RegistryValueKind.String;
+                }
+            }
+        }
+
+        public RegistryValueKind RegistryKind
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryKind;
+                }
+            }
+        }
+
+        public string? ExpandedRegistryValue
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return ExpandedRegistryValueLocked();
                 }
             }
         }
@@ -4118,6 +4266,19 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             }
         }
 
+        public RegistryValueKind? LastRegistryWriteKind
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryCommandWrites.Count == 0
+                        ? null
+                        : KindOf(_registryCommandWrites[^1]);
+                }
+            }
+        }
+
         public string DescribeRegistryWrites()
             => "[" + string.Join(",", RegistryWrites.Select(value => value ? "true" : "false")) + "]";
 
@@ -4138,6 +4299,55 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             {
                 _queuedRegistryReads.Enqueue(null);
             }
+        }
+
+        public void SetRegistryValue(string value, RegistryValueKind kind)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            if (kind is not RegistryValueKind.String and not RegistryValueKind.ExpandString)
+            {
+                throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+
+            lock (_registryGate)
+            {
+                _registryValue = value;
+                _registryKind = kind;
+            }
+        }
+
+        private string? ExpandedRegistryValueLocked()
+            => _registryValue is null
+                ? null
+                : _registryKind == RegistryValueKind.ExpandString
+                    ? Environment.ExpandEnvironmentVariables(_registryValue)
+                    : _registryValue;
+
+        private static RegistryAutoStartSnapshot SnapshotForKind(
+            string value,
+            RegistryValueKind kind)
+        {
+            var factory = typeof(RegistryAutoStartSnapshot).GetMethod(
+                "Existing",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                binder: null,
+                types: [typeof(string), typeof(RegistryValueKind)],
+                modifiers: null);
+            return factory is not null
+                ? (RegistryAutoStartSnapshot)factory.Invoke(
+                    null,
+                    [value, kind])!
+                : RegistryAutoStartSnapshot.Existing(value);
+        }
+
+        private static RegistryValueKind KindOf(RegistryAutoStartSnapshot snapshot)
+        {
+            var property = typeof(RegistryAutoStartSnapshot).GetProperty(
+                "Kind",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            return property?.GetValue(snapshot) is RegistryValueKind kind
+                ? kind
+                : RegistryValueKind.String;
         }
 
         public void Dispose()
