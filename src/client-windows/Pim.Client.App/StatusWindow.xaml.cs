@@ -838,6 +838,19 @@ public partial class StatusWindow : Window
             return;
         }
 
+        // Capture the exact task before either direction mutates it. Disabling
+        // an enabled legacy task deletes the registration, and a later
+        // Set(true) would rebuild a default --background task. Enable from a
+        // disabled task has the same problem in reverse.
+        var snapshotRequired = AutoStartManager.TestSetter is null
+            && previousState is ScheduledTaskState.Enabled or ScheduledTaskState.Disabled;
+        var taskSnapshot = snapshotRequired
+            ? TaskSchedulerAutoStartManager.TryCaptureDaemonTaskSnapshot()
+            : null;
+        var registrySnapshot = snapshotRequired && taskSnapshot is null
+            ? TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot()
+            : null;
+
         var ok = AutoStartManager.Set(enabled);
         if (!ok)
         {
@@ -898,7 +911,13 @@ public partial class StatusWindow : Window
 
         Pim.Client.App.Services.Logger.Warn(
             $"Failed to persist auto-start={enabled}: {saveError}");
-        var rollbackOk = AutoStartManager.Set(previousRegistered);
+        var rollbackOk = snapshotRequired
+            ? taskSnapshot is not null
+                ? TaskSchedulerAutoStartManager.TryRestoreDaemonTaskSnapshot(taskSnapshot)
+                : registrySnapshot is { } registry
+                    && TaskSchedulerAutoStartManager
+                        .TryRestoreRegistryAutoStartSnapshot(registry)
+            : AutoStartManager.Set(previousRegistered);
         var actualState = rollbackOk
             ? previousRegistered
                 ? ScheduledTaskState.Enabled
@@ -919,13 +938,17 @@ public partial class StatusWindow : Window
         var message = $"开机自启设置未保存：{saveError}";
         if (!rollbackOk)
         {
+            var reason = snapshotRequired && taskSnapshot is null
+                && registrySnapshot is null
+                ? "\n\n无法读取原系统任务或注册表快照；未重建默认登记。"
+                : string.Empty;
             var actualText = actualState switch
             {
                 ScheduledTaskState.Enabled => "已启用",
                 ScheduledTaskState.Unknown => "未知",
                 _ => "已禁用",
             };
-            message += $"\n\n系统自启回滚失败，当前系统状态：{actualText}。";
+            message += $"\n\n系统自启回滚失败，当前系统状态：{actualText}。{reason}";
         }
 
         MessageBox.Show(

@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
 using Pim.Client.App.Services;
@@ -15,6 +16,8 @@ using Pim.Client.Core.Services.LocalRuntime;
 using Xunit;
 using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
+using RegistryAutoStartSnapshot =
+    Pim.Client.App.TaskSchedulerAutoStartManager.RegistryAutoStartSnapshot;
 using TabControl = System.Windows.Controls.TabControl;
 
 namespace Pim.UnitTests.ClientWindows;
@@ -477,6 +480,86 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         }
     }
 
+    [HostedWindowsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void M04SettingsRegistersAndRemovesRealWindowsLogonTask(bool upgradeLegacy)
+    {
+        var scheduler = new ScheduledTaskService();
+        var daemon = ScheduledTaskService.DaemonTaskPath;
+        foreach (var path in new[] { daemon, ScheduledTaskService.KeyStatsTaskPath, ScheduledTaskService.LegacyTaskFull })
+            Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(path));
+        foreach (var hive in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+        {
+            using var run = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            Assert.Null(run?.GetValue("PIM"));
+            Assert.Null(run?.GetValue("KeyStats"));
+        }
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previous = SwapServices(services);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            if (upgradeLegacy)
+            {
+                var legacy = new DefaultSchtasksRunner().Exec("/create", "/tn", daemon, "/tr",
+                    $"\"{Environment.ProcessPath}\"", "/sc", "onlogon", "/rl", "highest");
+                Assert.True(legacy.ExitCode == 0, legacy.Output);
+                Assert.Equal(ScheduledTaskState.Enabled, scheduler.GetTaskState(daemon));
+            }
+            _wpf.Run(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+                    Assert.True(window.AutoStartCheckBox.IsVisible);
+                    Assert.False(window.AutoStartCheckBox.IsChecked);
+                    window.AutoStartCheckBox.IsChecked = true;
+                    Assert.True(DaemonConfig.Load().AutoStart, string.Join("; ", closer.Texts));
+                    Assert.Equal(ScheduledTaskState.Enabled, AutoStartManager.GetState());
+                    var result = new DefaultSchtasksRunner().Exec("/query", "/tn", daemon, "/xml");
+                    Assert.Equal(0, result.ExitCode);
+                    var xmlText = result.Output.Replace("\0", "");
+                    var start = xmlText.IndexOf('<');
+                    Assert.True(start >= 0, "Task Scheduler did not return a task XML document.");
+                    var xml = System.Xml.Linq.XDocument.Parse(xmlText[start..]);
+                    var task = xml.Root!;
+                    var ns = task.Name.Namespace;
+                    Assert.NotNull(task.Element(ns + "Triggers")?.Element(ns + "LogonTrigger"));
+                    var action = Assert.Single(task.Element(ns + "Actions")!.Elements(ns + "Exec"));
+                    var executable = action.Element(ns + "Command")!.Value.Trim('"');
+                    Assert.Equal(Environment.ProcessPath, executable, ignoreCase: true);
+                    Assert.Equal("--background", action.Element(ns + "Arguments")?.Value);
+                    Console.WriteLine($"[M04] registration=enabled trigger=Logon exe={Path.GetFileName(executable)} "
+                        + $"args={action.Element(ns + "Arguments")?.Value ?? "(none)"} pid={Environment.ProcessId}");
+                    window.AutoStartCheckBox.IsChecked = false;
+                    var after = new DefaultSchtasksRunner().Exec("/query", "/tn", daemon);
+                    Assert.False(DaemonConfig.Load().AutoStart, $"checkbox={window.AutoStartCheckBox.IsChecked}; "
+                        + $"actual task query={after.ExitCode}:{after.Output}; dialogs={string.Join("; ", closer.Texts)}");
+                    Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(daemon));
+                    Assert.True(window.IsVisible);
+                    Assert.Equal(0, closer.SeenCount);
+                    Console.WriteLine($"[M04] registration=missing persisted=false settings=visible pid={Environment.ProcessId}");
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+            if (scheduler.TaskExists(daemon))
+                Assert.True(scheduler.TryDeleteTask(daemon));
+        }
+    }
+
     [Fact]
     public async Task AutoStartOffWhileProbeSnapshotPaused_IsNotRestoredByLateProbeCommit()
     {
@@ -596,6 +679,1046 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             probeStore.Release.TrySetResult();
             SwapServices(previousServices);
         }
+    }
+
+    [HostedWindowsTheory]
+    [InlineData(true)]
+    public void M04LegacyTaskUpgrade_RestoresTheOriginalActionWhenConfigWriteFails(bool spacedPath)
+    {
+        Assert.True(spacedPath);
+        var scheduler = new ScheduledTaskService();
+        var daemon = ScheduledTaskService.DaemonTaskPath;
+        Assert.Equal(ScheduledTaskState.Missing, scheduler.GetTaskState(daemon));
+        var root = Directory.CreateTempSubdirectory("PIM M04 rollback ");
+        var executable = Path.Combine(root.FullName, "Windows client", "Pim.Client.App.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(executable)!);
+        File.Copy(Environment.ProcessPath!, executable);
+        var executableSha = System.Security.Cryptography.SHA256.HashData(
+            File.ReadAllBytes(executable));
+        var previousExecutable = TaskSchedulerAutoStartManager.TestExecutablePath;
+        TaskSchedulerAutoStartManager.TestExecutablePath = executable;
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            var config = DaemonConfig.Load();
+            config.ServerUrl = "https://pim.example.test";
+            config.AutoStart = false;
+            Assert.True(config.TrySave(out var saveError), saveError);
+
+            var create = new DefaultSchtasksRunner().Exec(
+                "/create",
+                "/tn", daemon,
+                "/tr", $"\"{executable}\"",
+                "/sc", "onlogon",
+                "/rl", "highest");
+            Assert.True(create.ExitCode == 0, create.Output);
+            Assert.Equal(ScheduledTaskState.Enabled, scheduler.GetTaskState(daemon));
+            var before = ReadTaskDefinition(daemon);
+            var beforeAction = Assert.Single(
+                before.Element(before.Name.Namespace + "Actions")!
+                    .Elements(before.Name.Namespace + "Exec"));
+            Assert.Equal(
+                executable,
+                beforeAction.Element(before.Name.Namespace + "Command")!.Value.Trim('"'),
+                ignoreCase: true);
+            Assert.True(
+                string.IsNullOrWhiteSpace(
+                    beforeAction.Element(before.Name.Namespace + "Arguments")?.Value),
+                "the fixture must be an enabled legacy task without --background");
+            Assert.NotNull(
+                before.Element(before.Name.Namespace + "Triggers")?
+                    .Element(before.Name.Namespace + "LogonTrigger"));
+            var beforeRunLevel = before.Element(before.Name.Namespace + "Principals")?
+                .Element(before.Name.Namespace + "Principal")?
+                .Element(before.Name.Namespace + "RunLevel")?.Value;
+
+            _wpf.Run(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    window.UpdateLayout();
+                    Assert.False(window.AutoStartCheckBox.IsChecked == true);
+                    var configBeforeToggle = File.ReadAllBytes(_configPath);
+                    BlockConfigWrites();
+
+                    window.AutoStartCheckBox.IsChecked = true;
+                    window.UpdateLayout();
+
+                    Assert.False(DaemonConfig.Load().AutoStart);
+                    Assert.Equal(ScheduledTaskState.Enabled, scheduler.GetTaskState(daemon));
+                    var after = ReadTaskDefinition(daemon);
+                    var afterAction = Assert.Single(
+                        after.Element(after.Name.Namespace + "Actions")!
+                            .Elements(after.Name.Namespace + "Exec"));
+                    Assert.Equal(
+                        executable,
+                        afterAction.Element(after.Name.Namespace + "Command")!.Value.Trim('"'),
+                        ignoreCase: true);
+                    var afterArguments = afterAction
+                        .Element(after.Name.Namespace + "Arguments")?.Value;
+                    Assert.True(
+                        string.IsNullOrWhiteSpace(afterArguments),
+                        "配置写失败后必须恢复旧无参动作，不能把已升级的 --background 当作回滚成功："
+                        + $"arguments={afterArguments ?? "(none)"}; xml={after}");
+                    Assert.NotNull(
+                        after.Element(after.Name.Namespace + "Triggers")?
+                            .Element(after.Name.Namespace + "LogonTrigger"));
+                    Assert.Equal(
+                        beforeRunLevel,
+                        after.Element(after.Name.Namespace + "Principals")?
+                            .Element(after.Name.Namespace + "Principal")?
+                            .Element(after.Name.Namespace + "RunLevel")?.Value);
+                    // The exact task was restored and is enabled again; the
+                    // checkbox follows the live system task, while the
+                    // persisted config below must stay at the pre-toggle
+                    // value because the write failed.
+                    Assert.True(window.AutoStartCheckBox.IsChecked == true);
+                    Assert.Equal(configBeforeToggle, File.ReadAllBytes(_configPath));
+                    Assert.Equal(
+                        executableSha,
+                        System.Security.Cryptography.SHA256.HashData(
+                            File.ReadAllBytes(executable)));
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                    Console.WriteLine(
+                        $"[M04] rollback restored legacy action: exe={Path.GetFileName(executable)} "
+                        + $"arguments={afterArguments ?? "(none)"} state=Enabled");
+                }
+                finally
+                {
+                    window.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+            });
+        }
+        finally
+        {
+            TaskSchedulerAutoStartManager.TestExecutablePath = previousExecutable;
+            SwapServices(previousServices);
+            UnblockConfigWrites();
+            if (scheduler.TaskExists(daemon))
+            {
+                Assert.True(scheduler.TryDeleteTask(daemon));
+            }
+
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task M04DisableLegacyTask_ConfigWriteFailureRestoresTheExactTaskDefinition()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Enabled);
+        using var closer = new MessageBoxCloser();
+        const string executable = @"C:\Program Files\PIM\Pim.Client.App.exe";
+        tasks.Runner.DaemonXml = M04TaskXml(
+            executable,
+            arguments: null,
+            trigger: "LogonTrigger",
+            runLevel: "HighestAvailable");
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+                    Assert.True(statusWindow.AutoStartCheckBox.IsChecked == true);
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(
+                        FakeScheduledTaskState.Enabled,
+                        tasks.Runner.State);
+                    var restored = System.Xml.Linq.XDocument.Parse(
+                        tasks.Runner.DaemonXml!);
+                    var ns = restored.Root!.Name.Namespace;
+                    var action = Assert.Single(
+                        restored.Root.Element(ns + "Actions")!
+                            .Elements(ns + "Exec"));
+                    Assert.Equal(
+                        executable,
+                        action.Element(ns + "Command")!.Value);
+                    Assert.True(
+                        string.IsNullOrWhiteSpace(
+                            action.Element(ns + "Arguments")?.Value),
+                        "关闭自启后配置写失败必须恢复原无参动作，不能用 --background 重建："
+                        + tasks.Runner.DaemonXml);
+                    Assert.NotNull(
+                        restored.Root.Element(ns + "Triggers")?
+                            .Element(ns + "LogonTrigger"));
+                    Assert.Equal(
+                        "HighestAvailable",
+                        restored.Root.Element(ns + "Principals")?
+                            .Element(ns + "Principal")?
+                            .Element(ns + "RunLevel")?.Value);
+                    Assert.Equal(
+                        "true",
+                        restored.Root.Element(ns + "Settings")?
+                            .Element(ns + "Enabled")?.Value);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task M04UnreadableTaskSnapshot_ConfigWriteFailureDoesNotRebuildTheDefaultTask()
+    {
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(FakeScheduledTaskState.Enabled);
+        using var closer = new MessageBoxCloser();
+        tasks.Runner.DaemonXml =
+            "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+            + "<Settings><Enabled>true</Enabled></Settings></Task>";
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(
+                        FakeScheduledTaskState.Missing,
+                        tasks.Runner.State);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal)
+                            && text.Contains("快照", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows.OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task M04RegistryBackendConfigWriteFailureRestoresTheOriginalRegistration(
+        bool initiallyEnabled)
+    {
+        const string executable = @"C:\Program Files\PIM\Pim.Client.App.exe";
+        var legacyCommand = $"\"{executable}\"";
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = initiallyEnabled;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.RegistryValue = initiallyEnabled ? legacyCommand : null;
+        var previousExecutable = TaskSchedulerAutoStartManager.TestExecutablePath;
+        TaskSchedulerAutoStartManager.TestExecutablePath = executable;
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+                    Assert.Equal(
+                        initiallyEnabled,
+                        statusWindow.AutoStartCheckBox.IsChecked == true);
+
+                    statusWindow.AutoStartCheckBox.IsChecked = !initiallyEnabled;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(
+                        initiallyEnabled,
+                        tasks.RegistryRegistered);
+                    Assert.Equal(
+                        initiallyEnabled ? "Enabled" : "Disabled",
+                        tasks.DescribeRegistryState());
+                    Assert.Equal(
+                        initiallyEnabled ? legacyCommand : null,
+                        tasks.RegistryValue);
+                    Assert.Equal(initiallyEnabled, DaemonConfig.Load().AutoStart);
+                    Assert.Equal(
+                        initiallyEnabled,
+                        statusWindow.AutoStartCheckBox.IsChecked == true);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows
+                                 .OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            TaskSchedulerAutoStartManager.TestExecutablePath = previousExecutable;
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public void M04RegistryReadFailure_GetStateIsUnknown()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.QueueRegistryReadFailure();
+
+        var state = AutoStartManager.GetState();
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "a registry read failure must stay Unknown instead of becoming Disabled: "
+            + $"state={state}; value={tasks.RegistryValue ?? "(none)"}; "
+            + $"failedReads={tasks.RegistryFailedReads}");
+    }
+
+    [Fact]
+    public void M04RegistryExpandString_GetStateUsesWindowsDefaultExpansion()
+    {
+        const string executable = FakeTaskSchedulerScope.RegistryExecutable;
+        var variableName = "PIM_M04_EXPAND_" + Guid.NewGuid().ToString("N");
+        var rawCommand = $"\"%{variableName}%\"";
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        var previousExecutable = TaskSchedulerAutoStartManager.TestExecutablePath;
+        var previousVariable = Environment.GetEnvironmentVariable(variableName);
+        try
+        {
+            Environment.SetEnvironmentVariable(variableName, executable);
+            TaskSchedulerAutoStartManager.TestExecutablePath = executable;
+            tasks.SetRegistryValue(rawCommand, RegistryValueKind.ExpandString);
+
+            var state = AutoStartManager.GetState();
+
+            Assert.True(
+                state == ScheduledTaskState.Enabled,
+                "REG_EXPAND_SZ must be compared using the Windows default "
+                + "environment expansion instead of being treated as Disabled: "
+                + $"state={state}; raw={tasks.RegistryValue}; "
+                + $"kind={tasks.RegistryKind}; "
+                + $"expanded={tasks.ExpandedRegistryValue}");
+        }
+        finally
+        {
+            TaskSchedulerAutoStartManager.TestExecutablePath = previousExecutable;
+            Environment.SetEnvironmentVariable(variableName, previousVariable);
+        }
+    }
+
+    [Fact]
+    public async Task M04RegistryExpandString_ConfigWriteFailureRestoresKindRawTextAndExpansion()
+    {
+        const string executable = FakeTaskSchedulerScope.RegistryExecutable;
+        var variableName = "PIM_M04_EXPAND_" + Guid.NewGuid().ToString("N");
+        var rawCommand = $"\"%{variableName}%\"";
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryValue(rawCommand, RegistryValueKind.ExpandString);
+        var previousExecutable = TaskSchedulerAutoStartManager.TestExecutablePath;
+        var previousVariable = Environment.GetEnvironmentVariable(variableName);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            Environment.SetEnvironmentVariable(variableName, executable);
+            TaskSchedulerAutoStartManager.TestExecutablePath = executable;
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+                    Assert.True(statusWindow.AutoStartCheckBox.IsChecked == true);
+
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Equal(rawCommand, tasks.RegistryValue);
+                    Assert.True(
+                        tasks.RegistryKind == RegistryValueKind.ExpandString,
+                        "rollback must restore REG_EXPAND_SZ, not downgrade it to "
+                        + "REG_SZ: "
+                        + $"value={tasks.RegistryValue}; kind={tasks.RegistryKind}");
+                    Assert.Equal($"\"{executable}\"", tasks.ExpandedRegistryValue);
+                    var lastWrite = tasks.LastRegistryWrite;
+                    Assert.NotNull(lastWrite);
+                    Assert.Equal(
+                        RegistryValueKind.ExpandString,
+                        tasks.LastRegistryWriteKind!.Value);
+                    Assert.Equal(rawCommand, lastWrite.Value.Value);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows
+                                 .OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            TaskSchedulerAutoStartManager.TestExecutablePath = previousExecutable;
+            Environment.SetEnvironmentVariable(variableName, previousVariable);
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public void M04RegistryUnsupportedType_GetStateIsUnknownAndNoSnapshot()
+    {
+        const string rawBytes = "M04-UNSUPPORTED-REGISTRY-VALUE";
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryData(
+            rawBytes,
+            RegistryValueKind.Binary);
+
+        var state = AutoStartManager.GetState();
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "an existing unsupported registry value must not become Disabled: "
+            + $"state={state}; exists={tasks.RegistryExists}; "
+            + $"kind={tasks.RegistryKind}; value={tasks.RegistryValue ?? "(none)"}; "
+            + $"reads={tasks.RegistryReads}");
+        var snapshot =
+            TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot();
+        Assert.True(
+            snapshot is null,
+            "an existing unsupported registry value must not become Absent: "
+            + $"snapshot={snapshot}; exists={tasks.RegistryExists}; "
+            + $"kind={tasks.RegistryKind}; value={tasks.RegistryValue ?? "(none)"}");
+    }
+
+    [Fact]
+    public async Task M04RegistryUnsupportedType_ConfigWriteFailureKeepsOriginalValue()
+    {
+        const string rawBytes = "M04-UNSUPPORTED-REGISTRY-VALUE";
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryData(
+            rawBytes,
+            RegistryValueKind.Binary);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = true;
+                    statusWindow.UpdateLayout();
+
+                    Assert.True(
+                        tasks.RegistryExists,
+                        "the unsupported registry value must remain present after "
+                        + "the failed configuration save");
+                    Assert.Equal(
+                        RegistryValueKind.Binary,
+                        tasks.RegistryKind);
+                    Assert.Equal(rawBytes, tasks.RegistryValue);
+                    Assert.DoesNotContain(
+                        tasks.RegistryWrites,
+                        enabled => enabled);
+                    Assert.False(DaemonConfig.Load().AutoStart);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未执行系统修改", StringComparison.Ordinal)
+                            && text.Contains("未保存", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows
+                                 .OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public void M04RegistryUnhandledType_GetValueReturnsDefaultNull_StateIsUnknown()
+    {
+        // REG_LINK (kind 6) is the unhandled type in .NET 8: GetValue returns
+        // the caller-supplied default (null) instead of byte[]. REG_BINARY
+        // returns byte[] and would not reproduce the old Absent misread.
+        var regLink = (RegistryValueKind)6;
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryUnhandledTypeValue(
+            "M04-UNHANDLED-REGISTRY-VALUE",
+            regLink);
+
+        var state = AutoStartManager.GetState();
+
+        Assert.True(
+            state == ScheduledTaskState.Unknown,
+            "PIM exists with an unhandled kind whose GetValue returns the default "
+            + "null; the strict production read must classify it Unknown, not "
+            + "Absent/Disabled: "
+            + $"state={state}; operations=[{tasks.DescribeRegistryOperations()}]; "
+            + $"exists={tasks.RegistryExists}; kind={tasks.RegistryKind}");
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames", "GetValueKind"],
+            tasks.RegistryOperations);
+        Assert.Null(TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames", "GetValueKind",
+             "OpenSubKey", "GetValueNames", "GetValueKind"],
+            tasks.RegistryOperations);
+    }
+
+    [Fact]
+    public async Task M04RegistryUnhandledType_ConfigWriteFailureKeepsOriginalRegistration()
+    {
+        var regLink = (RegistryValueKind)6;
+        const string rawBytes = "M04-UNHANDLED-REGISTRY-VALUE";
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = false;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryUnhandledTypeValue(rawBytes, regLink);
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+
+                    statusWindow.AutoStartCheckBox.IsChecked = true;
+                    statusWindow.UpdateLayout();
+
+                    Assert.True(tasks.RegistryExists);
+                    Assert.Equal(regLink, tasks.RegistryKind);
+                    Assert.Equal(rawBytes, tasks.RegistryValue);
+                    Assert.DoesNotContain(tasks.RegistryWrites, enabled => enabled);
+                    Assert.False(DaemonConfig.Load().AutoStart);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("未执行系统修改", StringComparison.Ordinal)
+                            && text.Contains("未保存", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚成功", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows
+                                 .OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public void M04RegistryPimAbsent_GetStateIsDisabledThroughLowLevelSeam()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+
+        Assert.Equal(ScheduledTaskState.Disabled, AutoStartManager.GetState());
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames"],
+            tasks.RegistryOperations);
+        Assert.Equal(
+            RegistryAutoStartSnapshot.Absent,
+            TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot());
+    }
+
+    [Fact]
+    public void M04RegistryKindChangesAfterRead_StateIsUnknownThroughLowLevelSeam()
+    {
+        var executable = FakeTaskSchedulerScope.RegistryExecutable;
+        var rawCommand = $"\"{executable}\"";
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryValue(rawCommand, RegistryValueKind.String);
+        tasks.QueueRegistryKindAfterRead(RegistryValueKind.ExpandString);
+
+        Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue", "GetValueKind"],
+            tasks.RegistryOperations);
+    }
+
+    [Fact]
+    public void M04RegistryLowLevelOperationFailures_StateIsUnknownThroughLowLevelSeam()
+    {
+        using (var namesFail = new FakeTaskSchedulerScope(
+                   FakeScheduledTaskState.Missing,
+                   probeSchtasksAvailability: true,
+                   useLowLevelRegistrySeam: true))
+        {
+            namesFail.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+            namesFail.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+                RegistryValueKind.String);
+            namesFail.QueueRegistryValueNamesFailure(
+                new InvalidOperationException("simulated enumeration failure"));
+            Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+            Assert.Equal(["OpenSubKey", "GetValueNames"], namesFail.RegistryOperations);
+        }
+
+        using (var kindFail = new FakeTaskSchedulerScope(
+                   FakeScheduledTaskState.Missing,
+                   probeSchtasksAvailability: true,
+                   useLowLevelRegistrySeam: true))
+        {
+            kindFail.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+            kindFail.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+                RegistryValueKind.String);
+            kindFail.QueueRegistryGetValueKindFailure(
+                new InvalidOperationException("simulated kind failure"));
+            Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+            Assert.Equal(
+                ["OpenSubKey", "GetValueNames", "GetValueKind"],
+                kindFail.RegistryOperations);
+        }
+
+        using (var valueFail = new FakeTaskSchedulerScope(
+                   FakeScheduledTaskState.Missing,
+                   probeSchtasksAvailability: true,
+                   useLowLevelRegistrySeam: true))
+        {
+            valueFail.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+            valueFail.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+                RegistryValueKind.String);
+            valueFail.QueueRegistryGetValueFailure(
+                new InvalidOperationException("simulated value failure"));
+            Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+            Assert.Equal(
+                ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue"],
+                valueFail.RegistryOperations);
+        }
+    }
+
+    [Fact]
+    public void M04RegistryNonStringGetValue_StateIsUnknownThroughLowLevelSeam()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+            RegistryValueKind.String);
+        tasks.SetRegistryGetValueResult(new byte[] { 1, 2, 3 });
+
+        Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue"],
+            tasks.RegistryOperations);
+    }
+
+    [Fact]
+    public void M04RegistryEmptyGetValue_StateIsUnknownThroughLowLevelSeam()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryValue("\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"",
+            RegistryValueKind.String);
+        tasks.SetRegistryGetValueResult("   ");
+
+        Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue"],
+            tasks.RegistryOperations);
+    }
+
+    [Fact]
+    public void M04RegistryValueDisappearsAfterRead_StateIsUnknownThroughLowLevelSeam()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true,
+            useLowLevelRegistrySeam: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.SetRegistryValue("\"\\\\server\\share\\Pim.Client.App.exe\"",
+            RegistryValueKind.String);
+        tasks.QueueRegistryKindAfterReadDisappearance();
+
+        Assert.Equal(ScheduledTaskState.Unknown, AutoStartManager.GetState());
+        Assert.Equal(
+            ["OpenSubKey", "GetValueNames", "GetValueKind", "GetValue", "GetValueKind"],
+            tasks.RegistryOperations);
+    }
+
+    [Fact]
+    public void M04RegistryAbsentConfirmation_UsesStrictExistenceEvidence()
+    {
+        var rawCommand = "\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"";
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+
+        Assert.False(tasks.RegistryExists);
+        var absentSnapshot =
+            TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot();
+        Assert.Equal(RegistryAutoStartSnapshot.Absent, absentSnapshot);
+        Assert.Equal(ScheduledTaskState.Disabled, AutoStartManager.GetState());
+
+        tasks.SetRegistryValue(rawCommand, RegistryValueKind.String);
+        Assert.True(tasks.RegistryExists);
+        Assert.True(
+            TaskSchedulerAutoStartManager.TryRestoreRegistryAutoStartSnapshot(
+                absentSnapshot!.Value));
+        Assert.False(tasks.RegistryExists);
+        Assert.Null(tasks.RegistryValue);
+        Assert.Equal(RegistryValueKind.None, tasks.RegistryKind);
+        var after = TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot();
+        Assert.Equal(RegistryAutoStartSnapshot.Absent, after);
+        Assert.Equal(ScheduledTaskState.Disabled, AutoStartManager.GetState());
+    }
+
+    [Fact]
+    public void M04RegistrySnapshotReadFailure_ReturnsNull()
+    {
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.RegistryValue = "\"C:\\Program Files\\PIM\\Pim.Client.App.exe\"";
+        tasks.QueueRegistryReadFailure();
+
+        var snapshot = TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot();
+
+        Assert.True(
+            snapshot is null,
+            "an unreadable registry value must not become a recoverable Disabled snapshot: "
+            + $"snapshot={snapshot}; value={tasks.RegistryValue ?? "(none)"}; "
+            + $"failedReads={tasks.RegistryFailedReads}");
+    }
+
+    [Fact]
+    public async Task M04RegistrySnapshotReadFailure_ConfigWriteFailureDoesNotClaimRollback()
+    {
+        const string executable = @"C:\Program Files\PIM\Pim.Client.App.exe";
+        var legacyCommand = $"\"{executable}\"";
+        var config = DaemonConfig.Load();
+        config.ServerUrl = "https://pim.example.test";
+        config.AutoStart = true;
+        Assert.True(config.TrySave(out var saveError), saveError);
+
+        var api = new ApiClient(() => new StatusHandler());
+        using var services = BuildServices(api, new AuthService(api, _tokenPath));
+        var previousServices = SwapServices(services);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.RegistryValue = legacyCommand;
+        var previousExecutable = TaskSchedulerAutoStartManager.TestExecutablePath;
+        TaskSchedulerAutoStartManager.TestExecutablePath = executable;
+        using var closer = new MessageBoxCloser();
+        try
+        {
+            BlockConfigWrites();
+            await _wpf.RunAsync(() =>
+            {
+                var statusWindow = new StatusWindow();
+                try
+                {
+                    statusWindow.Show();
+                    statusWindow.UpdateLayout();
+                    SelectSettingsTab(statusWindow);
+                    statusWindow.UpdateLayout();
+                    Assert.True(statusWindow.AutoStartCheckBox.IsChecked == true);
+
+                    tasks.QueueRegistryRead(RegistryAutoStartSnapshot.Existing(legacyCommand));
+                    tasks.QueueRegistryReadFailure();
+                    statusWindow.AutoStartCheckBox.IsChecked = false;
+                    statusWindow.UpdateLayout();
+
+                    Assert.Null(tasks.RegistryValue);
+                    Assert.Contains(
+                        closer.Texts,
+                        text => text.Contains("回滚失败", StringComparison.Ordinal)
+                            && text.Contains("快照", StringComparison.Ordinal));
+                    Assert.DoesNotContain(
+                        closer.Texts,
+                        text => text.Contains("回滚成功", StringComparison.Ordinal));
+                    Assert.False(statusWindow.AutoStartCheckBox.IsChecked == true);
+                }
+                finally
+                {
+                    statusWindow.Close();
+                    foreach (var leftover in Application.Current.Windows
+                                 .OfType<Window>().ToArray())
+                    {
+                        leftover.Close();
+                    }
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            TaskSchedulerAutoStartManager.TestExecutablePath = previousExecutable;
+            UnblockConfigWrites();
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public void M04RegistryRestore_RestoresTheExactLegacyCommandAndConfirmedAbsence()
+    {
+        const string executable = @"C:\Program Files\PIM\Pim.Client.App.exe";
+        var legacyCommand = $"\"{executable}\"";
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+
+        tasks.RegistryValue = legacyCommand;
+        var enabledSnapshot =
+            TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot();
+        Assert.Equal(
+            RegistryAutoStartSnapshot.Existing(legacyCommand),
+            enabledSnapshot);
+        tasks.RegistryValue = AppLaunchCommand.BackgroundCommandLine(executable);
+
+        Assert.True(
+            TaskSchedulerAutoStartManager.TryRestoreRegistryAutoStartSnapshot(
+                enabledSnapshot!.Value));
+        Assert.Equal(legacyCommand, tasks.RegistryValue);
+        Assert.Equal(
+            RegistryAutoStartSnapshot.Existing(legacyCommand),
+            tasks.LastRegistryWrite);
+
+        tasks.RegistryValue = null;
+        var absentSnapshot =
+            TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot();
+        Assert.Equal(RegistryAutoStartSnapshot.Absent, absentSnapshot);
+        tasks.RegistryValue = AppLaunchCommand.BackgroundCommandLine(executable);
+
+        Assert.True(
+            TaskSchedulerAutoStartManager.TryRestoreRegistryAutoStartSnapshot(
+                absentSnapshot!.Value));
+        Assert.Null(tasks.RegistryValue);
+        Assert.Equal(RegistryAutoStartSnapshot.Absent, tasks.LastRegistryWrite);
+    }
+
+    [Fact]
+    public void M04RegistryRestore_WriteOrReadbackFailureIsNotReportedAsSuccess()
+    {
+        const string executable = @"C:\Program Files\PIM\Pim.Client.App.exe";
+        var legacyCommand = $"\"{executable}\"";
+        var backgroundCommand = AppLaunchCommand.BackgroundCommandLine(executable);
+        using var tasks = new FakeTaskSchedulerScope(
+            FakeScheduledTaskState.Missing,
+            probeSchtasksAvailability: true);
+        tasks.Runner.AvailabilityProbeFailureOutput = "ERROR: schtasks not found";
+        tasks.RegistryValue = legacyCommand;
+        var snapshot =
+            TaskSchedulerAutoStartManager.TryCaptureRegistryAutoStartSnapshot();
+        Assert.NotNull(snapshot);
+
+        tasks.RegistryValue = backgroundCommand;
+        tasks.FailNextRegistryWrite = true;
+        Assert.False(
+            TaskSchedulerAutoStartManager.TryRestoreRegistryAutoStartSnapshot(
+                snapshot!.Value));
+        Assert.Equal(backgroundCommand, tasks.RegistryValue);
+
+        tasks.FailNextRegistryWrite = false;
+        tasks.QueueRegistryRead(
+            RegistryAutoStartSnapshot.Existing(backgroundCommand));
+        Assert.False(
+            TaskSchedulerAutoStartManager.TryRestoreRegistryAutoStartSnapshot(
+                snapshot.Value));
+        Assert.Equal(legacyCommand, tasks.RegistryValue);
     }
 
     [Fact]
@@ -2638,6 +3761,37 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         Directory.CreateDirectory(_configPath + ".tmp");
     }
 
+    private static System.Xml.Linq.XElement ReadTaskDefinition(string taskPath)
+    {
+        var result = new DefaultSchtasksRunner().Exec("/query", "/tn", taskPath, "/xml");
+        Assert.Equal(0, result.ExitCode);
+        var text = result.Output.Replace("\0", string.Empty, StringComparison.Ordinal);
+        var start = text.IndexOf('<');
+        Assert.True(start >= 0, "Task Scheduler did not return a task XML document.");
+        return System.Xml.Linq.XDocument.Parse(text[start..]).Root!;
+    }
+
+    private static string M04TaskXml(
+        string command,
+        string? arguments,
+        string trigger,
+        string runLevel,
+        bool enabled = true)
+    {
+        var escapedCommand = System.Security.SecurityElement.Escape(command)!;
+        var argumentElement = arguments is null
+            ? string.Empty
+            : $"<Arguments>{System.Security.SecurityElement.Escape(arguments)}</Arguments>";
+        return "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+            + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings>"
+            + $"<Triggers><{trigger}><Enabled>true</Enabled></{trigger}></Triggers>"
+            + "<Principals><Principal>"
+            + $"<RunLevel>{System.Security.SecurityElement.Escape(runLevel)}</RunLevel>"
+            + "</Principal></Principals>"
+            + $"<Actions><Exec><Command>{escapedCommand}</Command>{argumentElement}</Exec></Actions>"
+            + "</Task>";
+    }
+
     private void UnblockConfigWrites()
     {
         try
@@ -2869,7 +4023,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                             _texts.Add(text);
                         }
 
-                        PostMessage(hwnd, WmCommand, (IntPtr)IdOk, IntPtr.Zero);
+                        var no = GetDlgItem(hwnd, 7);
+                        PostMessage(hwnd, WmCommand, no == IntPtr.Zero ? (IntPtr)IdOk : (IntPtr)7, no);
                         Thread.Sleep(50);
                         if (IsWindow(hwnd))
                         {
@@ -2912,6 +4067,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr FindWindow(string? className, string? windowName);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDlgItem(IntPtr window, int id);
 
         private delegate bool EnumChildWindowsProc(IntPtr hwnd, IntPtr lParam);
 
@@ -3086,6 +4244,10 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public bool FailCreate { get; set; }
 
+        public string? DaemonXml { get; set; }
+
+        public string? LastCreatedXml { get; private set; }
+
         public FakeScheduledTaskState State
         {
             get
@@ -3204,7 +4366,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                         DisableTask(),
                     "/change" when _state != FakeScheduledTaskState.Missing =>
                         (1, "ERROR: Access is denied."),
-                    "/create" when !FailCreate => CreateTask(),
+                    "/create" when !FailCreate => CreateTask(args),
                     "/create" => (1, "ERROR: Access is denied."),
                     _ => (1, "ERROR: The system cannot find the file specified."),
                 };
@@ -3219,44 +4381,102 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         private (int ExitCode, string Output) DisableTask()
         {
+            if (DaemonXml is not null)
+            {
+                DaemonXml = DaemonXml.Replace(
+                    "<Enabled>true</Enabled>",
+                    "<Enabled>false</Enabled>",
+                    StringComparison.Ordinal);
+            }
             _state = FakeScheduledTaskState.Disabled;
             return (0, "SUCCESS: The scheduled task was successfully changed.");
         }
 
-        private (int ExitCode, string Output) CreateTask()
+        private (int ExitCode, string Output) CreateTask(string[] args)
         {
+            var xmlIndex = Array.IndexOf(args, "/xml");
+            if (xmlIndex >= 0 && xmlIndex + 1 < args.Length)
+            {
+                var xml = File.ReadAllText(args[xmlIndex + 1]);
+                LastCreatedXml = xml;
+                DaemonXml = xml;
+                _state = xml.Contains("<Enabled>false</Enabled>", StringComparison.Ordinal)
+                    ? FakeScheduledTaskState.Disabled
+                    : FakeScheduledTaskState.Enabled;
+                return (0, "SUCCESS: The scheduled task was successfully created.");
+            }
+
             _state = FakeScheduledTaskState.Enabled;
+            // A real schtasks /create is followed by /query /xml. Keep the
+            // created default definition readable so a failed rollback can be
+            // asserted on its action instead of failing to parse null XML.
+            DaemonXml = DefaultTaskXml(true);
             return (0, "SUCCESS: The scheduled task was successfully created.");
         }
 
-        private static string TaskXml(bool enabled)
+        private string TaskXml(bool enabled)
+            => DaemonXml ?? DefaultTaskXml(enabled);
+
+        private static string DefaultTaskXml(bool enabled)
             => "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
-               + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings></Task>";
+               + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings>"
+               + "<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>"
+               + "<Principals><Principal><RunLevel>HighestAvailable</RunLevel></Principal></Principals>"
+               + $"<Actions><Exec><Command>{System.Security.SecurityElement.Escape(Environment.ProcessPath)}</Command>"
+               + "<Arguments>--background</Arguments></Exec></Actions></Task>";
     }
 
     private sealed class FakeTaskSchedulerScope : IDisposable
     {
+        public const string RegistryExecutable =
+            @"C:\Program Files\PIM\Pim.Client.App.exe";
+
         private readonly ISchtasksRunner? _previousRunner;
         private readonly Action<bool>? _previousSetRegistry;
         private readonly Func<bool>? _previousIsRegistryRegistered;
+        private readonly Func<RegistryAutoStartSnapshot?>? _previousReadRegistry;
+        private readonly Func<RegistryAutoStartSnapshot, bool>? _previousWriteRegistry;
         private readonly Action? _previousCleanLegacyRunEntries;
         private readonly bool? _previousProbeSchtasksAvailability;
         private readonly object _registryGate = new();
         private readonly List<bool> _registryWrites = [];
+        private readonly List<RegistryAutoStartSnapshot> _registryCommandWrites = [];
+        private readonly Queue<RegistryAutoStartSnapshot?> _queuedRegistryReads = [];
+        private string? _registryValue;
+        private RegistryValueKind _registryKind = RegistryValueKind.String;
+        private bool _registryExists;
+        private bool _registryValueIsUnhandledType;
+        private object? _registryGetValueOverride;
+        private bool _registryGetValueOverrideSet;
+        private readonly List<string> _registryOperations = [];
+        private readonly Queue<RegistryValueKind?> _queuedRegistryKindAfterRead = [];
+        private bool _registryRunKeyExists = true;
+        private int _registryKindCallsForRead;
+        private Exception? _registryGetValueNamesFailure;
+        private Exception? _registryGetValueKindFailure;
+        private readonly bool _useLowLevelRegistrySeam;
+        private bool _failNextRegistryWrite;
         private int _registryReads;
+        private int _registryFailedReads;
         private int _legacyCleanupCalls;
 
         public FakeTaskSchedulerScope(
             FakeScheduledTaskState initialState,
             bool xmlQueryUnavailable = false,
-            bool probeSchtasksAvailability = false)
+            bool probeSchtasksAvailability = false,
+            bool useLowLevelRegistrySeam = false)
         {
+            _useLowLevelRegistrySeam = useLowLevelRegistrySeam;
             _previousRunner = TaskSchedulerAutoStartManager.TestRunner;
             _previousProbeSchtasksAvailability =
                 TaskSchedulerAutoStartManager.TestProbeSchtasksAvailability;
             _previousSetRegistry = TaskSchedulerAutoStartManager.TestSetRegistry;
             _previousIsRegistryRegistered =
                 TaskSchedulerAutoStartManager.TestIsRegistryRegistered;
+            _previousReadRegistry =
+                TaskSchedulerAutoStartManager.TestReadRegistryAutoStart;
+            _previousWriteRegistry =
+                TaskSchedulerAutoStartManager.TestWriteRegistryAutoStart;
             _previousCleanLegacyRunEntries =
                 TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries;
 
@@ -3275,13 +4495,84 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 lock (_registryGate)
                 {
                     _registryWrites.Add(enabled);
+                    _registryValue = enabled
+                        ? AppLaunchCommand.BackgroundCommandLine(RegistryExecutable)
+                        : null;
+                    _registryKind = enabled
+                        ? RegistryValueKind.String
+                        : RegistryValueKind.None;
+                    _registryExists = enabled;
                 }
             };
-            TaskSchedulerAutoStartManager.TestIsRegistryRegistered = () =>
+            TaskSchedulerAutoStartManager.TestReadRegistryAutoStart = () =>
             {
                 Interlocked.Increment(ref _registryReads);
-                return false;
+                lock (_registryGate)
+                {
+                    if (_queuedRegistryReads.Count > 0)
+                    {
+                        var queued = _queuedRegistryReads.Dequeue();
+                        if (queued is null)
+                        {
+                            Interlocked.Increment(ref _registryFailedReads);
+                        }
+
+                        return queued;
+                    }
+
+                    if (!_registryExists)
+                    {
+                        return RegistryAutoStartSnapshot.Absent;
+                    }
+
+                    if (_registryValue is null)
+                    {
+                        return RegistryAutoStartSnapshot.Absent;
+                    }
+
+                    if (!IsSupportedKind(_registryKind))
+                    {
+                        // Production first proves existence and reads the kind
+                        // before asking for a string. The test seam is below
+                        // that strict validation, so hand the raw classified
+                        // snapshot upward and let NormalizeRegistrySnapshot
+                        // reject it as Unknown. Returning Absent here would
+                        // model the old GetValue-default shortcut, not the
+                        // product's strict read.
+                        return new RegistryAutoStartSnapshot(
+                            Exists: true,
+                            Value: _registryValue,
+                            Kind: _registryKind);
+                    }
+
+                    return SnapshotForKind(_registryValue, _registryKind);
+                }
             };
+            TaskSchedulerAutoStartManager.TestWriteRegistryAutoStart = snapshot =>
+            {
+                lock (_registryGate)
+                {
+                    _registryCommandWrites.Add(snapshot);
+                    if (_failNextRegistryWrite)
+                    {
+                        _failNextRegistryWrite = false;
+                        return false;
+                    }
+
+                    _registryValue = snapshot.Exists ? snapshot.Value : null;
+                    _registryExists = snapshot.Exists;
+                    _registryKind = snapshot.Exists
+                        ? KindOf(snapshot)
+                        : RegistryValueKind.None;
+                    _registryValueIsUnhandledType = false;
+                    _registryGetValueOverrideSet = false;
+                    return true;
+                }
+            };
+            if (_useLowLevelRegistrySeam)
+            {
+                InstallLowLevelRegistrySeam();
+            }
             TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries = () =>
             {
                 Interlocked.Increment(ref _legacyCleanupCalls);
@@ -3292,7 +4583,112 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
         public int RegistryReads => Volatile.Read(ref _registryReads);
 
+        public int RegistryFailedReads => Volatile.Read(ref _registryFailedReads);
+
         public int LegacyCleanupCalls => Volatile.Read(ref _legacyCleanupCalls);
+
+        public bool RegistryRegistered
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return ExpandedRegistryValueLocked() is { } expanded
+                        && AppLaunchCommand.IsDaemonRunEntry(
+                            expanded,
+                            RegistryExecutable);
+                }
+            }
+        }
+
+        public string? RegistryValue
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryValue;
+                }
+            }
+
+            set
+            {
+                lock (_registryGate)
+                {
+                    _registryValue = value;
+                    _registryExists = value is not null;
+                    _registryKind = value is null
+                        ? RegistryValueKind.None
+                        : RegistryValueKind.String;
+                }
+            }
+        }
+
+        public bool RegistryExists
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryExists;
+                }
+            }
+        }
+
+        public IReadOnlyList<string> RegistryOperations
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryOperations.ToArray();
+                }
+            }
+        }
+
+        public string DescribeRegistryOperations()
+            => string.Join(",", RegistryOperations);
+
+        public RegistryValueKind RegistryKind
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryKind;
+                }
+            }
+        }
+
+        public string? ExpandedRegistryValue
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return ExpandedRegistryValueLocked();
+                }
+            }
+        }
+
+        public bool FailNextRegistryWrite
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _failNextRegistryWrite;
+                }
+            }
+
+            set
+            {
+                lock (_registryGate)
+                {
+                    _failNextRegistryWrite = value;
+                }
+            }
+        }
 
         public IReadOnlyList<bool> RegistryWrites
         {
@@ -3305,24 +4701,380 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
             }
         }
 
+        public RegistryAutoStartSnapshot? LastRegistryWrite
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryCommandWrites.Count == 0
+                        ? null
+                        : _registryCommandWrites[^1];
+                }
+            }
+        }
+
+        public RegistryValueKind? LastRegistryWriteKind
+        {
+            get
+            {
+                lock (_registryGate)
+                {
+                    return _registryCommandWrites.Count == 0
+                        ? null
+                        : KindOf(_registryCommandWrites[^1]);
+                }
+            }
+        }
+
         public string DescribeRegistryWrites()
             => "[" + string.Join(",", RegistryWrites.Select(value => value ? "true" : "false")) + "]";
 
+        public string DescribeRegistryState()
+            => RegistryRegistered ? "Enabled" : "Disabled";
+
+        public void QueueRegistryRead(RegistryAutoStartSnapshot snapshot)
+        {
+            lock (_registryGate)
+            {
+                _queuedRegistryReads.Enqueue(snapshot);
+            }
+        }
+
+        public void QueueRegistryReadFailure()
+        {
+            lock (_registryGate)
+            {
+                _queuedRegistryReads.Enqueue(null);
+            }
+        }
+
+        public void SetRegistryValue(string value, RegistryValueKind kind)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            if (kind is not RegistryValueKind.String and not RegistryValueKind.ExpandString)
+            {
+                throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+
+            lock (_registryGate)
+            {
+                _registryValue = value;
+                _registryExists = true;
+                _registryKind = kind;
+            }
+        }
+
+        public void SetRegistryData(string value, RegistryValueKind kind)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            lock (_registryGate)
+            {
+                _registryValue = value;
+                _registryExists = true;
+                _registryKind = kind;
+                _registryValueIsUnhandledType = false;
+                _registryGetValueOverrideSet = false;
+            }
+        }
+
+        public void SetRegistryUnhandledTypeValue(string value, RegistryValueKind kind)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            if (IsSupportedKind(kind))
+            {
+                throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+
+            lock (_registryGate)
+            {
+                _registryValue = value;
+                _registryExists = true;
+                _registryKind = kind;
+                _registryValueIsUnhandledType = true;
+                _registryGetValueOverrideSet = false;
+            }
+        }
+
+        public void QueueRegistryKindAfterRead(RegistryValueKind kind)
+        {
+            lock (_registryGate)
+            {
+                _queuedRegistryKindAfterRead.Enqueue(kind);
+            }
+        }
+
+        public void QueueRegistryKindAfterReadDisappearance()
+        {
+            lock (_registryGate)
+            {
+                _queuedRegistryKindAfterRead.Enqueue(null);
+            }
+        }
+
+        public void QueueRegistryValueNamesFailure(Exception failure)
+        {
+            lock (_registryGate)
+            {
+                _registryGetValueNamesFailure = failure;
+            }
+        }
+
+        public void QueueRegistryGetValueKindFailure(Exception failure)
+        {
+            lock (_registryGate)
+            {
+                _registryGetValueKindFailure = failure;
+            }
+        }
+
+        public void SetRegistryGetValueResult(object? value)
+        {
+            lock (_registryGate)
+            {
+                _registryGetValueOverride = value;
+                _registryGetValueOverrideSet = true;
+            }
+        }
+
+        public void QueueRegistryGetValueFailure(Exception failure)
+        {
+            lock (_registryGate)
+            {
+                _registryGetValueOverride = failure;
+                _registryGetValueOverrideSet = true;
+            }
+        }
+
+        private string? ExpandedRegistryValueLocked()
+            => _registryValue is null
+                ? null
+                : _registryKind == RegistryValueKind.ExpandString
+                    ? Environment.ExpandEnvironmentVariables(_registryValue)
+                    : _registryValue;
+
+        private void InstallLowLevelRegistrySeam()
+        {
+            SetTestRegistryReader(
+                () =>
+                {
+                    lock (_registryGate)
+                    {
+                        _registryOperations.Add("OpenSubKey");
+                        _registryKindCallsForRead = 0;
+                        return _registryRunKeyExists ? new FakeRegistryKeyReader(this) : null;
+                    }
+                },
+                () =>
+                {
+                    lock (_registryGate)
+                    {
+                        _registryOperations.Add("GetValueNames");
+                        if (_registryGetValueNamesFailure is not null)
+                        {
+                            var failure = _registryGetValueNamesFailure;
+                            _registryGetValueNamesFailure = null;
+                            throw failure;
+                        }
+
+                        return _registryExists ? ["PIM"] : [];
+                    }
+                },
+                () =>
+                {
+                    lock (_registryGate)
+                    {
+                        _registryOperations.Add("GetValueKind");
+                        if (_registryGetValueKindFailure is not null)
+                        {
+                            var failure = _registryGetValueKindFailure;
+                            _registryGetValueKindFailure = null;
+                            throw failure;
+                        }
+
+                        if (_registryKindCallsForRead++ == 0)
+                        {
+                            if (!_registryExists)
+                            {
+                                throw new ArgumentException(
+                                    "The specified value does not exist.",
+                                    "PIM");
+                            }
+
+                            return _registryKind;
+                        }
+
+                        if (_queuedRegistryKindAfterRead.Count > 0)
+                        {
+                            var afterKind = _queuedRegistryKindAfterRead.Dequeue();
+                            if (afterKind is null)
+                            {
+                                throw new ArgumentException(
+                                    "The specified value does not exist.",
+                                    "PIM");
+                            }
+
+                            return afterKind.Value;
+                        }
+
+                        return _registryKind;
+                    }
+                },
+                () =>
+                {
+                    lock (_registryGate)
+                    {
+                        _registryOperations.Add("GetValue");
+                        if (_registryGetValueOverrideSet)
+                        {
+                            _registryGetValueOverrideSet = false;
+                            var result = _registryGetValueOverride;
+                            _registryGetValueOverride = null;
+                            if (result is Exception failure)
+                            {
+                                throw failure;
+                            }
+
+                            return result;
+                        }
+
+                        if (!_registryExists)
+                        {
+                            return null;
+                        }
+
+                        if (_registryValueIsUnhandledType
+                            || !IsSupportedKind(_registryKind))
+                        {
+                            return null;
+                        }
+
+                        return _registryValue;
+                    }
+                });
+        }
+
+        private static void SetTestRegistryReader(
+            Func<object?> openSubKey,
+            Func<string[]> getValueNames,
+            Func<RegistryValueKind> getValueKind,
+            Func<object?> getValue)
+        {
+            var readerType = typeof(TaskSchedulerAutoStartManager).Assembly.GetType(
+                "Pim.Client.App.TaskSchedulerAutoStartManager+TestRegistryKeyReader");
+            if (readerType is null)
+            {
+                return;
+            }
+
+            readerType.GetProperty(
+                    "TestOpenSubKey",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                ?.SetValue(null, openSubKey);
+            readerType.GetProperty(
+                    "TestGetValueNames",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                ?.SetValue(null, getValueNames);
+            readerType.GetProperty(
+                    "TestGetValueKind",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                ?.SetValue(null, getValueKind);
+            readerType.GetProperty(
+                    "TestGetValue",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                ?.SetValue(null, getValue);
+        }
+
+        private sealed class FakeRegistryKeyReader(FakeTaskSchedulerScope owner)
+        {
+            public FakeTaskSchedulerScope Owner { get; } = owner;
+        }
+
+        private static RegistryAutoStartSnapshot SnapshotForKind(
+            string value,
+            RegistryValueKind kind)
+        {
+            if (!IsSupportedKind(kind))
+            {
+                return new RegistryAutoStartSnapshot(
+                    Exists: true,
+                    Value: value,
+                    Kind: kind);
+            }
+
+            var factory = typeof(RegistryAutoStartSnapshot).GetMethod(
+                "Existing",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                binder: null,
+                types: [typeof(string), typeof(RegistryValueKind)],
+                modifiers: null);
+            return factory is not null
+                ? (RegistryAutoStartSnapshot)factory.Invoke(
+                    null,
+                    [value, kind])!
+                : RegistryAutoStartSnapshot.Existing(value);
+        }
+
+        private static bool IsSupportedKind(RegistryValueKind kind)
+            => kind is RegistryValueKind.String or RegistryValueKind.ExpandString;
+
+        private static RegistryValueKind KindOf(RegistryAutoStartSnapshot snapshot)
+        {
+            var property = typeof(RegistryAutoStartSnapshot).GetProperty(
+                "Kind",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            return property?.GetValue(snapshot) is RegistryValueKind kind
+                ? kind
+                : RegistryValueKind.String;
+        }
+
         public void Dispose()
         {
+            if (_useLowLevelRegistrySeam)
+            {
+                ClearTestRegistryReader();
+            }
             TaskSchedulerAutoStartManager.TestRunner = _previousRunner;
             TaskSchedulerAutoStartManager.TestProbeSchtasksAvailability =
                 _previousProbeSchtasksAvailability;
             TaskSchedulerAutoStartManager.TestSetRegistry = _previousSetRegistry;
             TaskSchedulerAutoStartManager.TestIsRegistryRegistered =
                 _previousIsRegistryRegistered;
+            TaskSchedulerAutoStartManager.TestReadRegistryAutoStart =
+                _previousReadRegistry;
+            TaskSchedulerAutoStartManager.TestWriteRegistryAutoStart =
+                _previousWriteRegistry;
             TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries =
                 _previousCleanLegacyRunEntries;
             Assert.Null(TaskSchedulerAutoStartManager.TestRunner);
             Assert.Null(TaskSchedulerAutoStartManager.TestProbeSchtasksAvailability);
             Assert.Null(TaskSchedulerAutoStartManager.TestSetRegistry);
             Assert.Null(TaskSchedulerAutoStartManager.TestIsRegistryRegistered);
+            Assert.Null(TaskSchedulerAutoStartManager.TestReadRegistryAutoStart);
+            Assert.Null(TaskSchedulerAutoStartManager.TestWriteRegistryAutoStart);
             Assert.Null(TaskSchedulerAutoStartManager.TestCleanLegacyRunEntries);
+        }
+
+        private static void ClearTestRegistryReader()
+        {
+            var readerType = typeof(TaskSchedulerAutoStartManager).Assembly.GetType(
+                "Pim.Client.App.TaskSchedulerAutoStartManager+TestRegistryKeyReader");
+            if (readerType is null)
+            {
+                return;
+            }
+
+            foreach (var propertyName in new[]
+                     {
+                         "TestOpenSubKey", "TestGetValueNames",
+                         "TestGetValueKind", "TestGetValue",
+                     })
+            {
+                readerType.GetProperty(
+                        propertyName,
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+                    ?.SetValue(null, null);
+            }
         }
     }
 

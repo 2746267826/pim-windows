@@ -247,6 +247,16 @@ public sealed class NativeNoteListTests : IDisposable
         Assert.True(cancelled.CanRetryUpload);
         Assert.Equal(failedVersionId, cancelled.RetryUploadVersionId);
         Assert.Contains("取消", cancelled.UploadErrorText, StringComparison.Ordinal);
+
+        var paused = Build(
+            note,
+            Binding("PausedForExit", lastVersionId: failedVersionId));
+
+        Assert.Equal("上传：退出时已暂停", paused.UploadStatusText);
+        Assert.Equal("转写：上传未完成", paused.AsrStatusText);
+        Assert.True(paused.CanRetryUpload);
+        Assert.Equal(failedVersionId, paused.RetryUploadVersionId);
+        Assert.Contains("退出时已暂停", paused.UploadErrorText, StringComparison.Ordinal);
     }
 
     [Fact]

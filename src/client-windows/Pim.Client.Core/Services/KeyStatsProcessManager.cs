@@ -14,6 +14,7 @@ public sealed class KeyStatsProcessManager
     public const string ProcessName = "KeyStats";
     public const string ExeFileName = "KeyStats.exe";
     public const string AccessDeniedError = "access-denied";
+    private readonly List<Process> _owned = [];
 
     public static KeyStatsConvergencePlan BuildConvergencePlan(
         IReadOnlyList<KeyStatsProcessInfo> processes,
@@ -148,11 +149,50 @@ public sealed class KeyStatsProcessManager
             throw new FileNotFoundException("KeyStats.exe not found", keyStatsExePath);
         }
 
-        Process.Start(new ProcessStartInfo
+        StartOwned(new ProcessStartInfo
         {
             FileName = keyStatsExePath,
-            UseShellExecute = true,
+            UseShellExecute = false,
             WorkingDirectory = Path.GetDirectoryName(keyStatsExePath) ?? Environment.CurrentDirectory
         });
+    }
+
+    internal int StartOwned(ProcessStartInfo start)
+    {
+        lock (_owned)
+        {
+            var child = Process.Start(start) ?? throw new InvalidOperationException("无法取得 KeyStats 子进程。");
+            _owned.Add(child);
+            return child.Id;
+        }
+    }
+
+    public async Task StopOwnedForExitAsync(CancellationToken cancellationToken)
+    {
+        Process[] children;
+        lock (_owned) children = _owned.ToArray();
+        foreach (var child in children)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var pid = child.Id;
+            try
+            {
+                if (!child.HasExited)
+                {
+                    using var self = Process.GetCurrentProcess();
+                    if (child.SessionId != self.SessionId)
+                        throw new InvalidOperationException("子进程不属于本次 Windows 会话。");
+                    try { child.Kill(); }
+                    catch (InvalidOperationException) when (child.HasExited) { }
+                    await child.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                lock (_owned) _owned.Remove(child);
+                child.Dispose();
+            }
+            catch (Exception error)
+            {
+                throw new InvalidOperationException($"本实例的 KeyStats (PID {pid}) 未确认退出：{error.Message}", error);
+            }
+        }
     }
 }

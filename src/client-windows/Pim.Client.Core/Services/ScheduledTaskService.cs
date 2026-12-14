@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Xml.Linq;
 
 namespace Pim.Client.Core.Services;
@@ -37,6 +39,16 @@ public enum SchtasksAvailability
 }
 
 /// <summary>
+/// Exact exported definition of one scheduled task. Restoring this snapshot
+/// puts back the action, arguments, triggers, principal and enabled state that
+/// existed before an upgrade attempt.
+/// </summary>
+public sealed record ScheduledTaskSnapshot(
+    string TaskPath,
+    string Xml,
+    ScheduledTaskState State);
+
+/// <summary>
 /// Default runner using schtasks.exe via Process.
 /// </summary>
 public sealed class DefaultSchtasksRunner : ISchtasksRunner
@@ -62,10 +74,10 @@ public sealed class DefaultSchtasksRunner : ISchtasksRunner
 
             using var p = Process.Start(psi);
             if (p is null) return (1, StartFailurePrefix + "failed to start schtasks");
+            var err = p.StandardError.ReadToEndAsync();
             var outStr = p.StandardOutput.ReadToEnd();
-            var errStr = p.StandardError.ReadToEnd();
             p.WaitForExit();
-            return (p.ExitCode, outStr + errStr);
+            return (p.ExitCode, outStr + err.GetAwaiter().GetResult());
         }
         catch (Exception ex)
         {
@@ -138,9 +150,41 @@ public sealed class ScheduledTaskService
             return TaskExistence.Exists;
         }
 
-        return LooksLikeTaskNotFound(output)
-            ? TaskExistence.Missing
-            : TaskExistence.Unknown;
+        if (LooksLikeTaskNotFound(output)) return TaskExistence.Missing;
+        if (_runner is not DefaultSchtasksRunner || !OperatingSystem.IsWindows()
+            || LooksLikeProcessStartFailure(output)) return TaskExistence.Unknown;
+        return ProbeRegisteredTask(taskPath);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static TaskExistence ProbeRegisteredTask(string taskPath)
+    {
+        object? service = null, root = null, task = null;
+        try
+        {
+            var type = Type.GetTypeFromProgID("Schedule.Service");
+            if (type is null || (service = Activator.CreateInstance(type)) is null) return TaskExistence.Unknown;
+            ((dynamic)service).Connect();
+            root = ((dynamic)service).GetFolder(@"\");
+            try
+            {
+                task = ((dynamic)root).GetTask(taskPath);
+                return task is null ? TaskExistence.Unknown : TaskExistence.Exists;
+            }
+            catch (Exception error) when (error.HResult is unchecked((int)0x80070002) or unchecked((int)0x80070003))
+            {
+                return TaskExistence.Missing;
+            }
+        }
+        catch (Exception)
+        {
+            return TaskExistence.Unknown;
+        }
+        finally
+        {
+            foreach (var value in new[] { task, root, service })
+                if (value is not null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
+        }
     }
 
     private static bool LooksLikeTaskNotFound(string output)
@@ -202,6 +246,123 @@ public sealed class ScheduledTaskService
             || output.Contains("找不到指定的模块", StringComparison.Ordinal);
     }
 
+    private readonly record struct TaskDefinitionView(
+        string[] Actions,
+        string[] Triggers,
+        string[] Principals,
+        ScheduledTaskState State);
+
+    private static bool TryReadDefinition(
+        string xml,
+        out TaskDefinitionView definition)
+    {
+        definition = default;
+        try
+        {
+            var root = XDocument.Parse(xml).Root;
+            if (root is null)
+            {
+                return false;
+            }
+
+            var ns = root.Name.Namespace;
+            var actions = root.Element(ns + "Actions")?
+                .Elements(ns + "Exec")
+                .Select(NormalizeElement)
+                .ToArray() ?? [];
+            var triggers = root.Element(ns + "Triggers")?
+                .Elements()
+                .Select(NormalizeElement)
+                .OrderBy(value => value, StringComparer.Ordinal)
+                .ToArray() ?? [];
+            var principals = root.Element(ns + "Principals")?
+                .Elements(ns + "Principal")
+                .Select(NormalizeElement)
+                .OrderBy(value => value, StringComparer.Ordinal)
+                .ToArray() ?? [];
+            if (actions.Length == 0 || triggers.Length == 0 || principals.Length == 0)
+            {
+                return false;
+            }
+
+            definition = new TaskDefinitionView(
+                actions,
+                triggers,
+                principals,
+                IsTaskDisabled(xml)
+                    ? ScheduledTaskState.Disabled
+                    : ScheduledTaskState.Enabled);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TaskDefinitionMatches(string expectedXml, string actualXml)
+    {
+        if (!TryReadDefinition(expectedXml, out var expected)
+            || !TryReadDefinition(actualXml, out var actual))
+        {
+            return false;
+        }
+
+        return expected.State == actual.State
+            && expected.Actions.SequenceEqual(actual.Actions, StringComparer.Ordinal)
+            && expected.Triggers.SequenceEqual(actual.Triggers, StringComparer.Ordinal)
+            && expected.Principals.SequenceEqual(actual.Principals, StringComparer.Ordinal);
+    }
+
+    private static string NormalizeElement(XElement element)
+    {
+        var content = new List<object>();
+        foreach (var node in element.Nodes())
+        {
+            switch (node)
+            {
+                case XElement child:
+                    content.Add(NormalizeElementObject(child));
+                    break;
+                case XText text when !string.IsNullOrWhiteSpace(text.Value):
+                    content.Add(new XText(text.Value.Trim()));
+                    break;
+            }
+        }
+
+        return new XElement(
+                element.Name,
+                element.Attributes()
+                    .OrderBy(attribute => attribute.Name.ToString(), StringComparer.Ordinal)
+                    .Select(attribute => new XAttribute(attribute.Name, attribute.Value)),
+                content)
+            .ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static XElement NormalizeElementObject(XElement element)
+    {
+        var content = new List<object>();
+        foreach (var node in element.Nodes())
+        {
+            switch (node)
+            {
+                case XElement child:
+                    content.Add(NormalizeElementObject(child));
+                    break;
+                case XText text when !string.IsNullOrWhiteSpace(text.Value):
+                    content.Add(new XText(text.Value.Trim()));
+                    break;
+            }
+        }
+
+        return new XElement(
+            element.Name,
+            element.Attributes()
+                .OrderBy(attribute => attribute.Name.ToString(), StringComparer.Ordinal)
+                .Select(attribute => new XAttribute(attribute.Name, attribute.Value)),
+            content);
+    }
+
     public bool IsAvailable()
         => GetAvailability() == SchtasksAvailability.Available;
 
@@ -257,21 +418,16 @@ public sealed class ScheduledTaskService
 
     public bool TryCreateDaemonTask(string exePath)
     {
-        return TryCreateTask(DaemonTaskPath, exePath, "highest");
+        return TryCreateTask(DaemonTaskPath, AppLaunchCommand.BackgroundCommandLine(exePath), "highest");
     }
 
     public bool TryCreateKeyStatsTask(string exePath)
     {
-        return TryCreateTask(KeyStatsTaskPath, exePath, "highest");
+        return TryCreateTask(KeyStatsTaskPath, $"\"{exePath}\"", "highest");
     }
 
-    private bool TryCreateTask(string taskPath, string exePath, string runLevel)
+    private bool TryCreateTask(string taskPath, string quotedTr, string runLevel)
     {
-        var tr = exePath;
-        // schtasks /tr expects quoted if path contains spaces; we pass via ArgumentList so quoting is handled,
-        // but the value itself should be quoted for task's action. We provide "\"C:\...\"" as single arg.
-        var quotedTr = $"\"{tr}\"";
-
         // Try with delay first (Win8+), then without
         var withDelay = new[] { "/create", "/tn", taskPath, "/tr", quotedTr, "/sc", "onlogon", "/rl", runLevel, "/f", "/delay", "0000:10" };
         var (code, _) = _runner.Exec(withDelay);
@@ -305,6 +461,81 @@ public sealed class ScheduledTaskService
         return TryRunTask(KeyStatsTaskPath);
     }
 
+    /// <summary>
+    /// Export the full task XML before mutating an existing task. Returns null
+    /// when the task cannot be read, so callers never claim a rollback they
+    /// cannot perform.
+    /// </summary>
+    public ScheduledTaskSnapshot? TryCaptureTaskSnapshot(string taskPath)
+    {
+        try
+        {
+            var (code, output) = _runner.Exec("/query", "/tn", taskPath, "/xml");
+            if (code != 0) return null;
+            var xml = output.Replace("\0", string.Empty, StringComparison.Ordinal).Trim();
+            if (xml.Length == 0 || !TryReadDefinition(xml, out _)) return null;
+            return new ScheduledTaskSnapshot(
+                taskPath,
+                xml,
+                IsTaskDisabled(xml) ? ScheduledTaskState.Disabled : ScheduledTaskState.Enabled);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Restore a captured task and confirm the resulting action, triggers,
+    /// principal and enabled state, not only a successful process exit. When
+    /// the live task already matches the snapshot (a disable of an already
+    /// disabled task does not mutate it), no import is needed.
+    /// schtasks imports XML only from a Unicode file, so the snapshot is
+    /// written with a UTF-16 LE BOM into a disposable temp file.
+    /// </summary>
+    public bool TryRestoreTaskSnapshot(ScheduledTaskSnapshot snapshot)
+    {
+        if (SnapshotMatchesCurrent(snapshot))
+        {
+            return true;
+        }
+
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            $"pim-task-{Guid.NewGuid():N}.xml");
+        try
+        {
+            File.WriteAllText(path, snapshot.Xml, Encoding.Unicode);
+            var (code, _) = _runner.Exec(
+                "/create",
+                "/tn", snapshot.TaskPath,
+                "/xml", path,
+                "/f");
+            if (code != 0) return false;
+            return SnapshotMatchesCurrent(snapshot);
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    private bool SnapshotMatchesCurrent(ScheduledTaskSnapshot snapshot)
+    {
+        var (code, output) = _runner.Exec("/query", "/tn", snapshot.TaskPath, "/xml");
+        if (code != 0) return false;
+        var actualXml = output
+            .Replace("\0", string.Empty, StringComparison.Ordinal)
+            .Trim();
+        return TryReadDefinition(actualXml, out var actual)
+            && actual.State == snapshot.State
+            && TaskDefinitionMatches(snapshot.Xml, actualXml);
+    }
+
     public bool EnsureDaemonTask(string exePath)
     {
         // /create with /f overwrites existing, so this is idempotent
@@ -330,6 +561,34 @@ public sealed class ScheduledTaskService
     public bool IsKeyStatsTaskRegistered()
     {
         return TaskExists(KeyStatsTaskPath);
+    }
+
+    public bool? HasDaemonBackgroundArgument(string executable)
+    {
+        var (code, output) = _runner.Exec("/query", "/tn", DaemonTaskPath, "/xml");
+        if (code != 0) return null;
+        var text = output.Replace("\0", string.Empty, StringComparison.Ordinal);
+        var start = text.IndexOf('<');
+        if (start < 0) return null;
+        try
+        {
+            var task = XDocument.Parse(text[start..]).Root;
+            if (task is null) return null;
+            var ns = task.Name.Namespace;
+            var actions = task.Element(ns + "Actions")?.Elements().ToArray();
+            if (actions is not [{ } action] || action.Name != ns + "Exec"
+                || !string.Equals(action.Element(ns + "Command")?.Value.Trim('"'), executable,
+                    StringComparison.OrdinalIgnoreCase))
+                return null;
+            var arguments = action.Element(ns + "Arguments")?.Value.Trim();
+            if (string.IsNullOrEmpty(arguments)) return false;
+            return string.Equals(arguments, AppLaunchCommand.BackgroundArgument, StringComparison.OrdinalIgnoreCase)
+                ? true : null;
+        }
+        catch (System.Xml.XmlException)
+        {
+            return null;
+        }
     }
 
     private static bool IsTaskDisabled(string xmlOutput)

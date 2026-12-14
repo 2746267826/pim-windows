@@ -1466,17 +1466,30 @@ public sealed partial class LocalNoteStore
     /// upload attempt. A late failure from an old attempt can never overwrite a
     /// newer attempt for the same note/account/server.
     /// </summary>
-    internal async Task<bool> SaveCloudBindingIfAttemptAsync(
+    internal Task<bool> SaveCloudBindingIfAttemptAsync(
         LocalNoteCloudBinding binding,
         Guid attemptId,
         CancellationToken cancellationToken = default)
     {
-        ValidateCloudBinding(binding);
         if (attemptId == Guid.Empty)
         {
             throw new ArgumentException("上传尝试标识不能为空。", nameof(attemptId));
         }
+        return UpdateCloudBindingAsync(binding, row => row?.UploadAttemptId == attemptId
+            && row.LastVersionId == binding.LastVersionId, cancellationToken);
+    }
 
+    internal Task<bool> SaveCloudBindingIfUnchangedAsync(LocalNoteCloudBinding binding,
+        LocalNoteCloudBinding? expected, CancellationToken cancellationToken)
+        => UpdateCloudBindingAsync(binding, row => row is null ? expected is null
+            : expected is not null && row.LastVersionId == expected.LastVersionId
+                && row.UploadAttemptId == expected.UploadAttemptId && row.UploadTaskId == expected.UploadTaskId
+                && row.UpdatedAt == expected.UpdatedAt && row.Phase == expected.Phase, cancellationToken);
+
+    private async Task<bool> UpdateCloudBindingAsync(LocalNoteCloudBinding binding,
+        Func<LocalNoteCloudBinding?, bool> accepts, CancellationToken cancellationToken)
+    {
+        ValidateCloudBinding(binding);
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -1486,12 +1499,13 @@ public sealed partial class LocalNoteStore
                 item.NoteId == binding.NoteId
                 && string.Equals(item.ServerUrl, binding.ServerUrl, StringComparison.Ordinal)
                 && string.Equals(item.AccountId, binding.AccountId, StringComparison.Ordinal));
-            if (index < 0 || bindings[index].UploadAttemptId != attemptId)
+            if (!accepts(index < 0 ? null : bindings[index]))
             {
                 return false;
             }
 
-            bindings[index] = binding;
+            if (index < 0) bindings.Add(binding);
+            else bindings[index] = binding;
             await AtomicWriteJsonAsync(
                 CloudBindingsPathLocked(),
                 bindings.OrderBy(item => item.NoteId)

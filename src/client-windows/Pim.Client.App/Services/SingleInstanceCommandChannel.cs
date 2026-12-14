@@ -7,12 +7,12 @@ namespace Pim.Client.App.Services;
 
 /// <summary>
 /// Forwards a narrow activation command to the already-running per-user
-/// instance. The pipe is current-user scoped and accepts only the exact
-/// <c>notes</c> command.
+/// instance. Only explicit, known commands from the same user are accepted.
 /// </summary>
 internal static class SingleInstanceCommandChannel
 {
     internal const string OpenNotesCommand = "notes";
+    private const string OpenWorkbenchCommand = "workbench";
     internal static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
 
     private static int _started;
@@ -35,6 +35,12 @@ internal static class SingleInstanceCommandChannel
     }
 
     internal static bool TrySendOpenNotes()
+        => TrySend(OpenNotesCommand);
+
+    internal static bool TrySendOpenWorkbench()
+        => TrySend(OpenWorkbenchCommand);
+
+    private static bool TrySend(string command)
     {
         try
         {
@@ -52,14 +58,16 @@ internal static class SingleInstanceCommandChannel
             {
                 AutoFlush = true,
             };
-            writer.WriteLine(OpenNotesCommand);
+            writer.WriteLine(command);
             using var reader = new StreamReader(
                 client,
                 new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                 detectEncodingFromByteOrderMarks: false,
                 bufferSize: 1024,
                 leaveOpen: true);
-            return string.Equals(reader.ReadLine(), "ok", StringComparison.Ordinal);
+            using var timeout = new CancellationTokenSource(ConnectTimeout);
+            return string.Equals(reader.ReadLineAsync(timeout.Token).AsTask().GetAwaiter().GetResult(),
+                "ok", StringComparison.Ordinal);
         }
         catch (Exception ex) when (ex is IOException
             or TimeoutException
@@ -71,9 +79,10 @@ internal static class SingleInstanceCommandChannel
         }
     }
 
-    internal static void StartServer(Action onOpenNotes)
+    internal static void StartServer(Action onOpenNotes, Action onOpenWorkbench)
     {
         ArgumentNullException.ThrowIfNull(onOpenNotes);
+        ArgumentNullException.ThrowIfNull(onOpenWorkbench);
         if (Interlocked.Exchange(ref _started, 1) == 1)
         {
             return;
@@ -100,15 +109,18 @@ internal static class SingleInstanceCommandChannel
                         bufferSize: 1024,
                         leaveOpen: true);
                     var command = await reader.ReadLineAsync().ConfigureAwait(false);
-                    var accepted = string.Equals(
-                        command,
-                        OpenNotesCommand,
-                        StringComparison.Ordinal);
-                    if (accepted)
+                    var activate = command switch
+                    {
+                        OpenNotesCommand => onOpenNotes,
+                        OpenWorkbenchCommand => onOpenWorkbench,
+                        _ => null,
+                    };
+                    var accepted = activate is not null;
+                    if (activate is not null)
                     {
                         try
                         {
-                            onOpenNotes();
+                            activate();
                         }
                         catch (Exception ex)
                         {

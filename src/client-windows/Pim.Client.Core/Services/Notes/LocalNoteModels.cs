@@ -275,6 +275,11 @@ public sealed record LocalNoteCloudBinding
     public bool HasConflict { get; init; }
     public required DateTimeOffset UpdatedAt { get; init; }
     public Guid? UploadAttemptId { get; init; }
+    public Guid? UploadTaskId { get; init; }
+    public string? UploadSourceSha256 { get; init; }
+    public int? UploadPartSize { get; init; }
+    public Dictionary<int, int[]>? ConfirmedUploadParts { get; init; }
+    public bool NeedsUploadBaseLookup { get; init; }
     public string? UploadError { get; init; }
     public string? UploadCorrelationId { get; init; }
 }

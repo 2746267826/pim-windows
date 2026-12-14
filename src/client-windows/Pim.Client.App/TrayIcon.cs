@@ -8,10 +8,21 @@ using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
 
+internal readonly record struct ExitRecordingConfirmation(Guid? RecordingId);
+
+internal sealed class ExitRecordingConfirmationRequiredException(Guid recordingId)
+    : Exception("检测到尚未取得本次退出确认的新录音；已保留录音、窗口与输入。")
+{
+    public Guid RecordingId { get; } = recordingId;
+}
+
 public partial class TrayIcon : IDisposable
 {
     private System.Windows.Forms.NotifyIcon? _notifyIcon;
     private WindowsRecordingService? _recording;
+    private bool _exitInProgress;
+    private bool _exitConfirmed;
+    private Guid? _exitConfirmedRecordingId;
     private System.Windows.Forms.ToolStripMenuItem? _returnToRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _pauseRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _continueRecordingItem;
@@ -53,7 +64,10 @@ public partial class TrayIcon : IDisposable
             ContextMenuStrip = menu,
         };
 
-        _notifyIcon.DoubleClick += (_, _) => OpenNativeWorkbenchWindow();
+        _notifyIcon.DoubleClick += (_, _) =>
+        {
+            if (!_exitInProgress) OpenNativeWorkbenchWindow();
+        };
     }
 
     internal void BuildContextMenu(System.Windows.Forms.ContextMenuStrip menu)
@@ -112,7 +126,7 @@ public partial class TrayIcon : IDisposable
         menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem(trayMenu.Items[1].Text, null, async (_, _) => await CheckUpdateAsync(version)));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("登录...", null, (_, _) => ShowLogin());
-        menu.Items.Add("退出", null, (_, _) => ConfirmAndExit());
+        menu.Items.Add("退出", null, async (_, _) => await ConfirmAndExitAsync());
     }
 
     internal void ApplyRecordingState(WindowsRecordingState state)
@@ -364,20 +378,79 @@ public partial class TrayIcon : IDisposable
         return errors.Count == 0 ? null : string.Join("\n", errors);
     }
 
-    private void ConfirmAndExit()
+    private async Task ConfirmAndExitAsync()
     {
-        var result = System.Windows.Forms.MessageBox.Show(
-            "确定要退出 PIM 守护程序吗？",
-            "PIM",
-            System.Windows.Forms.MessageBoxButtons.YesNo,
-            System.Windows.Forms.MessageBoxIcon.Question);
-
-        if (result == System.Windows.Forms.DialogResult.Yes)
+        if (_exitInProgress) return;
+        _exitInProgress = true;
+        var menu = _notifyIcon?.ContextMenuStrip;
+        try
         {
-            Dispose();
-            System.Windows.Application.Current.Shutdown();
+            var recording = _recording?.CurrentState;
+            var activeRecordingId = recording is { IsRecording: true }
+                ? recording.RecordingId
+                : null;
+            if (!_exitConfirmed
+                || (activeRecordingId is not null
+                    && activeRecordingId != _exitConfirmedRecordingId))
+            {
+                if (!ConfirmExit(newRecordingDetected: false)) return;
+                _exitConfirmed = true;
+                _exitConfirmedRecordingId = activeRecordingId;
+            }
+            if (menu is not null) menu.Enabled = false;
+            if (System.Windows.Application.Current is not App app)
+                throw new InvalidOperationException("无法连接本机退出服务。");
+
+            var confirmation = new ExitRecordingConfirmation(
+                _exitConfirmedRecordingId);
+            for (var reconfirmations = 0; ; reconfirmations++)
+            {
+                try
+                {
+                    await app.PrepareExplicitExitAsync(confirmation);
+                    app.Shutdown();
+                    return;
+                }
+                catch (ExitRecordingConfirmationRequiredException required)
+                {
+                    if (reconfirmations >= 2)
+                    {
+                        throw new IOException(
+                            "录音身份在退出过程中持续变化，未取得稳定的退出确认；已保留录音与窗口。",
+                            required);
+                    }
+
+                    if (!ConfirmExit(newRecordingDetected: true)) return;
+                    _exitConfirmed = true;
+                    _exitConfirmedRecordingId = required.RecordingId;
+                    confirmation = new ExitRecordingConfirmation(
+                        required.RecordingId);
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            Logger.Warn($"Explicit exit incomplete: {error.GetType().Name}");
+            System.Windows.Forms.MessageBox.Show($"未退出 PIM。{error.Message}\n处理后再选托盘“退出”重试。",
+                "PIM", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (menu is not null && !menu.IsDisposed) menu.Enabled = true;
+            _exitInProgress = false;
         }
     }
+
+    private static bool ConfirmExit(bool newRecordingDetected)
+        => System.Windows.Forms.MessageBox.Show(
+            newRecordingDetected
+                ? "退出过程中检测到尚未确认的新录音。继续退出会结束并保存该录音，确定吗？"
+                : "确定退出 PIM 吗？将保存本机输入、结束并保存活动录音，待任务与采集安全收尾后退出。",
+            "PIM",
+            System.Windows.Forms.MessageBoxButtons.YesNo,
+            System.Windows.Forms.MessageBoxIcon.Question,
+            System.Windows.Forms.MessageBoxDefaultButton.Button2)
+            == System.Windows.Forms.DialogResult.Yes;
 
     private static string ResolveServerUrl(string? serverUrl)
     {

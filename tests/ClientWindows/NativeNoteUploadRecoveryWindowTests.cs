@@ -551,6 +551,181 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExitPausesTheOriginalPhotoUploadAndReopenSendsOnlyTheMissingPart(bool lockReceipt)
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("退出暂停实测");
+        note = await store.SaveAsync(note.NoteId, note.Title, "退出暂停正文");
+        var priorVersionId = note.CurrentVersionId;
+        var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        using var photo = new MemoryStream(bytes);
+        note = await store.AddMaterialsAsync(note.NoteId,
+            [new LocalNoteMaterialInput(photo, "原件.png", LocalNoteMaterialKind.Photo, "image/png")]);
+        var versionIdsBeforeUpload = (await store.ListVersionsAsync(note.NoteId))
+            .Select(version => version.VersionId)
+            .Order()
+            .ToArray();
+        var manual = await store.CreateAsync("需手动重试");
+        var seed = new LocalNoteCloudBinding
+        {
+            NoteId = note.NoteId, LastVersionId = note.CurrentVersionId, ServerUrl = ServerUrl, AccountId = AccountId,
+            Phase = "Failed", UpdatedAt = DateTimeOffset.UtcNow, UploadAttemptId = Guid.NewGuid(),
+        };
+        await store.SaveCloudBindingAsync(seed);
+        await store.SaveCloudBindingAsync(seed with { NoteId = manual.NoteId, LastVersionId = manual.CurrentVersionId,
+            UploadAttemptId = Guid.NewGuid(), Phase = "Cancelled" });
+        var bundle = await new ServerNoteMaterialBundleBuilder(store).BuildAsync(note.NoteId, note.CurrentVersionId);
+        var first = new UploadHandler(bundle);
+        var original = first.UploadingDto();
+        Assert.Equal(3, original.Files.Count);
+        var photoFile = Assert.Single(original.Files, file => file.Kind == "Photo");
+        var photoIndex = photoFile.Index;
+        foreach (var file in original.Files) file.UploadedParts.Clear();
+        first.EnqueueBegin(() => Task.FromResult(UploadHandler.Json(new NoteMaterialUploadDtoApiResponse
+        {
+            Code = 0, Data = original, Message = "ok", Timestamp = DateTimeOffset.UtcNow,
+        })));
+        var secondPart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.BeforePart = async (index, token) =>
+        {
+            if (index == photoIndex)
+            {
+                secondPart.TrySetResult();
+                await Task.Delay(Timeout.Infinite, token);
+            }
+        };
+        await using var provider = Services(store, first);
+        var previous = SwapServices(provider);
+        LocalNoteCloudBinding? paused = null;
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.AwaitInitializationForTestAsync();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var list = (ListBox)window.FindName("NotesList");
+                    if (!list.IsVisible) ((Button)window.FindName("LibraryToggleButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var row = RowFor(window, note.NoteId)!;
+                    list.ScrollIntoView(row);
+                    list.UpdateLayout();
+                    FindRowButton(list, row, "重试上传")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await secondPart.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                    var inFlight = await new LocalNoteStore(_root).LoadCloudBindingAsync(
+                        note.NoteId, ServerUrl, AccountId);
+                    Assert.NotNull(inFlight);
+                    Assert.Equal("Uploading", inFlight!.Phase);
+                    var title = window.TitleBox.Text;
+                    var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                    using (var locked = lockReceipt ? File.Open(Path.Combine(_root, "cloud-bindings.json"),
+                        FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                    {
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        var error = await Record.ExceptionAsync(() => window.PrepareUploadsForExitAsync(timeout.Token));
+                        Assert.False(error is OperationCanceledException,
+                            "退出未暂停正在传输的原件：首个分片已确认，第二个仍在传输。");
+                        if (lockReceipt)
+                        {
+                            Assert.NotNull(error);
+                            Assert.True(window.IsVisible);
+                            Assert.Equal(handle, new System.Windows.Interop.WindowInteropHelper(window).Handle);
+                            Assert.Equal(title, window.TitleBox.Text);
+                        }
+                        else Assert.Null(error);
+                    }
+                    if (lockReceipt) await window.PrepareUploadsForExitAsync(CancellationToken.None);
+                    var pausedNow = await new LocalNoteStore(_root).LoadCloudBindingAsync(note.NoteId, ServerUrl, AccountId);
+                    paused = pausedNow;
+                    Assert.Equal("PausedForExit", pausedNow?.Phase);
+                    Assert.Equal(note.CurrentVersionId, pausedNow!.LastVersionId);
+                    Assert.Equal(inFlight.UploadTaskId, pausedNow.UploadTaskId);
+                    Assert.Equal(inFlight.UploadAttemptId, pausedNow.UploadAttemptId);
+                    Assert.Equal(inFlight.UploadSourceSha256, pausedNow.UploadSourceSha256);
+                    Assert.Equal(SourceDigest(bundle), pausedNow.UploadSourceSha256);
+                    Assert.Equal(1_048_576, pausedNow.UploadPartSize);
+                    Assert.NotNull(pausedNow.ConfirmedUploadParts);
+                    Assert.Equal(original.Files.Count, pausedNow.ConfirmedUploadParts!.Count);
+                    foreach (var file in original.Files)
+                    {
+                        Assert.True(
+                            pausedNow.ConfirmedUploadParts.TryGetValue(file.Index, out var parts),
+                            $"暂停回执缺少文件 {file.Index} 的已确认分片："
+                            + $"{pausedNow.ConfirmedUploadParts.Count} 项");
+                        if (file.Index == photoIndex)
+                        {
+                            Assert.Empty(parts);
+                        }
+                        else
+                        {
+                            Assert.Equal(new[] { 0 }, parts);
+                        }
+                    }
+                    Assert.Equal(0, first.CompleteRequests);
+                }
+                finally { Close(window); }
+            });
+            var prior = await new LocalNoteStore(_root).LoadVersionAsync(note.NoteId, priorVersionId);
+            Assert.Equal("退出暂停正文", prior.Markdown);
+            Assert.Empty(prior.Materials);
+            Assert.Equal(bytes, await File.ReadAllBytesAsync((await store.ResolveMaterialFileAsync(note.NoteId,
+                Assert.Single(note.Materials).MaterialId)).AbsolutePath));
+            var reopenedStore = new LocalNoteStore(_root);
+            var reopenedHandler = new UploadHandler(bundle);
+            var partial = reopenedHandler.UploadingDto();
+            foreach (var file in partial.Files)
+            {
+                file.UploadedParts = paused!.ConfirmedUploadParts!.TryGetValue(file.Index, out var parts)
+                    ? parts.ToList()
+                    : [];
+            }
+            reopenedHandler.EnqueueBegin(() => Task.FromResult(UploadHandler.Json(new NoteMaterialUploadDtoApiResponse
+            {
+                Code = 0, Data = partial, Message = "ok", Timestamp = DateTimeOffset.UtcNow,
+            })));
+            await using var reopenedProvider = Services(reopenedStore, reopenedHandler);
+            SwapServices(reopenedProvider);
+            await wpf.RunAsync(async () =>
+            {
+                var reopened = new NativeNotesWindow();
+                try
+                {
+                    reopened.Show();
+                    await WaitForAsync(reopened, () => reopenedHandler.CompleteRequests == 1, "重开后自动完成退出暂停的任务");
+                    var begin = Assert.Single(reopenedHandler.Begins);
+                    Assert.Equal(note.NoteId.ToString("D"), begin.NoteId);
+                    Assert.Equal(note.CurrentVersionId.ToString("D"), begin.VersionId);
+                    var sent = Assert.Single(reopenedHandler.PartBodies);
+                    Assert.Equal(photoIndex, sent.Index);
+                    Assert.Equal(bytes, sent.Bytes);
+                    Assert.Equal("Cancelled", (await reopenedStore.LoadCloudBindingAsync(manual.NoteId, ServerUrl, AccountId))!.Phase);
+                    var uploaded = await reopenedStore.LoadCloudBindingAsync(note.NoteId, ServerUrl, AccountId);
+                    Assert.Equal("Uploaded", uploaded?.Phase);
+                    Assert.True(await reopened.OpenNoteForTestAsync(note.NoteId));
+                    Assert.Equal(note.Title, reopened.CurrentNoteForTest?.Title);
+                    Assert.Equal(note.Markdown, reopened.CurrentNoteForTest?.Markdown);
+                    Assert.Equal(versionIdsBeforeUpload, (await reopenedStore.ListVersionsAsync(note.NoteId))
+                        .Select(version => version.VersionId)
+                        .Order()
+                        .ToArray());
+                    var uploadedVersion = await reopenedStore.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
+                    Assert.Equal(LocalNotePayloadState.Cleaned, uploadedVersion.PayloadState);
+                    var cleanup = Assert.IsType<LocalNotePayloadCleanupReceipt>(uploadedVersion.LastCleanup);
+                    var cleaned = Assert.Single(cleanup.Materials);
+                    Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)),
+                        cleaned.ContentSha256, ignoreCase: true);
+                }
+                finally { Close(reopened); }
+            });
+        }
+        finally { SwapServices(previous); }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
@@ -610,6 +785,16 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
 
     private static string CloudStatus(Window window)
         => Assert.IsType<TextBlock>(window.FindName("CloudStatusText")).Text;
+
+    private static string SourceDigest(ServerNoteMaterialBundle bundle)
+    {
+        var input = System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(bundle.InputJson));
+        var manifest = System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(bundle.ManifestJson));
+        return Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData([.. input, .. manifest]));
+    }
 
     /// <summary>
     /// 失败文案有两条合法落点（窗口 catch 的“云端上传未完成…”与
@@ -911,6 +1096,8 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         }
 
         public int CompleteRequests => Volatile.Read(ref _completeRequests);
+        public Func<int, CancellationToken, Task>? BeforePart { get; set; }
+        public System.Collections.Concurrent.ConcurrentQueue<(int Index, byte[] Bytes)> PartBodies { get; } = new();
 
         public IReadOnlyList<BeginRecord> Begins
         {
@@ -1023,6 +1210,10 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
             if (request.Method == HttpMethod.Put
                 && path.Contains("/parts/", StringComparison.Ordinal))
             {
+                var index = int.Parse(path.Split('/')[^3]);
+                var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+                if (BeforePart is not null) await BeforePart(index, cancellationToken);
+                PartBodies.Enqueue((index, body));
                 return Json(new StringApiResponse
                 {
                     Code = 0,

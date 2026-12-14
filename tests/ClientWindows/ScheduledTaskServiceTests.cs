@@ -236,6 +236,7 @@ public class ScheduledTaskServiceTests
         Assert.True(ok);
         Assert.Contains("highest", fake.Calls[0]);
         Assert.Contains(ScheduledTaskService.KeyStatsTaskPath, fake.Calls[0]);
+        Assert.Equal("\"C:\\Program Files\\PIM\\KeyStats.exe\"", fake.Calls[0][Array.IndexOf(fake.Calls[0], "/tr") + 1]);
     }
 
     [Fact]
@@ -286,7 +287,41 @@ public class ScheduledTaskServiceTests
         var trIndex = Array.IndexOf(fake.Calls[0], "/tr");
         Assert.True(trIndex >= 0);
         var trValue = fake.Calls[0][trIndex + 1];
-        Assert.Contains(path, trValue);
-        Assert.StartsWith("\"", trValue);
+        Assert.Equal($"\"{path}\" --background", trValue);
+    }
+
+    [Fact]
+    public void TryRestoreTaskSnapshot_RejectsReorderedExecActions()
+    {
+        var snapshotXml = TaskXmlWithActions("A.exe", "B.exe");
+        var reorderedXml = TaskXmlWithActions("B.exe", "A.exe");
+        var fake = new FakeRunner();
+        fake.Responses.Enqueue((0, reorderedXml));
+        fake.Responses.Enqueue((0, "SUCCESS"));
+        fake.Responses.Enqueue((0, reorderedXml));
+        var svc = new ScheduledTaskService(fake);
+        var snapshot = new ScheduledTaskSnapshot(
+            ScheduledTaskService.DaemonTaskPath,
+            snapshotXml,
+            ScheduledTaskState.Enabled);
+
+        var restored = svc.TryRestoreTaskSnapshot(snapshot);
+
+        Assert.False(
+            restored,
+            "按声明顺序不同的 Exec 动作不能被当成同一个任务："
+            + $"expected=false actual={restored}; "
+            + $"calls={string.Join("; ", fake.Calls.Select(call => string.Join(" ", call)))}");
+    }
+
+    private static string TaskXmlWithActions(params string[] commands)
+    {
+        var actions = string.Concat(commands.Select(command =>
+            $"<Exec><Command>{command}</Command></Exec>"));
+        return "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+            + "<Settings><Enabled>true</Enabled></Settings>"
+            + "<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>"
+            + "<Principals><Principal><RunLevel>HighestAvailable</RunLevel></Principal></Principals>"
+            + $"<Actions>{actions}</Actions></Task>";
     }
 }
