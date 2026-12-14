@@ -313,9 +313,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private static string FormatMiB(long bytes)
     {
-        var mib = bytes / (1024d * 1024d);
-        var truncated = Math.Floor(mib * 10) / 10;
-        return $"{truncated:F1} MiB";
+        var tenths = bytes / 104858L;
+        return $"{tenths / 10}.{tenths % 10} MiB";
     }
 
     private bool EnsureSpaceForCapture(string action, out string refusalMessage)

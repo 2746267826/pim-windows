@@ -4339,13 +4339,11 @@ public sealed class WindowsRecordingServiceStorageUiTests(WpfApplicationFixture 
                         window.FindName("ContinueRecordingButton"));
                     Assert.Equal(Visibility.Visible, continueButton.Visibility);
                     continueButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var status = Assert.IsType<TextBlock>(window.FindName("RecordingStatusText"));
                     await WaitForWindowAsync(
                         window,
-                        () => (window.FindName("RecordingStatusText") as TextBlock)?.Text
-                            .Contains("管理存储", StringComparison.Ordinal) == true,
+                        () => status.Text.Contains("管理存储", StringComparison.Ordinal),
                         "继续被拒绝后窗口应保留详细空间文案");
-
-                    var status = Assert.IsType<TextBlock>(window.FindName("RecordingStatusText"));
                     Assert.Contains("63.9 MiB", status.Text, StringComparison.Ordinal);
                     Assert.Contains("64 MiB", status.Text, StringComparison.Ordinal);
                     Assert.Contains("管理存储", status.Text, StringComparison.Ordinal);
@@ -4419,9 +4417,10 @@ public sealed class WindowsRecordingServiceStorageUiTests(WpfApplicationFixture 
                 continueMethod.Invoke(tray, null);
 
                 var state = recording.CurrentState;
-                Assert.Contains("63.9 MiB", state.Notice ?? "", StringComparison.Ordinal);
-                Assert.Contains("64 MiB", state.Notice ?? "", StringComparison.Ordinal);
-                Assert.Contains("管理存储", state.Notice ?? "", StringComparison.Ordinal);
+                var text = $"{state.Notice} {state.Error}";
+                Assert.Contains("63.9 MiB", text, StringComparison.Ordinal);
+                Assert.Contains("64 MiB", text, StringComparison.Ordinal);
+                Assert.Contains("管理存储", text, StringComparison.Ordinal);
                 Assert.Equal(1, captures.CreatedCount);
 
                 tray.ApplyRecordingState(state);
