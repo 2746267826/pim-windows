@@ -26,6 +26,7 @@ public partial class TrayIcon : IDisposable
     private System.Windows.Forms.ToolStripMenuItem? _returnToRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _pauseRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _continueRecordingItem;
+    private System.Windows.Forms.ToolStripMenuItem? _storageManagementItem;
     private System.Windows.Forms.ToolStripMenuItem? _stopRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _recordingStatusItem;
 
@@ -106,6 +107,14 @@ public partial class TrayIcon : IDisposable
             Enabled = false,
         };
         menu.Items.Add(_continueRecordingItem);
+        _storageManagementItem = new System.Windows.Forms.ToolStripMenuItem(
+            "管理存储",
+            null,
+            (_, _) => OpenStorageManagement())
+        {
+            Enabled = false,
+        };
+        menu.Items.Add(_storageManagementItem);
         _stopRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "停止并保存本次录音",
             null,
@@ -146,6 +155,11 @@ public partial class TrayIcon : IDisposable
         {
             _continueRecordingItem.Enabled = state.IsRecording
                 && state.Phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted;
+        }
+
+        if (_storageManagementItem is not null)
+        {
+            _storageManagementItem.Enabled = IsStorageRefusal(state);
         }
 
         if (_stopRecordingItem is not null)
@@ -328,12 +342,29 @@ public partial class TrayIcon : IDisposable
             return;
         }
 
+        if (_recording?.CurrentState is { } state && IsStorageRefusal(state))
+        {
+            if (_storageManagementItem is not null)
+            {
+                _storageManagementItem.Enabled = true;
+            }
+
+            return;
+        }
+
         System.Windows.Forms.MessageBox.Show(
             "录音未能继续；已采集的音频仍会保留。",
             "PIM 录音",
             System.Windows.Forms.MessageBoxButtons.OK,
             System.Windows.Forms.MessageBoxIcon.Warning);
     }
+
+    private void OpenStorageManagement()
+        => _recording?.OpenStorageManagement();
+
+    private static bool IsStorageRefusal(WindowsRecordingState state)
+        => (state.Notice?.Contains("管理存储", StringComparison.Ordinal) ?? false)
+            || (state.Error?.Contains("管理存储", StringComparison.Ordinal) ?? false);
 
     private static async Task StopNoteRecordingAsync()
     {

@@ -33,6 +33,7 @@ public partial class NativeNotesWindow : Window
     private readonly WindowsRecordingService _recording;
     private readonly CloudNoteMaterialService _cloud;
     private readonly ApiClient _api;
+    private Button? _storageManagementButton;
     private readonly ObservableCollection<NativeNoteListRow> _notes = [];
     private readonly ObservableCollection<ServerSearchResultRow> _serverSearchRows = [];
     private readonly Dictionary<string, Guid> _localSearchNoteIds = new(StringComparer.Ordinal);
@@ -5012,6 +5013,10 @@ public partial class NativeNotesWindow : Window
             RecordingStatusText.Text = state.Notice;
         }
 
+        EnsureStorageManagementButton().Visibility = IsStorageRefusal(state)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
         var otherNote = _current is not null
             && state.NoteId is { } recordingNoteId
             && recordingNoteId != _current.NoteId;
@@ -5189,7 +5194,14 @@ public partial class NativeNotesWindow : Window
                         _current.NoteId);
             if (!started)
             {
-                RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
+                if (IsStorageRefusal(_recording.CurrentState))
+                {
+                    ApplyRecordingState(_recording.CurrentState);
+                }
+                else
+                {
+                    RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
+                }
             }
             else if (_recording.CurrentNoteId != _current.NoteId)
             {
@@ -5206,6 +5218,42 @@ public partial class NativeNotesWindow : Window
             RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
         }
     }
+
+    private static bool IsStorageRefusal(WindowsRecordingState state)
+        => (state.Notice?.Contains("管理存储", StringComparison.Ordinal) ?? false)
+            || (state.Error?.Contains("管理存储", StringComparison.Ordinal) ?? false);
+
+    private Button EnsureStorageManagementButton()
+    {
+        if (_storageManagementButton is not null)
+        {
+            return _storageManagementButton;
+        }
+
+        var button = new Button
+        {
+            Content = "管理存储",
+            Margin = new Thickness(0, 0, 6, 6),
+            Visibility = Visibility.Collapsed,
+        };
+        if (ContinueRecordingButton.Style is { } style)
+        {
+            button.Style = style;
+        }
+
+        button.Click += OnOpenStorageManagement;
+        if (ContinueRecordingButton.Parent is Panel panel)
+        {
+            var index = panel.Children.IndexOf(ContinueRecordingButton);
+            panel.Children.Insert(index + 1, button);
+        }
+
+        _storageManagementButton = button;
+        return button;
+    }
+
+    private void OnOpenStorageManagement(object sender, RoutedEventArgs e)
+        => _recording.OpenStorageManagement();
 
     private async Task ImportFilesAsync(IReadOnlyList<string> paths, LocalNoteMaterialKind kind)
     {

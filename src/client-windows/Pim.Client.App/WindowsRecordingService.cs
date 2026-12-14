@@ -249,7 +249,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
             else
             {
-                System.Diagnostics.Process.Start(startInfo);
+                using var process = System.Diagnostics.Process.Start(startInfo);
             }
         }
         catch (Exception ex)
@@ -263,7 +263,24 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         var provider = AvailableBytesProvider;
         if (provider is not null)
         {
-            return provider(_recordingsRoot);
+            try
+            {
+                var available = provider(_recordingsRoot);
+                if (available < 0)
+                {
+                    Services.Logger.Warn(
+                        $"C19 storage probe skipped: negative availableBytes={available} availableBytes=unknown");
+                    return null;
+                }
+
+                return available;
+            }
+            catch (Exception ex)
+            {
+                Services.Logger.Warn(
+                    $"C19 storage probe skipped: {ex.Message} availableBytes=unknown");
+                return null;
+            }
         }
 
         try
@@ -295,7 +312,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     }
 
     private static string FormatMiB(long bytes)
-        => $"{bytes / (1024d * 1024d):F1} MiB";
+    {
+        var mib = bytes / (1024d * 1024d);
+        var truncated = Math.Floor(mib * 10) / 10;
+        return $"{truncated:F1} MiB";
+    }
 
     private bool EnsureSpaceForCapture(string action, out string refusalMessage)
     {
@@ -337,7 +358,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
         Services.Logger.Warn(
             $"C19 storage refused action={action} availableBytes={available.Value} "
-            + $"minimumBytes={MinimumRecordingFreeBytes} noteId={noteId} recordingId={recordingId} recordingsRoot={_recordingsRoot}");
+            + $"minimumBytes={MinimumRecordingFreeBytes} noteId={noteId} recordingId={recordingId}");
         return false;
     }
 
