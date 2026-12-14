@@ -181,6 +181,248 @@ public sealed class NoteSearchServiceTests : IDisposable
             () => service.SearchNotesAsync("梯度"));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task SearchRejectsBlankQueryWithoutSendingARequest(string query)
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.SearchNotesAsync(query));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SearchRejectsOverlongQueryWithoutSendingARequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.SearchNotesAsync(new string('梯', 201)));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SearchRejectsInvalidMatchWithoutSendingARequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            service.SearchNotesAsync("梯度", match: "invalid"));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SearchRejectsInvalidSortWithoutSendingARequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            service.SearchNotesAsync("梯度", sort: "invalid"));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SearchRejectsPageZeroWithoutSendingARequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            service.SearchNotesAsync("梯度", page: 0));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(101)]
+    public async Task SearchRejectsOutOfRangePageSizeWithoutSendingARequest(int pageSize)
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            service.SearchNotesAsync("梯度", pageSize: pageSize));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SearchRejectsEmptyNoteFieldsWithoutSendingARequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.SearchNotesAsync("梯度", noteFields: []));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SearchRejectsDuplicateNoteFieldsWithoutSendingARequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.SearchNotesAsync("梯度", noteFields: ["title", "title"]));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SearchRejectsUnknownNoteFieldsWithoutSendingARequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.SearchNotesAsync("梯度", noteFields: ["unknown"]));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SearchRejectsPartialNoteFieldsWithoutSendingARequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 0,
+            totalPages: 0,
+            items: [])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        await Assert.ThrowsAsync<NotSupportedException>(() =>
+            service.SearchNotesAsync("梯度", noteFields: ["title"]));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SearchWithExplicitAllFieldsSendsExactlyOneRequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 1,
+            totalPages: 1,
+            items: [NoteHit(NoteA, "梯度课堂", "正文命中", [])])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        var page = await service.SearchNotesAsync(
+            "梯度",
+            noteFields: NoteSearchFields.All);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("/api/v1/search", request.AbsolutePath);
+        Assert.Equal("梯度", page.Query);
+        Assert.Equal("all", page.Match);
+        Assert.Equal("relevance", page.Sort);
+        Assert.Equal(NoteA, Assert.Single(page.Items).Id);
+    }
+
+    [Fact]
+    public async Task SearchWithOmittedNoteFieldsSendsExactlyOneRequest()
+    {
+        var handler = new SearchHandler(() => Json(SearchEnvelope(
+            page: 1,
+            pageSize: 20,
+            totalCount: 1,
+            totalPages: 1,
+            items: [NoteHit(NoteA, "梯度课堂", "正文命中", [])])));
+        var service = Service(
+            new ApiClient(() => handler),
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
+
+        var page = await service.SearchNotesAsync("梯度");
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("/api/v1/search", request.AbsolutePath);
+        Assert.Equal("梯度", page.Query);
+        Assert.Equal("all", page.Match);
+        Assert.Equal("relevance", page.Sort);
+        Assert.Equal(NoteA, Assert.Single(page.Items).Id);
+    }
+
     [Fact]
     public async Task CurrentSearchTargetValidatesOwnerAndCurrentVersion()
     {
