@@ -4353,7 +4353,7 @@ public sealed class WindowsRecordingServiceStorageUiTests(WpfApplicationFixture 
                     Assert.DoesNotContain("录音未能继续", status.Text, StringComparison.Ordinal);
                     Assert.Equal(1, captures.CreatedCount);
 
-                    var panel = Assert.IsType<Panel>(continueButton.Parent);
+                    var panel = Assert.IsAssignableFrom<Panel>(continueButton.Parent);
                     var storageButton = panel.Children.OfType<Button>().Single(
                         button => Equals(button.Content, "管理存储"));
                     Assert.Equal(Visibility.Visible, storageButton.Visibility);
