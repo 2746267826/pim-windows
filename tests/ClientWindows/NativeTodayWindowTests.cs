@@ -139,6 +139,205 @@ public sealed class NativeTodayWindowTests
         Assert.Contains("WindowSummoner.BringToFront(existing)", appCode, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void SameAccountRefreshFailureRetainsTaskAndEventRowsDetailAndTaskBook()
+    {
+        var code = ReadRepoFile(
+            "src",
+            "client-windows",
+            "Pim.Client.App",
+            "NativeTodayWindow.xaml.cs");
+        var tasksBody = Slice(
+            code,
+            "private async Task<bool> RefreshTasksAsync",
+            "private async Task<bool> RefreshEventsAsync");
+        var eventsBody = Slice(
+            code,
+            "private async Task<bool> RefreshEventsAsync",
+            "private void OnTaskSelected");
+        var retainTasksBody = Slice(
+            code,
+            "private void RetainTaskRowsAfterFailure",
+            "private void RetainEventRowsAfterFailure");
+        var retainEventsBody = Slice(
+            code,
+            "private void RetainEventRowsAfterFailure",
+            "private void OnTaskSelected");
+
+        Assert.Contains("ShouldRetainRowsAfterFailure(", tasksBody, StringComparison.Ordinal);
+        Assert.Contains("RetainTaskRowsAfterFailure()", tasksBody, StringComparison.Ordinal);
+        Assert.Contains("ShouldRetainRowsAfterFailure(", eventsBody, StringComparison.Ordinal);
+        Assert.Contains("RetainEventRowsAfterFailure()", eventsBody, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("ItemsSource = null", retainTasksBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("SelectedItem = null", retainTasksBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("TaskDetailText.Text =", retainTasksBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("TaskBookBox.ItemsSource", retainTasksBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("ClearTaskUi", retainTasksBody, StringComparison.Ordinal);
+        Assert.Contains("CompleteTaskButton.IsEnabled = false", retainTasksBody, StringComparison.Ordinal);
+        Assert.Contains("CreateTaskButton.IsEnabled = false", retainTasksBody, StringComparison.Ordinal);
+        Assert.Contains("已保留上次读取", retainTasksBody, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("ItemsSource = null", retainEventsBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("SelectedItem = null", retainEventsBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("EventDetailText.Text =", retainEventsBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("ClearEventUi", retainEventsBody, StringComparison.Ordinal);
+        Assert.Contains("已保留上次读取", retainEventsBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FirstLoadFailureShowsFailureEmptyStateInsteadOfRetaining()
+    {
+        var code = ReadRepoFile(
+            "src",
+            "client-windows",
+            "Pim.Client.App",
+            "NativeTodayWindow.xaml.cs");
+        var tasksBody = Slice(
+            code,
+            "private async Task<bool> RefreshTasksAsync",
+            "private async Task<bool> RefreshEventsAsync");
+        var eventsBody = Slice(
+            code,
+            "private async Task<bool> RefreshEventsAsync",
+            "private void OnTaskSelected");
+        var clearTasksBody = Slice(
+            code,
+            "private void ClearTaskUi",
+            "private void ClearEventUi");
+
+        Assert.Contains("ShouldRetainRowsAfterFailure(", tasksBody, StringComparison.Ordinal);
+        Assert.True(
+            tasksBody.IndexOf("RetainTaskRowsAfterFailure()", StringComparison.Ordinal)
+                < tasksBody.IndexOf("ClearTaskUi(", StringComparison.Ordinal),
+            "无已加载行时必须走清空失败空态，而不是保留态");
+        Assert.Contains("读取今日任务失败", clearTasksBody + tasksBody, StringComparison.Ordinal);
+        Assert.Contains("ItemsSource = null", clearTasksBody, StringComparison.Ordinal);
+
+        Assert.Contains("ShouldRetainRowsAfterFailure(", eventsBody, StringComparison.Ordinal);
+        Assert.True(
+            eventsBody.IndexOf("RetainEventRowsAfterFailure()", StringComparison.Ordinal)
+                < eventsBody.IndexOf("ClearEventUi(", StringComparison.Ordinal),
+            "无已加载日程时必须走清空失败空态，而不是保留态");
+    }
+
+    [Fact]
+    public void AccountOrServerChangeClearsRetainedStateAndReloads()
+    {
+        var code = ReadRepoFile(
+            "src",
+            "client-windows",
+            "Pim.Client.App",
+            "NativeTodayWindow.xaml.cs");
+        var scopeBody = Slice(
+            code,
+            "private void OnExternalScopeChanged",
+            "internal static (DateTimeOffset Start, DateTimeOffset End) GetLocalDayRange");
+        var clearTasksBody = Slice(
+            code,
+            "private void ClearTaskUi",
+            "private void ClearEventUi");
+        var clearEventsBody = Slice(
+            code,
+            "private void ClearEventUi",
+            "private PlannerAccountIdentity? CurrentAccount");
+
+        Assert.Contains("_taskUi.Invalidate()", scopeBody, StringComparison.Ordinal);
+        Assert.Contains("_eventUi.Invalidate()", scopeBody, StringComparison.Ordinal);
+        Assert.Contains("ClearTaskUi(", scopeBody, StringComparison.Ordinal);
+        Assert.Contains("ClearEventUi(", scopeBody, StringComparison.Ordinal);
+        Assert.Contains("_taskRetainedStale = false", clearTasksBody, StringComparison.Ordinal);
+        Assert.Contains("_eventRetainedStale = false", clearEventsBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SuccessfulRefreshRestoresMatchingSelectionOnly()
+    {
+        var code = ReadRepoFile(
+            "src",
+            "client-windows",
+            "Pim.Client.App",
+            "NativeTodayWindow.xaml.cs");
+        var tasksBody = Slice(
+            code,
+            "private async Task<bool> RefreshTasksAsync",
+            "private async Task<bool> RefreshEventsAsync");
+        var eventsBody = Slice(
+            code,
+            "private async Task<bool> RefreshEventsAsync",
+            "private void OnTaskSelected");
+
+        Assert.Contains("priorSelectedTaskId", tasksBody, StringComparison.Ordinal);
+        Assert.True(
+            tasksBody.IndexOf("priorSelectedTaskId", StringComparison.Ordinal)
+                < tasksBody.IndexOf("_taskUi.BeginLoad()", StringComparison.Ordinal),
+            "恢复选中项必须先捕获刷新前的选中任务");
+        Assert.Contains("FindRestoredSelectionIndex(rows, row => row.Task.Id", tasksBody, StringComparison.Ordinal);
+
+        Assert.Contains("priorSelectedEventId", eventsBody, StringComparison.Ordinal);
+        Assert.True(
+            eventsBody.IndexOf("priorSelectedEventId", StringComparison.Ordinal)
+                < eventsBody.IndexOf("_eventUi.BeginLoad()", StringComparison.Ordinal),
+            "恢复选中项必须先捕获刷新前的选中日程");
+        Assert.Contains("FindRestoredSelectionIndex(rows, row => row.Event.Id", eventsBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RetainedStateRowsAreReadOnlyAndSendNoCreateOrCompleteRequest()
+    {
+        var account = new PlannerAccountIdentity("account-a", "https://one.example.test/api/v1");
+        var state = new NativePlannerUiState();
+        var loaded = state.BeginLoad();
+        Assert.True(state.CommitLoad(loaded, account));
+        var retainedFence = new PlannerDataFence(loaded, account);
+
+        var failedGeneration = state.BeginLoad();
+        Assert.Equal(
+            PlannerFenceFailure.StaleData,
+            state.CheckWrite(retainedFence, account));
+        Assert.NotEqual(PlannerFenceFailure.None, state.CheckWrite(retainedFence, account));
+        Assert.True(state.CommitLoad(failedGeneration, account));
+
+        var code = ReadRepoFile(
+            "src",
+            "client-windows",
+            "Pim.Client.App",
+            "NativeTodayWindow.xaml.cs");
+        var createBody = Slice(
+            code,
+            "private async void OnCreateTask",
+            "private async void OnCompleteTask");
+        var completeBody = Slice(
+            code,
+            "private async void OnCompleteTask",
+            "private void OnOpenPlanner");
+        var selectionBody = Slice(
+            code,
+            "private void OnTaskSelected",
+            "private void OnEventSelected");
+
+        Assert.Contains("IsRetainedReadOnlySelection(", selectionBody, StringComparison.Ordinal);
+        Assert.True(
+            createBody.IndexOf("_taskRetainedStale", StringComparison.Ordinal) >= 0
+                && createBody.IndexOf("_taskRetainedStale", StringComparison.Ordinal)
+                    < createBody.IndexOf("CreateTaskAsync(", StringComparison.Ordinal),
+            "保留态必须在创建请求发出前拦截");
+        Assert.True(
+            completeBody.IndexOf("_taskRetainedStale", StringComparison.Ordinal) >= 0
+                && completeBody.IndexOf("_taskRetainedStale", StringComparison.Ordinal)
+                    < completeBody.IndexOf("SetTaskCompletedAsync(", StringComparison.Ordinal),
+            "保留态必须在完成请求发出前拦截");
+    }
+
+    private static string Slice(string code, string startMarker, string endMarker)
+    {
+        var start = code.IndexOf(startMarker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"未找到起始标记：{startMarker}");
+        var end = code.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
+        Assert.True(end > start, $"未找到结束标记：{endMarker}");
+        return code[start..end];
+    }
+
     private static TaskResponse Task(
         string title,
         string status,
