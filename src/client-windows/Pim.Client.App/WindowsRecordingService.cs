@@ -231,6 +231,33 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     internal Action<RecordingManifest>? RecoveryAfterMaterialsCommitted { get; set; }
 
+    internal const long MinimumRecordingFreeBytes = 64L * 1024 * 1024;
+
+    internal Func<string, long>? AvailableBytesProvider { get; set; }
+
+    internal Action<System.Diagnostics.ProcessStartInfo>? StorageManagementLauncher { get; set; }
+
+    public void OpenStorageManagement()
+    {
+        try
+        {
+            var startInfo = new System.Diagnostics.ProcessStartInfo(
+                "ms-settings:storagesense") { UseShellExecute = true };
+            if (StorageManagementLauncher is { } launcher)
+            {
+                launcher(startInfo);
+            }
+            else
+            {
+                System.Diagnostics.Process.Start(startInfo);
+            }
+        }
+        catch (Exception ex)
+        {
+            Services.Logger.Warn($"打开存储管理失败：{ex.Message}");
+        }
+    }
+
     public bool IsRecording
     {
         get

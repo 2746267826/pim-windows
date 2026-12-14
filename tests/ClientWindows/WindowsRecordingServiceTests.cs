@@ -3476,6 +3476,321 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task StartAsyncRefusesBelow64MiBWithoutCreatingCapture()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("空间不足开始");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        var probeCalls = 0;
+        service.AvailableBytesProvider = _ =>
+        {
+            Interlocked.Increment(ref probeCalls);
+            return (64L * 1024 * 1024) - 1;
+        };
+
+        try
+        {
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => service.StartAsync(note.NoteId));
+
+            Assert.Contains("64.0 MiB", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("64 MiB", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("管理存储", exception.Message, StringComparison.Ordinal);
+            Assert.Equal(0, captures.CreatedCount);
+            Assert.False(service.CurrentState.IsRecording);
+            Assert.False(service.IsRecording);
+            Assert.Equal(1, Volatile.Read(ref probeCalls));
+            var state = service.CurrentState;
+            Assert.Contains("64.0 MiB", state.Error ?? state.Notice ?? "", StringComparison.Ordinal);
+            Assert.Contains("管理存储", state.Error ?? state.Notice ?? "", StringComparison.Ordinal);
+            _output.WriteLine($"C19-START-REFUSED probe={Volatile.Read(ref probeCalls)} msg={exception.Message}");
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task StartAsyncAllowsExactly64MiB()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("空间刚好");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        service.AvailableBytesProvider = _ => 64L * 1024 * 1024;
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+
+            Assert.True(service.IsRecording);
+            Assert.Equal(1, captures.CreatedCount);
+            await service.StopAsync();
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ContinueInterruptedRecordingRefusesBelow64MiB()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("空间不足续录");
+        var recordingId = Guid.NewGuid();
+        await store.UpsertInterruptedRecordingAsync(
+            note.NoteId,
+            new LocalNoteInterruptedRecording(
+                recordingId,
+                RecordingNumber: 1,
+                NextRecordingSegment: 2,
+                InterruptedAt: DateTimeOffset.UtcNow,
+                Reason: "test interrupted"));
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        service.AvailableBytesProvider = _ => 32L * 1024 * 1024;
+
+        try
+        {
+            Assert.False(await service.ContinueInterruptedRecordingAsync(note.NoteId));
+
+            Assert.Equal(0, captures.CreatedCount);
+            Assert.False(service.IsRecording);
+            var reloaded = await store.LoadAsync(note.NoteId);
+            Assert.Contains(reloaded.EffectiveInterruptedRecordings,
+                item => item.RecordingId == recordingId);
+            var state = service.CurrentState;
+            var text = $"{state.Notice} {state.Error}";
+            Assert.Contains("32.0 MiB", text, StringComparison.Ordinal);
+            Assert.Contains("64 MiB", text, StringComparison.Ordinal);
+            Assert.Contains("管理存储", text, StringComparison.Ordinal);
+            _output.WriteLine($"C19-CONTINUE-REFUSED text={text}");
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task TryContinueRefusesBelow64MiB()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("空间不足继续");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        service.AvailableBytesProvider = _ => 1024L * 1024 * 1024;
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            captures.Last.Emit([0, 0, 0, 32]);
+            Assert.True(service.Pause());
+            Assert.Equal(1, captures.CreatedCount);
+
+            service.AvailableBytesProvider = _ => 63L * 1024 * 1024;
+            Assert.False(service.TryContinue());
+
+            Assert.Equal(1, captures.CreatedCount);
+            Assert.Equal(WindowsRecordingPhase.Suspended, service.CurrentState.Phase);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            var state = service.CurrentState;
+            var text = $"{state.Notice} {state.Error}";
+            Assert.Contains("63.0 MiB", text, StringComparison.Ordinal);
+            Assert.Contains("64 MiB", text, StringComparison.Ordinal);
+            Assert.Contains("管理存储", text, StringComparison.Ordinal);
+
+            service.AvailableBytesProvider = _ => 1024L * 1024 * 1024;
+            Assert.True(service.TryContinue());
+            Assert.Equal(2, captures.CreatedCount);
+            var result = await service.StopAsync();
+            Assert.NotNull(result);
+            _output.WriteLine($"C19-TRYCONTINUE-REFUSED text={text}");
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ResumeRefusesBelow64MiB()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("空间不足恢复");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        service.AvailableBytesProvider = _ => 1024L * 1024 * 1024;
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            captures.Last.Emit([0, 0, 0, 32]);
+            Assert.True(service.Suspend());
+            Assert.Equal(1, captures.CreatedCount);
+
+            service.AvailableBytesProvider = _ => 10L * 1024 * 1024;
+            service.Resume();
+
+            Assert.Equal(1, captures.CreatedCount);
+            Assert.Equal(WindowsRecordingPhase.Suspended, service.CurrentState.Phase);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            var state = service.CurrentState;
+            var text = $"{state.Notice} {state.Error}";
+            Assert.Contains("10.0 MiB", text, StringComparison.Ordinal);
+            Assert.Contains("64 MiB", text, StringComparison.Ordinal);
+            Assert.Contains("管理存储", text, StringComparison.Ordinal);
+            Assert.False(state.IsRecording && state.Phase == WindowsRecordingPhase.Resumed);
+
+            service.AvailableBytesProvider = _ => 1024L * 1024 * 1024;
+            service.Resume();
+            Assert.Equal(2, captures.CreatedCount);
+            Assert.Equal(WindowsRecordingPhase.Resumed, service.CurrentState.Phase);
+            var result = await service.StopAsync();
+            Assert.NotNull(result);
+            _output.WriteLine($"C19-RESUME-REFUSED text={text}");
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task NoSpaceProbeAfterRecordingStarts()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("录音中不探空间");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        var probeCalls = 0;
+        service.AvailableBytesProvider = _ =>
+        {
+            Interlocked.Increment(ref probeCalls);
+            return 1024L * 1024 * 1024;
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            Assert.Equal(1, Volatile.Read(ref probeCalls));
+
+            service.AvailableBytesProvider = _ =>
+            {
+                Interlocked.Increment(ref probeCalls);
+                throw new InvalidOperationException("空间探针不应在录音中被调用。");
+            };
+            captures.Last.Emit([0, 0, 0, 32, 0, 128, 0, 0]);
+            _ = service.CurrentState;
+            await Task.Delay(1200);
+
+            Assert.True(service.IsRecording);
+            Assert.Equal(WindowsRecordingPhase.Recording, service.CurrentState.Phase);
+            Assert.Equal(1, Volatile.Read(ref probeCalls));
+            var result = await service.StopAsync();
+            Assert.NotNull(result);
+            Assert.Equal(1, Volatile.Read(ref probeCalls));
+            _output.WriteLine($"C19-NO-POLL probe={Volatile.Read(ref probeCalls)}");
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task WriteFailureStillUsesExistingStopFailedPath()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("空间充足写盘故障");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var probeCalls = 0;
+        service.AvailableBytesProvider = _ =>
+        {
+            Interlocked.Increment(ref probeCalls);
+            return 1024L * 1024 * 1024;
+        };
+        var failComplete = 1;
+        service.RecordingWriterDecorator = writer => new CompleteFaultWriter(
+            writer,
+            () => Interlocked.Exchange(ref failComplete, 0) == 1);
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            captures.Last.Emit(PcmSamples(8_000));
+            Assert.Equal(1, Volatile.Read(ref probeCalls));
+
+            var firstFailure = await Assert.ThrowsAsync<IOException>(
+                () => service.StopAsync());
+
+            Assert.Contains("封口异常", firstFailure.Message, StringComparison.Ordinal);
+            Assert.Equal(WindowsRecordingPhase.StopFailed, service.CurrentState.Phase);
+            Assert.True(service.IsRecording);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            Assert.Equal(1, Volatile.Read(ref probeCalls));
+
+            var result = await service.StopAsync();
+            Assert.NotNull(result);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(1, Volatile.Read(ref probeCalls));
+            _output.WriteLine($"C19-WRITE-FAILURE probe={Volatile.Read(ref probeCalls)} phase=StopFailed-then-Completed");
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public void OpenStorageManagementUsesSettingsUri()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var service = new WindowsRecordingService(
+            store,
+            new SyntheticCaptureFactory(),
+            Path.Combine(_root, "recordings"));
+        System.Diagnostics.ProcessStartInfo? captured = null;
+        service.StorageManagementLauncher = startInfo => captured = startInfo;
+
+        service.OpenStorageManagement();
+
+        Assert.NotNull(captured);
+        Assert.Equal("ms-settings:storagesense", captured!.FileName);
+        Assert.True(captured.UseShellExecute);
+    }
+
     public void Dispose()
     {
         try
