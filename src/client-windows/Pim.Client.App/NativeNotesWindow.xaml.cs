@@ -5194,9 +5194,13 @@ public partial class NativeNotesWindow : Window
                         _current.NoteId);
             if (!started)
             {
-                if (IsStorageRefusal(_recording.CurrentState))
+                var currentState = _recording.CurrentState;
+                if (IsStorageRefusal(currentState))
                 {
-                    ApplyRecordingState(_recording.CurrentState);
+                    RecordingStatusText.Text = currentState.Error
+                        ?? currentState.Notice
+                        ?? RecordingStatusText.Text;
+                    EnsureStorageManagementButton().Visibility = Visibility.Visible;
                 }
                 else
                 {

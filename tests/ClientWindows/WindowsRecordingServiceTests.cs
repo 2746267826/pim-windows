@@ -3503,6 +3503,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Interlocked.Increment(ref probeCalls);
             return (64L * 1024 * 1024) - 1;
         };
+        WindowsRecordingState? published = null;
+        service.StateChanged += (_, state) => published = state;
 
         try
         {
@@ -3518,9 +3520,10 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.False(service.IsRecording);
             Assert.Equal(1, Volatile.Read(ref probeCalls));
             var state = service.CurrentState;
-            Assert.Contains("63.9 MiB", state.Notice ?? "", StringComparison.Ordinal);
+            Assert.Contains("63.9 MiB", published?.Notice ?? "", StringComparison.Ordinal);
+            Assert.Contains("63.9 MiB", published?.Error ?? "", StringComparison.Ordinal);
+            Assert.Contains("管理存储", published?.Notice ?? "", StringComparison.Ordinal);
             Assert.Contains("63.9 MiB", state.Error ?? "", StringComparison.Ordinal);
-            Assert.Contains("管理存储", state.Notice ?? "", StringComparison.Ordinal);
             Assert.Contains("管理存储", state.Error ?? "", StringComparison.Ordinal);
             _output.WriteLine($"C19-START-REFUSED probe={Volatile.Read(ref probeCalls)} msg={exception.Message}");
         }
