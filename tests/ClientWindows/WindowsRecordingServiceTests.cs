@@ -3597,7 +3597,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
                 item => item.RecordingId == recordingId);
             var state = service.CurrentState;
             var text = $"{state.Notice} {state.Error}";
-            Assert.Contains("31.9 MiB，继续录音至少需要 64 MiB", text, StringComparison.Ordinal);
+            Assert.Contains("32.0 MiB，继续录音至少需要 64 MiB", text, StringComparison.Ordinal);
             Assert.Contains("64 MiB", text, StringComparison.Ordinal);
             Assert.Contains("管理存储", text, StringComparison.Ordinal);
             _output.WriteLine($"C19-CONTINUE-REFUSED text={text}");
@@ -3642,7 +3642,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Equal(recordingId, service.CurrentState.RecordingId);
             var state = service.CurrentState;
             var text = $"{state.Notice} {state.Error}";
-            Assert.Contains("62.9 MiB，继续录音至少需要 64 MiB", text, StringComparison.Ordinal);
+            Assert.Contains("63.0 MiB，继续录音至少需要 64 MiB", text, StringComparison.Ordinal);
             Assert.Contains("64 MiB", text, StringComparison.Ordinal);
             Assert.Contains("管理存储", text, StringComparison.Ordinal);
 
@@ -3699,7 +3699,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Equal(recordingId, service.CurrentState.RecordingId);
             var state = service.CurrentState;
             var text = $"{state.Notice} {state.Error}";
-            Assert.Contains("9.9 MiB，恢复录音至少需要 64 MiB", text, StringComparison.Ordinal);
+            Assert.Contains("10.0 MiB，恢复录音至少需要 64 MiB", text, StringComparison.Ordinal);
             Assert.Contains("64 MiB", text, StringComparison.Ordinal);
             Assert.Contains("管理存储", text, StringComparison.Ordinal);
             Assert.False(state.IsRecording && state.Phase == WindowsRecordingPhase.Resumed);

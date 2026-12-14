@@ -313,7 +313,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private static string FormatMiB(long bytes)
     {
-        var tenths = bytes / 104858L;
+        var tenths = bytes * 10 / (1024L * 1024L);
         return $"{tenths / 10}.{tenths % 10} MiB";
     }
 
