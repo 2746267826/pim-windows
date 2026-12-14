@@ -96,6 +96,16 @@ public sealed class FileIdentityWindowTests(WpfApplicationFixture wpf, FileIdent
                     + $"published={published} rows={rows.Items.Count} status={status.Text}");
                 if (change == FolderChange.Empty)
                     Assert.Equal("已载入 0 项，共 0 项。", status.Text);
+                else if (change == FolderChange.ReplacedDuringRead)
+                    // New pinned service: the guarded read is evaluated after G owns the path,
+                    // so it must fail as a same-path replacement (409/40901) and publish nothing.
+                    Assert.True(status.Text.Contains("替换"),
+                        $"Expected a same-path replacement notice for {change}; actual={status.Text}, published={published}.");
+                else if (change == FolderChange.ForeignPageBeforeRestore)
+                    // New pinned service: replacement completes before the guarded read and F is
+                    // restored before delivery; the read must succeed with F's own empty page
+                    // (matching folderId) and publish no foreign rows.
+                    Assert.Equal("已载入 0 项，共 0 项。", status.Text);
                 else
                     Assert.True(status.Text.Contains("移动") || status.Text.Contains("删除"),
                         $"Expected a moved/deleted folder notice for {change}; actual={status.Text}, published={published}.");
