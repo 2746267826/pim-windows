@@ -149,6 +149,93 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
     }
 
     [Fact]
+    public void ZeroRecordingsWithNullDurationShowsNoRecording()
+    {
+        wpf.Run(() =>
+        {
+            var row = new NativeNoteListRow(
+                Summary(recordingCount: 0, recordingDurationMilliseconds: null),
+                binding: null,
+                isAuthenticated: false,
+                bindingDataAvailable: true,
+                isRecording: false,
+                recordingElapsed: default);
+
+            Assert.Equal("无录音", row.RecordingText);
+        });
+    }
+
+    [Fact]
+    public void KnownCumulativeDurationShowsTotalAndSegmentCount()
+    {
+        wpf.Run(() =>
+        {
+            var row = new NativeNoteListRow(
+                Summary(recordingCount: 2, recordingDurationMilliseconds: 125_000),
+                binding: null,
+                isAuthenticated: false,
+                bindingDataAvailable: true,
+                isRecording: false,
+                recordingElapsed: default);
+
+            Assert.Equal("累计录音 02:05 · 2 段", row.RecordingText);
+        });
+    }
+
+    [Fact]
+    public void PositiveCountWithNullDurationShowsUnknownDuration()
+    {
+        wpf.Run(() =>
+        {
+            var row = new NativeNoteListRow(
+                Summary(recordingCount: 1, recordingDurationMilliseconds: null),
+                binding: null,
+                isAuthenticated: false,
+                bindingDataAvailable: true,
+                isRecording: false,
+                recordingElapsed: default);
+
+            Assert.Equal("录音时长未知", row.RecordingText);
+        });
+    }
+
+    [Fact]
+    public void UnknownDurationWhileRecordingShowsUnknownWithElapsed()
+    {
+        wpf.Run(() =>
+        {
+            var row = new NativeNoteListRow(
+                Summary(recordingCount: 1, recordingDurationMilliseconds: null),
+                binding: null,
+                isAuthenticated: false,
+                bindingDataAvailable: true,
+                isRecording: true,
+                recordingElapsed: TimeSpan.FromSeconds(5));
+
+            Assert.Equal("录音时长未知 · 录音中 00:05", row.RecordingText);
+            Assert.DoesNotContain("累计录音", row.RecordingText, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void UnknownDurationWhilePausedShowsUnknownWithPausedElapsed()
+    {
+        wpf.Run(() =>
+        {
+            var row = new NativeNoteListRow(
+                Summary(recordingCount: 1, recordingDurationMilliseconds: null),
+                binding: null,
+                isAuthenticated: false,
+                bindingDataAvailable: true,
+                isRecording: true,
+                recordingElapsed: TimeSpan.FromSeconds(5),
+                isRecordingPaused: true);
+
+            Assert.Equal("录音时长未知 · 录音已暂停 00:05", row.RecordingText);
+        });
+    }
+
+    [Fact]
     public void UploadFailureRetryAndCancellationStatesUpdateInPlace()
     {
         wpf.Run(() =>
