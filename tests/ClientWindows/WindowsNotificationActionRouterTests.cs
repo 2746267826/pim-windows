@@ -62,6 +62,40 @@ public class WindowsNotificationActionRouterTests
     }
 
     [Fact]
+    public void TrayIconDoesNotClaimProductionNotificationProducer()
+    {
+        var tray = File.ReadAllText(RepoPath(
+            "src", "client-windows", "Pim.Client.App", "TrayIcon.cs"));
+
+        Assert.Contains("Q06 narrow slice", tray);
+        Assert.Contains("no production producer", tray);
+        Assert.Contains("NotifyWarning", tray);
+    }
+
+    [Fact]
+    public void TrayIconNotificationPresentationKeepsServerReceiptKindAndDetailUrl()
+    {
+        var tray = File.ReadAllText(RepoPath(
+            "src", "client-windows", "Pim.Client.App", "TrayIcon.cs"));
+
+        Assert.Contains("DescribeNotificationRouteForTray", tray);
+        Assert.Contains("route.Kind", tray);
+        Assert.Contains("route.DetailUrl", tray);
+        Assert.Contains("route.Message", tray);
+    }
+
+    [Fact]
+    public void TrayIconPendingNotificationActionIsConsumedOnceAndClearedByNewBalloon()
+    {
+        var tray = File.ReadAllText(RepoPath(
+            "src", "client-windows", "Pim.Client.App", "TrayIcon.cs"));
+
+        Assert.Contains("TryConsumePendingNotificationAction", tray);
+        Assert.Contains("_pendingNotificationAction = null", tray);
+        Assert.Contains("BalloonTipClicked", tray);
+    }
+
+    [Fact]
     public void HighRiskToastActionOpensDetailUrlWithoutSendingActionRequest()
     {
         var tray = File.ReadAllText(RepoPath(
