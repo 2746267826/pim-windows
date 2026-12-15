@@ -837,6 +837,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         var manifestPath = Path.Combine(Root, "seed-manifest.json");
         var credentialsPath = Path.Combine(Root, "seed-credentials.json");
         var evidencePath = Path.Combine(Root, "note-acceptance.json");
+        var opsEvidencePath = Path.Combine(Root, "ops-acceptance.json");
         var acceptanceLog = Path.Combine(Root, "acceptance.log");
         var seedEnv = new Dictionary<string, string?>
         {
@@ -845,6 +846,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             ["PIM_NOTES_STORAGE_ROOT"] = nativeNotes,
             ["PIM_ACCEPTANCE_API_LOG"] = ApiStdoutLog,
             ["PIM_ACCEPTANCE_EVIDENCE"] = evidencePath,
+            ["OPS_EVIDENCE_PATH"] = opsEvidencePath,
             ["PIM_ACCEPTANCE_SEED_MANIFEST"] = manifestPath,
             ["PIM_ACCEPTANCE_SEED_CREDENTIALS"] = credentialsPath,
             ["PIM_OPS_KEY"] = OpsKey,
@@ -891,6 +893,49 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         }
 
         Record("seed", "ok", $"exit=0 log={acceptanceLog} 结果={passLine}");
+
+        // 同版种子脚本的运维日志证据只含状态/计数/布尔标记：读回脱敏字段定位
+        // tail/query 与跨文件分页失败位数，不记录任何原始行或凭据。
+        try
+        {
+            if (File.Exists(opsEvidencePath))
+            {
+                using var opsDoc = JsonDocument.Parse(
+                    await File.ReadAllTextAsync(opsEvidencePath, cancellationToken));
+                var ops = opsDoc.RootElement;
+
+                string Get(JsonElement parent, string field)
+                    => parent.ValueKind == JsonValueKind.Object
+                       && parent.TryGetProperty(field, out var value)
+                        ? value.ToString()
+                        : "?";
+
+                var cross = ops.TryGetProperty("synthetic", out var synthetic)
+                            && synthetic.ValueKind == JsonValueKind.Object
+                            && synthetic.TryGetProperty("crossFile", out var crossFile)
+                    ? crossFile
+                    : default;
+                Record(
+                    "seed-ops-evidence",
+                    "ok",
+                    $"fileList={Get(ops.GetProperty("fileList"), "status")}/{Get(ops.GetProperty("fileList"), "count")} "
+                    + $"readableFiles={Get(ops, "apiReadableFiles")} tokenLeaks={Get(ops, "apiReadableTokenLeaks")} "
+                    + $"startupTail={Get(ops.GetProperty("startupTail"), "status")}/{Get(ops.GetProperty("startupTail"), "lines")}"
+                    + $"(event={Get(ops.GetProperty("startupTail"), "containsStartupEvent")},token={Get(ops.GetProperty("startupTail"), "containsToken")}) "
+                    + $"startupQuery={Get(ops.GetProperty("startupQuery"), "status")}/{Get(ops.GetProperty("startupQuery"), "lines")}"
+                    + $"(token={Get(ops.GetProperty("startupQuery"), "containsToken")}) "
+                    + $"normalTail={Get(ops.GetProperty("normalTail"), "status")}/{Get(ops.GetProperty("normalTail"), "readable")} "
+                    + $"normalQuery={Get(ops.GetProperty("normalQuery"), "status")}/{Get(ops.GetProperty("normalQuery"), "readable")} "
+                    + $"crossFirst={Get(cross, "firstPageRecords")} crossCursorHealthy={Get(cross, "cursorTargetsHealthyFile")} "
+                    + $"crossSecond={Get(cross, "secondPageStatus")}/{Get(cross, "secondPageRecords")} "
+                    + $"crossTotal={Get(cross, "totalRecords")} crossUnique={Get(cross, "uniqueRecords")} "
+                    + $"crossMiddleExcluded={Get(cross, "middleFileExcluded")}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Record("seed-ops-evidence", "diagnostics-failed", ex.GetType().Name);
+        }
 
         if (!File.Exists(manifestPath) || !File.Exists(credentialsPath))
         {
@@ -1568,6 +1613,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             Root,
             new Dictionary<string, string?>
             {
+                ["PYTHONPATH"] = Path.Combine(ApiRepoDir, "scripts", "ci"),
                 ["PYTHONIOENCODING"] = "utf-8",
                 ["PYTHONUTF8"] = "1",
             },
