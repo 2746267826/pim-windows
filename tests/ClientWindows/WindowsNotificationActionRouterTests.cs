@@ -1,3 +1,6 @@
+using System.Net;
+using System.Text;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Xunit;
 
@@ -43,5 +46,101 @@ public class WindowsNotificationActionRouterTests
         Assert.False(boundary.CanQueueOffline("report-edit"));
         Assert.False(boundary.CanQueueOffline("outlook-writeback"));
         Assert.False(boundary.CanQueueOffline("restore-delete-operation"));
+    }
+
+    [Fact]
+    public void TrayIconProductionPathCallsAppNotificationActionRouter()
+    {
+        var tray = File.ReadAllText(RepoPath(
+            "src", "client-windows", "Pim.Client.App", "TrayIcon.cs"));
+
+        Assert.Contains("HandleNotificationActionAsync", tray);
+        Assert.Contains("GetRequiredService<NotificationActionRouter>()", tray);
+        Assert.Contains("RouteToastActionAsync(", tray);
+        Assert.Contains("Environment.MachineName", tray);
+        Assert.Contains("BalloonTipClicked", tray);
+    }
+
+    [Fact]
+    public void HighRiskToastActionOpensDetailUrlWithoutSendingActionRequest()
+    {
+        var tray = File.ReadAllText(RepoPath(
+            "src", "client-windows", "Pim.Client.App", "TrayIcon.cs"));
+        var appRouter = File.ReadAllText(RepoPath(
+            "src", "client-windows", "Pim.Client.App", "NotificationActionRouter.cs"));
+
+        var guardIndex = appRouter.IndexOf(
+            "if (route.Kind != \"Executed\")", StringComparison.Ordinal);
+        var sendIndex = appRouter.IndexOf(
+            "SendEndpointNotificationActionAsync", StringComparison.Ordinal);
+        Assert.True(
+            guardIndex >= 0 && sendIndex > guardIndex,
+            "App 路由必须先对非 Executed 结果直接返回，之后才允许发送通知动作请求。");
+
+        Assert.Contains("\"OpenDetailRequired\"", tray);
+        Assert.Contains("WebCompatibilityLinks.Open", tray);
+        Assert.Contains("route.DetailUrl", tray);
+        Assert.DoesNotContain("SendEndpointNotificationActionAsync", tray);
+    }
+
+    [Fact]
+    public async Task ExecutedNotificationActionReceiptPreservesServerResultAndMessage()
+    {
+        var handler = new ReceiptRecordingHandler();
+        var api = new ApiClient(() => handler);
+
+        var response = await api.SendEndpointNotificationActionAsync(
+            "PC-01",
+            new EndpointNotificationActionRequest
+            {
+                Action = "dismiss",
+                RiskLevel = "L1LowRiskAction",
+            });
+
+        var sent = Assert.Single(handler.Requests);
+        Assert.Equal("POST", sent.Method);
+        Assert.Equal("/api/v1/endpoints/PC-01/notification-actions", sent.Path);
+        Assert.NotNull(response?.Data);
+        Assert.Equal("Dismissed", response.Data.Result);
+        Assert.Equal("已由服务端处理。", response.Data.Message);
+        Assert.Null(response.Data.DetailUrl);
+    }
+
+    private static string RepoPath(params string[] parts)
+    {
+        var current = AppContext.BaseDirectory;
+        while (!string.IsNullOrWhiteSpace(current))
+        {
+            var candidate = Path.Combine(new[] { current }.Concat(parts).ToArray());
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            current = Directory.GetParent(current)?.FullName;
+        }
+
+        throw new FileNotFoundException($"Could not find repository file {Path.Combine(parts)}.");
+    }
+
+    private sealed class ReceiptRecordingHandler : HttpMessageHandler
+    {
+        public List<(string Method, string Path)> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Requests.Add((request.Method.Method, request.RequestUri!.AbsolutePath));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """
+                    {"code":0,"message":"ok","timestamp":"2026-12-15T00:00:00Z","data":{"result":"Dismissed","detailUrl":null,"message":"已由服务端处理。"}}
+                    """,
+                    Encoding.UTF8,
+                    "application/json"),
+            });
+        }
     }
 }
