@@ -13,7 +13,7 @@
                            Margin="0,0,0,8"/>
                 <TextBlock Text="首次使用请填写服务器根地址，例如 https://pim.example.com 或 http://127.0.0.1:5858。连接成功后会进入登录。"
                            TextWrapping="Wrap"
-                           Foreground="#666666"
+                           Foreground="{StaticResource PimMutedTextBrush}"
                            Margin="0,0,0,20"/>
 
                 <TextBlock Text="服务器地址" Margin="0,0,0,4"/>
@@ -24,12 +24,12 @@
                          Margin="0,0,0,8"/>
 
                 <TextBlock x:Name="ServerErrorText"
-                           Foreground="#C62828"
+                           Foreground="{StaticResource PimLoginErrorBrush}"
                            TextWrapping="Wrap"
                            Visibility="Collapsed"
                            Margin="0,0,0,8"/>
                 <TextBlock x:Name="ServerStatusText"
-                           Foreground="#2E7D32"
+                           Foreground="{StaticResource PimLoginSuccessBrush}"
                            TextWrapping="Wrap"
                            Visibility="Collapsed"
                            Margin="0,0,0,8"/>
@@ -60,7 +60,7 @@
                            Margin="0,0,0,6"/>
                 <TextBlock x:Name="ServerSummaryText"
                            TextWrapping="Wrap"
-                           Foreground="#666666"
+                           Foreground="{StaticResource PimMutedTextBrush}"
                            Margin="0,0,0,4"/>
                 <Button x:Name="ChangeServerButton"
                         Content="修改服务器"
@@ -96,7 +96,7 @@
                           Unchecked="OnShowPasswordChanged"/>
 
                 <TextBlock x:Name="ErrorText"
-                           Foreground="#C62828"
+                           Foreground="{StaticResource PimLoginErrorBrush}"
                            TextWrapping="Wrap"
                            Visibility="Collapsed"
                            Margin="0,0,0,12"/>
