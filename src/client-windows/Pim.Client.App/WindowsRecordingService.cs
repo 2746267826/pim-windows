@@ -231,6 +231,136 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     internal Action<RecordingManifest>? RecoveryAfterMaterialsCommitted { get; set; }
 
+    internal const long MinimumRecordingFreeBytes = 64L * 1024 * 1024;
+
+    internal Func<string, long>? AvailableBytesProvider { get; set; }
+
+    internal Action<System.Diagnostics.ProcessStartInfo>? StorageManagementLauncher { get; set; }
+
+    public void OpenStorageManagement()
+    {
+        try
+        {
+            var startInfo = new System.Diagnostics.ProcessStartInfo(
+                "ms-settings:storagesense") { UseShellExecute = true };
+            if (StorageManagementLauncher is { } launcher)
+            {
+                launcher(startInfo);
+            }
+            else
+            {
+                using var process = System.Diagnostics.Process.Start(startInfo);
+            }
+        }
+        catch (Exception ex)
+        {
+            Services.Logger.Warn($"打开存储管理失败：{ex.Message}");
+        }
+    }
+
+    private long? ProbeAvailableBytes()
+    {
+        var provider = AvailableBytesProvider;
+        if (provider is not null)
+        {
+            try
+            {
+                var available = provider(_recordingsRoot);
+                if (available < 0)
+                {
+                    Services.Logger.Warn(
+                        $"C19 storage probe skipped: negative availableBytes={available} availableBytes=unknown");
+                    return null;
+                }
+
+                return available;
+            }
+            catch (Exception ex)
+            {
+                Services.Logger.Warn(
+                    $"C19 storage probe skipped: {ex.Message} availableBytes=unknown");
+                return null;
+            }
+        }
+
+        try
+        {
+            var root = Path.GetPathRoot(_recordingsRoot);
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                Services.Logger.Warn(
+                    $"C19 storage probe skipped: no path root for recordingsRoot availableBytes=unknown action=start");
+                return null;
+            }
+
+            var available = new DriveInfo(root).AvailableFreeSpace;
+            if (available < 0)
+            {
+                Services.Logger.Warn(
+                    $"C19 storage probe skipped: negative availableBytes={available} root={root} action=start");
+                return null;
+            }
+
+            return available;
+        }
+        catch (Exception ex)
+        {
+            Services.Logger.Warn(
+                $"C19 storage probe skipped: {ex.Message} availableBytes=unknown action=start");
+            return null;
+        }
+    }
+
+    private static string FormatMiB(long bytes)
+    {
+        var tenths = bytes * 10 / (1024L * 1024L);
+        return $"{tenths / 10}.{tenths % 10} MiB";
+    }
+
+    private bool EnsureSpaceForCapture(string action, out string refusalMessage)
+    {
+        refusalMessage = string.Empty;
+        long? available;
+        try
+        {
+            available = ProbeAvailableBytes();
+        }
+        catch (Exception ex)
+        {
+            Services.Logger.Warn(
+                $"C19 storage probe skipped: {ex.Message} availableBytes=unknown action={action}");
+            return true;
+        }
+
+        if (available is null)
+        {
+            return true;
+        }
+
+        if (available.Value >= MinimumRecordingFreeBytes)
+        {
+            return true;
+        }
+
+        refusalMessage =
+            $"存储空间不足：录音卷当前可用 {FormatMiB(available.Value)}，{action}至少需要 64 MiB。"
+            + "请打开 Windows 设置 > 系统 > 存储 释放空间后重试（管理存储）。";
+        Guid? noteId;
+        Guid? recordingId;
+        lock (_sync)
+        {
+            _notice = refusalMessage;
+            _lastError = refusalMessage;
+            noteId = _noteId;
+            recordingId = _recordingId;
+        }
+
+        Services.Logger.Warn(
+            $"C19 storage refused action={action} availableBytes={available.Value} "
+            + $"minimumBytes={MinimumRecordingFreeBytes} noteId={noteId} recordingId={recordingId}");
+        return false;
+    }
+
     public bool IsRecording
     {
         get
@@ -289,6 +419,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         try
         {
             var note = await _store.LoadAsync(noteId, cancellationToken);
+            if (!EnsureSpaceForCapture("开始录音", out var refusalMessage))
+            {
+                PublishState();
+                throw new InvalidOperationException(refusalMessage);
+            }
+
             var segmentNumber = ResolveNextRecordingNumber(note);
             Directory.CreateDirectory(_recordingsRoot);
             var recordingId = Guid.NewGuid();
@@ -1027,6 +1163,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 }
             }
 
+            if (!EnsureSpaceForCapture("恢复录音", out _))
+            {
+                PublishState();
+                return;
+            }
+
             if (TryBeginContinuationLocked(
                     WindowsRecordingPhase.Resumed,
                     "已自动续接：睡眠期间不计时，录音已追加新的内部段。",
@@ -1055,6 +1197,25 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             {
                 return false;
             }
+        }
+
+        // Only probe once the session is actually in a continuable phase;
+        // a bare TryContinue with no interrupted/suspended session is a
+        // no-op and must not consume the single pre-check.
+        bool continuable;
+        lock (_sync)
+        {
+            continuable = _recordingId is not null
+                && _noteId is not null
+                && _capture is null
+                && !_stopping
+                && _phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted;
+        }
+
+        if (continuable && !EnsureSpaceForCapture("继续录音", out _))
+        {
+            PublishState();
+            return false;
         }
 
         var started = false;
@@ -1993,6 +2154,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 : note.EffectiveInterruptedRecordings.FirstOrDefault();
             if (interrupted is null || interrupted.RecordingId == Guid.Empty)
             {
+                return false;
+            }
+
+            if (!EnsureSpaceForCapture("继续录音", out _))
+            {
+                PublishState();
                 return false;
             }
 
