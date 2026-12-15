@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http;
 using System.Text;
 using Pim.Client.App;
 using Pim.Client.Core.Contract;
