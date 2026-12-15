@@ -205,3 +205,4 @@ public class BrowserBridgeServiceTests
         Assert.False(row.IsConnected);
         Assert.Contains("已断开", row.StatusText);
 }
+}
