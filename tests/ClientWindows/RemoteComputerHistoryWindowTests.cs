@@ -139,6 +139,45 @@ public sealed class RemoteComputerHistoryWindowTests(WpfApplicationFixture wpf)
         }
     }
 
+[Fact]
+    public void BrowserConnectionStatusAreaIsReadOnlySnapshotFedAndRefreshedOnTick()
+    {
+        var xaml = File.ReadAllText(RepoPath(
+            "src", "client-windows", "Pim.Client.App", "ComputerHistoryWindow.xaml"));
+        var window = File.ReadAllText(RepoPath(
+            "src", "client-windows", "Pim.Client.App", "ComputerHistoryWindow.xaml.cs"));
+
+        Assert.Contains("BrowserConnectionSummaryText", xaml);
+        Assert.Contains("BrowserConnectionList", xaml);
+        Assert.Contains("浏览器连接状态", xaml);
+        Assert.Contains("BrowserBridgeService", window);
+        Assert.Contains("_bridge.GetConnectionsSnapshot()", window);
+        Assert.Contains("_bridge.LastHeartbeat", window);
+        Assert.Contains("BrowserConnectionStatusFormatter.Format(", window);
+        Assert.Contains("BrowserConnectionSummaryText.Text =", window);
+        Assert.Contains("BrowserConnectionList.ItemsSource =", window);
+        // 只读：不得打开 URL、不得写回服务端模型。
+        Assert.DoesNotContain("Process.Start(", window);
+        Assert.DoesNotContain("Process.Start(", xaml);
+        Assert.DoesNotContain("Hyperlink", xaml);
+        Assert.DoesNotContain(".Upload", window);
+        // 复用现有 30 秒 DispatcherTimer 节拍。
+        var refreshStart = window.IndexOf("private async Task RefreshAsync()", StringComparison.Ordinal);
+        Assert.True(refreshStart >= 0);
+        var refresh = window[refreshStart..];
+        Assert.Contains("RefreshBrowserConnectionStatus()", refresh);
+    }
+
+    [Fact]
+    public void BrowserConnectionStatusDefaultsToNotStartedWhenBridgeMissing()
+    {
+        var window = File.ReadAllText(RepoPath(
+            "src", "client-windows", "Pim.Client.App", "ComputerHistoryWindow.xaml.cs"));
+
+        Assert.Contains("GetService<BrowserBridgeService>()", window);
+        Assert.Contains("BrowserConnectionStatusFormatter.Format(", window);
+    }
+
     private static object CreateRow(string name, object value, string label)
     {
         var type = typeof(ComputerHistoryWindow).GetNestedType(name, BindingFlags.NonPublic)

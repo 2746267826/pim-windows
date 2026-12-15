@@ -13,6 +13,7 @@ public partial class ComputerHistoryWindow : Window
     private readonly TrackerHistoryStore _store;
     private readonly RemoteComputerHistoryService _remoteHistory;
     private readonly ApiClient _api;
+    private readonly BrowserBridgeService? _bridge;
     private readonly DispatcherTimer _refreshTimer = new() { Interval = TimeSpan.FromSeconds(30) };
     private long _localQueryGeneration;
     private long _remoteQueryGeneration;
@@ -26,7 +27,8 @@ public partial class ComputerHistoryWindow : Window
         : this(
             App.Services.GetRequiredService<TrackerHistoryStore>(),
             App.Services.GetRequiredService<RemoteComputerHistoryService>(),
-            App.Services.GetRequiredService<ApiClient>())
+            App.Services.GetRequiredService<ApiClient>(),
+            App.Services.GetService<BrowserBridgeService>())
     {
     }
 
@@ -34,12 +36,22 @@ public partial class ComputerHistoryWindow : Window
         TrackerHistoryStore store,
         RemoteComputerHistoryService remoteHistory,
         ApiClient api)
+        : this(store, remoteHistory, api, null)
+    {
+    }
+
+    internal ComputerHistoryWindow(
+        TrackerHistoryStore store,
+        RemoteComputerHistoryService remoteHistory,
+        ApiClient api,
+        BrowserBridgeService? bridge)
     {
         InitializeComponent();
         _componentsInitialized = true;
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _remoteHistory = remoteHistory ?? throw new ArgumentNullException(nameof(remoteHistory));
         _api = api ?? throw new ArgumentNullException(nameof(api));
+        _bridge = bridge;
         _api.ExternalScopeChanged += OnExternalScopeChanged;
         RemotePolicyText.Text =
             $"只查询当前账号可见的服务器记录；一次最多 31 天，最多 {RemoteComputerHistoryService.MaximumPages} 页 × "
@@ -375,6 +387,7 @@ public partial class ComputerHistoryWindow : Window
 
     private async Task RefreshAsync()
     {
+        RefreshBrowserConnectionStatus();
         var generation = Interlocked.Increment(ref _localQueryGeneration);
         var range = RangeBox.SelectedItem as RangeChoice ?? new RangeChoice("近 7 天", 7);
         var category = (CategoryBox.SelectedItem as CategoryChoice)?.Category;
@@ -427,6 +440,28 @@ public partial class ComputerHistoryWindow : Window
                 DetailText.Text = "读取失败；已有本机采集不受影响。";
             SummaryText.Text = ex.Message;
         }
+    }
+
+    /// <summary>只读刷新浏览器连接状态区：只读桥快照公开面，沿用现有 30 秒节拍调用。</summary>
+    private void RefreshBrowserConnectionStatus()
+    {
+        if (!_componentsInitialized)
+            return;
+
+        if (_bridge is null)
+        {
+            BrowserConnectionSummaryText.Text =
+                BrowserConnectionStatusFormatter.Format([], null, DateTimeOffset.UtcNow).SummaryText;
+            BrowserConnectionList.ItemsSource = null;
+            return;
+        }
+
+        var view = BrowserConnectionStatusFormatter.Format(
+            _bridge.GetConnectionsSnapshot(),
+            _bridge.LastHeartbeat,
+            DateTimeOffset.UtcNow);
+        BrowserConnectionSummaryText.Text = view.SummaryText;
+        BrowserConnectionList.ItemsSource = view.Rows;
     }
 
     private void OnHistorySelected(object sender, SelectionChangedEventArgs e)
