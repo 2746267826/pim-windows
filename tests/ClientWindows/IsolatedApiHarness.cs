@@ -702,6 +702,10 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             ["ASPNETCORE_ENVIRONMENT"] = "Test",
             ["ASPNETCORE_URLS"] = ApiBaseUrl,
             ["PIM_LOG_LEVEL"] = "Information",
+            // 同版 CI 以 dotnet run 启动并加载 appsettings.json（Microsoft.AspNetCore=Warning）；
+            // 这里直接跑构建产物，仓库根不是内容根，需显式补回同一类别覆盖，
+            // 否则框架请求日志会把查询串里的 keyword 回显进 OpsLogs 可读文件。
+            ["Logging__LogLevel__Microsoft.AspNetCore"] = "Warning",
             ["PIM_LOG_DIR"] = apiLogDir,
             ["PIM_BOOTSTRAP_LOG_PATH"] = _bootstrapLogPath,
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
