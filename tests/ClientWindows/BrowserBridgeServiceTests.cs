@@ -131,11 +131,9 @@ public class BrowserBridgeServiceTests
     {
         using var bridge = new BrowserBridgeService();
         bridge.OnHeartbeat(Heartbeat("ext_a"));
-        // 模拟已断开后被逐出快照：清空 dict（公开面 Connections 为只读字典视图，Clear 作用于同一实例）。
-        bridge.Connections.Clear();
-
+        // 已断开后被逐出快照的等价视图：空快照 + 仍存在的最近心跳（Connections 为只读字典，无 Clear）。
         var view = BrowserConnectionStatusFormatter.Format(
-            bridge.GetConnectionsSnapshot(), bridge.LastHeartbeat, DateTimeOffset.UtcNow.AddSeconds(300));
+            [], bridge.LastHeartbeat, DateTimeOffset.UtcNow.AddSeconds(300));
 
         Assert.Equal(BrowserConnectionStatusKind.StaleHeartbeat, view.Kind);
         Assert.Contains("最近一次心跳已过期", view.SummaryText);
