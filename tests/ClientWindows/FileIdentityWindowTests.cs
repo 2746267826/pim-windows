@@ -96,15 +96,28 @@ public sealed class FileIdentityWindowTests(WpfApplicationFixture wpf, FileIdent
                     + $"published={published} rows={rows.Items.Count} status={status.Text}");
                 if (change == FolderChange.Empty)
                     Assert.Equal("已载入 0 项，共 0 项。", status.Text);
+                else if (change == FolderChange.ReplacedDuringRead)
+                    // Pinned service evaluates the guarded read while F still owns the path:
+                    // the same response carries F's matching folderId and its true-empty page,
+                    // so F's own empty state may publish even though G replaced F during delivery.
+                    Assert.Equal("已载入 0 项，共 0 项。", status.Text);
+                else if (change == FolderChange.ForeignPageBeforeRestore)
+                    // Replacement completes before the guarded read, so at read time the
+                    // expected folder exists elsewhere and the pinned service rejects it with
+                    // 409/40901; the client must surface the replacement and publish nothing.
+                    Assert.True(status.Text.Contains("替换"),
+                        $"Expected a same-path replacement notice for {change}; actual={status.Text}, published={published}.");
                 else
-                    Assert.True(status.Text.Contains("移动") || status.Text.Contains("删除"),
-                        $"Expected a moved/deleted folder notice for {change}; actual={status.Text}, published={published}.");
+                    Assert.True(status.Text.Contains("移动") || status.Text.Contains("删除")
+                        || status.Text.Contains("替换"),
+                        $"Expected a moved/deleted or replacement notice for {change}; actual={status.Text}, published={published}.");
                 Assert.Equal(0, published);
                 Assert.Empty(rows.Items);
                 if (change == FolderChange.Replaced)
                 {
                     await ClickAsync(files, "RefreshButton");
-                    await WaitUntil(() => status.Text.Contains("移动") || status.Text.Contains("删除"),
+                    await WaitUntil(() => status.Text.Contains("移动") || status.Text.Contains("删除")
+                        || status.Text.Contains("替换"),
                         "刷新仍保留原选中目录 F 的身份");
                     Assert.Equal(0, published);
                     Assert.Empty(rows.Items);

@@ -19,11 +19,12 @@ public partial class ApiClient
         string? sort = null,
         string? order = null,
         string? itemType = null,
+        Guid? expectedFolderId = null,
         CancellationToken ct = default)
     {
         ValidateFilePage(page, pageSize);
-        return SendAsync<FileListResponseApiResponse>(
-            ContractOperation.GetFileItems, null, null, ct, logRouteTemplate: true,
+        return SendFileReadAsync<FileListResponseApiResponse>(
+            ContractOperation.GetFileItems, ct,
             queryValues:
             [
                 ("path", directoryPath),
@@ -34,7 +35,29 @@ public partial class ApiClient
                 ("sort", sort),
                 ("order", order),
                 ("type", itemType),
+                ("expectedFolderId", expectedFolderId?.ToString("D")),
             ]);
+    }
+
+    /// <summary>
+    /// Directory pages keep the API's business error envelope. A same-path replacement is
+    /// HTTP 409 / code 40901; losing that code would collapse a conflict into a generic
+    /// status failure and leave the window without the identity-specific rejection.
+    /// </summary>
+    private async Task<TResponse?> SendFileReadAsync<TResponse>(
+        ContractOperation operation,
+        CancellationToken ct,
+        (string Name, string? Value)[] queryValues)
+    {
+        var relativePath = operation.Resolve([]) + operation.ResolveQuery(queryValues);
+        var clientLease = CaptureClientLease();
+        return await SendWithAuthRetryAsync<TResponse>(
+            () => SendHttpAsync(clientLease.Client, operation, relativePath, null, ct),
+            ct,
+            allowTokenRenewal: true,
+            clientLease,
+            captureNoteError: true,
+            timingLabel: $"GET {operation.PathTemplate}").ConfigureAwait(false);
     }
 
     /// <summary>Request the preview link for the selected PIM file ID without opening it.</summary>

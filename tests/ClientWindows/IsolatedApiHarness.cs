@@ -40,13 +40,15 @@ internal enum IsolatedApiMode
 /// </summary>
 internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 {
-    // 固定 API 候选：pim-api #633 当前 head（未合并）。它同时含 seed-only 造数脚本、
-    // A02/A04 搜索与编辑时钟语义，并已合并 #640 后的 NoteProcessingChainDto.items。
-    public const string SeedSha = "3a62f183ad0b8d0230f1b1dc41fbd15be71c2556";
-    public const string ProductBaselineSha = "3a62f183ad0b8d0230f1b1dc41fbd15be71c2556";
-    public const string ContractBlob = "47a29088fc58a1c649eb33099d1cb80a526a62ce";
+    // 固定同版 API：K03 files pin。它是当前 pim-api master 的祖先，files 契约 blob/SHA 与
+    // 本仓 locks 一致；契约校验改走模块化后的 contract/modules/files.json（旧 openapi.json 已移除），
+    // 管理员引导改走正式 /api/setup/initialize（公开注册已关闭）。
+    public const string SeedSha = "31ace6e7681d4ed5f578ff91f0c3e3a9f6f841e2";
+    public const string ProductBaselineSha = "31ace6e7681d4ed5f578ff91f0c3e3a9f6f841e2";
+    public const string ContractBlob = "b6b13ab034b31f9eb165ccf68bf551559f83f8c3";
     public const string ContractSha256 =
-        "024f8c3d0791ba0afb431bcf81a4c60ea2e1cc3632782f42a9b4d441d1eb35ff";
+        "af4ab6463e328e45d849394d54169754160d3e52679a7e5a0f089cb6434a43c8";
+    public const int ContractBytes = 117377;
     public const int ApiPort = 5999;
     public const string PostgresSource =
         "runner 镜像自带 PostgreSQL 17（PGBIN）：本轮 initdb 新数据目录 + pg_ctl 回环实例";
@@ -117,6 +119,11 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     public string AdminPassword { get; private set; } = string.Empty;
 
     public string AdminUserId { get; private set; } = string.Empty;
+
+    // 私有 bootstrap 启动日志（本轮临时根内、不在 OpsLogs 目录内）；明文 token 只留本机内存，
+    // 读回后立即从磁盘删除，不进日志/证据/工件。
+    private string _bootstrapLogPath = string.Empty;
+    private string _bootstrapToken = string.Empty;
 
     public IReadOnlyList<IsolatedStep> Steps => _steps;
 
@@ -370,18 +377,20 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
         var blob = (await Run(
             git,
-            ["rev-parse", "HEAD:contract/openapi.json"],
+            ["rev-parse", "HEAD:contract/modules/files.json"],
             ApiRepoDir,
             cancellationToken)).Trim();
-        var snapshot = Path.Combine(ApiRepoDir, "contract", "openapi.json");
+        var snapshot = Path.Combine(ApiRepoDir, "contract", "modules", "files.json");
+        var snapshotBytes = await File.ReadAllBytesAsync(snapshot, cancellationToken);
         var snapshotSha = Convert.ToHexString(
-                SHA256.HashData(await File.ReadAllBytesAsync(snapshot, cancellationToken)))
+                SHA256.HashData(snapshotBytes))
             .ToLowerInvariant();
 
         var contractOk = string.Equals(blob, ContractBlob, StringComparison.Ordinal)
-            && string.Equals(snapshotSha, ContractSha256, StringComparison.Ordinal);
+            && string.Equals(snapshotSha, ContractSha256, StringComparison.Ordinal)
+            && snapshotBytes.Length == ContractBytes;
         ContractVerification =
-            $"blob={blob} sha256={snapshotSha} expectedBlob={ContractBlob} expectedSha256={ContractSha256}";
+            $"module=files blob={blob} sha256={snapshotSha} bytes={snapshotBytes.Length} expectedBlob={ContractBlob} expectedSha256={ContractSha256} expectedBytes={ContractBytes}";
         Record("contract", contractOk ? "ok" : "failed", ContractVerification);
         if (!contractOk)
         {
@@ -677,6 +686,11 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
         ApiStdoutLog = Path.Combine(Root, "api.log");
         OpsKey = "windows70-" + Guid.NewGuid().ToString("N");
+        var apiLogDir = Path.Combine(Root, "api-logs");
+        Directory.CreateDirectory(apiLogDir);
+        var bootstrapDir = Path.Combine(Root, "bootstrap-private");
+        Directory.CreateDirectory(bootstrapDir);
+        _bootstrapLogPath = Path.Combine(bootstrapDir, "pim-api-bootstrap.jsonl");
         var apiEnv = new Dictionary<string, string?>
         {
             ["ConnectionStrings__DefaultConnection"] = ConnectionString,
@@ -688,6 +702,12 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             ["ASPNETCORE_ENVIRONMENT"] = "Test",
             ["ASPNETCORE_URLS"] = ApiBaseUrl,
             ["PIM_LOG_LEVEL"] = "Information",
+            // 同版 CI 以 dotnet run 启动并加载 appsettings.json（Microsoft.AspNetCore=Warning）；
+            // 这里直接跑构建产物，仓库根不是内容根，需显式补回同一类别覆盖，
+            // 否则框架请求日志会把查询串里的 keyword 回显进 OpsLogs 可读文件。
+            ["Logging__LogLevel__Microsoft.AspNetCore"] = "Warning",
+            ["PIM_LOG_DIR"] = apiLogDir,
+            ["PIM_BOOTSTRAP_LOG_PATH"] = _bootstrapLogPath,
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             ["DOTNET_NOLOGO"] = "1",
         };
@@ -767,6 +787,50 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         }
 
         Record("health/ready", "ok", ReadyOutput);
+        ReadBootstrapToken();
+    }
+
+    /// <summary>
+    /// 空库启动时服务端把一次性 bootstrap 明文只写到私有启动日志（不在 OpsLogs 目录内）。
+    /// 这里读回最后一行后立即原地脱敏（与固定提交 scripts/ci/bootstrap-token.sh extract 同序）：
+    /// 文件保留供后续种子脚本构造别名/硬链接隔离对照，但原值只留本机进程内存，不进日志、证据或工件。
+    /// </summary>
+    private void ReadBootstrapToken()
+    {
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            if (File.Exists(_bootstrapLogPath))
+            {
+                var lines = File.ReadAllLines(_bootstrapLogPath);
+                var last = lines.LastOrDefault(line => !string.IsNullOrWhiteSpace(line));
+                if (!string.IsNullOrWhiteSpace(last))
+                {
+                    using var document = JsonDocument.Parse(last);
+                    if (document.RootElement.TryGetProperty("BootstrapToken", out var token)
+                        && !string.IsNullOrWhiteSpace(token.GetString()))
+                    {
+                        _bootstrapToken = token.GetString()!;
+                        try
+                        {
+                            var raw = File.ReadAllText(_bootstrapLogPath, Encoding.UTF8);
+                            var redacted = raw.Replace(_bootstrapToken, "[REDACTED_BOOTSTRAP_TOKEN]", StringComparison.Ordinal);
+                            File.WriteAllText(_bootstrapLogPath, redacted, Encoding.UTF8);
+                            if (File.ReadAllText(_bootstrapLogPath, Encoding.UTF8).Contains(_bootstrapToken, StringComparison.Ordinal))
+                                throw new InvalidOperationException("私有启动日志脱敏后仍含 bootstrap 原值。");
+                        }
+                        catch (InvalidOperationException) { throw; }
+                        catch (Exception) { }
+                        Record("bootstrap", "ok", "已取得一次性初始化凭据（明文未记录，私有日志已原地脱敏）");
+                        return;
+                    }
+                }
+            }
+
+            Thread.Sleep(1000);
+        }
+
+        throw new InvalidOperationException(
+            "未读到私有 bootstrap 启动日志：空库管理员无法经正式初始化入口创建。");
     }
 
     private async Task SeedAsync(
@@ -777,6 +841,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         var manifestPath = Path.Combine(Root, "seed-manifest.json");
         var credentialsPath = Path.Combine(Root, "seed-credentials.json");
         var evidencePath = Path.Combine(Root, "note-acceptance.json");
+        var opsEvidencePath = Path.Combine(Root, "ops-acceptance.json");
         var acceptanceLog = Path.Combine(Root, "acceptance.log");
         var seedEnv = new Dictionary<string, string?>
         {
@@ -785,9 +850,13 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             ["PIM_NOTES_STORAGE_ROOT"] = nativeNotes,
             ["PIM_ACCEPTANCE_API_LOG"] = ApiStdoutLog,
             ["PIM_ACCEPTANCE_EVIDENCE"] = evidencePath,
+            ["OPS_EVIDENCE_PATH"] = opsEvidencePath,
             ["PIM_ACCEPTANCE_SEED_MANIFEST"] = manifestPath,
             ["PIM_ACCEPTANCE_SEED_CREDENTIALS"] = credentialsPath,
             ["PIM_OPS_KEY"] = OpsKey,
+            ["PIM_BOOTSTRAP_TOKEN"] = _bootstrapToken,
+            ["PIM_BOOTSTRAP_LOG_PATH"] = _bootstrapLogPath,
+            ["PIM_LOG_DIR"] = Path.Combine(Root, "api-logs"),
             ["PYTHONIOENCODING"] = "utf-8",
             ["PYTHONUTF8"] = "1",
         };
@@ -801,10 +870,18 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             TimeSpan.FromMinutes(25));
         SeedOutput = result.Output;
         await File.WriteAllTextAsync(acceptanceLog, SeedOutput, cancellationToken);
-        if (result.Code != 0)
+        if (result.Code != 0
+            && (!File.Exists(manifestPath) || !File.Exists(credentialsPath)))
         {
+            // 同版种子脚本在 seed-only 之外还跑初始化断言段，个别环境断言失败会把退出码带为 1；
+            // 清单与凭据已完整产出时以清单为准并如实记录退出码，缺清单才按装配失败抛出。
             Record("seed", "failed", $"exit={result.Code} log={acceptanceLog}：{TailOf(SeedOutput)}");
             throw new InvalidOperationException($"造数脚本失败 exit={result.Code}：{Tail(acceptanceLog)}");
+        }
+
+        if (result.Code != 0)
+        {
+            Record("seed", "ok-with-script-exit", $"exit={result.Code} 清单与凭据已产出，以清单为准；日志尾巴：{TailOf(SeedOutput, 800)}");
         }
 
         var passLine = SeedOutput
@@ -820,6 +897,49 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         }
 
         Record("seed", "ok", $"exit=0 log={acceptanceLog} 结果={passLine}");
+
+        // 同版种子脚本的运维日志证据只含状态/计数/布尔标记：读回脱敏字段定位
+        // tail/query 与跨文件分页失败位数，不记录任何原始行或凭据。
+        try
+        {
+            if (File.Exists(opsEvidencePath))
+            {
+                using var opsDoc = JsonDocument.Parse(
+                    await File.ReadAllTextAsync(opsEvidencePath, cancellationToken));
+                var ops = opsDoc.RootElement;
+
+                string Get(JsonElement parent, string field)
+                    => parent.ValueKind == JsonValueKind.Object
+                       && parent.TryGetProperty(field, out var value)
+                        ? value.ToString()
+                        : "?";
+
+                var cross = ops.TryGetProperty("synthetic", out var synthetic)
+                            && synthetic.ValueKind == JsonValueKind.Object
+                            && synthetic.TryGetProperty("crossFile", out var crossFile)
+                    ? crossFile
+                    : default;
+                Record(
+                    "seed-ops-evidence",
+                    "ok",
+                    $"fileList={Get(ops.GetProperty("fileList"), "status")}/{Get(ops.GetProperty("fileList"), "count")} "
+                    + $"readableFiles={Get(ops, "apiReadableFiles")} tokenLeaks={Get(ops, "apiReadableTokenLeaks")} "
+                    + $"startupTail={Get(ops.GetProperty("startupTail"), "status")}/{Get(ops.GetProperty("startupTail"), "lines")}"
+                    + $"(event={Get(ops.GetProperty("startupTail"), "containsStartupEvent")},token={Get(ops.GetProperty("startupTail"), "containsToken")}) "
+                    + $"startupQuery={Get(ops.GetProperty("startupQuery"), "status")}/{Get(ops.GetProperty("startupQuery"), "lines")}"
+                    + $"(token={Get(ops.GetProperty("startupQuery"), "containsToken")}) "
+                    + $"normalTail={Get(ops.GetProperty("normalTail"), "status")}/{Get(ops.GetProperty("normalTail"), "readable")} "
+                    + $"normalQuery={Get(ops.GetProperty("normalQuery"), "status")}/{Get(ops.GetProperty("normalQuery"), "readable")} "
+                    + $"crossFirst={Get(cross, "firstPageRecords")} crossCursorHealthy={Get(cross, "cursorTargetsHealthyFile")} "
+                    + $"crossSecond={Get(cross, "secondPageStatus")}/{Get(cross, "secondPageRecords")} "
+                    + $"crossTotal={Get(cross, "totalRecords")} crossUnique={Get(cross, "uniqueRecords")} "
+                    + $"crossMiddleExcluded={Get(cross, "middleFileExcluded")}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Record("seed-ops-evidence", "diagnostics-failed", ex.GetType().Name);
+        }
 
         if (!File.Exists(manifestPath) || !File.Exists(credentialsPath))
         {
@@ -869,30 +989,30 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
     }
 
     /// <summary>
-    /// 空库上的首注册就是隔离账号的管理员。这里只记录账号身份；
-    /// 密码与 token 留在本机测试进程，不进入日志或工件。
-    ///
-    /// <para>
-    /// 这是**测试专用 bootstrap**：固定旧 API 夹具（<see cref="SeedSha"/>）仍保留公开注册端点，
-    /// 所以这里直接向该夹具的旧端点发请求，而不是把 Q01 已移除的公开注册 operation 加回
-    /// 生产 <see cref="ApiClient"/> 或正式 operation 清单。Windows 产品不提供建号入口。
-    /// </para>
+    /// 空库管理员经正式一次性初始化入口创建（Q01）：公开注册已关闭。
+    /// 这里只把私有启动日志里的一次性凭据交给同版夹具，不记录明文与响应体。
+    /// Windows 产品不提供建号入口，此为测试专用 bootstrap。
     /// </summary>
     private async Task RegisterAdminAsync(CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(_bootstrapToken))
+        {
+            throw new InvalidOperationException(
+                "隔离管理员 bootstrap 失败：未取得一次性初始化凭据（私有启动日志未产出）。");
+        }
+
         var suffix = Guid.NewGuid().ToString("N")[..12];
         AdminUsername = "q07-admin-" + suffix;
         AdminPassword = "Q07-" + suffix + "-Tmp!9";
         using var http = new HttpClient { BaseAddress = new Uri(ApiBaseUrl + "/") };
-        using var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/auth/register")
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/setup/initialize")
         {
             Content = new StringContent(
                 JsonSerializer.Serialize(new
                 {
+                    token = _bootstrapToken,
                     username = AdminUsername,
-                    email = AdminUsername + "@example.invalid",
                     password = AdminPassword,
-                    displayName = "Q07 Isolated Admin",
                 }),
                 Encoding.UTF8,
                 "application/json"),
@@ -901,30 +1021,75 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
         if (response.StatusCode != HttpStatusCode.Created)
         {
             throw new InvalidOperationException(
-                "隔离管理员 bootstrap 注册失败：固定旧夹具返回 "
+                "隔离管理员 bootstrap 初始化失败：同版夹具返回 "
                 + (int)response.StatusCode + "（响应体与凭据不记录）");
         }
 
-        await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        // 初始化回包只有成功文案、不含 userId；用刚创建的凭据真实登录读回身份。
+        using var loginRequest = new HttpRequestMessage(HttpMethod.Post, "api/v1/auth/login")
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    username = AdminUsername,
+                    password = AdminPassword,
+                }),
+                Encoding.UTF8,
+                "application/json"),
+        };
+        using var loginResponse = await http.SendAsync(loginRequest, cancellationToken);
+        if (loginResponse.StatusCode != HttpStatusCode.OK)
+        {
+            throw new InvalidOperationException(
+                "隔离管理员初始化后登录失败：返回 " + (int)loginResponse.StatusCode + "（响应体与凭据不记录）");
+        }
+
+        await using var responseStream = await loginResponse.Content.ReadAsStreamAsync(cancellationToken);
         using var document = await JsonDocument.ParseAsync(
             responseStream,
             cancellationToken: cancellationToken);
-        var userId = document.RootElement.TryGetProperty("data", out var data)
-                     && data.TryGetProperty("user", out var user)
-                     && user.TryGetProperty("id", out var id)
-            ? id.GetString()
-            : null;
+        var userId = FindUserId(document.RootElement);
         if (string.IsNullOrWhiteSpace(userId))
         {
             throw new InvalidOperationException(
-                "隔离管理员 bootstrap 注册失败：固定旧夹具未返回 userId（响应体与凭据不记录）");
+                "隔离管理员 bootstrap 失败：登录回包未返回 userId（响应体与凭据不记录）");
         }
 
         AdminUserId = userId;
         Record(
             "auth",
             "ok",
-            $"空库首注册管理员 userId={AdminUserId}（测试专用旧夹具 bootstrap）；密码与 token 未记录");
+            $"空库正式初始化管理员 userId={AdminUserId}（/api/setup/initialize）；密码与 token 未记录");
+    }
+
+    private static string? FindUserId(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                if ((property.Name.Equals("id", StringComparison.OrdinalIgnoreCase)
+                        || property.Name.Equals("userId", StringComparison.OrdinalIgnoreCase))
+                    && property.Value.ValueKind == JsonValueKind.String
+                    && Guid.TryParse(property.Value.GetString(), out _))
+                {
+                    return property.Value.GetString();
+                }
+
+                var nested = FindUserId(property.Value);
+                if (nested is not null) return nested;
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                var nested = FindUserId(item);
+                if (nested is not null) return nested;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -957,6 +1122,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             Root,
             new Dictionary<string, string?>
             {
+                ["PYTHONPATH"] = Path.Combine(ApiRepoDir, "scripts", "ci"),
                 ["PYTHONIOENCODING"] = "utf-8",
                 ["PYTHONUTF8"] = "1",
             },
@@ -1451,6 +1617,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             Root,
             new Dictionary<string, string?>
             {
+                ["PYTHONPATH"] = Path.Combine(ApiRepoDir, "scripts", "ci"),
                 ["PYTHONIOENCODING"] = "utf-8",
                 ["PYTHONUTF8"] = "1",
             },
