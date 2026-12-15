@@ -3,6 +3,7 @@ using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App.Services;
 using Pim.Client.Core;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 
@@ -29,15 +30,122 @@ public partial class TrayIcon : IDisposable
     private System.Windows.Forms.ToolStripMenuItem? _storageManagementItem;
     private System.Windows.Forms.ToolStripMenuItem? _stopRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _recordingStatusItem;
+    private EndpointNotificationActionRequest? _pendingNotificationAction;
+    private Func<EndpointNotificationActionRequest, CancellationToken, Task<NotificationActionRoute>>?
+        _notificationRouteHandler;
+    private Action<string>? _detailLinkOpener;
+    private Action<string>? _balloonTextPresenter;
+
+    // Q06 narrow slice (review 6345915106, path B): this tray-side route is a
+    // click consumer only. There is currently no production producer that
+    // constructs EndpointNotificationActionRequest and passes it here: all
+    // production NotifyWarning callers pass text only, so the click route
+    // stays dormant until a real notification producer exists. This PR makes
+    // no production-entry claim.
 
     /// <summary>安全告警气泡（登录凭据保存失败等）。NotifyIcon 未就绪时静默，由调用方日志兜底。</summary>
-    public void NotifyWarning(string text)
+    public void NotifyWarning(string text, EndpointNotificationActionRequest? notificationAction = null)
     {
+        _pendingNotificationAction = notificationAction;
         _notifyIcon?.ShowBalloonTip(
             timeout: 5000,
             tipTitle: "PIM 守护程序",
             text,
             System.Windows.Forms.ToolTipIcon.Warning);
+    }
+
+    internal void SetNotificationRouteHandlerForTests(
+        Func<EndpointNotificationActionRequest, CancellationToken, Task<NotificationActionRoute>> handler)
+        => _notificationRouteHandler = handler;
+
+    internal void SetDetailLinkOpenerForTests(Action<string> opener)
+        => _detailLinkOpener = opener;
+
+    internal void SetBalloonTextPresenterForTests(Action<string> presenter)
+        => _balloonTextPresenter = presenter;
+
+    internal void QueuePendingNotificationActionForTests(EndpointNotificationActionRequest? request)
+        => _pendingNotificationAction = request;
+
+    internal bool TryConsumePendingNotificationActionForTests(
+        out EndpointNotificationActionRequest? request)
+        => TryConsumePendingNotificationAction(out request);
+
+    private bool TryConsumePendingNotificationAction(
+        out EndpointNotificationActionRequest? request)
+    {
+        request = _pendingNotificationAction;
+        _pendingNotificationAction = null;
+        return request is not null;
+    }
+
+    internal async Task<NotificationActionRoute?> RoutePendingNotificationActionAsync(
+        CancellationToken ct = default)
+    {
+        if (!TryConsumePendingNotificationAction(out var request) || request is null)
+        {
+            return null;
+        }
+
+        return await HandleNotificationActionAsync(request, ct);
+    }
+
+    internal static string DescribeNotificationRouteForTray(NotificationActionRoute route)
+    {
+        var detail = string.IsNullOrWhiteSpace(route.DetailUrl)
+            ? "（无详情链接）"
+            : route.DetailUrl;
+        return $"{route.Kind} | 详情：{detail} | {route.Message}";
+    }
+
+    internal async Task<NotificationActionRoute> HandleNotificationActionAsync(
+        EndpointNotificationActionRequest request,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var route = _notificationRouteHandler is not null
+                ? await _notificationRouteHandler(request, ct)
+                : await App.Services.GetRequiredService<NotificationActionRouter>()
+                    .RouteToastActionAsync(Environment.MachineName, request, ct);
+            if (string.Equals(route.Kind, "OpenDetailRequired", StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(route.DetailUrl))
+            {
+                if (_detailLinkOpener is not null)
+                {
+                    _detailLinkOpener(route.DetailUrl);
+                }
+                else
+                {
+                    WebCompatibilityLinks.Open(DaemonConfig.Load().ServerUrl, route.DetailUrl);
+                }
+            }
+            else if (!string.Equals(route.Kind, "Executed", StringComparison.Ordinal))
+            {
+                PresentBalloonText(DescribeNotificationRouteForTray(route));
+            }
+
+            return route;
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Notification action routing failed: {ex.GetType().Name}");
+            PresentBalloonText("通知动作处理失败，请在 Web 工作台查看。");
+            return new NotificationActionRoute(
+                "Rejected", null, "通知动作处理失败，请在 Web 工作台查看。");
+        }
+    }
+
+    private void PresentBalloonText(string text)
+    {
+        if (_balloonTextPresenter is not null)
+        {
+            _pendingNotificationAction = null;
+            _balloonTextPresenter(text);
+            return;
+        }
+
+        NotifyWarning(text);
     }
 
     public void Show()
@@ -65,6 +173,7 @@ public partial class TrayIcon : IDisposable
             ContextMenuStrip = menu,
         };
 
+        _notifyIcon.BalloonTipClicked += async (_, _) => await RoutePendingNotificationActionAsync();
         _notifyIcon.DoubleClick += (_, _) =>
         {
             if (!_exitInProgress) OpenNativeWorkbenchWindow();
@@ -186,6 +295,7 @@ public partial class TrayIcon : IDisposable
 
         if (!string.IsNullOrWhiteSpace(state.Notice))
         {
+            _pendingNotificationAction = null;
             _notifyIcon?.ShowBalloonTip(
                 timeout: 5000,
                 tipTitle: "PIM 录音",
@@ -541,6 +651,7 @@ public partial class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        _pendingNotificationAction = null;
         if (_recording is not null)
         {
             _recording.StateChanged -= OnRecordingStateChanged;

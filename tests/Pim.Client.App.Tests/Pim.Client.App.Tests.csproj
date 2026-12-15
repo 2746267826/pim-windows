@@ -87,6 +87,8 @@
     <Compile Include="../ClientWindows/OpusRecordingProbe.cs" />
     <Compile Include="../ClientWindows/RecordingRecoveryTestSupport.cs" />
     <Compile Include="../ClientWindows/WindowsResourceSnapshotProviderTests.cs" />
+    <Compile Include="../ClientWindows/WindowsNotificationActionRouterTests.cs" />
+    <Compile Include="../ClientWindows/WindowsNotificationTrayRoundTripTests.cs" />
   </ItemGroup>
 
   <ItemGroup>
