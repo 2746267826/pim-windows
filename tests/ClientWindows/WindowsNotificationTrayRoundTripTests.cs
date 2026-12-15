@@ -107,7 +107,9 @@ public class WindowsNotificationTrayRoundTripTests
         Assert.Equal("/api/v1/endpoints/PC-01/notification-actions", sent.Path);
         Assert.Equal("Dismissed", route?.Kind);
         Assert.Null(route?.DetailUrl);
-        Assert.Null(presented);
+        Assert.Equal(
+            "Dismissed | 详情：（无详情链接） | 已由服务端处理。",
+            presented);
         Assert.Equal(
             "Dismissed | 详情：（无详情链接） | 已由服务端处理。",
             TrayIcon.DescribeNotificationRouteForTray(route!));
