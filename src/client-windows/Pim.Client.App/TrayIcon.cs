@@ -3,6 +3,7 @@ using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App.Services;
 using Pim.Client.Core;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 
@@ -29,15 +30,59 @@ public partial class TrayIcon : IDisposable
     private System.Windows.Forms.ToolStripMenuItem? _storageManagementItem;
     private System.Windows.Forms.ToolStripMenuItem? _stopRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _recordingStatusItem;
+    private EndpointNotificationActionRequest? _pendingNotificationAction;
 
     /// <summary>安全告警气泡（登录凭据保存失败等）。NotifyIcon 未就绪时静默，由调用方日志兜底。</summary>
-    public void NotifyWarning(string text)
+    public void NotifyWarning(string text, EndpointNotificationActionRequest? notificationAction = null)
     {
+        _pendingNotificationAction = notificationAction;
         _notifyIcon?.ShowBalloonTip(
             timeout: 5000,
             tipTitle: "PIM 守护程序",
             text,
             System.Windows.Forms.ToolTipIcon.Warning);
+    }
+
+    private async Task RoutePendingNotificationActionAsync()
+    {
+        var request = _pendingNotificationAction;
+        if (request is null)
+        {
+            return;
+        }
+
+        _pendingNotificationAction = null;
+        await HandleNotificationActionAsync(request);
+    }
+
+    internal async Task<NotificationActionRoute> HandleNotificationActionAsync(
+        EndpointNotificationActionRequest request,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var router = App.Services.GetRequiredService<NotificationActionRouter>();
+            var route = await router.RouteToastActionAsync(
+                Environment.MachineName, request, ct);
+            if (string.Equals(route.Kind, "OpenDetailRequired", StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(route.DetailUrl))
+            {
+                WebCompatibilityLinks.Open(DaemonConfig.Load().ServerUrl, route.DetailUrl);
+            }
+            else if (!string.Equals(route.Kind, "Executed", StringComparison.Ordinal))
+            {
+                NotifyWarning(route.Message);
+            }
+
+            return route;
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Notification action routing failed: {ex.GetType().Name}");
+            NotifyWarning("通知动作处理失败，请在 Web 工作台查看。");
+            return new NotificationActionRoute(
+                "Rejected", null, "通知动作处理失败，请在 Web 工作台查看。");
+        }
     }
 
     public void Show()
@@ -65,6 +110,7 @@ public partial class TrayIcon : IDisposable
             ContextMenuStrip = menu,
         };
 
+        _notifyIcon.BalloonTipClicked += async (_, _) => await RoutePendingNotificationActionAsync();
         _notifyIcon.DoubleClick += (_, _) =>
         {
             if (!_exitInProgress) OpenNativeWorkbenchWindow();
@@ -186,6 +232,7 @@ public partial class TrayIcon : IDisposable
 
         if (!string.IsNullOrWhiteSpace(state.Notice))
         {
+            _pendingNotificationAction = null;
             _notifyIcon?.ShowBalloonTip(
                 timeout: 5000,
                 tipTitle: "PIM 录音",
@@ -541,6 +588,7 @@ public partial class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        _pendingNotificationAction = null;
         if (_recording is not null)
         {
             _recording.StateChanged -= OnRecordingStateChanged;
