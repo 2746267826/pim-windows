@@ -183,7 +183,9 @@ public class BrowserBridgeServiceTests
         Assert.Contains(view.Rows, r => r.BrowserType == "chrome" && r.IsConnected);
         Assert.Contains(view.Rows, r => r.BrowserType == "edge" && !r.IsConnected
             && r.StatusText.Contains("已断开"));
-        Assert.Contains("已断开", view.SummaryText);
+        // 概要只报连接计数，断开态在逐条行与详情文本中。
+        Assert.Contains("1 个连接中", view.SummaryText);
+        Assert.Contains("已断开", view.DetailText);
     }
 
     [Fact]
