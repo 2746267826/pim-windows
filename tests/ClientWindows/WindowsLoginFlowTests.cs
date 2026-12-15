@@ -541,6 +541,45 @@ public sealed class WindowsLoginFlowTests : IDisposable
             api.CurrentBaseUrl);
     }
 
+    [Fact]
+    public void LoginWindow_Foregrounds_UseThemeSemanticBrushes_O02()
+    {
+        var handler = new LoginFlowHandler();
+        var preferences = new InMemoryPreferencesStore();
+        var auth = new AuthService(new ApiClient(() => handler), _tokenPath);
+
+        _wpf.Run(() =>
+        {
+            var window = new LoginWindow(
+                auth,
+                preferences,
+                () => new ApiClient(() => handler),
+                startAtServerPage: true,
+                dialogMode: false);
+            try
+            {
+                window.Show();
+
+                Assert.Same(
+                    Application.Current.FindResource("PimLoginErrorBrush"),
+                    window.ServerErrorText.Foreground);
+                Assert.Same(
+                    Application.Current.FindResource("PimLoginSuccessBrush"),
+                    window.ServerStatusText.Foreground);
+                Assert.Same(
+                    Application.Current.FindResource("PimLoginErrorBrush"),
+                    window.ErrorText.Foreground);
+                Assert.Same(
+                    Application.Current.FindResource("PimMutedTextBrush"),
+                    window.ServerSummaryText.Foreground);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
     private static readonly System.Reflection.FieldInfo SerilogField =
         typeof(Pim.Client.App.Services.Logger).GetField(
             "_serilog",

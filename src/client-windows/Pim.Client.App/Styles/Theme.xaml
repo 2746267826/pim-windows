@@ -9,6 +9,8 @@
     <Color x:Key="PimSurfaceColor">#FFFFFF</Color>
     <Color x:Key="PimMutedSurfaceColor">#F8FAFC</Color>
     <Color x:Key="PimBorderColor">#DFE7F1</Color>
+    <Color x:Key="PimLoginErrorColor">#C62828</Color>
+    <Color x:Key="PimLoginSuccessColor">#2E7D32</Color>
 
     <SolidColorBrush x:Key="PimPrimaryBrush" Color="{StaticResource PimPrimaryColor}" />
     <SolidColorBrush x:Key="PimActivityBrush" Color="{StaticResource PimActivityColor}" />
@@ -19,6 +21,8 @@
     <SolidColorBrush x:Key="PimSurfaceBrush" Color="{StaticResource PimSurfaceColor}" />
     <SolidColorBrush x:Key="PimMutedSurfaceBrush" Color="{StaticResource PimMutedSurfaceColor}" />
     <SolidColorBrush x:Key="PimBorderBrush" Color="{StaticResource PimBorderColor}" />
+    <SolidColorBrush x:Key="PimLoginErrorBrush" Color="{StaticResource PimLoginErrorColor}" />
+    <SolidColorBrush x:Key="PimLoginSuccessBrush" Color="{StaticResource PimLoginSuccessColor}" />
 
     <Style x:Key="PimPrimaryButton" TargetType="Button">
         <Setter Property="Background" Value="{StaticResource PimPrimaryBrush}" />
