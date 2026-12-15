@@ -788,7 +788,8 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
 
     /// <summary>
     /// 空库启动时服务端把一次性 bootstrap 明文只写到私有启动日志（不在 OpsLogs 目录内）。
-    /// 这里读回最后一行并立即删除文件，明文只留本机进程内存，不进日志、证据或工件。
+    /// 这里读回最后一行后立即原地脱敏（与固定提交 scripts/ci/bootstrap-token.sh extract 同序）：
+    /// 文件保留供后续种子脚本构造别名/硬链接隔离对照，但原值只留本机进程内存，不进日志、证据或工件。
     /// </summary>
     private void ReadBootstrapToken()
     {
@@ -805,8 +806,17 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
                         && !string.IsNullOrWhiteSpace(token.GetString()))
                     {
                         _bootstrapToken = token.GetString()!;
-                        try { File.Delete(_bootstrapLogPath); } catch (Exception) { }
-                        Record("bootstrap", "ok", "已取得一次性初始化凭据（明文未记录，私有日志已删除）");
+                        try
+                        {
+                            var raw = File.ReadAllText(_bootstrapLogPath, Encoding.UTF8);
+                            var redacted = raw.Replace(_bootstrapToken, "[REDACTED_BOOTSTRAP_TOKEN]", StringComparison.Ordinal);
+                            File.WriteAllText(_bootstrapLogPath, redacted, Encoding.UTF8);
+                            if (File.ReadAllText(_bootstrapLogPath, Encoding.UTF8).Contains(_bootstrapToken, StringComparison.Ordinal))
+                                throw new InvalidOperationException("私有启动日志脱敏后仍含 bootstrap 原值。");
+                        }
+                        catch (InvalidOperationException) { throw; }
+                        catch (Exception) { }
+                        Record("bootstrap", "ok", "已取得一次性初始化凭据（明文未记录，私有日志已原地脱敏）");
                         return;
                     }
                 }
@@ -1063,6 +1073,7 @@ internal sealed class IsolatedApiEnvironment : IAsyncDisposable
             Root,
             new Dictionary<string, string?>
             {
+                ["PYTHONPATH"] = Path.Combine(ApiRepoDir, "scripts", "ci"),
                 ["PYTHONIOENCODING"] = "utf-8",
                 ["PYTHONUTF8"] = "1",
             },
