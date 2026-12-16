@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
+using Pim.Client.Core.Utils;
 
 namespace Pim.Client.App;
 
@@ -64,8 +65,9 @@ public partial class NativeTodayWindow : Window
         try
         {
             var now = DateTimeOffset.Now;
-            (_dayStart, _dayEnd) = GetLocalDayRange(now);
-            TodayDateText.Text = $"{now:yyyy年M月d日 dddd} · 日程与任务";
+            (_dayStart, _dayEnd) = GetBusinessDayRange(now);
+            var businessDate = BusinessDayUtils.GetBusinessDate(now);
+            TodayDateText.Text = $"{businessDate:yyyy年M月d日} · 日程与任务";
 
             var account = CurrentAccount();
             if (account is null)
@@ -442,9 +444,11 @@ public partial class NativeTodayWindow : Window
         }
 
         var day = _dayStart == default
-            ? GetLocalDayRange(DateTimeOffset.Now).Start
+            ? GetBusinessDayRange(DateTimeOffset.Now).Start
             : _dayStart;
-        var due = ToLocalOffset(day.Date.AddHours(18));
+        // day is the Beijing business-day start (04:00 +08:00); 18:00 Beijing on that
+        // business day falls 14h later. Convert to the device-local offset for display/API.
+        var due = day.AddHours(14).ToOffset(TimeZoneInfo.Local.GetUtcOffset(day.AddHours(14)));
         CreateTaskButton.IsEnabled = false;
         TaskCreateStateText.Text = "正在创建今日任务…";
         try
@@ -674,12 +678,14 @@ public partial class NativeTodayWindow : Window
         });
     }
 
-    internal static (DateTimeOffset Start, DateTimeOffset End) GetLocalDayRange(DateTimeOffset now)
+    // WO-M05-WINDOWS-TODAY: Beijing (Asia/Shanghai) business day [04:00, next-day 04:00).
+    // Device-local date/offset never changes attribution; displayed item times are untouched.
+    internal static (DateTimeOffset Start, DateTimeOffset End) GetBusinessDayRange(DateTimeOffset now)
     {
-        var startLocal = DateTime.SpecifyKind(now.Date, DateTimeKind.Unspecified);
-        var start = new DateTimeOffset(startLocal, now.Offset);
-        var endLocal = DateTime.SpecifyKind(startLocal.AddDays(1), DateTimeKind.Unspecified);
-        return (start, new DateTimeOffset(endLocal, now.Offset));
+        var businessDate = BusinessDayUtils.GetBusinessDate(now);
+        var start = BusinessDayUtils.GetBusinessDayStart(businessDate);
+        var end = BusinessDayUtils.GetBusinessDayStart(businessDate.AddDays(1));
+        return (start, end);
     }
 
     internal static bool IsOpenTask(TaskResponse task)
@@ -697,12 +703,6 @@ public partial class NativeTodayWindow : Window
             .ThenBy(task => task.Priority)
             .ThenBy(task => task.Title, StringComparer.CurrentCulture)
             .ToArray();
-
-    private static DateTimeOffset ToLocalOffset(DateTime local)
-    {
-        var unspecified = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
-        return new DateTimeOffset(unspecified, TimeZoneInfo.Local.GetUtcOffset(unspecified));
-    }
 
     private static string FormatEventTime(EventResponse item)
     {

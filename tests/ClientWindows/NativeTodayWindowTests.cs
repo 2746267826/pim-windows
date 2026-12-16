@@ -15,7 +15,7 @@ public sealed class NativeTodayWindowTests
     {
         var now = new DateTimeOffset(2026, 11, 26, 1, 30, 0, TimeSpan.FromHours(8));
 
-        var (start, end) = NativeTodayWindow.GetLocalDayRange(now);
+        var (start, end) = NativeTodayWindow.GetBusinessDayRange(now);
 
         Assert.Equal(
             new DateTimeOffset(2026, 11, 25, 4, 0, 0, TimeSpan.FromHours(8)),
@@ -32,8 +32,8 @@ public sealed class NativeTodayWindowTests
         var beforeFour = new DateTimeOffset(2026, 11, 26, 3, 59, 0, TimeSpan.FromHours(8));
         var atFour = new DateTimeOffset(2026, 11, 26, 4, 0, 0, TimeSpan.FromHours(8));
 
-        var (beforeStart, beforeEnd) = NativeTodayWindow.GetLocalDayRange(beforeFour);
-        var (atStart, atEnd) = NativeTodayWindow.GetLocalDayRange(atFour);
+        var (beforeStart, beforeEnd) = NativeTodayWindow.GetBusinessDayRange(beforeFour);
+        var (atStart, atEnd) = NativeTodayWindow.GetBusinessDayRange(atFour);
 
         Assert.Equal(
             new DateTimeOffset(2026, 11, 25, 4, 0, 0, TimeSpan.FromHours(8)), beforeStart);
@@ -53,8 +53,8 @@ public sealed class NativeTodayWindowTests
         var otherOffset = new DateTimeOffset(2026, 11, 25, 18, 30, 0, TimeSpan.FromHours(1));
         Assert.Equal(beijing, otherOffset);
 
-        var (beijingStart, beijingEnd) = NativeTodayWindow.GetLocalDayRange(beijing);
-        var (otherStart, otherEnd) = NativeTodayWindow.GetLocalDayRange(otherOffset);
+        var (beijingStart, beijingEnd) = NativeTodayWindow.GetBusinessDayRange(beijing);
+        var (otherStart, otherEnd) = NativeTodayWindow.GetBusinessDayRange(otherOffset);
 
         Assert.Equal(beijingStart, otherStart);
         Assert.Equal(beijingEnd, otherEnd);
@@ -257,7 +257,7 @@ public sealed class NativeTodayWindowTests
         var scopeBody = Slice(
             code,
             "private void OnExternalScopeChanged",
-            "internal static (DateTimeOffset Start, DateTimeOffset End) GetLocalDayRange");
+            "internal static (DateTimeOffset Start, DateTimeOffset End) GetBusinessDayRange");
         var clearTasksBody = Slice(
             code,
             "private void ClearTaskUi",
