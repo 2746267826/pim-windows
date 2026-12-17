@@ -273,7 +273,7 @@ public class ContractBoundaryBehaviorTests
                 Assert.Contains(AlphaProviderId, sent.Body!);
                 Assert.Matches("Content-Disposition: form-data; name=\"?path\"?(?:;|\r)", sent.Body!);
                 Assert.Contains("/contract-upload.txt", sent.Body!);
-                Assert.Contains("filename=\"contract-upload.txt\"", sent.Body!);
+                Assert.Matches("filename=\"?contract-upload\\.txt\"?(?:;|\\r)", sent.Body!);
                 Assert.Contains("0123456789abcdef", sent.Body!);
                 continue;
             }
