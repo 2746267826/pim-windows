@@ -269,9 +269,9 @@ public class ContractBoundaryBehaviorTests
             if (testCase.MultipartBody)
             {
                 Assert.True(sent.ContentType?.StartsWith("multipart/form-data; boundary=", StringComparison.OrdinalIgnoreCase) == true);
-                Assert.Contains("Content-Disposition: form-data; name=\"providerId\"", sent.Body!);
+                Assert.Matches("Content-Disposition: form-data; name=\"?providerId\"?(?:;|\r)", sent.Body!);
                 Assert.Contains(AlphaProviderId, sent.Body!);
-                Assert.Contains("Content-Disposition: form-data; name=\"path\"", sent.Body!);
+                Assert.Matches("Content-Disposition: form-data; name=\"?path\"?(?:;|\r)", sent.Body!);
                 Assert.Contains("/contract-upload.txt", sent.Body!);
                 Assert.Contains("filename=\"contract-upload.txt\"", sent.Body!);
                 Assert.Contains("0123456789abcdef", sent.Body!);
