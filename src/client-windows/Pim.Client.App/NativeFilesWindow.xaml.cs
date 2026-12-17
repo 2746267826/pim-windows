@@ -353,15 +353,21 @@ public partial class NativeFilesWindow : Window
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested || _closed
             || !IsTransferScopeCurrent(task, session, cancellation))
         {
-            await SetTransferAsync(task.Id, current =>
+            var userCancellation = IsUserCancellationRequested(task.Id);
+            var saved = await SetTransferAsync(task.Id, current =>
             {
-                if (IsUserCancellationRequested(task.Id)) return CreateCanceledTransfer(current);
+                if (userCancellation) return CreateCanceledTransfer(current);
                 return current with
                 {
                     State = NativeFileTransferState.Paused,
                     Error = "账号、服务器或窗口已变化，任务已暂停。",
                 };
             });
+            if (userCancellation && !saved && !_closed)
+            {
+                StatusText.Text = "取消已执行，但队列状态未能持久化。请保持当前账号后重试保存。";
+                Logger.Warn($"[Files] transfer cancellation state persistence failed taskId={task.Id:D}");
+            }
         }
         catch (Exception) when (_closed || !IsTransferScopeCurrent(task, session, cancellation))
         {
@@ -563,15 +569,21 @@ public partial class NativeFilesWindow : Window
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested || _closed
             || !IsTransferScopeCurrent(task, session, cancellation))
         {
-            await SetTransferAsync(task.Id, current =>
+            var userCancellation = IsUserCancellationRequested(task.Id);
+            var saved = await SetTransferAsync(task.Id, current =>
             {
-                if (IsUserCancellationRequested(task.Id)) return CreateCanceledTransfer(current);
+                if (userCancellation) return CreateCanceledTransfer(current);
                 return current with
                 {
                     State = NativeFileTransferState.Paused,
                     Error = "账号、服务器或窗口已变化，任务已暂停。",
                 };
             });
+            if (userCancellation && !saved && !_closed)
+            {
+                StatusText.Text = "取消已执行，但队列状态未能持久化。请保持当前账号后重试保存。";
+                Logger.Warn($"[Files] transfer cancellation state persistence failed taskId={task.Id:D}");
+            }
         }
         catch (Exception) when (_closed || !IsTransferScopeCurrent(task, session, cancellation))
         {

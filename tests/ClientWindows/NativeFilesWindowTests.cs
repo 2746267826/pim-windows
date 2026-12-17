@@ -196,14 +196,23 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     [Fact]
     public void FileTransferQueue_ResumesWaitingTasksWhenNetworkIsAvailableAfterRestart()
     {
+        var now = DateTimeOffset.UtcNow;
         var task = new NativeFileTransfer(
             Guid.NewGuid(), NativeFileTransferKind.Upload, "https://pim.example.test", "account",
             Guid.NewGuid(), "local", "/", "proof.txt", "C:\\proof.txt", null, 12,
             DateTime.MinValue, new string('a', 64), 4, null, null, null,
-            NativeFileTransferState.WaitingForNetwork, "等待联网", 1);
+            NativeFileTransferState.WaitingForNetwork, "等待联网", 1)
+        {
+            NextRetryAt = now.AddMinutes(2),
+        };
 
         Assert.False(NativeFilesWindow.CanResumeWaitingTransfer(task, networkAvailable: false));
         Assert.True(NativeFilesWindow.CanResumeWaitingTransfer(task, networkAvailable: true));
+        Assert.InRange(
+            NativeFilesWindow.GetRemainingTransferRetryDelay(task, now),
+            TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        Assert.Equal(TimeSpan.Zero,
+            NativeFilesWindow.GetRemainingTransferRetryDelay(task, now.AddMinutes(2)));
         Assert.False(NativeFilesWindow.CanResumeWaitingTransfer(
             task with { State = NativeFileTransferState.Completed }, networkAvailable: true));
     }
