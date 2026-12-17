@@ -1,3 +1,4 @@
+using System.IO;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Net;
@@ -1208,8 +1209,10 @@ public partial class NativeFilesWindow : Window
     {
         var accountScope = Convert.ToHexString(SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(task.ServerUrl + "\n" + task.UserId))).ToLowerInvariant()[..16];
+        var providerScope = Convert.ToHexString(SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(task.ProviderId.ToString("D")))).ToLowerInvariant()[..16];
         Logger.Warn($"[Files] transfer failed taskId={task.Id:D} accountScope={accountScope} "
-            + $"providerId={task.ProviderId:D} stage={stage} retry={task.RetryCount + 1} "
+            + $"providerScope={providerScope} stage={stage} retry={task.RetryCount + 1} "
             + $"errorType={ex.GetType().Name} httpStatus={ReadHttpStatus(ex)} apiCode={ReadApiCode(ex)}");
     }
 
