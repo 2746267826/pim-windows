@@ -81,7 +81,10 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 "/folder", "proof.txt", "C:\\private\\proof.txt", null, 12,
                 DateTime.UtcNow, new string('a', 64), 4,
                 "https://upload.example.test/session?ticket=private-capability",
-                DateTimeOffset.UtcNow.AddHours(1), null, NativeFileTransferState.Uploading, null, 2);
+                DateTimeOffset.UtcNow.AddHours(1), null, NativeFileTransferState.Uploading, null, 2)
+            {
+                RequiresReconciliation = true,
+            };
 
             await store.SaveAsync([task]);
 
@@ -89,6 +92,33 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
             Assert.False(ContainsBytes(protectedBytes, "private-account-id"));
             Assert.False(ContainsBytes(protectedBytes, "private-capability"));
             Assert.Equal(task, Assert.Single(await store.LoadAsync()));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task FileTransferQueue_RecoversOlderUploadAttemptsBeforeRetrying()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-transfer-legacy-queue-");
+        try
+        {
+            var store = new FileTransferQueueStore(
+                Path.Combine(root.FullName, "queue.bin"), new TestTokenProtector());
+            var task = new NativeFileTransfer(
+                Guid.NewGuid(), NativeFileTransferKind.Upload,
+                "https://pim.example.test", "account", Guid.NewGuid(), "local",
+                "/", "proof.txt", "C:\\proof.txt", null, 12,
+                DateTime.MinValue, new string('a', 64), 8,
+                "https://upload.example.test/session?ticket=private-capability",
+                DateTimeOffset.UtcNow.AddHours(1), null, NativeFileTransferState.Paused, null, 2);
+
+            await store.SaveAsync([task]);
+
+            var restored = Assert.Single(await store.LoadAsync());
+            Assert.True(restored.RequiresReconciliation);
         }
         finally
         {
@@ -131,12 +161,63 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     }
 
     [Fact]
+    public void FileTransferCancellation_PreservesReconciliationAndQueueStateNumbers()
+    {
+        var task = new NativeFileTransfer(
+            Guid.NewGuid(), NativeFileTransferKind.Upload, "https://pim.example.test", "account",
+            Guid.NewGuid(), "local", "/", "proof.txt", "C:\\proof.txt", null, 12,
+            DateTime.MinValue, new string('a', 64), 8,
+            "https://upload.example.test/session?ticket=private-capability",
+            DateTimeOffset.UtcNow.AddHours(1), null, NativeFileTransferState.Uploading, null, 2)
+        {
+            RequiresReconciliation = true,
+        };
+
+        var canceled = NativeFilesWindow.CreateCanceledTransfer(task);
+
+        Assert.Equal(NativeFileTransferState.Canceled, canceled.State);
+        Assert.True(canceled.RequiresReconciliation);
+        Assert.Equal(task.UploadUrl, canceled.UploadUrl);
+        Assert.Equal(task.ConfirmedBytes, canceled.ConfirmedBytes);
+        Assert.Contains("核对远端结果", canceled.Error ?? string.Empty);
+        Assert.True(NativeFilesWindow.CanRetry(canceled));
+        Assert.Equal(10, (int)NativeFileTransferState.Completed);
+        Assert.Equal(11, (int)NativeFileTransferState.Skipped);
+        Assert.Equal(12, (int)NativeFileTransferState.Canceled);
+
+        var canceledDownload = NativeFilesWindow.CreateCanceledTransfer(task with
+        {
+            Kind = NativeFileTransferKind.Download,
+            State = NativeFileTransferState.Downloading,
+        });
+        Assert.Equal(0, canceledDownload.ConfirmedBytes);
+    }
+
+    [Fact]
+    public void FileTransferQueue_ResumesWaitingTasksWhenNetworkIsAvailableAfterRestart()
+    {
+        var task = new NativeFileTransfer(
+            Guid.NewGuid(), NativeFileTransferKind.Upload, "https://pim.example.test", "account",
+            Guid.NewGuid(), "local", "/", "proof.txt", "C:\\proof.txt", null, 12,
+            DateTime.MinValue, new string('a', 64), 4, null, null, null,
+            NativeFileTransferState.WaitingForNetwork, "等待联网", 1);
+
+        Assert.False(NativeFilesWindow.CanResumeWaitingTransfer(task, networkAvailable: false));
+        Assert.True(NativeFilesWindow.CanResumeWaitingTransfer(task, networkAvailable: true));
+        Assert.False(NativeFilesWindow.CanResumeWaitingTransfer(
+            task with { State = NativeFileTransferState.Completed }, networkAvailable: true));
+    }
+
+    [Fact]
     public void FileTransfer_AutomaticRetryUsesBackoffAndValidatesCompletionReceipt()
     {
         Assert.Equal(TimeSpan.FromSeconds(15), NativeFilesWindow.GetAutomaticTransferRetryDelay(1,
             new FileTransferRetryException(HttpStatusCode.ServiceUnavailable, null)));
         Assert.Equal(TimeSpan.FromSeconds(23), NativeFilesWindow.GetAutomaticTransferRetryDelay(2,
             new FileTransferRetryException(HttpStatusCode.TooManyRequests, TimeSpan.FromSeconds(23))));
+        Assert.Equal(NativeFileTransferState.WaitingForNetwork,
+            NativeFilesWindow.ClassifyTransferFailure(new TaskCanceledException(), download: true,
+                hasUploadSession: false).State);
 
         var providerId = Guid.NewGuid();
         var task = new NativeFileTransfer(

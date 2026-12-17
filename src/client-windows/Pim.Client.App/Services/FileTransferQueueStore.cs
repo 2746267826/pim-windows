@@ -25,6 +25,7 @@ internal enum NativeFileTransferState
     Paused,
     Completed,
     Skipped,
+    Canceled,
 }
 
 internal sealed record NativeFileTransfer(
@@ -49,6 +50,9 @@ internal sealed record NativeFileTransfer(
     string? Error,
     int RetryCount)
 {
+    public bool RequiresReconciliation { get; init; }
+    public DateTimeOffset? NextRetryAt { get; init; }
+
     [JsonIgnore]
     public string StatusText
     {
@@ -68,6 +72,7 @@ internal sealed record NativeFileTransfer(
                 NativeFileTransferState.Paused => "已暂停",
                 NativeFileTransferState.Completed => "已完成",
                 NativeFileTransferState.Skipped => "已跳过",
+                NativeFileTransferState.Canceled => "已取消",
                 _ => "状态未知",
             };
             if (string.IsNullOrWhiteSpace(Error) || ContainsSensitiveCapability(Error)) return state;
@@ -139,12 +144,27 @@ internal sealed class FileTransferQueueStore
                 ?? throw new InvalidDataException("文件传输队列内容无效。");
             if (saved.Version != CurrentVersion || saved.Items is null)
                 throw new InvalidDataException("文件传输队列版本不受支持。");
-            return saved.Items;
+            return saved.Items.Select(RestoreUploadReconciliationState).ToArray();
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    private static NativeFileTransfer RestoreUploadReconciliationState(NativeFileTransfer item)
+    {
+        if (item.Kind != NativeFileTransferKind.Upload
+            || item.State is NativeFileTransferState.Completed or NativeFileTransferState.Skipped
+            || item.RequiresReconciliation)
+            return item;
+
+        if (item.State is not (NativeFileTransferState.OutcomeUnknown or NativeFileTransferState.SessionExpired)
+            && item.RetryCount <= 0 && item.ConfirmedBytes == 0
+            && item.UploadUrl is null && item.UploadedItemId is null)
+            return item;
+
+        return item with { RequiresReconciliation = true };
     }
 
     internal async Task SaveAsync(IEnumerable<NativeFileTransfer> items, CancellationToken ct = default)

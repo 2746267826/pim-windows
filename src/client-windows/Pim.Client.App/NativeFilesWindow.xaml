@@ -70,6 +70,8 @@
                             HorizontalAlignment="Right" Margin="0,8,0,0">
                     <Button x:Name="RetryTransferButton" Content="重试" IsEnabled="False"
                             Margin="0,0,8,0" Style="{StaticResource PimSecondaryButton}" Click="OnRetryTransfer" />
+                    <Button x:Name="CancelTransferButton" Content="取消" IsEnabled="False"
+                            Margin="0,0,8,0" Style="{StaticResource PimSecondaryButton}" Click="OnCancelTransfer" />
                     <Button x:Name="KeepBothTransferButton" Content="保留两份" IsEnabled="False"
                             Margin="0,0,8,0" Style="{StaticResource PimSecondaryButton}" Click="OnKeepBoth" />
                     <Button x:Name="SkipTransferButton" Content="跳过" IsEnabled="False"

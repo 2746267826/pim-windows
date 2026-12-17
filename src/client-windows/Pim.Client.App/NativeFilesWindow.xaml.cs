@@ -30,6 +30,10 @@ public partial class NativeFilesWindow : Window
     private readonly Dictionary<Guid, NativeFileTransfer> _transferTasks = new();
     private readonly object _transferRetrySync = new();
     private readonly Dictionary<Guid, CancellationTokenSource> _transferRetryTimers = new();
+    private readonly object _transferTaskCancellationSync = new();
+    private readonly Dictionary<Guid, CancellationTokenSource> _transferTaskCancellations = new();
+    private readonly object _userCancellationSync = new();
+    private readonly HashSet<Guid> _userCancelledTransfers = new();
     private FolderTarget? _directory;
     private CancellationTokenSource? _pending;
     private CancellationTokenSource _transferCancellation = new();
@@ -317,6 +321,7 @@ public partial class NativeFilesWindow : Window
                 State = NativeFileTransferState.Downloading,
                 Error = null,
                 RetryCount = current.RetryCount + 1,
+                NextRetryAt = null,
                 ConfirmedBytes = 0,
             }))
             {
@@ -348,18 +353,26 @@ public partial class NativeFilesWindow : Window
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested || _closed
             || !IsTransferScopeCurrent(task, session, cancellation))
         {
-            await SetTransferAsync(task.Id, current => current with
+            await SetTransferAsync(task.Id, current =>
             {
-                State = NativeFileTransferState.Paused,
-                Error = "账号、服务器或窗口已变化，任务已暂停。",
+                if (IsUserCancellationRequested(task.Id)) return CreateCanceledTransfer(current);
+                return current with
+                {
+                    State = NativeFileTransferState.Paused,
+                    Error = "账号、服务器或窗口已变化，任务已暂停。",
+                };
             });
         }
         catch (Exception) when (_closed || !IsTransferScopeCurrent(task, session, cancellation))
         {
-            await SetTransferAsync(task.Id, current => current with
+            await SetTransferAsync(task.Id, current =>
             {
-                State = NativeFileTransferState.Paused,
-                Error = "账号或服务器已变化，任务已暂停。",
+                if (IsUserCancellationRequested(task.Id)) return CreateCanceledTransfer(current);
+                return current with
+                {
+                    State = NativeFileTransferState.Paused,
+                    Error = "账号或服务器已变化，任务已暂停。",
+                };
             });
         }
         catch (Exception ex)
@@ -389,10 +402,19 @@ public partial class NativeFilesWindow : Window
                     task.State == NativeFileTransferState.Queued
                     && IsTaskVisibleInCurrentScope(task));
                 if (next is null) break;
-                if (next.Kind == NativeFileTransferKind.Upload)
-                    await ProcessUploadAsync(next, session, cancellation.Token);
-                else
-                    await ExecuteDownloadAsync(next.Id, session, cancellation.Token);
+                var taskCancellation = BeginTaskCancellation(next.Id, cancellation.Token);
+                try
+                {
+                    if (next.Kind == NativeFileTransferKind.Upload)
+                        await ProcessUploadAsync(next, session, taskCancellation.Token);
+                    else
+                        await ExecuteDownloadAsync(next.Id, session, taskCancellation.Token);
+                }
+                finally
+                {
+                    RemoveTaskCancellation(next.Id, taskCancellation);
+                    ClearUserCancellation(next.Id);
+                }
             }
         }
         finally
@@ -403,6 +425,48 @@ public partial class NativeFilesWindow : Window
                     && IsTaskVisibleInCurrentScope(task)))
                 Dispatcher.BeginInvoke((Action)(async () => await ProcessTransferQueueAsync()));
         }
+    }
+
+    private CancellationTokenSource BeginTaskCancellation(Guid taskId, CancellationToken queueCancellation)
+    {
+        var taskCancellation = CancellationTokenSource.CreateLinkedTokenSource(queueCancellation);
+        lock (_transferTaskCancellationSync)
+        {
+            _transferTaskCancellations[taskId] = taskCancellation;
+        }
+        return taskCancellation;
+    }
+
+    private void RemoveTaskCancellation(Guid taskId, CancellationTokenSource taskCancellation)
+    {
+        lock (_transferTaskCancellationSync)
+        {
+            if (_transferTaskCancellations.TryGetValue(taskId, out var current)
+                && ReferenceEquals(current, taskCancellation))
+                _transferTaskCancellations.Remove(taskId);
+        }
+        taskCancellation.Dispose();
+    }
+
+    private bool TryCancelActiveTaskTransfer(Guid taskId)
+    {
+        lock (_transferTaskCancellationSync)
+        {
+            if (!_transferTaskCancellations.TryGetValue(taskId, out var taskCancellation)) return false;
+            lock (_userCancellationSync) _userCancelledTransfers.Add(taskId);
+            taskCancellation.Cancel();
+            return true;
+        }
+    }
+
+    private bool IsUserCancellationRequested(Guid taskId)
+    {
+        lock (_userCancellationSync) return _userCancelledTransfers.Contains(taskId);
+    }
+
+    private void ClearUserCancellation(Guid taskId)
+    {
+        lock (_userCancellationSync) _userCancelledTransfers.Remove(taskId);
     }
 
     private async Task ProcessUploadAsync(NativeFileTransfer task, int session, CancellationToken cancellation)
@@ -423,7 +487,7 @@ public partial class NativeFilesWindow : Window
             using var operationScope = _api.BeginOperationScope();
             if (!IsTransferScopeCurrent(task, session, cancellation))
                 throw new OperationCanceledException(cancellation);
-            if (task.RetryCount > 0)
+            if (task.RequiresReconciliation)
             {
                 var recovered = await ReconcileUploadAsync(task, session, cancellation);
                 if (recovered is not null)
@@ -460,6 +524,8 @@ public partial class NativeFilesWindow : Window
                 State = NativeFileTransferState.Uploading,
                 Error = null,
                 RetryCount = current.RetryCount + 1,
+                NextRetryAt = null,
+                RequiresReconciliation = true,
             }))
             {
                 PauseUnpersistedTransfer(task.Id);
@@ -497,18 +563,26 @@ public partial class NativeFilesWindow : Window
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested || _closed
             || !IsTransferScopeCurrent(task, session, cancellation))
         {
-            await SetTransferAsync(task.Id, current => current with
+            await SetTransferAsync(task.Id, current =>
             {
-                State = NativeFileTransferState.Paused,
-                Error = "账号、服务器或窗口已变化，任务已暂停。",
+                if (IsUserCancellationRequested(task.Id)) return CreateCanceledTransfer(current);
+                return current with
+                {
+                    State = NativeFileTransferState.Paused,
+                    Error = "账号、服务器或窗口已变化，任务已暂停。",
+                };
             });
         }
         catch (Exception) when (_closed || !IsTransferScopeCurrent(task, session, cancellation))
         {
-            await SetTransferAsync(task.Id, current => current with
+            await SetTransferAsync(task.Id, current =>
             {
-                State = NativeFileTransferState.Paused,
-                Error = "账号或服务器已变化，任务已暂停。",
+                if (IsUserCancellationRequested(task.Id)) return CreateCanceledTransfer(current);
+                return current with
+                {
+                    State = NativeFileTransferState.Paused,
+                    Error = "账号或服务器已变化，任务已暂停。",
+                };
             });
         }
         catch (Exception ex)
@@ -656,6 +730,8 @@ public partial class NativeFilesWindow : Window
                     UploadedItemId = null,
                     ConfirmedBytes = 0,
                     RetryCount = 0,
+                    RequiresReconciliation = false,
+                    NextRetryAt = null,
                     State = NativeFileTransferState.Queued,
                     Error = null,
                 });
@@ -690,7 +766,27 @@ public partial class NativeFilesWindow : Window
             UploadUrl = null,
             UploadExpiration = null,
             UploadedItemId = null,
+            RequiresReconciliation = false,
+            NextRetryAt = null,
         });
+    }
+
+    private async void OnCancelTransfer(object sender, RoutedEventArgs e)
+    {
+        if (TransferList.SelectedItem is not NativeFileTransfer task || !CanCancel(task)
+            || !IsTaskVisibleInCurrentScope(task)) return;
+
+        CancelScheduledTransferRetry(task.Id);
+        if (TryCancelActiveTaskTransfer(task.Id))
+        {
+            StatusText.Text = $"正在取消“{task.FileName}”…";
+            return;
+        }
+
+        var saved = await SetTransferAsync(task.Id, current => CreateCanceledTransfer(current));
+        StatusText.Text = saved
+            ? $"已取消“{task.FileName}”。"
+            : "取消已执行，但本机无法安全保存队列状态。";
     }
 
     private async void OnRetryTransfer(object sender, RoutedEventArgs e)
@@ -752,6 +848,7 @@ public partial class NativeFilesWindow : Window
                 State = NativeFileTransferState.Queued,
                 Error = null,
                 RetryCount = 0,
+                NextRetryAt = null,
             });
             await ProcessTransferQueueAsync();
             return;
@@ -778,6 +875,7 @@ public partial class NativeFilesWindow : Window
             State = NativeFileTransferState.Queued,
             Error = null,
             RetryCount = 0,
+            NextRetryAt = null,
         });
         await ProcessTransferQueueAsync();
     }
@@ -799,6 +897,7 @@ public partial class NativeFilesWindow : Window
     {
         var task = TransferList.SelectedItem as NativeFileTransfer;
         RetryTransferButton.IsEnabled = task is not null && CanRetry(task);
+        CancelTransferButton.IsEnabled = task is not null && CanCancel(task);
         KeepBothTransferButton.IsEnabled = task?.State == NativeFileTransferState.NameConflict
             && task.Kind == NativeFileTransferKind.Upload;
         SkipTransferButton.IsEnabled = task?.State == NativeFileTransferState.NameConflict;
@@ -806,11 +905,29 @@ public partial class NativeFilesWindow : Window
             && task.State is not (NativeFileTransferState.Uploading or NativeFileTransferState.Downloading);
     }
 
-    private static bool CanRetry(NativeFileTransfer task) => task.State is
+    internal static bool CanRetry(NativeFileTransfer task) => task.State is
         NativeFileTransferState.Queued or NativeFileTransferState.WaitingForNetwork
         or NativeFileTransferState.NeedsOriginal or NativeFileTransferState.SessionExpired
         or NativeFileTransferState.OutcomeUnknown or NativeFileTransferState.Failed
+        or NativeFileTransferState.Paused or NativeFileTransferState.Canceled;
+
+    internal static bool CanResumeWaitingTransfer(NativeFileTransfer task, bool networkAvailable) =>
+        networkAvailable && task.State == NativeFileTransferState.WaitingForNetwork;
+
+    private static bool CanCancel(NativeFileTransfer task) => task.State is
+        NativeFileTransferState.Queued or NativeFileTransferState.Uploading
+        or NativeFileTransferState.Downloading or NativeFileTransferState.WaitingForNetwork
         or NativeFileTransferState.Paused;
+
+    internal static NativeFileTransfer CreateCanceledTransfer(NativeFileTransfer task) => task with
+    {
+        State = NativeFileTransferState.Canceled,
+        Error = task.Kind == NativeFileTransferKind.Upload && task.RequiresReconciliation
+            ? "已取消。再次重试前会先核对远端结果。"
+            : "已取消。",
+        ConfirmedBytes = task.Kind == NativeFileTransferKind.Download ? 0 : task.ConfirmedBytes,
+        NextRetryAt = null,
+    };
 
     private async Task RestoreTransferQueueAsync()
     {
@@ -938,6 +1055,7 @@ public partial class NativeFilesWindow : Window
             return;
         }
         if (!_transferTasks.TryGetValue(id, out var current)) return;
+        if (current.State is not (NativeFileTransferState.Uploading or NativeFileTransferState.Downloading)) return;
         var updated = current with { ConfirmedBytes = Math.Max(current.ConfirmedBytes, bytes) };
         _transferTasks[id] = updated;
         var index = _transfers.ToList().FindIndex(item => item.Id == id);
@@ -985,6 +1103,8 @@ public partial class NativeFilesWindow : Window
             ConfirmedBytes = current.FileSize ?? current.ConfirmedBytes,
             State = NativeFileTransferState.Completed,
             Error = null,
+            RequiresReconciliation = false,
+            NextRetryAt = null,
         });
     }
 
@@ -1008,13 +1128,15 @@ public partial class NativeFilesWindow : Window
             throw new IOException("上传完成回执与原文件内容、来源或目标目录不一致，已停止登记。");
     }
 
-    private static (NativeFileTransferState State, string Reason) ClassifyTransferFailure(
+    internal static (NativeFileTransferState State, string Reason) ClassifyTransferFailure(
         Exception ex, bool download, bool hasUploadSession)
     {
         if (ex is FileUploadSessionExpiredException)
             return (NativeFileTransferState.SessionExpired, "上传会话已过期。重试时会先核对目标内容，再决定是否新建会话。");
         if (!download && ex is IOException io && io.Message.Contains("SHA-256", StringComparison.OrdinalIgnoreCase))
             return (NativeFileTransferState.NeedsOriginal, io.Message);
+        if (ex is OperationCanceledException)
+            return (NativeFileTransferState.WaitingForNetwork, "传输请求超时，联网后可重试。");
         if (ex is NoteApiResponseException api)
         {
             var reason = !string.IsNullOrWhiteSpace(api.Reason) && !ContainsSensitiveCapability(api.Reason)
@@ -1075,7 +1197,12 @@ public partial class NativeFilesWindow : Window
     {
         if (state != NativeFileTransferState.WaitingForNetwork)
         {
-            await SetTransferAsync(task.Id, current => current with { State = state, Error = reason });
+            await SetTransferAsync(task.Id, current => current with
+            {
+                State = state,
+                Error = reason,
+                NextRetryAt = null,
+            });
             return (state, reason);
         }
 
@@ -1088,6 +1215,7 @@ public partial class NativeFilesWindow : Window
                 State = NativeFileTransferState.WaitingForNetwork,
                 RetryCount = Math.Max(0, item.RetryCount - 1),
                 Error = reason,
+                NextRetryAt = null,
             });
             return (NativeFileTransferState.WaitingForNetwork, reason);
         }
@@ -1101,6 +1229,7 @@ public partial class NativeFilesWindow : Window
         }
 
         var delay = GetAutomaticTransferRetryDelay(failedAttempts, exception);
+        var nextRetryAt = DateTimeOffset.UtcNow + delay;
         var seconds = Math.Ceiling(delay.TotalSeconds);
         reason = $"{reason}（第 {failedAttempts}/{MaximumAutomaticTransferAttempts} 次临时失败，{seconds:N0} 秒后自动重试。）";
         await SetTransferAsync(task.Id, item => item with
@@ -1108,6 +1237,7 @@ public partial class NativeFilesWindow : Window
             State = NativeFileTransferState.WaitingForNetwork,
             RetryCount = Math.Max(item.RetryCount, failedAttempts),
             Error = reason,
+            NextRetryAt = nextRetryAt,
         });
         ScheduleTransferRetry(task.Id, session, cancellation, delay);
         return (NativeFileTransferState.WaitingForNetwork, reason);
@@ -1129,6 +1259,12 @@ public partial class NativeFilesWindow : Window
         return TimeSpan.FromSeconds(seconds);
     }
 
+    internal static TimeSpan GetRemainingTransferRetryDelay(NativeFileTransfer task, DateTimeOffset now)
+    {
+        if (task.NextRetryAt is not { } nextRetryAt || nextRetryAt <= now) return TimeSpan.Zero;
+        return nextRetryAt - now;
+    }
+
     private async Task RetryTransferAfterDelayAsync(
         Guid taskId, int session, CancellationTokenSource timer, TimeSpan delay)
     {
@@ -1146,6 +1282,7 @@ public partial class NativeFilesWindow : Window
                 {
                     State = NativeFileTransferState.Queued,
                     Error = null,
+                    NextRetryAt = null,
                 });
                 await ProcessTransferQueueAsync();
             }).Task.Unwrap();
@@ -1180,7 +1317,7 @@ public partial class NativeFilesWindow : Window
             timer = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             _transferRetryTimers[taskId] = timer;
         }
-        previous?.Cancel();
+        CancelRetryTimer(previous);
         _ = RetryTransferAfterDelayAsync(taskId, session, timer, delay);
     }
 
@@ -1191,7 +1328,7 @@ public partial class NativeFilesWindow : Window
         {
             _transferRetryTimers.Remove(taskId, out timer);
         }
-        timer?.Cancel();
+        CancelRetryTimer(timer);
     }
 
     private void CancelAllScheduledTransferRetries()
@@ -1202,7 +1339,14 @@ public partial class NativeFilesWindow : Window
             timers = _transferRetryTimers.Values.ToArray();
             _transferRetryTimers.Clear();
         }
-        foreach (var timer in timers) timer.Cancel();
+        foreach (var timer in timers) CancelRetryTimer(timer);
+    }
+
+    private static void CancelRetryTimer(CancellationTokenSource? timer)
+    {
+        if (timer is null) return;
+        try { timer.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private static void LogTransferFailure(NativeFileTransfer task, string stage, Exception ex)
@@ -1763,7 +1907,36 @@ public partial class NativeFilesWindow : Window
                 Error = null,
             });
         }
+
+        await ResumeWaitingTransfersAsync();
+
         await ProcessTransferQueueAsync();
+    }
+
+    private async Task ResumeWaitingTransfersAsync()
+    {
+        if (!NetworkInterface.GetIsNetworkAvailable()) return;
+
+        var session = Volatile.Read(ref _session);
+        var cancellation = _transferCancellation.Token;
+        foreach (var task in _transferTasks.Values.Where(task => IsTaskVisibleInCurrentScope(task)
+            && CanResumeWaitingTransfer(task, networkAvailable: true)).ToArray())
+        {
+            var delay = GetRemainingTransferRetryDelay(task, DateTimeOffset.UtcNow);
+            if (delay > TimeSpan.Zero)
+            {
+                ScheduleTransferRetry(task.Id, session, cancellation, delay);
+                continue;
+            }
+
+            CancelScheduledTransferRetry(task.Id);
+            await SetTransferAsync(task.Id, current => current with
+            {
+                State = NativeFileTransferState.Queued,
+                Error = null,
+                NextRetryAt = null,
+            });
+        }
     }
 
     private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
@@ -1772,16 +1945,7 @@ public partial class NativeFilesWindow : Window
         Dispatcher.BeginInvoke((Action)(async () =>
         {
             if (_closed || !_auth.IsAuthenticated) return;
-            foreach (var task in _transferTasks.Values.Where(task => IsTaskVisibleInCurrentScope(task)
-                && task.State == NativeFileTransferState.WaitingForNetwork).ToArray())
-            {
-                CancelScheduledTransferRetry(task.Id);
-                await SetTransferAsync(task.Id, current => current with
-                {
-                    State = NativeFileTransferState.Queued,
-                    Error = null,
-                });
-            }
+            await ResumeWaitingTransfersAsync();
             await ProcessTransferQueueAsync();
         }));
     }
