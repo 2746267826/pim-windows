@@ -6,6 +6,26 @@
       "path": "/api/v1/files/items"
     },
     {
+      "apiClient": "UploadFileAsync",
+      "method": "POST",
+      "path": "/api/v1/files/items/upload"
+    },
+    {
+      "apiClient": "CreateFileUploadSessionAsync",
+      "method": "POST",
+      "path": "/api/v1/files/items/upload-session"
+    },
+    {
+      "apiClient": "CompleteFileUploadSessionAsync",
+      "method": "POST",
+      "path": "/api/v1/files/items/upload-session/complete"
+    },
+    {
+      "apiClient": "GetFileDownloadUrlAsync",
+      "method": "GET",
+      "path": "/api/v1/files/items/{id}/download-url"
+    },
+    {
       "apiClient": "GetFilePreviewUrlAsync",
       "method": "GET",
       "path": "/api/v1/files/items/{id}/preview-url"

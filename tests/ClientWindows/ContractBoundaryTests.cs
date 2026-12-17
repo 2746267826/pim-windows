@@ -266,6 +266,18 @@ public class ContractBoundaryBehaviorTests
                 sent.Path);
             Assert.Equal(testCase.ExpectedQuery ?? string.Empty, sent.Query);
 
+            if (testCase.MultipartBody)
+            {
+                Assert.True(sent.ContentType?.StartsWith("multipart/form-data; boundary=", StringComparison.OrdinalIgnoreCase) == true);
+                Assert.Contains("Content-Disposition: form-data; name=\"providerId\"", sent.Body!);
+                Assert.Contains(AlphaProviderId, sent.Body!);
+                Assert.Contains("Content-Disposition: form-data; name=\"path\"", sent.Body!);
+                Assert.Contains("/contract-upload.txt", sent.Body!);
+                Assert.Contains("filename=\"contract-upload.txt\"", sent.Body!);
+                Assert.Contains("0123456789abcdef", sent.Body!);
+                continue;
+            }
+
             if (testCase.BinaryBody)
             {
                 Assert.Equal("0123456789abcdef", sent.Body);
@@ -865,7 +877,10 @@ public class ContractBoundaryBehaviorTests
         Func<HttpResponseMessage>? ResponseFactory = null,
         string? ExpectedPath = null,
         string? ExpectedQuery = null,
-        bool BinaryBody = false);
+        bool BinaryBody = false,
+        bool MultipartBody = false);
+
+    private sealed record FileUploadCase(Guid ProviderId, string DirectoryPath, string FileName, string Contents);
 
     private static List<OperationCase> OperationCases() => new()
     {
@@ -893,6 +908,68 @@ public class ContractBoundaryBehaviorTests
                 FileProvider(AlphaProviderId, "local", true),
                 FileProvider(BetaProviderId, "onedrive", false),
             })),
+        new("POST", "/api/v1/files/items/upload",
+            new FileUploadCase(Guid.Parse(AlphaProviderId), "/", "contract-upload.txt", "0123456789abcdef"),
+            async (api, req) =>
+            {
+                var upload = (FileUploadCase)req!;
+                var directory = Directory.CreateTempSubdirectory("pim-contract-upload-");
+                try
+                {
+                    var filePath = Path.Combine(directory.FullName, upload.FileName);
+                    await File.WriteAllTextAsync(filePath, upload.Contents);
+                    var response = await api.UploadFileAsync(upload.ProviderId, upload.DirectoryPath, filePath);
+                    Assert.Equal(AlphaFileId, response!.Data!.Id);
+                }
+                finally
+                {
+                    directory.Delete(recursive: true);
+                }
+            },
+            ResponseBody: FileResponse(FileEntry(AlphaFileId, AlphaProviderId, "/")),
+            MultipartBody: true),
+        new("POST", "/api/v1/files/items/upload-session",
+            new CreateUploadSessionRequest
+            {
+                ProviderId = AlphaProviderId,
+                Path = AlphaDirectory,
+                FileName = SharedFileName,
+            },
+            async (api, req) =>
+            {
+                var response = await api.CreateFileUploadSessionAsync((CreateUploadSessionRequest)req!);
+                Assert.Equal(SharedFileName, response!.Data!.FileName);
+                Assert.Equal(AlphaDirectory, response.Data.Path);
+            },
+            ResponseBody: FileResponse(new
+            {
+                uploadUrl = "https://upload.example.test/session",
+                fileName = SharedFileName,
+                path = AlphaDirectory,
+                expirationDateTime = FileTimestamp,
+            })),
+        new("POST", "/api/v1/files/items/upload-session/complete",
+            new CompleteUploadRequest
+            {
+                ProviderId = AlphaProviderId,
+                Path = AlphaDirectory,
+                FileName = SharedFileName,
+                UploadedItemId = AlphaFileId,
+            },
+            async (api, req) =>
+            {
+                var response = await api.CompleteFileUploadSessionAsync((CompleteUploadRequest)req!);
+                Assert.Equal(AlphaFileId, response!.Data!.Id);
+            },
+            ResponseBody: FileResponse(FileEntry(AlphaFileId, AlphaProviderId, AlphaDirectory))),
+        new("GET", "/api/v1/files/items/{id}/download-url", null,
+            async (api, _) =>
+            {
+                var response = await api.GetFileDownloadUrlAsync(Guid.Parse(BetaFileId));
+                Assert.Equal("https://download.example.test/opaque-beta", response!.Data!.Url);
+            },
+            ResponseBody: FileResponse(new { url = "https://download.example.test/opaque-beta" }),
+            ExpectedPath: "/api/v1/files/items/" + BetaFileId + "/download-url"),
         new("GET", "/api/v1/files/items", null,
             async (api, _) =>
             {
@@ -1616,7 +1693,7 @@ public class ContractBoundaryBehaviorTests
             _responseFactory = responseFactory;
         }
 
-        public List<(string Method, string Path, string Query, string? Body)> Requests { get; } = new();
+        public List<(string Method, string Path, string Query, string? ContentType, string? Body)> Requests { get; } = new();
 
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(
             System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
@@ -1629,6 +1706,7 @@ public class ContractBoundaryBehaviorTests
                 request.Method.Method,
                 request.RequestUri!.AbsolutePath,
                 request.RequestUri.Query,
+                request.Content?.Headers.ContentType?.ToString(),
                 body));
 
             // 契约给信封标了必填字段（code/message/timestamp），所以桩响应必须带上它们 ——

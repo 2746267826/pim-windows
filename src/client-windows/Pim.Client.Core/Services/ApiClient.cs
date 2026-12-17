@@ -243,7 +243,10 @@ public partial class ApiClient
         var clientLease = CaptureClientLease();
         var captureNoteError = operation == ContractOperation.Search
             || operation == ContractOperation.BeginNoteMaterialUpload
-            || operation == ContractOperation.CompleteNoteMaterialUpload;
+            || operation == ContractOperation.CompleteNoteMaterialUpload
+            || operation == ContractOperation.CreateFileUploadSession
+            || operation == ContractOperation.CompleteFileUploadSession
+            || operation == ContractOperation.GetFileDownloadUrl;
         return await SendWithAuthRetryAsync<TResponse>(
             () => SendHttpAsync(clientLease.Client, operation, relativePath, body, ct),
             ct,
@@ -411,15 +414,7 @@ public partial class ApiClient
     /// </summary>
     internal ApiOperationScope BeginOperationScope()
     {
-        ClientLease lease;
-        lock (_clientSync)
-        {
-            lease = new ClientLease(
-                _httpClient,
-                _clientGeneration,
-                _externalCredentialGeneration);
-        }
-
+        var lease = CaptureClientLease();
         var previous = _operationLease.Value;
         _operationLease.Value = lease;
         return new ApiOperationScope(this, lease, previous);
@@ -871,12 +866,13 @@ public partial class ApiClient
 }
 
 public sealed class NoteApiResponseException(
-    HttpStatusCode status, int? code, string? correlationId, string? reason)
+    HttpStatusCode status, int? code, string? correlationId, string? reason, TimeSpan? retryAfter)
     : HttpRequestException($"HTTP {(int)status} {status}", null, status)
 {
     public int? Code { get; } = code;
     public string? CorrelationId { get; } = correlationId;
     public string? Reason { get; } = reason;
+    public TimeSpan? RetryAfter { get; } = retryAfter;
 
     internal static async Task<NoteApiResponseException?> ReadAsync(
         HttpResponseMessage response, CancellationToken cancellationToken)
@@ -914,9 +910,13 @@ public sealed class NoteApiResponseException(
             }
         }
 
-        return correlationId is null && code is null
+        var retryAfter = response.Headers.RetryAfter?.Delta
+            ?? (response.Headers.RetryAfter?.Date is { } retryAt ? retryAt - DateTimeOffset.UtcNow : null);
+        var isTemporary = response.StatusCode is HttpStatusCode.RequestTimeout
+            or HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500;
+        return !isTemporary && correlationId is null && code is null
             ? null
-            : new NoteApiResponseException(response.StatusCode, code, correlationId, reason);
+            : new NoteApiResponseException(response.StatusCode, code, correlationId, reason, retryAfter);
     }
 }
 

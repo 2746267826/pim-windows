@@ -15,6 +15,8 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Pim.Client.App;
+using Pim.Client.App.Services;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Xunit;
 using Button = System.Windows.Controls.Button;
@@ -29,6 +31,162 @@ namespace Pim.Client.App.Tests;
 public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
 {
     private const string FileName = "k03-name-proof.txt";
+
+    private static bool ContainsBytes(byte[] haystack, string value)
+        => haystack.AsSpan().IndexOf(Encoding.UTF8.GetBytes(value)) >= 0;
+
+    private sealed class TestTokenProtector(bool canProtect = true) : ITokenProtector
+    {
+        public bool CanProtect => canProtect;
+        public bool ShouldMigratePlaintext => false;
+        public byte[] Protect(byte[] plaintext) => Transform(plaintext);
+        public byte[] Unprotect(byte[] payload) => Transform(payload);
+
+        private static byte[] Transform(byte[] value)
+        {
+            var result = new byte[value.Length];
+            for (var index = 0; index < value.Length; index++)
+                result[index] = (byte)(value[index] ^ 0xA5);
+            return result;
+        }
+    }
+
+    [Theory]
+    [InlineData("10485760-", 10485760L)]
+    [InlineData("bytes=0-10485759", 10485760L)]
+    [InlineData("bytes=0-0", 1L)]
+    public void FileTransfer_ParsesProviderUploadOffsets(string range, long expectedOffset)
+    {
+        Assert.Equal(expectedOffset, FileTransferClient.ParseNextOffset(range));
+    }
+
+    [Fact]
+    public void FileTransfer_GoogleMissingRangeMeansNoBytesConfirmed()
+    {
+        Assert.Equal(0, FileTransferClient.ParseGoogleUploadOffset(null));
+        Assert.Equal(0, FileTransferClient.ParseGoogleUploadOffset(""));
+    }
+
+    [Fact]
+    public async Task FileTransferQueue_ProtectsRecoveryMetadataAndCapabilityUrls()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-transfer-queue-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "queue.bin");
+            var store = new FileTransferQueueStore(path, new TestTokenProtector());
+            var task = new NativeFileTransfer(
+                Guid.NewGuid(), NativeFileTransferKind.Upload,
+                "https://pim.example.test", "private-account-id", Guid.NewGuid(), "local",
+                "/folder", "proof.txt", "C:\\private\\proof.txt", null, 12,
+                DateTime.UtcNow, new string('a', 64), 4,
+                "https://upload.example.test/session?ticket=private-capability",
+                DateTimeOffset.UtcNow.AddHours(1), null, NativeFileTransferState.Uploading, null, 2);
+
+            await store.SaveAsync([task]);
+
+            var protectedBytes = await File.ReadAllBytesAsync(path);
+            Assert.False(ContainsBytes(protectedBytes, "private-account-id"));
+            Assert.False(ContainsBytes(protectedBytes, "private-capability"));
+            Assert.Equal(task, Assert.Single(await store.LoadAsync()));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task FileTransferQueue_RefusesPlaintextWhenProtectionIsUnavailable()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-transfer-queue-no-protection-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "queue.bin");
+            var store = new FileTransferQueueStore(path, new TestTokenProtector(canProtect: false));
+
+            await Assert.ThrowsAsync<PlatformNotSupportedException>(() => store.SaveAsync([]));
+
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FileTransferQueue_ShowsSafeFailureReasonAndSuppressesCapabilityUrls()
+    {
+        var task = new NativeFileTransfer(
+            Guid.NewGuid(), NativeFileTransferKind.Download, "https://pim.example.test", "account",
+            Guid.NewGuid(), "local", "/", "proof.txt", "C:\\proof.txt", Guid.NewGuid(),
+            12, DateTime.MinValue, null, 0, null, null, null, NativeFileTransferState.Failed,
+            "下载内容长度不一致", 1);
+        var unsafeTask = task with { Error = "传输地址 https://cdn.example.test/file?ticket=secret" };
+
+        Assert.Contains("下载内容长度不一致", task.StatusText);
+        Assert.False(unsafeTask.StatusText.Contains("cdn.example.test", StringComparison.OrdinalIgnoreCase));
+        Assert.False(unsafeTask.StatusText.Contains("ticket=secret", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void FileTransfer_AutomaticRetryUsesBackoffAndValidatesCompletionReceipt()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(15), NativeFilesWindow.GetAutomaticTransferRetryDelay(1,
+            new FileTransferRetryException(HttpStatusCode.ServiceUnavailable, null)));
+        Assert.Equal(TimeSpan.FromSeconds(23), NativeFilesWindow.GetAutomaticTransferRetryDelay(2,
+            new FileTransferRetryException(HttpStatusCode.TooManyRequests, TimeSpan.FromSeconds(23))));
+
+        var providerId = Guid.NewGuid();
+        var task = new NativeFileTransfer(
+            Guid.NewGuid(), NativeFileTransferKind.Upload, "https://pim.example.test", "account",
+            providerId, "local", "/folder", "proof.txt", "C:\\proof.txt", null, 4,
+            DateTime.UtcNow, new string('a', 64), 0, null, null, null, NativeFileTransferState.Uploading, null, 1);
+        var item = new FileItemDto
+        {
+            Id = Guid.NewGuid().ToString("D"),
+            ProviderId = providerId.ToString("D"),
+            ExternalFileId = "remote-proof",
+            Path = "/folder/proof.txt",
+            Name = "proof.txt",
+            ItemType = "file",
+            Size = 4,
+            IsDeleted = false,
+            CreatedAt = DateTimeOffset.UtcNow,
+            ModifiedAt = DateTimeOffset.UtcNow,
+            SyncedAt = DateTimeOffset.UtcNow,
+            IndexStatus = "not_indexed"
+        };
+
+        NativeFilesWindow.ValidateUploadReceipt(task, item);
+        item.Path = "/other/proof.txt";
+        Assert.Throws<IOException>(() => NativeFilesWindow.ValidateUploadReceipt(task, item));
+        item.Path = "/folder/proof.txt";
+        item.ContentHash = new string('b', 64);
+        Assert.Throws<IOException>(() => NativeFilesWindow.ValidateUploadReceipt(task, item));
+    }
+
+    [Theory]
+    [InlineData("https://files.example/download", "https://cdn.example/signed", "https")]
+    [InlineData("http://127.0.0.1:5858/files/local/download", "/files/local/content?ticket=local", "http")]
+    public void FileTransfer_AllowsSecureCapabilityRedirects(string current, string location, string expectedScheme)
+    {
+        var resolved = FileTransferClient.ResolveRedirectUri(new Uri(current), new Uri(location, UriKind.RelativeOrAbsolute));
+
+        Assert.True(resolved.IsAbsoluteUri);
+        Assert.Equal(expectedScheme, resolved.Scheme);
+    }
+
+    [Theory]
+    [InlineData("https://files.example/download", "http://cdn.example/file")]
+    [InlineData("https://files.example/download", "http://files.example/file")]
+    [InlineData("https://files.example/download", "https://user@cdn.example/file")]
+    public void FileTransfer_RejectsUnsafeCapabilityRedirects(string current, string location)
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            FileTransferClient.ResolveRedirectUri(new Uri(current), new Uri(location, UriKind.RelativeOrAbsolute)));
+    }
 
     [Fact]
     public void LocalTextPreview_AcceptsOnlyTheSelectedDeploymentsContentGrant()
@@ -67,6 +225,59 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
                 workbench.Close();
             }
         });
+    }
+
+    [Fact]
+    public async Task FileTransfer_UploadsSmallAndChunkedFilesThenDownloadsExactBytes()
+    {
+        await using var isolated = await IsolatedApiEnvironment.StartAsync(IsolatedApiMode.EmptyAdmin);
+        var scratch = Directory.CreateTempSubdirectory("pim-file-transfer-");
+        try
+        {
+            var api = new ApiClient();
+            api.SetBaseUrl(isolated.ApiBaseUrl);
+            var auth = new AuthService(api, Path.Combine(scratch.FullName, "files-token.json"))
+            {
+                ServerUrl = isolated.ApiBaseUrl,
+            };
+            Assert.True(await auth.LoginAsync(isolated.AdminUsername, isolated.AdminPassword));
+            var provider = Assert.Single((await api.GetFileProvidersAsync())!.Data!, item => item.Provider == "local");
+            var providerId = Guid.Parse(provider.Id);
+
+            var smallBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(4096);
+            var smallPath = Path.Combine(scratch.FullName, "small-upload.bin");
+            await File.WriteAllBytesAsync(smallPath, smallBytes);
+            var smallItem = await FileTransferClient.UploadAsync(api, providerId, "/", smallPath);
+            Assert.Equal((long?)smallBytes.Length, smallItem.Size);
+            await using (var downloaded = new MemoryStream())
+            {
+                await FileTransferClient.DownloadAsync(api, Guid.Parse(smallItem.Id), downloaded, smallBytes.Length);
+                Assert.Equal(System.Security.Cryptography.SHA256.HashData(smallBytes),
+                    System.Security.Cryptography.SHA256.HashData(downloaded.ToArray()));
+            }
+            await using (var rejectedDownload = new MemoryStream())
+            {
+                await Assert.ThrowsAsync<IOException>(() => FileTransferClient.DownloadAsync(
+                    api, Guid.Parse(smallItem.Id), rejectedDownload, smallBytes.Length,
+                    expectedSha256: new string('0', 64)));
+            }
+
+            var largeBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(10 * 1024 * 1024 + 37);
+            var largePath = Path.Combine(scratch.FullName, "large-upload.bin");
+            await File.WriteAllBytesAsync(largePath, largeBytes);
+            var largeItem = await FileTransferClient.UploadAsync(api, providerId, "/", largePath);
+            Assert.Equal((long?)largeBytes.Length, largeItem.Size);
+            await using (var downloaded = new MemoryStream())
+            {
+                await FileTransferClient.DownloadAsync(api, Guid.Parse(largeItem.Id), downloaded, largeBytes.Length);
+                Assert.Equal(System.Security.Cryptography.SHA256.HashData(largeBytes),
+                    System.Security.Cryptography.SHA256.HashData(downloaded.ToArray()));
+            }
+        }
+        finally
+        {
+            scratch.Delete(recursive: true);
+        }
     }
 
     [Fact]
