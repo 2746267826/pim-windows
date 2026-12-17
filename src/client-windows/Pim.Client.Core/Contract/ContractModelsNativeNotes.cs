@@ -1113,33 +1113,36 @@ public sealed class NoteDerivedMutationDtoApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
+/// <summary>OpenAPI schema NoteDerivedStepDisplayKind (response).</summary>
+/// <summary>
+/// 契约枚举 <c>NoteDerivedStepDisplayKind</c>：wire 值由生成 converter 精确往返。
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum NoteDerivedStepDisplayKind
+{
+    ImageEvidence,
+    RecordSynthesis,
+    AnalysisSynthesis,
+}
+
 /// <summary>OpenAPI schema NoteDerivedStepDto (response).</summary>
 public sealed class NoteDerivedStepDto
 {
     /// <summary>契约字段 <c>attempts</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("attempts")]
     public required System.Collections.Generic.List<NoteDerivedAttemptDto> Attempts { get; set; }
+    /// <summary>契约字段 <c>dependsOn</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("dependsOn")]
+    public required System.Collections.Generic.List<string> DependsOn { get; set; }
     /// <summary>契约字段 <c>key</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("key")]
     public required string Key { get; set; }
     /// <summary>契约字段 <c>kind</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("kind")]
-    public required NoteDerivedStepKind Kind { get; set; }
+    public required NoteDerivedStepDisplayKind Kind { get; set; }
     /// <summary>契约字段 <c>status</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("status")]
     public required string Status { get; set; }
-}
-
-/// <summary>OpenAPI schema NoteDerivedStepKind (response).</summary>
-/// <summary>
-/// 契约枚举 <c>NoteDerivedStepKind</c>：wire 值由生成 converter 精确往返。
-/// </summary>
-[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
-public enum NoteDerivedStepKind
-{
-    ImageEvidence,
-    RecordSynthesis,
-    AnalysisSynthesis,
 }
 
 /// <summary>OpenAPI schema NoteDerivedStepsDto (response).</summary>
