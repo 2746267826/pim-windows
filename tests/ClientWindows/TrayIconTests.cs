@@ -11,6 +11,7 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
+using Pim.Client.App.Services;
 using Pim.Client.App.Tests;
 using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
@@ -266,6 +267,9 @@ public sealed class TrayWorkbenchLifecycleTests(WpfApplicationFixture wpf, Xunit
             using var provider = new ServiceCollection()
                 .AddSingleton(api)
                 .AddSingleton(new AuthService(api, Path.Combine(root.FullName, "token.json")))
+                .AddSingleton(new FileTransferQueueStore(
+                    Path.Combine(root.FullName, "file-transfers.bin"),
+                    new TestTokenProtector()))
                 .AddSingleton(new CalendarTaskService(api))
                 .BuildServiceProvider();
             var property = typeof(App).GetProperty(nameof(App.Services))!;
@@ -362,6 +366,16 @@ public sealed class TrayWorkbenchLifecycleTests(WpfApplicationFixture wpf, Xunit
                 root.Delete(true);
             }
         });
+
+    private sealed class TestTokenProtector : ITokenProtector
+    {
+        public bool CanProtect => true;
+        public bool ShouldMigratePlaintext => false;
+
+        public byte[] Protect(byte[] plaintext) => plaintext.ToArray();
+
+        public byte[] Unprotect(byte[] payload) => payload.ToArray();
+    }
 
     private sealed class NoNetworkHandler : HttpMessageHandler
     {
