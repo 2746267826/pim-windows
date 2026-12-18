@@ -13,6 +13,7 @@ public sealed class CalendarTaskServiceTests
     private const string CalendarId = "11111111-1111-1111-1111-111111111111";
     private const string TaskId = "33333333-3333-3333-3333-333333333333";
     private const string TaskBookId = "44444444-4444-4444-4444-444444444444";
+    private const string SecondTaskId = "55555555-5555-5555-5555-555555555555";
 
     [Fact]
     public async Task AgendaAndTaskWorkspaceUseTypedContractReads()
@@ -124,6 +125,28 @@ public sealed class CalendarTaskServiceTests
                 "?page=1&pageSize=200",
             ],
             taskQueries);
+    }
+
+    [Fact]
+    public async Task TaskWorkspaceCanLoadEveryPageForTheTodayCollection()
+    {
+        var handler = new PlannerHandler(totalTaskPages: 2);
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-planner-token");
+        var service = new CalendarTaskService(api);
+
+        var workspace = await service.GetTaskWorkspaceAsync(
+            statuses: ["NEEDS-ACTION", "IN-PROCESS"],
+            loadAllPages: true);
+
+        Assert.Equal([TaskId, SecondTaskId], workspace.Tasks.Items.Select(task => task.Id));
+        Assert.Equal(2, workspace.Tasks.TotalCount);
+        Assert.Equal(
+            [
+                "?status=NEEDS-ACTION&status=IN-PROCESS&page=1&pageSize=200",
+                "?status=NEEDS-ACTION&status=IN-PROCESS&page=2&pageSize=200",
+            ],
+            handler.Calls.Where(call => call.Path == "/api/v1/calendar/tasks").Select(call => call.Query));
     }
 
     [Fact]
@@ -267,6 +290,36 @@ public sealed class CalendarTaskServiceTests
     }
 
     [Fact]
+    public async Task CompletionReadsBackAndConfirmsWhenTheUpdateResponseIsLost()
+    {
+        var handler = new PlannerHandler(loseTaskUpdateResponseAfterApplying: true);
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-planner-token");
+        var service = new CalendarTaskService(api);
+
+        var completed = await service.SetTaskCompletedWithReadbackAsync(Guid.Parse(TaskId));
+
+        Assert.Equal("COMPLETED", completed.Status);
+        Assert.Equal(100, completed.PercentComplete);
+        Assert.Equal(
+            [HttpMethod.Put.Method, HttpMethod.Get.Method],
+            handler.Calls.Where(call => call.Path == "/api/v1/calendar/tasks")
+                .Select(call => call.Method));
+    }
+
+    [Fact]
+    public async Task CompletionResultStaysUnknownWhenReadbackAlsoFails()
+    {
+        var handler = new PlannerHandler(failTaskUpdate: true, failTaskReadback: true);
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-planner-token");
+        var service = new CalendarTaskService(api);
+
+        await Assert.ThrowsAsync<TaskCompletionResultUnknownException>(() =>
+            service.SetTaskCompletedWithReadbackAsync(Guid.Parse(TaskId)));
+    }
+
+    [Fact]
     public async Task RetryingTheSameDraftReusesTheSuppliedOperationId()
     {
         var handler = new PlannerHandler(failFirstEvent: true);
@@ -344,10 +397,14 @@ public sealed class CalendarTaskServiceTests
         string? updateTaskId = null,
         string? eventOperationId = null,
         bool failFirstEvent = false,
-        bool failTaskUpdate = false) : HttpMessageHandler
+        bool failTaskUpdate = false,
+        bool loseTaskUpdateResponseAfterApplying = false,
+        bool failTaskReadback = false,
+        int totalTaskPages = 1) : HttpMessageHandler
     {
         public List<(string Method, string Path, string Query, string? Body)> Calls { get; } = [];
         private bool _eventFailed;
+        private bool _taskUpdateResponseLost;
         private readonly JsonObject _task = new()
         {
             ["id"] = TaskId,
@@ -362,6 +419,18 @@ public sealed class CalendarTaskServiceTests
             ["isInbox"] = false,
             ["percentComplete"] = 0,
             ["uid"] = "task-1",
+            ["subTasks"] = new JsonArray(),
+        };
+        private readonly JsonObject _secondTask = new()
+        {
+            ["id"] = SecondTaskId,
+            ["title"] = "第二页任务",
+            ["status"] = "NEEDS-ACTION",
+            ["priority"] = 4,
+            ["sortOrder"] = 1,
+            ["isInbox"] = false,
+            ["percentComplete"] = 0,
+            ["uid"] = "task-2",
             ["subTasks"] = new JsonArray(),
         };
 
@@ -490,20 +559,34 @@ public sealed class CalendarTaskServiceTests
                         _task[field.Key] = field.Value?.DeepClone();
                     if (updateTaskId is not null)
                         _task["id"] = updateTaskId;
+                    if (loseTaskUpdateResponseAfterApplying && !_taskUpdateResponseLost)
+                    {
+                        _taskUpdateResponseLost = true;
+                        throw new HttpRequestException("服务器已处理请求，但响应连接中断。");
+                    }
                 }
 
                 if (request.Method == HttpMethod.Get)
                 {
+                    if (failTaskReadback)
+                        return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+
+                    var page = int.Parse(
+                        request.RequestUri.Query.TrimStart('?').Split('&')
+                            .Single(value => value.StartsWith("page=", StringComparison.Ordinal))
+                            .AsSpan(5),
+                        System.Globalization.CultureInfo.InvariantCulture);
+                    var taskJson = page == 1 ? _task.ToJsonString() : _secondTask.ToJsonString();
                     return Json(
                         $$"""
                         {
                           "code": 0,
                           "data": {
-                            "items": [{{_task.ToJsonString()}}],
-                            "page": 1,
+                            "items": [{{taskJson}}],
+                            "page": {{page}},
                             "pageSize": 200,
-                            "totalCount": 1,
-                            "totalPages": 1
+                            "totalCount": {{totalTaskPages}},
+                            "totalPages": {{totalTaskPages}}
                           },
                           "message": "ok",
                           "timestamp": "2026-11-01T00:00:00Z"

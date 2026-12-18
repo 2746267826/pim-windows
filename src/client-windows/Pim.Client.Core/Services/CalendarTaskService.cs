@@ -10,6 +10,13 @@ public sealed record TaskWorkspace(
     IReadOnlyList<TaskBookDto> TaskBooks,
     TaskResponsePagedResult Tasks);
 
+public sealed class TaskCompletionResultUnknownException(
+    Exception updateError,
+    Exception readbackError)
+    : Exception(
+        "任务完成请求的结果暂时无法确认。请刷新任务列表后核对状态。",
+        new AggregateException(updateError, readbackError));
+
 /// <summary>Typed native calendar and task operations backed by the frozen contract.</summary>
 public sealed class CalendarTaskService(ApiClient api)
 {
@@ -56,7 +63,8 @@ public sealed class CalendarTaskService(ApiClient api)
         IReadOnlyList<string?>? statuses = null,
         DateTimeOffset? dueFrom = null,
         DateTimeOffset? dueTo = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool loadAllPages = false)
     {
         using var scope = _api.BeginOperationScope();
         var booksResponse = await _api.GetTaskBooksAsync(cancellationToken).ConfigureAwait(false)
@@ -66,21 +74,39 @@ public sealed class CalendarTaskService(ApiClient api)
             booksResponse.Message,
             booksResponse.Data) ?? [];
 
-        var tasksResponse = await _api.GetTasksAsync(
-            search: search,
-            calendarId: calendarId,
-            status: status,
-            statuses: statuses,
-            dueFrom: dueFrom,
-            dueTo: dueTo,
-            pageSize: 200,
-            ct: cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidDataException("服务器没有返回任务。");
-        var tasks = RequireResponse(
-            tasksResponse.Code,
-            tasksResponse.Message,
-            tasksResponse.Data);
+        var tasks = await GetTaskPagesAsync(
+            search,
+            status,
+            calendarId,
+            statuses,
+            dueFrom,
+            dueTo,
+            loadAllPages,
+            cancellationToken).ConfigureAwait(false);
         return new TaskWorkspace(books, tasks);
+    }
+
+    public async Task<TaskResponse?> GetTaskByIdAsync(
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        if (taskId == Guid.Empty)
+            throw new ArgumentException("任务标识不能为空。", nameof(taskId));
+
+        using var scope = _api.BeginOperationScope();
+        for (var page = 1; ; page++)
+        {
+            var response = await _api.GetTasksAsync(
+                page: page,
+                pageSize: 200,
+                ct: cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidDataException("服务器没有返回任务。");
+            var result = RequireResponse(response.Code, response.Message, response.Data);
+            var task = result.Items.FirstOrDefault(item =>
+                string.Equals(item.Id, taskId.ToString("D"), StringComparison.OrdinalIgnoreCase));
+            if (task is not null || page >= result.TotalPages)
+                return task;
+        }
     }
 
     public async Task<EventResponse> CreateEventAsync(
@@ -183,6 +209,119 @@ public sealed class CalendarTaskService(ApiClient api)
         }
 
         return task;
+    }
+
+    public async Task<TaskResponse> SetTaskCompletedWithReadbackAsync(
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await SetTaskCompletedAsync(taskId, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception updateError) when (IsUnknownCompletionResult(updateError, cancellationToken))
+        {
+            TaskResponse? current;
+            try
+            {
+                current = await GetTaskByIdAsync(taskId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception readbackError) when (readbackError is not OperationCanceledException)
+            {
+                throw new TaskCompletionResultUnknownException(updateError, readbackError);
+            }
+
+            if (current is not null
+                && string.Equals(current.Status, "COMPLETED", StringComparison.Ordinal)
+                && current.PercentComplete == 100)
+            {
+                return current;
+            }
+
+            if (current is null
+                || string.Equals(current.Status, "COMPLETED", StringComparison.Ordinal))
+            {
+                throw new TaskCompletionResultUnknownException(
+                    updateError,
+                    new InvalidDataException("回读没有确认任务状态与完成度均已更新。"));
+            }
+
+            throw;
+        }
+    }
+
+    private async Task<TaskResponsePagedResult> GetTaskPagesAsync(
+        string? search,
+        string? status,
+        Guid? calendarId,
+        IReadOnlyList<string?>? statuses,
+        DateTimeOffset? dueFrom,
+        DateTimeOffset? dueTo,
+        bool loadAllPages,
+        CancellationToken cancellationToken)
+    {
+        var firstPage = await GetTaskPageAsync(
+            search, status, calendarId, statuses, dueFrom, dueTo, 1, cancellationToken)
+            .ConfigureAwait(false);
+        if (!loadAllPages || firstPage.TotalPages <= 1)
+            return firstPage;
+
+        var items = new List<TaskResponse>(firstPage.Items);
+        for (var page = 2; page <= firstPage.TotalPages; page++)
+        {
+            var result = await GetTaskPageAsync(
+                search, status, calendarId, statuses, dueFrom, dueTo, page, cancellationToken)
+                .ConfigureAwait(false);
+            items.AddRange(result.Items);
+        }
+
+        return new TaskResponsePagedResult
+        {
+            Items = items,
+            Page = 1,
+            PageSize = items.Count == 0 ? firstPage.PageSize : items.Count,
+            TotalCount = firstPage.TotalCount,
+            TotalPages = 1,
+        };
+    }
+
+    private async Task<TaskResponsePagedResult> GetTaskPageAsync(
+        string? search,
+        string? status,
+        Guid? calendarId,
+        IReadOnlyList<string?>? statuses,
+        DateTimeOffset? dueFrom,
+        DateTimeOffset? dueTo,
+        int page,
+        CancellationToken cancellationToken)
+    {
+        var response = await _api.GetTasksAsync(
+            search: search,
+            calendarId: calendarId,
+            status: status,
+            statuses: statuses,
+            dueFrom: dueFrom,
+            dueTo: dueTo,
+            page: page,
+            pageSize: 200,
+            ct: cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidDataException("服务器没有返回任务。");
+        return RequireResponse(response.Code, response.Message, response.Data);
+    }
+
+    private static bool IsUnknownCompletionResult(Exception error, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+            return false;
+
+        return error switch
+        {
+            TaskCanceledException => true,
+            HttpRequestException { StatusCode: null } => true,
+            HttpRequestException { StatusCode: { } statusCode } =>
+                statusCode == System.Net.HttpStatusCode.RequestTimeout || (int)statusCode >= 500,
+            _ => false,
+        };
     }
 
     private static T RequireResponse<T>(int code, string message, T? data)

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using Pim.Client.App;
@@ -69,46 +70,110 @@ public sealed class NativeTodayWindowTests(WpfApplicationFixture wpf)
     }
 
     [Fact]
-    public void SelectOpenTasksOrdersByDueThenDescendingPriorityThenStableId()
+    public void SelectOpenTasksIncludesTodayStartsAndDueTimesPlusOverdueAndDeduplicates()
     {
-        var due = new DateTimeOffset(2026, 11, 25, 18, 0, 0, TimeSpan.FromHours(8));
-        var (start, end) = NativeTodayWindow.GetBusinessDayRange(due);
+        var now = new DateTimeOffset(2026, 11, 25, 12, 0, 0, TimeSpan.FromHours(8));
+        var (start, end) = NativeTodayWindow.GetBusinessDayRange(now);
         var tasks = new[]
         {
-            Task("later", "NEEDS-ACTION", 9, due.AddMinutes(1)),
-            Task("low", "NEEDS-ACTION", 1, due),
-            Task("normal-b", "NEEDS-ACTION", 5, due, title: "Alpha"),
-            Task("normal-a", "NEEDS-ACTION", 5, due, title: "Zulu"),
-            Task("high", "NEEDS-ACTION", 9, due.ToUniversalTime()),
-            Task("earlier", "IN-PROCESS", 1, due.AddMinutes(-1)),
+            Task("started", "NEEDS-ACTION", 3, null, start: start.AddHours(2)),
+            Task("due-today", "NEEDS-ACTION", 5, now.AddHours(2)),
+            Task("overdue", "IN-PROCESS", 1, start.AddHours(-1)),
+            Task("today-past-due", "NEEDS-ACTION", 2, now.AddHours(-1)),
+            Task("future", "NEEDS-ACTION", 9, end.AddHours(2)),
+            Task("future-start", "NEEDS-ACTION", 9, null, start: end),
+            Task("completed", "COMPLETED", 9, start.AddHours(-1)),
+            Task("cancelled", "CANCELLED", 9, start.AddHours(-1)),
+            Task("overdue", "IN-PROCESS", 1, start.AddHours(-1), title: "duplicate"),
         };
 
-        var selected = NativeTodayWindow.SelectOpenTasks(tasks, start, end);
+        var selected = NativeTodayWindow.SelectOpenTasks(
+            tasks, start, end, now, NativeTodayWindow.TodayTaskSortMode.Due);
 
         Assert.Equal(
-            ["earlier", "high", "normal-a", "normal-b", "low", "later"],
+            ["overdue", "today-past-due", "due-today", "started"],
             selected.Select(task => task.Id));
     }
 
     [Fact]
-    public void SelectOpenTasksExcludesTerminalTasksAndUsesHalfOpenBeijingDay()
+    public void TodaySortsFullCollectionBeforeTakingPreviewAndPersistsSelection()
+    {
+        var now = new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.FromHours(8));
+        var (start, end) = NativeTodayWindow.GetBusinessDayRange(now);
+        var tasks = Enumerable.Range(0, NativeTodayWindow.TaskPreviewLimit + 2)
+            .Select(index => Task(
+                $"task-{index:D2}",
+                "NEEDS-ACTION",
+                index + 1,
+                now.AddHours(index)))
+            .ToArray();
+        var dueSorted = NativeTodayWindow.SelectOpenTasks(
+            tasks, start, end, now, NativeTodayWindow.TodayTaskSortMode.Due);
+        var prioritySorted = NativeTodayWindow.SelectOpenTasks(
+            tasks, start, end, now, NativeTodayWindow.TodayTaskSortMode.Priority);
+
+        Assert.Equal(tasks.Length, dueSorted.Count);
+        Assert.Equal(tasks.Length, prioritySorted.Count);
+        Assert.Equal(
+            ["task-00", "task-01", "task-02", "task-03", "task-04", "task-05"],
+            NativeTodayWindow.SelectTaskPreview(dueSorted, showAll: false).Select(task => task.Id));
+        Assert.Equal(
+            ["task-07", "task-06", "task-05", "task-04", "task-03", "task-02"],
+            NativeTodayWindow.SelectTaskPreview(prioritySorted, showAll: false).Select(task => task.Id));
+        Assert.Equal(tasks.Length, NativeTodayWindow.SelectTaskPreview(dueSorted, showAll: true).Count);
+
+        wpf.Run(() =>
+        {
+            var api = new ApiClient();
+            var auth = new AuthService(api, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+            var preferences = new DaemonConfig { TodayTaskSortMode = "Priority" };
+            var today = new NativeTodayWindow(new CalendarTaskService(api), auth, api, preferences);
+            try
+            {
+                Assert.Equal("优先级", today.TaskSortBox.SelectedItem);
+                today.TaskSortBox.SelectedItem = "截止时间";
+                Assert.Equal("Due", preferences.TodayTaskSortMode);
+                var reloaded = JsonSerializer.Deserialize<DaemonConfig>(
+                    JsonSerializer.Serialize(preferences));
+                Assert.Equal("Due", reloaded!.TodayTaskSortMode);
+            }
+            finally
+            {
+                today.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void SelectOpenTasksUsesBeijingHalfOpenEndAndBothSortTieBreakers()
     {
         var atFour = new DateTimeOffset(2026, 11, 25, 4, 0, 0, TimeSpan.FromHours(8));
         var nextFour = atFour.AddDays(1);
+        var now = atFour.AddHours(8);
         var (start, end) = NativeTodayWindow.GetBusinessDayRange(atFour);
         var tasks = new[]
         {
             Task("previous", "NEEDS-ACTION", 9, atFour.AddTicks(-1)),
-            Task("start", "NEEDS-ACTION", 1, atFour),
-            Task("done", "COMPLETED", 9, atFour),
-            Task("cancelled", "CANCELLED", 9, atFour),
+            Task("same-low", "NEEDS-ACTION", 1, atFour.AddHours(1)),
+            Task("same-high", "NEEDS-ACTION", 9, atFour.AddHours(1)),
+            Task("tie-b", "NEEDS-ACTION", 9, atFour.AddHours(1), title: "Alpha"),
+            Task("tie-a", "NEEDS-ACTION", 9, atFour.AddHours(1), title: "Zulu"),
             Task("last", "IN-PROCESS", 9, nextFour.AddTicks(-1)),
-            Task("next", "NEEDS-ACTION", 9, nextFour),
+            Task("end", "NEEDS-ACTION", 9, nextFour),
+            Task("next", "NEEDS-ACTION", 9, nextFour.AddHours(1)),
+            Task("end-start", "NEEDS-ACTION", 9, null, start: nextFour),
         };
 
-        var selected = NativeTodayWindow.SelectOpenTasks(tasks, start, end);
-
-        Assert.Equal(["start", "last"], selected.Select(task => task.Id));
+        Assert.Equal(
+            ["previous", "same-high", "tie-a", "tie-b", "same-low", "last"],
+            NativeTodayWindow.SelectOpenTasks(
+                tasks, start, end, now, NativeTodayWindow.TodayTaskSortMode.Due)
+                .Select(task => task.Id));
+        Assert.Equal(
+            ["previous", "same-high", "tie-a", "tie-b", "last", "same-low"],
+            NativeTodayWindow.SelectOpenTasks(
+                tasks, start, end, now, NativeTodayWindow.TodayTaskSortMode.Priority)
+                .Select(task => task.Id));
     }
 
     [Fact]
@@ -167,11 +232,13 @@ public sealed class NativeTodayWindowTests(WpfApplicationFixture wpf)
         }
 
         Assert.Contains("GetTaskWorkspaceAsync(", code, StringComparison.Ordinal);
-        Assert.Contains("dueFrom: _dayStart", code, StringComparison.Ordinal);
-        Assert.Contains("dueTo: _dayEnd", code, StringComparison.Ordinal);
+        Assert.Contains("loadAllPages: true", code, StringComparison.Ordinal);
+        Assert.Contains("IsInTodayOrOverdue", code, StringComparison.Ordinal);
+        Assert.Contains("TaskPreviewLimit = 6", code, StringComparison.Ordinal);
+        Assert.Contains("· 逾期", code, StringComparison.Ordinal);
         Assert.Contains("GetAgendaAsync(_dayStart, _dayEnd)", code, StringComparison.Ordinal);
         Assert.Contains("CreateTaskAsync(", code, StringComparison.Ordinal);
-        Assert.Contains("SetTaskCompletedAsync(", code, StringComparison.Ordinal);
+        Assert.Contains("SetTaskCompletedWithReadbackAsync(", code, StringComparison.Ordinal);
         Assert.Contains("ExternalScopeChanged", code, StringComparison.Ordinal);
         Assert.Contains("今天没有待办任务", code, StringComparison.Ordinal);
         Assert.Contains("今天暂无日程", code, StringComparison.Ordinal);
@@ -179,6 +246,20 @@ public sealed class NativeTodayWindowTests(WpfApplicationFixture wpf)
         Assert.Contains("读取今日日程失败", code, StringComparison.Ordinal);
         Assert.DoesNotContain("EmbeddedWebViewHost", code, StringComparison.Ordinal);
         Assert.DoesNotContain("Process.Start", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TodayAndPlannerResolveUnknownCompletionResultsByReadback()
+    {
+        var todayCode = ReadRepoFile(
+            "src", "client-windows", "Pim.Client.App", "NativeTodayWindow.xaml.cs");
+        var plannerCode = ReadRepoFile(
+            "src", "client-windows", "Pim.Client.App", "NativePlannerWindow.xaml.cs");
+
+        Assert.Contains("SetTaskCompletedWithReadbackAsync(taskId)", todayCode, StringComparison.Ordinal);
+        Assert.Contains("TaskCompletionResultUnknownException", todayCode, StringComparison.Ordinal);
+        Assert.Contains("SetTaskCompletedWithReadbackAsync(taskId)", plannerCode, StringComparison.Ordinal);
+        Assert.Contains("TaskCompletionResultUnknownException", plannerCode, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -425,8 +506,9 @@ public sealed class NativeTodayWindowTests(WpfApplicationFixture wpf)
         string id,
         string status,
         int priority,
-        DateTimeOffset due,
-        string? title = null)
+        DateTimeOffset? due,
+        string? title = null,
+        DateTimeOffset? start = null)
         => new()
         {
             Id = id,
@@ -437,6 +519,7 @@ public sealed class NativeTodayWindowTests(WpfApplicationFixture wpf)
             Uid = title ?? id,
             IsInbox = false,
             Due = due,
+            DtStart = start,
             SubTasks = [],
         };
 

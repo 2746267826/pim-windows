@@ -482,7 +482,7 @@ public partial class NativePlannerWindow : Window
         TaskListStateText.Text = "正在更新任务…";
         try
         {
-            var updated = await _planner.SetTaskCompletedAsync(taskId);
+            var updated = await _planner.SetTaskCompletedWithReadbackAsync(taskId);
             if (_closed || account != CurrentAccount())
             {
                 return;
@@ -495,7 +495,10 @@ public partial class NativePlannerWindow : Window
         {
             if (!_closed && account == CurrentAccount())
             {
-                TaskListStateText.Text = "标记任务完成失败。";
+                TaskListStateText.Text = ex is TaskCompletionResultUnknownException
+                    ? "完成结果暂时无法确认；请刷新任务列表后核对状态。"
+                    : "标记任务完成失败。";
+                Services.Logger.Error("原生任务完成操作失败或结果未知。", ex);
                 ShowFailure("完成任务失败", ex);
             }
         }

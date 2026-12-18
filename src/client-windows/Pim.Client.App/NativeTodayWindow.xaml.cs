@@ -10,15 +10,24 @@ namespace Pim.Client.App;
 
 public partial class NativeTodayWindow : Window
 {
+    internal const int TaskPreviewLimit = 6;
+
     private readonly CalendarTaskService _planner;
     private readonly AuthService _auth;
     private readonly ApiClient _api;
+    private readonly DaemonConfig? _taskSortPreferencesOverride;
     private readonly NativePlannerUiState _eventUi = new();
     private readonly NativePlannerUiState _taskUi = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private IReadOnlyList<TaskResponse> _loadedTasks = [];
+    private TodayTaskRow[] _taskRows = [];
+    private PlannerDataFence _taskFence;
+    private TodayTaskSortMode _taskSortMode = TodayTaskSortMode.Due;
     private DateTimeOffset _dayStart;
     private DateTimeOffset _dayEnd;
     private bool _suppressSelection;
+    private bool _suppressTaskSortChanged;
+    private bool _showAllTasks;
     private bool _taskRetainedStale;
     private bool _eventRetainedStale;
     private bool _closed;
@@ -34,13 +43,22 @@ public partial class NativeTodayWindow : Window
     internal NativeTodayWindow(
         CalendarTaskService planner,
         AuthService auth,
-        ApiClient api)
+        ApiClient api,
+        DaemonConfig? taskSortPreferencesOverride = null)
     {
         InitializeComponent();
         _planner = planner;
         _auth = auth;
         _api = api;
+        _taskSortPreferencesOverride = taskSortPreferencesOverride;
         _api.ExternalScopeChanged += OnExternalScopeChanged;
+
+        var preferences = taskSortPreferencesOverride ?? DaemonConfig.Load();
+        _taskSortMode = ParseTaskSortMode(preferences.TodayTaskSortMode);
+        _suppressTaskSortChanged = true;
+        TaskSortBox.ItemsSource = new[] { "截止时间", "优先级" };
+        TaskSortBox.SelectedItem = TaskSortLabel(_taskSortMode);
+        _suppressTaskSortChanged = false;
 
         TaskPriorityBox.ItemsSource = Enumerable.Range(1, 9).ToArray();
         TaskPriorityBox.SelectedItem = 5;
@@ -54,6 +72,32 @@ public partial class NativeTodayWindow : Window
 
     private async void OnRefresh(object sender, RoutedEventArgs e)
         => await RefreshTodayAsync();
+
+    private void OnTaskSortChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressTaskSortChanged || TaskSortBox.SelectedItem is not string selectedLabel)
+        {
+            return;
+        }
+
+        var selectedMode = selectedLabel == "优先级"
+            ? TodayTaskSortMode.Priority
+            : TodayTaskSortMode.Due;
+        _taskSortMode = selectedMode;
+        SaveTaskSortMode(selectedMode);
+        if (_loadedTasks.Count > 0)
+        {
+            var selectedTaskId = (TaskList.SelectedItem as TodayTaskRow)?.Task.Id;
+            RebuildTaskRows(selectedTaskId);
+        }
+    }
+
+    private void OnToggleTaskExpansion(object sender, RoutedEventArgs e)
+    {
+        _showAllTasks = !_showAllTasks;
+        var selectedTaskId = (TaskList.SelectedItem as TodayTaskRow)?.Task.Id;
+        ApplyTaskRows(selectedTaskId);
+    }
 
     internal async Task RefreshTodayAsync()
     {
@@ -121,8 +165,8 @@ public partial class NativeTodayWindow : Window
         {
             TaskListStateText.Text = "正在读取今日任务…";
             var workspace = await _planner.GetTaskWorkspaceAsync(
-                dueFrom: _dayStart,
-                dueTo: _dayEnd);
+                statuses: ["NEEDS-ACTION", "IN-PROCESS"],
+                loadAllPages: true);
             if (_closed || !_taskUi.IsLoadCurrent(generation, account)
                 || account != CurrentAccount()
                 || !_taskUi.CommitLoad(generation, account))
@@ -131,35 +175,13 @@ public partial class NativeTodayWindow : Window
             }
 
             var fence = new PlannerDataFence(generation, account);
-            _suppressSelection = true;
-            try
-            {
-                _taskRetainedStale = false;
-                ApplyTaskBooks(workspace.TaskBooks, fence);
-                var rows = SelectOpenTasks(workspace.Tasks.Items, _dayStart, _dayEnd)
-                    .Select(item => new TodayTaskRow(item, fence))
-                    .ToArray();
-                TaskList.ItemsSource = rows;
-                var restoredIndex = FindRestoredSelectionIndex(rows, row => row.Task.Id, priorSelectedTaskId);
-                TaskList.SelectedItem = restoredIndex >= 0 ? rows[restoredIndex] : null;
-                TaskDetailText.Text = restoredIndex >= 0
-                    ? BuildTaskDetail(rows[restoredIndex].Task)
-                    : "选择任务查看详情。";
-                if (restoredIndex >= 0)
-                {
-                    CompleteTaskButton.IsEnabled = IsOpenTask(rows[restoredIndex].Task);
-                }
-
-                TaskSummaryText.Text = $"今日任务：{rows.Length} 个待办";
-                TaskListStateText.Text = rows.Length == 0
-                    ? "今天没有待办任务。可以在下方快速新建一个今日任务。"
-                    : $"今天有 {rows.Length} 个待办任务。";
-                CreateTaskButton.IsEnabled = true;
-            }
-            finally
-            {
-                _suppressSelection = false;
-            }
+            _taskRetainedStale = false;
+            ApplyTaskBooks(workspace.TaskBooks, fence);
+            _taskFence = fence;
+            _loadedTasks = SelectOpenTasks(
+                workspace.Tasks.Items, _dayStart, _dayEnd, DateTimeOffset.Now, _taskSortMode);
+            RebuildTaskRows(priorSelectedTaskId);
+            CreateTaskButton.IsEnabled = true;
 
             return true;
         }
@@ -527,7 +549,7 @@ public partial class NativeTodayWindow : Window
         TaskListStateText.Text = "正在更新任务…";
         try
         {
-            var updated = await _planner.SetTaskCompletedAsync(taskId);
+            var updated = await _planner.SetTaskCompletedWithReadbackAsync(taskId);
             if (_closed || account != CurrentAccount())
             {
                 return;
@@ -542,7 +564,10 @@ public partial class NativeTodayWindow : Window
         {
             if (!_closed && account == CurrentAccount())
             {
-                TaskListStateText.Text = "标记任务完成失败。";
+                TaskListStateText.Text = ex is TaskCompletionResultUnknownException
+                    ? "完成结果暂时无法确认；请刷新任务列表后核对状态。"
+                    : "标记任务完成失败。";
+                Services.Logger.Error("今日任务完成操作失败或结果未知。", ex);
                 ShowFailure("完成任务失败", ex);
             }
         }
@@ -577,6 +602,10 @@ public partial class NativeTodayWindow : Window
     private void ClearTaskUi(string state)
     {
         _taskRetainedStale = false;
+        _loadedTasks = [];
+        _taskRows = [];
+        _showAllTasks = false;
+        TaskExpandButton.Visibility = Visibility.Collapsed;
         _suppressSelection = true;
         try
         {
@@ -696,14 +725,116 @@ public partial class NativeTodayWindow : Window
     internal static IReadOnlyList<TaskResponse> SelectOpenTasks(
         IEnumerable<TaskResponse> tasks,
         DateTimeOffset dayStart,
-        DateTimeOffset dayEnd)
-        => tasks
+        DateTimeOffset dayEnd,
+        DateTimeOffset now,
+        TodayTaskSortMode sortMode)
+    {
+        var matchingTasks = tasks
             .Where(IsOpenTask)
-            .Where(task => task.Due is { } due && due >= dayStart && due < dayEnd)
-            .OrderBy(task => task.Due ?? DateTimeOffset.MaxValue)
-            .ThenByDescending(task => task.Priority)
-            .ThenBy(task => task.Id, StringComparer.Ordinal)
+            .Where(task => IsInTodayOrOverdue(task, dayStart, dayEnd, now))
+            .GroupBy(task => task.Id, StringComparer.Ordinal)
+            .Select(group => group.First());
+
+        return sortMode switch
+        {
+            TodayTaskSortMode.Priority => matchingTasks
+                .OrderByDescending(task => task.Priority)
+                .ThenBy(task => task.Due ?? DateTimeOffset.MaxValue)
+                .ThenBy(task => task.Id, StringComparer.Ordinal)
+                .ToArray(),
+            _ => matchingTasks
+                .OrderBy(task => task.Due ?? DateTimeOffset.MaxValue)
+                .ThenByDescending(task => task.Priority)
+                .ThenBy(task => task.Id, StringComparer.Ordinal)
+                .ToArray(),
+        };
+    }
+
+    internal static IReadOnlyList<T> SelectTaskPreview<T>(IReadOnlyList<T> sortedTasks, bool showAll)
+        => showAll ? sortedTasks : sortedTasks.Take(TaskPreviewLimit).ToArray();
+
+    private static bool IsInTodayOrOverdue(
+        TaskResponse task,
+        DateTimeOffset dayStart,
+        DateTimeOffset dayEnd,
+        DateTimeOffset now)
+        => (task.DtStart is { } start && start >= dayStart && start < dayEnd)
+           || (task.Due is { } due
+               && ((due >= dayStart && due < dayEnd) || due < now));
+
+    private static TodayTaskSortMode ParseTaskSortMode(string? value)
+        => Enum.TryParse<TodayTaskSortMode>(value, ignoreCase: true, out var mode)
+            && mode is TodayTaskSortMode.Due or TodayTaskSortMode.Priority
+            ? mode
+            : TodayTaskSortMode.Due;
+
+    private static string TaskSortLabel(TodayTaskSortMode mode)
+        => mode == TodayTaskSortMode.Priority ? "优先级" : "截止时间";
+
+    private void SaveTaskSortMode(TodayTaskSortMode mode)
+    {
+        if (_taskSortPreferencesOverride is not null)
+        {
+            _taskSortPreferencesOverride.TodayTaskSortMode = mode.ToString();
+            return;
+        }
+
+        var preferences = DaemonConfig.Load();
+        preferences.TodayTaskSortMode = mode.ToString();
+        if (!preferences.TrySave(out var error))
+        {
+            Services.Logger.Warn($"保存今日任务排序方式失败：{error}");
+        }
+    }
+
+    private void RebuildTaskRows(string? selectedTaskId)
+    {
+        var now = DateTimeOffset.Now;
+        _loadedTasks = SelectOpenTasks(
+            _loadedTasks, _dayStart, _dayEnd, now, _taskSortMode);
+        _taskRows = _loadedTasks
+            .Select(item => new TodayTaskRow(item, _taskFence, now))
             .ToArray();
+        ApplyTaskRows(selectedTaskId);
+    }
+
+    private void ApplyTaskRows(string? selectedTaskId)
+    {
+        var visibleRows = SelectTaskPreview(_taskRows, _showAllTasks).ToArray();
+        _suppressSelection = true;
+        try
+        {
+            TaskList.ItemsSource = visibleRows;
+            var restoredIndex = FindRestoredSelectionIndex(
+                visibleRows, row => row.Task.Id, selectedTaskId);
+            TaskList.SelectedItem = restoredIndex >= 0 ? visibleRows[restoredIndex] : null;
+            TaskDetailText.Text = restoredIndex >= 0
+                ? BuildTaskDetail(visibleRows[restoredIndex].Task)
+                : "选择任务查看详情。";
+            CompleteTaskButton.IsEnabled = restoredIndex >= 0
+                && IsOpenTask(visibleRows[restoredIndex].Task);
+        }
+        finally
+        {
+            _suppressSelection = false;
+        }
+
+        var overdueCount = _taskRows.Count(row => row.IsOverdue);
+        TaskSummaryText.Text = overdueCount == 0
+            ? $"今日任务：{_taskRows.Length} 个待办"
+            : $"今日任务：{_taskRows.Length} 个待办 · {overdueCount} 个逾期";
+        TaskExpandButton.Visibility = _taskRows.Length > TaskPreviewLimit
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        TaskExpandButton.Content = _showAllTasks
+            ? "收起"
+            : $"展开全部（{_taskRows.Length}）";
+        TaskListStateText.Text = _taskRows.Length == 0
+            ? "今天没有待办任务。可以在下方快速新建一个今日任务。"
+            : _taskRows.Length > TaskPreviewLimit && !_showAllTasks
+                ? $"显示前 {TaskPreviewLimit} 项，共 {_taskRows.Length} 项待办。"
+                : $"今天有 {_taskRows.Length} 个待办任务。";
+    }
 
     private static string FormatEventTime(EventResponse item)
     {
@@ -717,9 +848,6 @@ public partial class NativeTodayWindow : Window
 
         return $"{item.DtStart.ToLocalTime():HH:mm} - {item.DtEnd.ToLocalTime():HH:mm}";
     }
-
-    private static string FormatTaskDue(DateTimeOffset? value)
-        => value is null ? "无" : value.Value.ToLocalTime().ToString("HH:mm");
 
     private static string FormatOptional(DateTimeOffset? value)
         => value is null ? "无" : value.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
@@ -736,6 +864,12 @@ public partial class NativeTodayWindow : Window
         _ => status,
     };
 
+    internal enum TodayTaskSortMode
+    {
+        Due,
+        Priority,
+    }
+
     private sealed record TaskBookChoice(
         string Label,
         Guid? Id,
@@ -748,13 +882,17 @@ public partial class NativeTodayWindow : Window
         public override string ToString() => Label;
     }
 
-    private sealed class TodayTaskRow(TaskResponse item, PlannerDataFence fence)
+    private sealed class TodayTaskRow(
+        TaskResponse item,
+        PlannerDataFence fence,
+        DateTimeOffset now)
     {
         public TaskResponse Task { get; } = item;
         public PlannerDataFence Fence { get; } = fence;
-        public string Label => Task.Title;
+        public bool IsOverdue => Task.Due is { } due && due < now;
+        public string DisplayTitle => IsOverdue ? $"{Task.Title} · 逾期" : Task.Title;
         public string Subtitle =>
-            $"{StatusLabel} · 到期 {FormatTaskDue(Task.Due)} · 优先级 {Task.Priority}";
+            $"{StatusLabel} · 到期 {FormatOptional(Task.Due)} · 优先级 {Task.Priority}";
         public string StatusLabel => NativeTodayWindow.StatusLabel(Task.Status);
         public System.Windows.Media.Brush StatusBrush => Task.Status switch
         {
