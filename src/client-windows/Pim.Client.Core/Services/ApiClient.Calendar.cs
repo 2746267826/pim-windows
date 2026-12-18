@@ -8,6 +8,12 @@ using Pim.Client.Core.Contract;
 
 namespace Pim.Client.Core.Services;
 
+public enum TaskUpdateFields
+{
+    All,
+    Completion,
+}
+
 public partial class ApiClient
 {
     /// <summary><c>GET /api/v1/calendar/calendars</c>。</summary>
@@ -143,10 +149,20 @@ public partial class ApiClient
     public Task<TaskResponseApiResponse?> UpdateTaskAsync(
         Guid id,
         UpdateTaskRequest request,
-        CancellationToken ct = default)
-        => SendAsync<TaskResponseApiResponse>(
+        CancellationToken ct = default,
+        TaskUpdateFields fields = TaskUpdateFields.All)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        // The server merges by field presence. Ordinary edits can explicitly clear nullable fields.
+        return SendAsync<TaskResponseApiResponse>(
             ContractOperation.UpdateTask,
             [("id", RequireGuid(id, nameof(id)).ToString("D"))],
-            request ?? throw new ArgumentNullException(nameof(request)),
+            fields switch
+            {
+                TaskUpdateFields.All => request,
+                TaskUpdateFields.Completion => new { request.Status, request.PercentComplete },
+                _ => throw new ArgumentOutOfRangeException(nameof(fields)),
+            },
             ct);
+    }
 }

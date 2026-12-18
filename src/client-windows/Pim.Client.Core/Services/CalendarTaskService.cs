@@ -173,7 +173,8 @@ public sealed class CalendarTaskService(ApiClient api)
                 PercentComplete = 100,
                 Status = UpdateTaskRequestStatus.COMPLETED,
             },
-            cancellationToken).ConfigureAwait(false)
+            cancellationToken,
+            fields: TaskUpdateFields.Completion).ConfigureAwait(false)
             ?? throw new InvalidDataException("服务器没有返回更新后的任务。");
         var task = RequireResponse(response.Code, response.Message, response.Data);
         if (!string.Equals(task.Id, taskId.ToString("D"), StringComparison.OrdinalIgnoreCase))
