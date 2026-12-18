@@ -2157,7 +2157,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     search.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSettledSearchRequestsAsync(window, 1);
                     Assert.Empty(window.SearchItemsForTest);
-                    Assert.Contains("搜索服务请求失败（503", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("搜索服务请求失败（HTTP 503）", window.SearchStatusForTest, StringComparison.Ordinal);
                     var details = Assert.IsType<Expander>(window.FindName("ServerSearchErrorDetails"));
                     Assert.DoesNotContain("关联编号", window.SearchStatusForTest, StringComparison.Ordinal);
                     Assert.True(details.IsVisible);

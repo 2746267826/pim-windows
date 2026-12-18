@@ -17,6 +17,7 @@ public static class Startup
         // Core services
         services.AddSingleton<ApiClient>();
         services.AddSingleton<AuthService>();
+        services.AddSingleton(_ => FileTransferQueueStore.CreateDefault());
         services.AddSingleton(_ => new LocalNoteStore(
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM", "Notes")));
         services.AddSingleton<ServerNoteMaterialBundleBuilder>();

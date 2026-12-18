@@ -332,7 +332,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     Assert.Equal("上传失败", failedRow.StatusSummaryText);
                     Assert.Equal("上传：上传失败", failedRow.UploadStatusText);
                     Assert.Contains("上次上传失败", failedRow.UploadErrorText, StringComparison.Ordinal);
-                    Assert.Contains("网络不可达", failedRow.UploadErrorText, StringComparison.Ordinal);
+                    Assert.Contains("HTTP 503", failedRow.UploadErrorText, StringComparison.Ordinal);
                     Assert.Equal(Visibility.Visible, failedRow.UploadRetryVisibility);
                     Assert.Equal(Visibility.Collapsed, failedRow.UploadCancelVisibility);
                     Assert.Equal(fixedVersionId, failedRow.RetryUploadVersionId);
@@ -345,7 +345,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     Assert.Equal(fixedVersionId, failedBinding.LastVersionId);
                     Assert.NotEqual(Guid.Empty, failedBinding.UploadAttemptId ?? Guid.Empty);
                     Assert.Equal(target.NoteId, failedBinding.NoteId);
-                    Assert.Contains("网络不可达", failedBinding.UploadError, StringComparison.Ordinal);
+                    Assert.Contains("HTTP 503", failedBinding.UploadError, StringComparison.Ordinal);
                     var firstBegin = Assert.Single(handler.Begins);
                     Assert.Equal(target.NoteId.ToString("D"), firstBegin.NoteId);
                     Assert.Equal(fixedVersionId.ToString("D"), firstBegin.VersionId);
@@ -803,7 +803,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
     private static void AssertFailureCauseVisible(Window window)
     {
         var status = CloudStatus(window);
-        Assert.Contains("网络不可达", status, StringComparison.Ordinal);
+        Assert.Contains("HTTP 503", status, StringComparison.Ordinal);
         Assert.True(
             status.Contains("云端上传未完成；本机固定版本未修改。", StringComparison.Ordinal)
             || status.Contains("上次上传失败", StringComparison.Ordinal),

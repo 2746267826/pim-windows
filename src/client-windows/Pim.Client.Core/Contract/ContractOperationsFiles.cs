@@ -11,6 +11,38 @@ public sealed partial class ContractOperation
             null,
             new string[] { "application/json" },
             new ContractHeader[] {  });
+    public static readonly ContractOperation UploadFile =
+        new(ContractRequests.UploadFile.Method, ContractRequests.UploadFile.Path, "files/items/upload",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation CreateFileUploadSession =
+        new(ContractRequests.CreateFileUploadSession.Method, ContractRequests.CreateFileUploadSession.Path, "files/items/upload-session",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation CompleteFileUploadSession =
+        new(ContractRequests.CompleteFileUploadSession.Method, ContractRequests.CompleteFileUploadSession.Path, "files/items/upload-session/complete",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetFileDownloadUrl =
+        new(ContractRequests.GetFileDownloadUrl.Method, ContractRequests.GetFileDownloadUrl.Path, "files/items/{id}/download-url",
+            new ContractHeader[] { new("id", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation GetFilePreviewUrl =
         new(ContractRequests.GetFilePreviewUrl.Method, ContractRequests.GetFilePreviewUrl.Path, "files/items/{id}/preview-url",
             new ContractHeader[] { new("id", "uuid") },

@@ -9,7 +9,7 @@
     "devices": ["/api/v1/client", "/api/client", "/api/v1/daemon", "/api/v1/endpoints"],
     "files": ["/api/v1/files"],
     "mcp": ["/api/v1/mcp", "/mcp"],
-    "mobile": ["/api/v1/mobile", "/api/v1/tiles"],
+    "mobile": ["/api/v1/mobile", "/api/v1/tiles", "/api/v1/diagnostics"],
     "native-notes": ["/api/v1/native-notes"],
     "operations": ["/api/v1/operations"],
     "ops": ["/api/v1/ops"],

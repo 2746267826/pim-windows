@@ -444,7 +444,10 @@ public partial class App : Application
                     page == "Tasks" ? 1 : 0;
                 break;
             case "Files":
-                Recall(() => new NativeFilesWindow(Services.GetRequiredService<AuthService>(), Services.GetRequiredService<ApiClient>()));
+                Recall(() => new NativeFilesWindow(
+                    Services.GetRequiredService<AuthService>(),
+                    Services.GetRequiredService<ApiClient>(),
+                    Services.GetRequiredService<FileTransferQueueStore>()));
                 break;
             case "History": Recall(() => new ComputerHistoryWindow()); break;
             case "Knowledge": Recall(() => new AppKnowledgeWindow()); break;
