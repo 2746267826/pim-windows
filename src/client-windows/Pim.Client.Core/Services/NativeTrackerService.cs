@@ -50,7 +50,7 @@ public sealed class NativeTrackerService : IDisposable
     private string? _lastError;
     private string? _siteLastError;
     private bool _hookActive = true;
-    private bool _running;
+    private volatile bool _running;
     private Task? _pollTask;
     private Task? _hookTask;
     private Task? _uploadTask;
@@ -85,6 +85,7 @@ public sealed class NativeTrackerService : IDisposable
 
     public Action<string>? Log { get; set; }
 
+    internal bool IsRunning => _running && _pollTask is { IsCompleted: false };
     public long PollCount { get { lock (_statsLock) return _pollCount; } }
     public long EventsUploaded { get { lock (_statsLock) return _eventsUploaded; } }
     public long UploadFailures { get { lock (_statsLock) return _uploadFailures; } }
