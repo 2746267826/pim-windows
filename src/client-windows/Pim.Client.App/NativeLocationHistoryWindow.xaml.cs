@@ -70,12 +70,15 @@ public partial class NativeLocationHistoryWindow : Window
         StatusText.Text = "日期格式无效，请重新选择。";
     }
 
+    // ApiClient renews an expired access token before sending the first read.
+    private bool HasReadableSession => _auth.IsAuthenticated || _auth.IsAccessTokenRenewalDue;
+
     internal async Task RefreshAsync(bool force = true)
     {
         if (_closed || _changing || _scope != _api.CurrentScopeGeneration) return;
         _networkTimer.Stop();
         ClearResults();
-        if (!_auth.IsAuthenticated)
+        if (!HasReadableSession)
         {
             StatusText.Text = "请先登录，再刷新历史位置。";
             return;
@@ -128,7 +131,7 @@ public partial class NativeLocationHistoryWindow : Window
     }
 
     private bool CanApply(CancellationToken token) => !_closed && !token.IsCancellationRequested
-        && _scope == _api.CurrentScopeGeneration && _auth.IsAuthenticated;
+        && _scope == _api.CurrentScopeGeneration && HasReadableSession;
 
     private async Task<bool> ReadAsync<T>(TextBlock status, CancellationToken token, Func<Task<T>> fetch, Action<T> show)
     {
@@ -376,7 +379,7 @@ public partial class NativeLocationHistoryWindow : Window
         if (_closed) return;
         _networkTimer.Stop();
         _offline = !available;
-        if (!_auth.IsAuthenticated || _scope != _api.CurrentScopeGeneration) return;
+        if (!HasReadableSession || _scope != _api.CurrentScopeGeneration) return;
         ClearResults();
         StatusText.Text = available ? "网络已变化，正在重新连接…" : "网络已断开，恢复连接后将重新读取。";
         if (available) _networkTimer.Start();

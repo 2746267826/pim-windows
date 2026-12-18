@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Xunit;
 
@@ -10,6 +12,7 @@ public sealed class CalendarTaskServiceTests
 {
     private const string CalendarId = "11111111-1111-1111-1111-111111111111";
     private const string TaskId = "33333333-3333-3333-3333-333333333333";
+    private const string TaskBookId = "44444444-4444-4444-4444-444444444444";
 
     [Fact]
     public async Task AgendaAndTaskWorkspaceUseTypedContractReads()
@@ -146,11 +149,9 @@ public sealed class CalendarTaskServiceTests
             due: start.AddDays(1),
             calendarId: Guid.Parse(CalendarId),
             taskBookId: null);
-        var completed = await service.SetTaskCompletedAsync(Guid.Parse(TaskId));
 
         Assert.Equal(CalendarId, createdEvent.CalendarId);
         Assert.Equal(TaskId, createdTask.Id);
-        Assert.Equal("COMPLETED", completed.Status);
 
         var eventCall = Assert.Single(
             handler.Calls,
@@ -176,12 +177,93 @@ public sealed class CalendarTaskServiceTests
         using var taskDocument = JsonDocument.Parse(taskBody);
         Assert.Equal(3, taskDocument.RootElement.GetProperty("priority").GetInt32());
         Assert.Equal(JsonValueKind.Null, taskDocument.RootElement.GetProperty("status").ValueKind);
+    }
 
-        var updateBody = Assert.Single(handler.Calls, call => call.Method == "PUT").Body!;
-        using var updateDocument = JsonDocument.Parse(updateBody);
-        Assert.Equal("COMPLETED", updateDocument.RootElement.GetProperty("status").GetString());
-        Assert.Equal(100, updateDocument.RootElement.GetProperty("percentComplete").GetInt32());
-        Assert.Equal(JsonValueKind.Null, updateDocument.RootElement.GetProperty("title").ValueKind);
+    [Fact]
+    public async Task CompletingTaskSendsOnlyStatusAndProgressAndPreservesOtherFields()
+    {
+        var handler = new PlannerHandler();
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-planner-token");
+        var service = new CalendarTaskService(api);
+
+        var completed = await service.SetTaskCompletedAsync(Guid.Parse(TaskId));
+
+        var update = Assert.Single(handler.Calls);
+        Assert.Equal("PUT", update.Method);
+        Assert.Equal("/api/v1/calendar/tasks/" + TaskId, update.Path);
+        using var updateDocument = JsonDocument.Parse(update.Body!);
+        var body = updateDocument.RootElement;
+        Assert.Equal(
+            ["percentComplete", "status"],
+            body.EnumerateObject().Select(field => field.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("COMPLETED", body.GetProperty("status").GetString());
+        Assert.Equal(100, body.GetProperty("percentComplete").GetInt32());
+
+        Assert.Equal(TaskId, completed.Id);
+        Assert.Equal("COMPLETED", completed.Status);
+        Assert.Equal(100, completed.PercentComplete);
+
+        var reloaded = Assert.Single((await service.GetTaskWorkspaceAsync()).Tasks.Items);
+        Assert.Equal(completed.Id, reloaded.Id);
+        Assert.Equal(completed.Status, reloaded.Status);
+        Assert.Equal(completed.PercentComplete, reloaded.PercentComplete);
+        Assert.Equal("Windows 回归", reloaded.Title);
+        Assert.Equal("保留已有说明", reloaded.Description);
+        Assert.Equal(CalendarId, reloaded.CalendarId);
+        Assert.Equal(TaskBookId, reloaded.TaskBookId);
+        Assert.Equal(new DateTimeOffset(2026, 11, 2, 9, 0, 0, TimeSpan.Zero), reloaded.Due);
+        Assert.Equal(3, reloaded.Priority);
+    }
+
+    [Fact]
+    public async Task OrdinaryTaskEditCanCompleteAndExplicitlyClearFieldsTogether()
+    {
+        var handler = new PlannerHandler();
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-planner-token");
+
+        await api.UpdateTaskAsync(Guid.Parse(TaskId), new UpdateTaskRequest
+        {
+            Title = "修订任务",
+            Priority = 6,
+            Status = UpdateTaskRequestStatus.COMPLETED,
+            PercentComplete = 100,
+            Due = null,
+            Description = null,
+            TaskBookId = null,
+        });
+
+        using var document = JsonDocument.Parse(Assert.Single(handler.Calls).Body!);
+        var body = document.RootElement;
+        Assert.Equal("修订任务", body.GetProperty("title").GetString());
+        Assert.Equal(6, body.GetProperty("priority").GetInt32());
+        Assert.Equal("COMPLETED", body.GetProperty("status").GetString());
+        Assert.Equal(100, body.GetProperty("percentComplete").GetInt32());
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("due").ValueKind);
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("description").ValueKind);
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("taskBookId").ValueKind);
+    }
+
+    [Fact]
+    public async Task CompletionNetworkFailureKeepsTheSelectedTaskOpen()
+    {
+        var handler = new PlannerHandler(failTaskUpdate: true);
+        var api = new ApiClient(() => handler);
+        api.SetAccessToken("synthetic-planner-token");
+        var service = new CalendarTaskService(api);
+        var selected = Assert.Single((await service.GetTaskWorkspaceAsync()).Tasks.Items);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            service.SetTaskCompletedAsync(Guid.Parse(selected.Id)));
+
+        Assert.Single(handler.Calls, call => call.Method == "PUT");
+        Assert.Equal("NEEDS-ACTION", selected.Status);
+        Assert.Equal(0, selected.PercentComplete);
+        var reloaded = Assert.Single((await service.GetTaskWorkspaceAsync()).Tasks.Items);
+        Assert.Equal(selected.Id, reloaded.Id);
+        Assert.Equal(selected.Status, reloaded.Status);
+        Assert.Equal(selected.PercentComplete, reloaded.PercentComplete);
     }
 
     [Fact]
@@ -261,10 +343,27 @@ public sealed class CalendarTaskServiceTests
     private sealed class PlannerHandler(
         string? updateTaskId = null,
         string? eventOperationId = null,
-        bool failFirstEvent = false) : HttpMessageHandler
+        bool failFirstEvent = false,
+        bool failTaskUpdate = false) : HttpMessageHandler
     {
         public List<(string Method, string Path, string Query, string? Body)> Calls { get; } = [];
         private bool _eventFailed;
+        private readonly JsonObject _task = new()
+        {
+            ["id"] = TaskId,
+            ["title"] = "Windows 回归",
+            ["description"] = "保留已有说明",
+            ["calendarId"] = CalendarId,
+            ["taskBookId"] = TaskBookId,
+            ["due"] = "2026-11-02T09:00:00Z",
+            ["status"] = "NEEDS-ACTION",
+            ["priority"] = 3,
+            ["sortOrder"] = 0,
+            ["isInbox"] = false,
+            ["percentComplete"] = 0,
+            ["uid"] = "task-1",
+            ["subTasks"] = new JsonArray(),
+        };
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -381,10 +480,18 @@ public sealed class CalendarTaskServiceTests
 
             if (path == "/api/v1/calendar/tasks" || path.StartsWith("/api/v1/calendar/tasks/", StringComparison.Ordinal))
             {
-                var id = path.StartsWith("/api/v1/calendar/tasks/", StringComparison.Ordinal)
-                    ? updateTaskId ?? TaskId
-                    : TaskId;
-                var status = request.Method == HttpMethod.Put ? "COMPLETED" : "NEEDS-ACTION";
+                if (request.Method == HttpMethod.Put)
+                {
+                    if (failTaskUpdate)
+                        throw new HttpRequestException("网络连接中断。");
+
+                    // Merge only fields that reached the HTTP boundary, including explicit nulls.
+                    foreach (var field in JsonNode.Parse(body!)!.AsObject())
+                        _task[field.Key] = field.Value?.DeepClone();
+                    if (updateTaskId is not null)
+                        _task["id"] = updateTaskId;
+                }
+
                 if (request.Method == HttpMethod.Get)
                 {
                     return Json(
@@ -392,7 +499,7 @@ public sealed class CalendarTaskServiceTests
                         {
                           "code": 0,
                           "data": {
-                            "items": [{{TaskJson(id, status)}}],
+                            "items": [{{_task.ToJsonString()}}],
                             "page": 1,
                             "pageSize": 200,
                             "totalCount": 1,
@@ -408,7 +515,7 @@ public sealed class CalendarTaskServiceTests
                     $$"""
                     {
                       "code": 0,
-                      "data": {{TaskJson(id, status)}},
+                      "data": {{_task.ToJsonString()}},
                       "message": "ok",
                       "timestamp": "2026-11-01T00:00:00Z"
                     }
@@ -417,21 +524,6 @@ public sealed class CalendarTaskServiceTests
 
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
-
-        private static string TaskJson(string id, string status)
-            => $$"""
-                {
-                  "id": "{{id}}",
-                  "title": "Windows 回归",
-                  "status": "{{status}}",
-                  "priority": 3,
-                  "sortOrder": 0,
-                  "isInbox": false,
-                  "percentComplete": {{(status == "COMPLETED" ? 100 : 0)}},
-                  "uid": "task-1",
-                  "subTasks": []
-                }
-                """;
 
         private static HttpResponseMessage Json(string body)
             => new(HttpStatusCode.OK)
