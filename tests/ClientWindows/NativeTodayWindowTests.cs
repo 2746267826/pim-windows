@@ -1,11 +1,15 @@
 using System.IO;
+using System.Windows;
+using System.Windows.Controls;
 using Pim.Client.App;
 using Pim.Client.Core.Contract;
+using Pim.Client.Core.Services;
 using Xunit;
 
 namespace Pim.Client.App.Tests;
 
-public sealed class NativeTodayWindowTests
+[Collection(WpfApplicationCollection.Name)]
+public sealed class NativeTodayWindowTests(WpfApplicationFixture wpf)
 {
     // WO-M05-WINDOWS-TODAY / M05 confirmation (lines 17-20, L03 lines 62-72):
     // Today is the Beijing (Asia/Shanghai) business day [04:00, next-day 04:00).
@@ -65,23 +69,77 @@ public sealed class NativeTodayWindowTests
     }
 
     [Fact]
-    public void SelectOpenTasksDropsCompletedAndCancelledItemsAndSortsByDueThenPriority()
+    public void SelectOpenTasksOrdersByDueThenDescendingPriorityThenStableId()
     {
+        var due = new DateTimeOffset(2026, 11, 25, 18, 0, 0, TimeSpan.FromHours(8));
+        var (start, end) = NativeTodayWindow.GetBusinessDayRange(due);
         var tasks = new[]
         {
-            Task("later", "NEEDS-ACTION", 5, new DateTimeOffset(2026, 11, 25, 18, 0, 0, TimeSpan.FromHours(8))),
-            Task("done", "COMPLETED", 1, new DateTimeOffset(2026, 11, 25, 8, 0, 0, TimeSpan.FromHours(8))),
-            Task("earlier", "IN-PROCESS", 3, new DateTimeOffset(2026, 11, 25, 9, 0, 0, TimeSpan.FromHours(8))),
-            Task("cancelled", "CANCELLED", 1, new DateTimeOffset(2026, 11, 25, 7, 0, 0, TimeSpan.FromHours(8))),
-            Task("tomorrow", "NEEDS-ACTION", 1, new DateTimeOffset(2026, 11, 26, 0, 0, 0, TimeSpan.FromHours(8))),
+            Task("later", "NEEDS-ACTION", 9, due.AddMinutes(1)),
+            Task("low", "NEEDS-ACTION", 1, due),
+            Task("normal-b", "NEEDS-ACTION", 5, due, title: "Alpha"),
+            Task("normal-a", "NEEDS-ACTION", 5, due, title: "Zulu"),
+            Task("high", "NEEDS-ACTION", 9, due.ToUniversalTime()),
+            Task("earlier", "IN-PROCESS", 1, due.AddMinutes(-1)),
         };
 
-        var selected = NativeTodayWindow.SelectOpenTasks(
-            tasks,
-            new DateTimeOffset(2026, 11, 25, 0, 0, 0, TimeSpan.FromHours(8)),
-            new DateTimeOffset(2026, 11, 26, 0, 0, 0, TimeSpan.FromHours(8)));
+        var selected = NativeTodayWindow.SelectOpenTasks(tasks, start, end);
 
-        Assert.Equal(["earlier", "later"], selected.Select(task => task.Title));
+        Assert.Equal(
+            ["earlier", "high", "normal-a", "normal-b", "low", "later"],
+            selected.Select(task => task.Id));
+    }
+
+    [Fact]
+    public void SelectOpenTasksExcludesTerminalTasksAndUsesHalfOpenBeijingDay()
+    {
+        var atFour = new DateTimeOffset(2026, 11, 25, 4, 0, 0, TimeSpan.FromHours(8));
+        var nextFour = atFour.AddDays(1);
+        var (start, end) = NativeTodayWindow.GetBusinessDayRange(atFour);
+        var tasks = new[]
+        {
+            Task("previous", "NEEDS-ACTION", 9, atFour.AddTicks(-1)),
+            Task("start", "NEEDS-ACTION", 1, atFour),
+            Task("done", "COMPLETED", 9, atFour),
+            Task("cancelled", "CANCELLED", 9, atFour),
+            Task("last", "IN-PROCESS", 9, nextFour.AddTicks(-1)),
+            Task("next", "NEEDS-ACTION", 9, nextFour),
+        };
+
+        var selected = NativeTodayWindow.SelectOpenTasks(tasks, start, end);
+
+        Assert.Equal(["start", "last"], selected.Select(task => task.Id));
+    }
+
+    [Fact]
+    public void TaskCreationFormsOfferPrioritiesOneToNineWithFiveSelectedAndNineHighest()
+    {
+        wpf.Run(() =>
+        {
+            var api = new ApiClient();
+            var auth = new AuthService(api, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+            var service = new CalendarTaskService(api);
+            var today = new NativeTodayWindow(service, auth, api);
+            var planner = new NativePlannerWindow(service, auth, api);
+            try
+            {
+                foreach (var box in new[] { today.TaskPriorityBox, planner.TaskPriorityBox })
+                {
+                    Assert.Equal(Enumerable.Range(1, 9), box.Items.Cast<int>());
+                    Assert.Equal(5, Assert.IsType<int>(box.SelectedItem));
+                }
+
+                const string priorityLabel = "优先级（9 最高，1 最低）";
+                Assert.Equal(priorityLabel, today.TaskPriorityBox.ToolTip);
+                var labels = LogicalTreeHelper.GetChildren(planner.TaskPriorityBox.Parent).OfType<TextBlock>();
+                Assert.Contains(labels, label => label.Text == priorityLabel);
+            }
+            finally
+            {
+                planner.Close();
+                today.Close();
+            }
+        });
     }
 
     [Fact]
@@ -364,18 +422,19 @@ public sealed class NativeTodayWindowTests
     }
 
     private static TaskResponse Task(
-        string title,
+        string id,
         string status,
         int priority,
-        DateTimeOffset due)
+        DateTimeOffset due,
+        string? title = null)
         => new()
         {
-            Id = Guid.NewGuid().ToString("D"),
-            Title = title,
+            Id = id,
+            Title = title ?? id,
             Status = status,
             Priority = priority,
-            SortOrder = priority,
-            Uid = title,
+            SortOrder = 0,
+            Uid = title ?? id,
             IsInbox = false,
             Due = due,
             SubTasks = [],

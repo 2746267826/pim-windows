@@ -44,6 +44,7 @@ public partial class NativeTodayWindow : Window
 
         TaskPriorityBox.ItemsSource = Enumerable.Range(1, 9).ToArray();
         TaskPriorityBox.SelectedItem = 5;
+        TaskPriorityBox.ToolTip = "优先级（9 最高，1 最低）";
         TaskBookBox.ItemsSource = new[] { TaskBookChoice.None };
         TaskBookBox.SelectedIndex = 0;
     }
@@ -700,8 +701,8 @@ public partial class NativeTodayWindow : Window
             .Where(IsOpenTask)
             .Where(task => task.Due is { } due && due >= dayStart && due < dayEnd)
             .OrderBy(task => task.Due ?? DateTimeOffset.MaxValue)
-            .ThenBy(task => task.Priority)
-            .ThenBy(task => task.Title, StringComparer.CurrentCulture)
+            .ThenByDescending(task => task.Priority)
+            .ThenBy(task => task.Id, StringComparer.Ordinal)
             .ToArray();
 
     private static string FormatEventTime(EventResponse item)
