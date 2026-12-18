@@ -180,7 +180,9 @@ public partial class TrayIcon : IDisposable
         };
     }
 
-    internal void BuildContextMenu(System.Windows.Forms.ContextMenuStrip menu)
+    internal void BuildContextMenu(
+        System.Windows.Forms.ContextMenuStrip menu,
+        Func<TrayHealthSnapshot>? readHealth = null)
     {
         menu.Items.Add("原生工作台", null, (_, _) => OpenNativeWorkbenchWindow());
         menu.Items.Add("原生今日", null, (_, _) => OpenNativeTodayWindow());
@@ -232,7 +234,23 @@ public partial class TrayIcon : IDisposable
             Enabled = false,
         };
         menu.Items.Add(_stopRecordingItem);
-        menu.Items.Add("打开状态中心", null, (_, _) => ShowStatusWindow());
+        var statusCenter = menu.Items.Add("打开状态中心", null, (_, _) => ShowStatusWindow());
+        readHealth ??= TrayHealthSnapshot.Read;
+        menu.Opening += (_, _) =>
+        {
+            TrayHealthSnapshot snapshot;
+            try
+            {
+                snapshot = readHealth();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Tray health snapshot unavailable: {ex.GetType().Name}");
+                snapshot = default;
+            }
+
+            statusCenter.Text = $"打开状态中心（{snapshot.Label}）";
+        };
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("立即同步", null, async (_, _) => await TriggerSyncAsync());
         menu.Items.Add("Web 兼容：打开 Web 工作台", null, (_, _) => OpenWebWorkbench());

@@ -11,6 +11,7 @@ using Microsoft.Win32;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
 using Pim.Client.App.Services;
+using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.LocalRuntime;
 using Xunit;
@@ -162,6 +163,59 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     {
         Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _previousConfigDir);
         try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public async Task TrayStatusCommandReadsCurrentSessionAndStillOpensTheStatusWindow()
+    {
+        var handler = new StatusHandler();
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl(ServerUrlPolicy.LocalDevelopmentUrl);
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("old@example.test", "synthetic-passphrase"));
+        using var services = BuildServices(api, auth);
+        using var collector = services.GetRequiredService<KeyStatsCollectorService>();
+        // Feed the collector an in-memory probe result without starting KeyStats or the tracker.
+        var health = KeyStatsHealthProbe.Evaluate(
+            [new KeyStatsProcessInfo(100, 1, true)], 1,
+            new KeyStatsCounterSnapshot(1, 0, 0, 0, 0, 0, 0, 0), null, null);
+        typeof(KeyStatsCollectorService).GetField("_lastHealth", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(collector, health);
+        var previous = SwapServices(services);
+        try
+        {
+            _wpf.Run(() =>
+            {
+                using var tray = new TrayIcon();
+                using var menu = new System.Windows.Forms.ContextMenuStrip();
+                tray.BuildContextMenu(menu);
+                menu.Show(System.Drawing.Point.Empty);
+                var status = Assert.Single(menu.Items.OfType<System.Windows.Forms.ToolStripMenuItem>(),
+                    item => item.Text == "打开状态中心（需注意）");
+                menu.Close();
+
+                auth.Logout();
+                menu.Show(System.Drawing.Point.Empty);
+                Assert.Equal("打开状态中心（异常）", status.Text);
+                Assert.Single(handler.Requests); // Login only.
+                status.PerformClick();
+                var window = Assert.Single(Application.Current.Windows.OfType<StatusWindow>());
+                try
+                {
+                    Assert.True(window.IsVisible);
+                    status.PerformClick();
+                    Assert.Same(window, Assert.Single(Application.Current.Windows.OfType<StatusWindow>()));
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
     }
 
     [Fact]

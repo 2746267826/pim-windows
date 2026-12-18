@@ -207,7 +207,7 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
             using (var locked = lockDraft ? File.Open(notePath, FileMode.Open, FileAccess.Read, FileShare.None) : null)
             {
                 title.SetValue(pending);
-                var click = await InvokeTrayExit(pid);
+                var click = await InvokeTrayExit(pid, expectedHealth: "异常");
                 await Answer(pid, 6);
                 await WaitFor(() => process.HasExited || DialogButton(pid, 6) == 0, "exit confirmation closed");
                 if (lockDraft)
@@ -365,7 +365,7 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
             var hwnd = Named(process.Id, "PIM 原生工作台");
             await PushSite(marker);
             if (obstructCheckpoint) File.WriteAllText(checkpoint, "owned fixture");
-            var click = await InvokeTrayExit(process.Id);
+            var click = await InvokeTrayExit(process.Id, expectedHealth: "需注意");
             await Answer(process.Id, 6);
             await WaitFor(() => process.HasExited || DialogButton(process.Id, 6) == 0, "exit confirmation closed");
             if (obstructCheckpoint)
@@ -521,7 +521,7 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
         return scheduler;
     }
 
-    private static async Task<Task> InvokeTrayExit(int pid)
+    private static async Task<Task> InvokeTrayExit(int pid, string? expectedHealth = null)
     {
         foreach (var window in Windows(pid, visibleOnly: false))
         {
@@ -539,10 +539,15 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
                 item = menu.FindFirst(TreeScope.Descendants, new AndCondition(
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
                     new PropertyCondition(AutomationElement.NameProperty, "退出")));
-                if (item != null) return true;
+                if (item == null) continue;
+                if (expectedHealth is null) return true;
+                var status = menu.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
+                    new PropertyCondition(AutomationElement.NameProperty, $"打开状态中心（{expectedHealth}）")));
+                if (status?.Current.IsEnabled == true) return true;
             }
             return false;
-        }, "registered tray callback exposes Exit menu item");
+        }, $"registered tray callback exposes Exit and expected health {expectedHealth}");
         return Task.Run(() => Invoke(item!));
     }
 

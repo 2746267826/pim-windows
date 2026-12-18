@@ -253,6 +253,95 @@ public class TrayIconTests
 }
 
 [Collection(WpfApplicationCollection.Name)]
+public sealed class TrayHealthMenuTests(WpfApplicationFixture wpf)
+{
+    private static readonly TrayHealthSnapshot Healthy = new(
+        Authenticated: true,
+        TrackerRunning: true,
+        BrowserConnected: true,
+        PendingUploadCount: 0,
+        KeyStatsState: "Available",
+        KeyStatsSkipReason: null,
+        HasUploadIssue: false,
+        HeartbeatFailed: false);
+
+    [Fact]
+    public void ReopeningMenuReflectsCurrentHealthAndKeepsTheSameCommands()
+    {
+        wpf.Run(() =>
+        {
+            var current = Healthy;
+            using var tray = new TrayIcon();
+            using var menu = new Forms.ContextMenuStrip();
+            tray.BuildContextMenu(menu, () => current);
+            var commands = menu.Items.Cast<Forms.ToolStripItem>().ToArray();
+            var status = Assert.Single(commands, item => item.Text == "打开状态中心");
+            var others = commands.Where(item => item != status).Select(item => item.Text).ToArray();
+
+            void Expect(TrayHealthSnapshot snapshot, string label)
+            {
+                current = snapshot;
+                menu.Show(System.Drawing.Point.Empty);
+                try
+                {
+                    Assert.Equal($"打开状态中心（{label}）", status.Text);
+                    Assert.True(status.Enabled);
+                    Assert.Equal(commands, menu.Items.Cast<Forms.ToolStripItem>().ToArray());
+                    Assert.Equal(others, commands.Where(item => item != status).Select(item => item.Text).ToArray());
+                }
+                finally
+                {
+                    menu.Close();
+                }
+            }
+
+            Expect(Healthy, "正常");
+            Expect(Healthy with { Authenticated = false }, "异常");
+            Expect(Healthy with { TrackerRunning = false, KeyStatsState = "Unavailable" }, "异常");
+            Expect(Healthy, "正常");
+
+            foreach (var degraded in new[]
+            {
+                Healthy with { TrackerRunning = false },
+                Healthy with { BrowserConnected = false },
+                Healthy with { KeyStatsState = null },
+                Healthy with { KeyStatsState = "Unavailable" },
+                Healthy with { KeyStatsSkipReason = "stale-zero" },
+                Healthy with { PendingUploadCount = 1 },
+                Healthy with { HasUploadIssue = true },
+                Healthy with { HeartbeatFailed = true },
+            })
+            {
+                Expect(degraded, "需注意");
+                Expect(Healthy, "正常");
+            }
+        });
+    }
+
+    [Fact]
+    public void SnapshotFailureDoesNotKeepStaleHealthOrPreventRecovery()
+    {
+        wpf.Run(() =>
+        {
+            using var tray = new TrayIcon();
+            using var menu = new Forms.ContextMenuStrip();
+            var fail = false;
+            tray.BuildContextMenu(menu, () => fail ? throw new InvalidOperationException() : Healthy);
+            var status = Assert.Single(menu.Items.OfType<Forms.ToolStripMenuItem>(),
+                item => item.Text == "打开状态中心");
+            foreach (var unavailable in new[] { false, true, false })
+            {
+                fail = unavailable;
+                menu.Show(System.Drawing.Point.Empty);
+                Assert.Equal(unavailable ? "打开状态中心（异常）" : "打开状态中心（正常）", status.Text);
+                Assert.True(status.Enabled);
+                menu.Close();
+            }
+        });
+    }
+}
+
+[Collection(WpfApplicationCollection.Name)]
 public sealed class TrayWorkbenchLifecycleTests(WpfApplicationFixture wpf, Xunit.Abstractions.ITestOutputHelper output)
 {
     [Theory]
