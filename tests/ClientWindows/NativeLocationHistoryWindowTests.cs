@@ -11,6 +11,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Xunit;
 using Button = System.Windows.Controls.Button;
@@ -272,6 +273,56 @@ public sealed class NativeLocationHistoryWindowTests(WpfApplicationFixture wpf)
         });
 
     [Fact]
+    public Task ReconnectRenewsExpiredAccessTokenAndReadsCurrentFilters()
+        => wpf.RunAsync(async () =>
+        {
+            using var session = new Session();
+            await session.LoginAsync();
+            var window = new NativeLocationHistoryWindow(session.Auth, session.Api);
+            try
+            {
+                window.Show();
+                await UntilAsync(() => window.StatusText.Text.StartsWith("已读取"));
+                var generation = session.Api.CurrentScopeGeneration;
+                window.NetworkChanged(false);
+                session.Calls.Clear();
+                session.Clock.Advance(TimeSpan.FromMinutes(16));
+                Assert.False(session.Auth.IsAuthenticated);
+                Assert.True(session.Auth.IsAccessTokenRenewalDue);
+
+                window.StartDate.SelectedDate = new DateTime(2026, 11, 22);
+                window.EndDate.SelectedDate = new DateTime(2026, 11, 23);
+                window.DeviceBox.SelectedIndex = 1;
+                Assert.Contains("网络已断开", window.StatusText.Text);
+                Assert.Equal(0, session.RefreshCalls);
+                Assert.DoesNotContain(session.Calls, uri => uri.AbsolutePath.StartsWith("/api/v1/mobile/"));
+
+                session.Latitude = 0.175;
+                window.NetworkChanged(true);
+                Assert.Contains("正在重新连接", window.StatusText.Text);
+                await UntilAsync(() => window.StatusText.Text.StartsWith("已读取"));
+                Assert.Equal(1, session.RefreshCalls);
+                Assert.True(session.Auth.IsAuthenticated);
+                Assert.Equal(generation, session.Api.CurrentScopeGeneration);
+                Assert.Equal(session.Device, window.DeviceBox.SelectedValue);
+                var reads = session.Calls.Where(uri => uri.AbsolutePath.StartsWith("/api/v1/mobile/location/")).ToList();
+                Assert.Equal(5, reads.Count);
+                Assert.All(reads, uri =>
+                {
+                    var query = HttpUtility.ParseQueryString(uri.Query);
+                    Assert.Equal(session.Device, query["DeviceId"]);
+                    Assert.Equal("2026-11-21T16:00:00.0000000Z", query["RangeStartUtc"]);
+                    Assert.Equal("2026-11-23T16:00:00.0000000Z", query["RangeEndUtc"]);
+                });
+                Assert.Contains("当前坐标 0.175000", window.PointDetail.Text);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+    [Fact]
     public Task FailedTokenRenewalWhilePagingClearsHistoryWithoutAnExternalScopeEvent()
         => wpf.RunAsync(async () =>
         {
@@ -387,8 +438,15 @@ public sealed class NativeLocationHistoryWindowTests(WpfApplicationFixture wpf)
         Assert.True(ready());
     }
 
-    // Keep the production AuthService, HTTP client and WPF dispatcher. Only the transport
-    // is synthetic, including the replies released after cancellation or identity change.
+    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset _now = now;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan delta) => _now = _now.Add(delta);
+    }
+
+    // Use the production AuthService, HTTP client and WPF dispatcher with a controllable
+    // clock and synthetic responses, including late replies after cancellation or identity change.
     private sealed class Session : IDisposable
     {
         private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("pim-history-");
@@ -401,11 +459,15 @@ public sealed class NativeLocationHistoryWindowTests(WpfApplicationFixture wpf)
         {
             Api = new ApiClient(() => new Transport(this));
             Api.SetBaseUrl("https://history.example.test");
-            Auth = new AuthService(Api, Path.Combine(_root.FullName, "session.bin"));
+            Auth = new AuthService(Api, Path.Combine(_root.FullName, "session.bin"), Clock);
         }
 
         public ApiClient Api { get; }
         public AuthService Auth { get; }
+        public MutableTimeProvider Clock { get; } = new(Timestamp);
+        public int RefreshCalls { get; private set; }
+        private string AccessToken => $"fixture-{Device}-{RefreshCalls}";
+        private string RefreshToken => $"renew-{Device}-{RefreshCalls}";
         public ConcurrentQueue<Uri> Calls { get; } = new();
         public string Device { get; set; } = "synthetic-A";
         public string PlaceName { get; set; } = "合成地点甲";
@@ -432,19 +494,27 @@ public sealed class NativeLocationHistoryWindowTests(WpfApplicationFixture wpf)
                 => session.SendAsync(request);
         }
 
+        private HttpResponseMessage IssueTokens() => Ok(new
+        {
+            accessToken = AccessToken, refreshToken = RefreshToken, expiresAt = Clock.GetUtcNow().AddMinutes(15),
+            user = new { id = Device, username = Device, role = "user" },
+        });
+
         private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)
         {
             var uri = request.RequestUri!;
             Assert.Contains(uri.Host, new[] { "history.example.test", "other.example.test" });
             var path = uri.AbsolutePath;
-            if (path == "/api/v1/auth/login")
-                return Ok(new
-                {
-                    accessToken = "fixture-" + Device, refreshToken = "renew-" + Device,
-                    expiresAt = "2099-01-01T00:00:00Z", user = new { id = Device, username = Device, role = "user" },
-                });
-            if (path == "/api/v1/auth/refresh" && ExpireSession)
-                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            if (path == "/api/v1/auth/login") return IssueTokens();
+            if (path == "/api/v1/auth/refresh")
+            {
+                if (ExpireSession) return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                Assert.Equal(HttpMethod.Post, request.Method);
+                var refresh = await request.Content!.ReadFromJsonAsync<RefreshRequest>();
+                Assert.Equal(RefreshToken, refresh?.RefreshToken);
+                RefreshCalls++;
+                return IssueTokens();
+            }
 
             Assert.Equal(HttpMethod.Get, request.Method);
             Assert.Null(request.Content);
@@ -462,7 +532,7 @@ public sealed class NativeLocationHistoryWindowTests(WpfApplicationFixture wpf)
                 };
             }
 
-            Assert.Equal("fixture-" + Device, request.Headers.Authorization?.Parameter);
+            Assert.Equal(AccessToken, request.Headers.Authorization?.Parameter);
             if (ExpireSession) return new HttpResponseMessage(HttpStatusCode.Unauthorized);
             if (path == "/api/v1/mobile/devices")
                 return Ok(new[] { new
