@@ -1,0 +1,40 @@
+{
+  "operations": [
+    {
+      "apiClient": "GetMobileDevicesAsync",
+      "method": "GET",
+      "path": "/api/v1/mobile/devices"
+    },
+    {
+      "apiClient": "GetFrequentPlacesAsync",
+      "method": "GET",
+      "path": "/api/v1/mobile/location/analytics/frequent-places"
+    },
+    {
+      "apiClient": "GetMovementStatsAsync",
+      "method": "GET",
+      "path": "/api/v1/mobile/location/analytics/movement-stats"
+    },
+    {
+      "apiClient": "GetLocationOverviewAsync",
+      "method": "GET",
+      "path": "/api/v1/mobile/location/analytics/overview"
+    },
+    {
+      "apiClient": "GetLocationTracksAsync",
+      "method": "GET",
+      "path": "/api/v1/mobile/location/analytics/tracks"
+    },
+    {
+      "apiClient": "GetLocationPointsAsync",
+      "method": "GET",
+      "path": "/api/v1/mobile/location/points"
+    },
+    {
+      "apiClient": "GetMapTileAsync",
+      "method": "GET",
+      "path": "/api/v1/tiles/{z}/{x}/{y}.png"
+    }
+  ],
+  "schemaVersion": 1
+}

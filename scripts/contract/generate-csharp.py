@@ -206,6 +206,7 @@ ALLOWED_REQUEST_HEADERS = {
 SEGMENT_CONTENT_PATH = "/api/v1/native-notes/asr-routing/leases/{leaseId}/segments/{segmentIndex}/content"
 NOTE_MATERIAL_FILE_PATH = "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}"
 NOTE_MATERIAL_PART_PATH = "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}"
+MAP_TILE_PATH = "/api/v1/tiles/{z}/{x}/{y}.png"
 
 RESPONSE_HEADER_KINDS = {
     # actual 9e96: these six response headers are plain `{type: string}` —
@@ -232,6 +233,7 @@ NOTE_MATERIAL_FILE_HEADER_KINDS = {
 }
 
 BINARY_RESPONSE_BOUNDARIES = {
+    MAP_TILE_PATH: ("image/png", {}),
     SEGMENT_CONTENT_PATH: ("audio/wav", RESPONSE_HEADER_KINDS),
     NOTE_MATERIAL_FILE_PATH: (
         (
@@ -386,9 +388,11 @@ def validate_parameter_schema(parameter: dict, op_path: str, name: str,
         return csharp, fmt
     if kind == "boolean":
         return "bool", "boolean"
+    if parameter.get("in") == "query" and kind == "number" and fmt == "double":
+        return "double", "double"
     raise GenerationError(
         f"operation {op_path} 的参数 {name} 是 type={kind!r} format={fmt!r}："
-        "生成器只支持 uuid / date-time / plain string / boolean / int32 / int64 参数，"
+        "生成器只支持 uuid / date-time / plain string / boolean / int32 / int64 参数及 double 查询参数，"
         "拒绝静默丢掉约束。"
     )
 
@@ -532,11 +536,13 @@ def validate_binary_response(
             f"operation {op_path} 的 200 响应必须恰好使用 {sorted(allowed)}："
             f"{sorted(content.keys())}"
         )
+    # ASP.NET describes the PNG returned by Results.File as Produces<byte[]>.
+    expected_format = "byte" if op_path == MAP_TILE_PATH else "binary"
     for media_type in content:
         schema = content[media_type].get("schema") or {}
-        if schema != {"type": "string", "format": "binary"}:
+        if schema != {"type": "string", "format": expected_format}:
             raise GenerationError(
-                f"operation {op_path} 的 200 {media_type} 必须是 string/binary 根 schema。"
+                f"operation {op_path} 的 200 {media_type} 必须是 string/{expected_format} 根 schema。"
             )
 
     headers = response.get("headers") or {}
@@ -1562,6 +1568,13 @@ def generate_operations(contract: dict, operations: list[dict], contract_sha: st
         "                    if (!long.TryParse(scalarValue, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _))",
         "                    {",
         "                        throw new System.ArgumentException($\"Query 参数 {parameter.Name} 不是 int64\", nameof(queryValues));",
+        "                    }",
+        "",
+        "                    break;",
+        "                case \"double\":",
+        "                    if (!double.TryParse(scalarValue, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number))",
+        "                    {",
+        "                        throw new System.ArgumentException($\"Query 参数 {parameter.Name} 不是有限的 double\", nameof(queryValues));",
         "                    }",
         "",
         "                    break;",

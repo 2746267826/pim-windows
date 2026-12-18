@@ -261,6 +261,13 @@ public sealed partial class ContractOperation
                     }
 
                     break;
+                case "double":
+                    if (!double.TryParse(scalarValue, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number))
+                    {
+                        throw new System.ArgumentException($"Query 参数 {parameter.Name} 不是有限的 double", nameof(queryValues));
+                    }
+
+                    break;
                 case "date-time":
                     if (!System.DateTimeOffset.TryParse(scalarValue, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out _))
                     {
