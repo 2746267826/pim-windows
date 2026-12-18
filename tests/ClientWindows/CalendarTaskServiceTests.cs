@@ -302,9 +302,12 @@ public sealed class CalendarTaskServiceTests
         Assert.Equal("COMPLETED", completed.Status);
         Assert.Equal(100, completed.PercentComplete);
         Assert.Equal(
-            [HttpMethod.Put.Method, HttpMethod.Get.Method],
-            handler.Calls.Where(call => call.Path == "/api/v1/calendar/tasks")
-                .Select(call => call.Method));
+            [
+                (HttpMethod.Put.Method, "/api/v1/calendar/tasks/" + TaskId),
+                (HttpMethod.Get.Method, "/api/v1/calendar/tasks"),
+            ],
+            handler.Calls.Select(call => (call.Method, call.Path)));
+        Assert.Equal(2, handler.Calls.Count);
     }
 
     [Fact]
