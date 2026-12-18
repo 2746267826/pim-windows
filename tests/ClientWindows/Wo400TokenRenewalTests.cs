@@ -126,6 +126,7 @@ public sealed class Wo400TokenRenewalTests : IDisposable
             AccessToken = "expired-access",
             RefreshToken = "refresh-0",
             ExpiresAt = T0.AddMinutes(-30),
+            ServerBaseUrl = "http://127.0.0.1:5858/api/v1",
             UserId = "u1",
             Username = "u",
             DisplayName = "U"

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Pim.Client.Core.Contract;
 
 namespace Pim.Client.Core.Services;
@@ -23,7 +24,7 @@ namespace Pim.Client.Core.Services;
 /// 再在这里加一个方法。<b>不要在本仓造路径、字段或类型。</b>
 /// </para>
 /// </summary>
-public class ApiClient
+public partial class ApiClient
 {
     private readonly object _clientSync = new();
     private HttpClient _httpClient;
@@ -73,17 +74,23 @@ public class ApiClient
     /// </param>
     public ApiClient(Func<HttpMessageHandler>? messageHandlerFactory)
     {
-        _messageHandlerFactory = messageHandlerFactory ?? (() => new HttpClientHandler { UseProxy = false });
+        _messageHandlerFactory = messageHandlerFactory ?? CreateDefaultHandler;
+        var initialServerUrl = ServerUrlPolicy.TryNormalize(
+            ClientDefaults.DefaultServerUrl,
+            out var normalized,
+            out _)
+            ? normalized
+            : ServerUrlPolicy.LocalDevelopmentUrl;
         _httpClient = new HttpClient(_messageHandlerFactory())
         {
-            BaseAddress = new Uri($"{ClientDefaults.DefaultServerUrl}/api/v1/")
+            BaseAddress = BuildApiBaseAddress(initialServerUrl)
         };
     }
 
     public void SetBaseUrl(string baseUrl)
     {
-        var normalized = NormalizeServerUrl(baseUrl);
-        var uri = new Uri(normalized.TrimEnd('/') + "/api/v1/");
+        var normalized = ServerUrlPolicy.Normalize(baseUrl);
+        var uri = BuildApiBaseAddress(normalized);
         var scopeChanged = false;
         lock (_clientSync)
         {
@@ -125,6 +132,17 @@ public class ApiClient
         }
     }
 
+    internal (long Client, long Credential) CurrentScopeGeneration
+    {
+        get
+        {
+            lock (_clientSync)
+            {
+                return (_clientGeneration, _externalCredentialGeneration);
+            }
+        }
+    }
+
     internal bool IsSameDeployment(string baseUrl)
     {
         var normalized = NormalizeServerUrl(baseUrl);
@@ -136,22 +154,21 @@ public class ApiClient
     }
 
     public static string NormalizeServerUrl(string baseUrl)
+        => ServerUrlPolicy.Normalize(baseUrl);
+
+    /// <summary>
+    /// 生产传输层：不自动跟随重定向（避免把 Authorization 送到另一个 origin），
+    /// 不保存 Cookie（API 只用 Bearer），也不读取系统代理（与原行为一致）。
+    /// </summary>
+    internal static HttpClientHandler CreateDefaultHandler() => new()
     {
-        var trimmed = baseUrl.Trim().TrimEnd('/');
-        if (!trimmed.Contains("://", StringComparison.Ordinal))
-        {
-            trimmed = "http://" + trimmed;
-        }
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
-        {
-            return trimmed;
-        }
-        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
-            return trimmed;
-        return uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            ? new UriBuilder(uri) { Host = "127.0.0.1" }.Uri.ToString().TrimEnd('/')
-            : trimmed;
-    }
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        UseProxy = false,
+    };
+
+    private static Uri BuildApiBaseAddress(string normalizedServerUrl) =>
+        new(normalizedServerUrl.TrimEnd('/') + "/api/v1/");
 
     public void SetAccessToken(string token)
     {
@@ -200,999 +217,6 @@ public class ApiClient
     // scripts/contract/client-operations.json，tests/ClientWindows/ContractBoundaryTests.cs 会核对。
     // -----------------------------------------------------------------------
 
-    /// <summary><c>POST /api/v1/auth/login</c>（匿名）。</summary>
-    public Task<AuthResponseApiResponse?> LoginAsync(LoginRequest request, CancellationToken ct = default)
-        => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Login, request, ct);
-
-    /// <summary><c>POST /api/v1/auth/register</c>（匿名）。</summary>
-    public Task<AuthResponseApiResponse?> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
-        => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.Register, request, ct);
-
-    /// <summary>
-    /// <c>POST /api/v1/auth/refresh</c>（匿名）。
-    /// 与其它方法一样不触发任何令牌续期：否则会出现
-    /// 「续期 → 发 /auth/refresh → 令牌仍临期 → 触发续期 → 单飞复用自己 → 自等待」的死锁
-    /// （WO-ISSUES-396-400-20261007 REQ-5 / issue #400）。
-    /// </summary>
-    public Task<AuthResponseApiResponse?> RefreshTokenAsync(RefreshRequest request, CancellationToken ct = default)
-        => SendJsonAsync<AuthResponseApiResponse>(ContractOperation.RefreshToken, request, ct, allowTokenRenewal: false);
-
-    /// <summary><c>POST /api/v1/daemon/heartbeat</c>。响应体由服务端回执，本仓不作处理。</summary>
-    public Task<DaemonHeartbeatDtoApiResponse?> ReportDaemonHeartbeatAsync(DaemonHeartbeatRequest request, CancellationToken ct = default)
-        => SendJsonAsync<DaemonHeartbeatDtoApiResponse>(ContractOperation.ReportDaemonHeartbeat, request, ct);
-
-    /// <summary><c>POST /api/v1/daemon/planned-offline</c>。响应体由服务端回执，本仓不作处理。</summary>
-    public Task<DaemonHeartbeatDtoApiResponse?> ReportPlannedOfflineAsync(PlannedOfflineRequest request, CancellationToken ct = default)
-        => SendJsonAsync<DaemonHeartbeatDtoApiResponse>(ContractOperation.ReportPlannedOffline, request, ct);
-
-    /// <summary><c>GET /api/v1/endpoints</c>。</summary>
-    public Task<EndpointStatusDtoIReadOnlyListApiResponse?> GetEndpointStatusesAsync(CancellationToken ct = default)
-        => SendAsync<EndpointStatusDtoIReadOnlyListApiResponse>(ContractOperation.GetEndpointStatuses, null, null, ct);
-
-    /// <summary><c>GET /api/v1/endpoints/{deviceId}/collection-quality</c>。</summary>
-    public Task<EndpointCollectionQualityDtoApiResponse?> GetEndpointCollectionQualityAsync(
-        string deviceId,
-        CancellationToken ct = default)
-        => SendAsync<EndpointCollectionQualityDtoApiResponse>(
-            ContractOperation.GetEndpointCollectionQuality,
-            [("deviceId", deviceId)],
-            null,
-            ct);
-
-    /// <summary>
-    /// <c>POST /api/v1/endpoints/{deviceId}/heartbeat</c>。
-    /// 端点页（<c>GET /api/v1/endpoints</c>）的唯一数据来源；<c>last_heartbeat_at</c> 由服务端按收到时刻写入，
-    /// 本仓不发送时间戳 —— 客户端无法、也不应该伪造"最后活着的时间"。
-    /// </summary>
-    public Task<EndpointStatusDtoApiResponse?> ReportEndpointHeartbeatAsync(
-        string deviceId,
-        EndpointHeartbeatRequest request,
-        CancellationToken ct = default)
-        => SendAsync<EndpointStatusDtoApiResponse>(
-            ContractOperation.ReportEndpointHeartbeat,
-            [("deviceId", deviceId)],
-            request,
-            ct);
-
-    /// <summary><c>POST /api/v1/endpoints/{deviceId}/notification-actions</c>。</summary>
-    public Task<EndpointNotificationActionResponseApiResponse?> SendEndpointNotificationActionAsync(
-        string deviceId,
-        EndpointNotificationActionRequest request,
-        CancellationToken ct = default)
-        => SendAsync<EndpointNotificationActionResponseApiResponse>(
-            ContractOperation.SendEndpointNotificationAction,
-            [("deviceId", deviceId)],
-            request,
-            ct);
-
-    /// <summary><c>GET /api/v1/calendar/calendars</c>。</summary>
-    public Task<CalendarResponseListApiResponse?> GetCalendarsAsync(
-        string? kind = null,
-        CancellationToken ct = default)
-        => SendAsync<CalendarResponseListApiResponse>(
-            ContractOperation.GetCalendars,
-            null,
-            null,
-            ct,
-            queryValues: [("kind", kind)]);
-
-    /// <summary><c>GET /api/v1/calendar/events</c>。</summary>
-    public Task<EventResponsePagedResultApiResponse?> GetCalendarEventsAsync(
-        DateTimeOffset? start = null,
-        DateTimeOffset? end = null,
-        string? search = null,
-        Guid? calendarId = null,
-        int page = 1,
-        int pageSize = 50,
-        CancellationToken ct = default)
-    {
-        if (page < 1)
-            throw new ArgumentOutOfRangeException(nameof(page));
-        if (pageSize is < 1 or > 200)
-            throw new ArgumentOutOfRangeException(nameof(pageSize));
-
-        return SendAsync<EventResponsePagedResultApiResponse>(
-            ContractOperation.GetCalendarEvents,
-            null,
-            null,
-            ct,
-            queryValues:
-            [
-                ("start", FormatQueryDateTime(start)),
-                ("end", FormatQueryDateTime(end)),
-                ("search", search),
-                ("calendarId", calendarId?.ToString("D")),
-                ("page", page.ToString(CultureInfo.InvariantCulture)),
-                ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)),
-            ]);
-    }
-
-    /// <summary><c>POST /api/v1/calendar/events</c>。</summary>
-    public Task<EventResponseApiResponse?> CreateCalendarEventAsync(
-        CreateEventRequest request,
-        Guid? clientOperationId = null,
-        CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        var queryValues = clientOperationId is null
-            ? null
-            : new (string Name, string? Value)[]
-            {
-                ("clientOperationId", RequireGuid(
-                    clientOperationId.Value,
-                    nameof(clientOperationId)).ToString("D")),
-            };
-        return SendAsync<EventResponseApiResponse>(
-            ContractOperation.CreateCalendarEvent,
-            null,
-            request,
-            ct,
-            queryValues: queryValues);
-    }
-
-    /// <summary><c>GET /api/v1/calendar/task-books</c>。</summary>
-    public Task<TaskBookDtoIReadOnlyListApiResponse?> GetTaskBooksAsync(
-        CancellationToken ct = default)
-        => SendAsync<TaskBookDtoIReadOnlyListApiResponse>(
-            ContractOperation.GetTaskBooks,
-            null,
-            null,
-            ct);
-
-    /// <summary><c>GET /api/v1/calendar/tasks</c>。</summary>
-    public Task<TaskResponsePagedResultApiResponse?> GetTasksAsync(
-        bool? inbox = null,
-        string? search = null,
-        Guid? calendarId = null,
-        string? status = null,
-        int? priority = null,
-        DateTimeOffset? plannedFrom = null,
-        DateTimeOffset? plannedTo = null,
-        DateTimeOffset? dueFrom = null,
-        DateTimeOffset? dueTo = null,
-        int page = 1,
-        int pageSize = 100,
-        IReadOnlyList<string?>? statuses = null,
-        CancellationToken ct = default)
-    {
-        if (page < 1)
-            throw new ArgumentOutOfRangeException(nameof(page));
-        if (pageSize is < 1 or > 200)
-            throw new ArgumentOutOfRangeException(nameof(pageSize));
-
-        var statusValues = TaskStatusQuery.Normalize(status, statuses)
-            .Select(status => (Name: "status", Value: (string?)status))
-            .ToArray();
-
-        return SendAsync<TaskResponsePagedResultApiResponse>(
-            ContractOperation.GetTasks,
-            null,
-            null,
-            ct,
-            queryValues:
-            [
-                ("inbox", inbox?.ToString().ToLowerInvariant()),
-                ("search", search),
-                ("calendarId", calendarId?.ToString("D")),
-                .. statusValues,
-                ("priority", priority?.ToString(CultureInfo.InvariantCulture)),
-                ("plannedFrom", FormatQueryDateTime(plannedFrom)),
-                ("plannedTo", FormatQueryDateTime(plannedTo)),
-                ("dueFrom", FormatQueryDateTime(dueFrom)),
-                ("dueTo", FormatQueryDateTime(dueTo)),
-                ("page", page.ToString(CultureInfo.InvariantCulture)),
-                ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)),
-            ]);
-    }
-
-    /// <summary><c>POST /api/v1/calendar/tasks</c>。</summary>
-    public Task<TaskResponseApiResponse?> CreateTaskAsync(
-        CreateTaskRequest request,
-        CancellationToken ct = default)
-        => SendJsonAsync<TaskResponseApiResponse>(
-            ContractOperation.CreateTask,
-            request ?? throw new ArgumentNullException(nameof(request)),
-            ct);
-
-    /// <summary><c>PUT /api/v1/calendar/tasks/{id}</c>。</summary>
-    public Task<TaskResponseApiResponse?> UpdateTaskAsync(
-        Guid id,
-        UpdateTaskRequest request,
-        CancellationToken ct = default)
-        => SendAsync<TaskResponseApiResponse>(
-            ContractOperation.UpdateTask,
-            [("id", RequireGuid(id, nameof(id)).ToString("D"))],
-            request ?? throw new ArgumentNullException(nameof(request)),
-            ct);
-
-    /// <summary><c>POST /api/v1/pc/tracker/upload</c>。</summary>
-    public Task<Int32ApiResponse?> UploadTrackerEventsAsync(TrackerEventsUploadRequest request, CancellationToken ct = default)
-        => SendJsonAsync<Int32ApiResponse>(ContractOperation.UploadTrackerEvents, request, ct);
-
-    /// <summary><c>GET /api/v1/pc/detail</c>.</summary>
-    public Task<TypedDetailQueryResponseApiResponse?> GetPcDetailAsync(
-        string? dateFrom = null,
-        string? dateTo = null,
-        string? dimension = null,
-        string? deviceId = null,
-        string? appName = null,
-        string? categoryName = null,
-        string? keyName = null,
-        string? eventType = null,
-        string? sortBy = null,
-        string? sortDir = null,
-        string? domain = null,
-        string? title = null,
-        string? urlFilter = null,
-        string? view = null,
-        int page = 1,
-        int pageSize = 100,
-        CancellationToken ct = default)
-    {
-        if (page < 1)
-            throw new ArgumentOutOfRangeException(nameof(page));
-        if (pageSize is < 1 or > 200)
-            throw new ArgumentOutOfRangeException(nameof(pageSize));
-
-        return SendAsync<TypedDetailQueryResponseApiResponse>(
-            ContractOperation.GetPcDetail,
-            null,
-            null,
-            ct,
-            queryValues:
-            [
-                ("dateFrom", dateFrom),
-                ("dateTo", dateTo),
-                ("dimension", dimension),
-                ("deviceId", deviceId),
-                ("appName", appName),
-                ("categoryName", categoryName),
-                ("keyName", keyName),
-                ("eventType", eventType),
-                ("sortBy", sortBy),
-                ("sortDir", sortDir),
-                ("domain", domain),
-                ("title", title),
-                ("url", urlFilter),
-                ("view", view),
-                ("page", page.ToString(CultureInfo.InvariantCulture)),
-                ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)),
-            ]);
-    }
-
-    /// <summary><c>POST /api/v1/pc/browser-tt/upload</c>。</summary>
-    public Task<Int32ApiResponse?> UploadSiteEventsAsync(SiteEventsUploadRequest request, CancellationToken ct = default)
-        => SendJsonAsync<Int32ApiResponse>(ContractOperation.UploadSiteEvents, request, ct);
-
-    /// <summary><c>POST /api/v1/pc/tracker/health</c>。</summary>
-    public Task<StringApiResponse?> ReportTrackerHealthAsync(TrackerHealthRequest request, CancellationToken ct = default)
-        => SendJsonAsync<StringApiResponse>(ContractOperation.ReportTrackerHealth, request, ct);
-
-    /// <summary><c>POST /api/v1/pc/keystats/samples</c>。</summary>
-    public Task<StringApiResponse?> UploadKeystatsSampleAsync(KeystatsSampleUploadRequest request, CancellationToken ct = default)
-        => SendJsonAsync<StringApiResponse>(ContractOperation.UploadKeystatsSample, request, ct);
-
-    /// <summary><c>POST /api/v1/pc/keystats/upload</c>。</summary>
-    public Task<StringApiResponse?> UploadKeystatsSnapshotAsync(KeystatsUploadRequest request, CancellationToken ct = default)
-        => SendJsonAsync<StringApiResponse>(ContractOperation.UploadKeystatsSnapshot, request, ct);
-
-    /// <summary><c>GET /api/v1/pc/categories/tree</c>。</summary>
-    public Task<CategoryTreeNodeListApiResponse?> GetPcCategoryTreeAsync(CancellationToken ct = default)
-        => SendAsync<CategoryTreeNodeListApiResponse>(
-            ContractOperation.GetPcCategoryTree,
-            null,
-            null,
-            ct);
-
-    /// <summary><c>POST /api/v1/pc/categories</c>：新增或更新分类树节点。</summary>
-    public Task<CategoryTreeNodeApiResponse?> SavePcCategoryAsync(
-        CategorySaveRequest request,
-        CancellationToken ct = default)
-        => SendJsonAsync<CategoryTreeNodeApiResponse>(
-            ContractOperation.SavePcCategory,
-            request ?? throw new ArgumentNullException(nameof(request)),
-            ct);
-
-    /// <summary><c>DELETE /api/v1/pc/categories/{id}</c>。</summary>
-    public Task<StringApiResponse?> DeletePcCategoryAsync(Guid id, CancellationToken ct = default)
-        => SendAsync<StringApiResponse>(
-            ContractOperation.DeletePcCategory,
-            [("id", RequireGuid(id, nameof(id)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary><c>GET /api/v1/pc/app-knowledge/apps?search=...</c>。</summary>
-    public Task<AppKnowledgeAppDtoListApiResponse?> SearchAppKnowledgeAppsAsync(
-        string? search = null,
-        CancellationToken ct = default)
-        => SendAsync<AppKnowledgeAppDtoListApiResponse>(
-            ContractOperation.SearchAppKnowledgeApps,
-            null,
-            null,
-            ct,
-            queryValues: [("search", search)]);
-
-    /// <summary><c>GET /api/v1/pc/app-knowledge/apps/{appId}/contexts</c>。</summary>
-    public Task<AppKnowledgeContextDtoListApiResponse?> GetAppKnowledgeContextsAsync(
-        Guid appId,
-        CancellationToken ct = default)
-        => SendAsync<AppKnowledgeContextDtoListApiResponse>(
-            ContractOperation.GetAppKnowledgeContexts,
-            [("appId", RequireGuid(appId, nameof(appId)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary><c>POST /api/v1/pc/app-knowledge/contexts</c>。</summary>
-    public Task<AppKnowledgeContextDtoApiResponse?> SaveAppKnowledgeContextAsync(
-        SaveAppKnowledgeContextRequest request,
-        CancellationToken ct = default)
-        => SendJsonAsync<AppKnowledgeContextDtoApiResponse>(
-            ContractOperation.SaveAppKnowledgeContext,
-            request ?? throw new ArgumentNullException(nameof(request)),
-            ct);
-
-    /// <summary><c>DELETE /api/v1/pc/app-knowledge/contexts/{id}</c>。</summary>
-    public Task<StringApiResponse?> DeleteAppKnowledgeContextAsync(Guid id, CancellationToken ct = default)
-        => SendAsync<StringApiResponse>(
-            ContractOperation.DeleteAppKnowledgeContext,
-            [("id", RequireGuid(id, nameof(id)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary>
-    /// <c>GET /api/client/shell/latest</c>（匿名；注意它在 <c>/api/v1</c> 之外，走 host 根路径）。
-    /// 守护程序的「检查更新」用它。
-    ///
-    /// <para>
-    /// `allowTokenRenewal: false`：契约里该端点 `security: null`，**与登录状态无关**。若它跟着走
-    /// 「临期先续期」那条路，令牌失效/断网时会在请求发出前就抛异常 —— 一个不需要认证的更新检查
-    /// 会因为本地令牌状态而失败（首轮 review 的 Important）。
-    /// 注意请求仍会带上共享客户端的 Bearer（服务端忽略；与 login/register/refresh 的既有情形一致）。
-    /// </para>
-    /// </summary>
-    public Task<ClientShellLatestResponse?> GetClientShellLatestAsync(CancellationToken ct = default)
-        => SendAsync<ClientShellLatestResponse>(
-            ContractOperation.GetClientShellLatest, null, null, ct, allowTokenRenewal: false);
-
-    /// <summary><c>POST /api/v1/native-notes/asr-routing/nodes/register</c>。</summary>
-    public Task<NoteAsrNodeDtoApiResponse?> RegisterNativeAsrNodeAsync(
-        RegisterNoteAsrNodeRequest request,
-        CancellationToken ct = default)
-        => SendJsonAsync<NoteAsrNodeDtoApiResponse>(
-            ContractOperation.RegisterNativeAsrNode,
-            request,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/asr-routing/nodes/{nodeId}/heartbeat</c>。</summary>
-    public Task<NoteAsrNodeDtoApiResponse?> HeartbeatNativeAsrNodeAsync(
-        string nodeId,
-        NoteAsrNodeHeartbeatRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteAsrNodeDtoApiResponse>(
-            ContractOperation.HeartbeatNativeAsrNode,
-            [("nodeId", nodeId)],
-            request,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/asr-routing/nodes/{nodeId}/withdraw</c>（无请求体）。</summary>
-    public Task<NoteAsrNodeDtoApiResponse?> WithdrawNativeAsrNodeAsync(
-        string nodeId,
-        CancellationToken ct = default)
-        => SendAsync<NoteAsrNodeDtoApiResponse>(
-            ContractOperation.WithdrawNativeAsrNode,
-            [("nodeId", nodeId)],
-            null,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/asr-routing/leases/claim</c>。</summary>
-    public Task<NoteAsrClaimDtoApiResponse?> ClaimNativeAsrLeaseAsync(
-        ClaimNoteAsrTaskRequest request,
-        CancellationToken ct = default)
-        => SendJsonAsync<NoteAsrClaimDtoApiResponse>(
-            ContractOperation.ClaimNativeAsrLease,
-            request,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/asr-routing/leases/{leaseId}/renew</c>。</summary>
-    public Task<NoteAsrLeaseDtoApiResponse?> RenewNativeAsrLeaseAsync(
-        string leaseId,
-        NoteAsrLeaseHeartbeatRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteAsrLeaseDtoApiResponse>(
-            ContractOperation.RenewNativeAsrLease,
-            [("leaseId", leaseId)],
-            request,
-            ct);
-
-    /// <summary>
-    /// <c>GET /api/v1/native-notes/asr-routing/leases/{leaseId}/segments/{segmentIndex}/content</c>。
-    /// The returned response owns a bounded, response-header-read stream and must be disposed.
-    /// </summary>
-    public async Task<NativeAsrSegmentDownload?> GetNativeAsrSegmentContentAsync(
-        string leaseId,
-        int segmentIndex,
-        string leaseToken,
-        long fencingToken,
-        long maxContentBytes,
-        CancellationToken ct = default)
-    {
-        if (!Guid.TryParse(leaseId, out var parsedLeaseId) || parsedLeaseId == Guid.Empty)
-            throw new ArgumentException("leaseId must be a non-empty UUID", nameof(leaseId));
-        if (segmentIndex < 0)
-            throw new ArgumentOutOfRangeException(nameof(segmentIndex));
-        if (!Guid.TryParse(leaseToken, out var parsedLeaseToken) || parsedLeaseToken == Guid.Empty)
-            throw new ArgumentException("leaseToken must be a non-empty UUID", nameof(leaseToken));
-        if (fencingToken <= 0)
-            throw new ArgumentOutOfRangeException(nameof(fencingToken));
-        if (maxContentBytes <= 0)
-            throw new ArgumentOutOfRangeException(nameof(maxContentBytes));
-
-        var relativePath = ContractOperation.GetNativeAsrSegmentContent.Resolve(
-            ("leaseId", parsedLeaseId.ToString("D")),
-            ("segmentIndex", segmentIndex.ToString(CultureInfo.InvariantCulture)));
-
-        var clientLease = CaptureClientLease();
-        var response = await SendResponseWithAuthRetryAsync(
-            () =>
-            {
-                var request = new HttpRequestMessage(HttpMethod.Get, relativePath);
-                request.Headers.TryAddWithoutValidation(
-                    "X-Pim-Lease-Token",
-                    parsedLeaseToken.ToString("D"));
-                request.Headers.TryAddWithoutValidation(
-                    "X-Pim-Fencing-Token",
-                    fencingToken.ToString(CultureInfo.InvariantCulture));
-                return clientLease.Client.SendAsync(
-                    request,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    ct);
-            },
-            ct,
-            allowTokenRenewal: true,
-            clientLease: clientLease).ConfigureAwait(false);
-
-        try
-        {
-            response.EnsureSuccessStatusCode();
-
-            var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (!string.Equals(mediaType, "audio/wav", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException(
-                    "native ASR segment response must use audio/wav content type");
-            }
-
-            var declaredLength = response.Content.Headers.ContentLength;
-            if (declaredLength is > 0 && declaredLength.Value > maxContentBytes)
-            {
-                throw new InvalidDataException(
-                    "native ASR segment declared content length exceeds the configured limit");
-            }
-
-            var headers = ParseNativeAsrSegmentHeaders(response);
-            var content = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            var bounded = new BoundedHttpResponseStream(
-                content,
-                response,
-                maxContentBytes,
-                ownsResponse: true);
-            return new NativeAsrSegmentDownload(headers, bounded);
-        }
-        catch
-        {
-            response.Dispose();
-            throw;
-        }
-    }
-
-    /// <summary><c>POST /api/v1/native-notes/asr-routing/leases/{attemptId}/ack</c>。</summary>
-    public Task<NoteAsrAckDtoApiResponse?> AckNativeAsrAttemptAsync(
-        string attemptId,
-        NoteAsrAckRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteAsrAckDtoApiResponse>(
-            ContractOperation.AckNativeAsrAttempt,
-            [("attemptId", attemptId)],
-            request,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/versions</c>：首次上传可用空 baseVersionId。</summary>
-    public Task<NoteMaterialUploadDtoApiResponse?> BeginNoteMaterialUploadAsync(
-        BeginNoteMaterialUploadRequest request,
-        CancellationToken ct = default)
-        => SendJsonAsync<NoteMaterialUploadDtoApiResponse>(
-            ContractOperation.BeginNoteMaterialUpload,
-            request,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/{noteId}/versions</c>。</summary>
-    public Task<NoteMaterialUploadDtoIReadOnlyListApiResponse?> GetNoteMaterialVersionsAsync(
-        Guid noteId,
-        CancellationToken ct = default)
-        => SendAsync<NoteMaterialUploadDtoIReadOnlyListApiResponse>(
-            ContractOperation.GetNoteMaterialVersions,
-            [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/versions/{versionId}</c>。</summary>
-    public Task<NoteMaterialVersionDtoApiResponse?> GetNoteMaterialVersionAsync(
-        Guid versionId,
-        CancellationToken ct = default)
-        => SendAsync<NoteMaterialVersionDtoApiResponse>(
-            ContractOperation.GetNoteMaterialVersion,
-            [("versionId", RequireGuid(versionId, nameof(versionId)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/versions/{versionId}/complete</c>。</summary>
-    public Task<NoteMaterialUploadDtoApiResponse?> CompleteNoteMaterialUploadAsync(
-        Guid versionId,
-        CancellationToken ct = default)
-        => SendAsync<NoteMaterialUploadDtoApiResponse>(
-            ContractOperation.CompleteNoteMaterialUpload,
-            [("versionId", RequireGuid(versionId, nameof(versionId)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary>
-    /// <c>PUT /api/v1/native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}</c>。
-    /// 请求体是原始 application/octet-stream；调用方负责给出该分片字节的 SHA-256。
-    /// </summary>
-    public async Task<StringApiResponse?> UploadNoteMaterialPartAsync(
-        Guid versionId,
-        int fileIndex,
-        int partIndex,
-        string sha256,
-        Stream content,
-        CancellationToken ct = default)
-    {
-        RequireGuid(versionId, nameof(versionId));
-        if (fileIndex < 0)
-            throw new ArgumentOutOfRangeException(nameof(fileIndex));
-        if (partIndex < 0)
-            throw new ArgumentOutOfRangeException(nameof(partIndex));
-        var digest = RequireSha256Digest(sha256, nameof(sha256));
-        ArgumentNullException.ThrowIfNull(content);
-        if (!content.CanRead || !content.CanSeek)
-            throw new ArgumentException("材料分片流必须可读且可定位。", nameof(content));
-
-        var initialPosition = content.Position;
-        var relativePath = ContractOperation.UploadNoteMaterialPart.Resolve(
-                ("versionId", versionId.ToString("D")),
-                ("fileIndex", fileIndex.ToString(CultureInfo.InvariantCulture)),
-                ("partIndex", partIndex.ToString(CultureInfo.InvariantCulture)))
-            + ContractOperation.UploadNoteMaterialPart.ResolveQuery(("sha256", digest));
-        var clientLease = CaptureClientLease();
-        return await SendWithAuthRetryAsync<StringApiResponse>(
-            () => SendNoteMaterialPartHttpAsync(
-                clientLease.Client,
-                relativePath,
-                content,
-                initialPosition,
-                ct),
-            ct,
-            allowTokenRenewal: true,
-            clientLease).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// <c>GET /api/v1/native-notes/versions/{versionId}/files/{fileIndex}</c>.
-    /// The returned response owns a bounded, response-header-read stream and must be disposed.
-    /// </summary>
-    public async Task<NoteMaterialFileDownload?> DownloadNoteMaterialFileAsync(
-        Guid versionId,
-        int fileIndex,
-        long maxContentBytes,
-        CancellationToken ct = default)
-    {
-        RequireGuid(versionId, nameof(versionId));
-        if (fileIndex < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(fileIndex));
-        }
-        if (maxContentBytes <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(maxContentBytes));
-        }
-
-        var relativePath = ContractOperation.DownloadNoteMaterialFile.Resolve(
-            ("versionId", versionId.ToString("D")),
-            ("fileIndex", fileIndex.ToString(CultureInfo.InvariantCulture)));
-        var clientLease = CaptureClientLease();
-        var response = await SendResponseWithAuthRetryAsync(
-            () => clientLease.Client.SendAsync(
-                new HttpRequestMessage(HttpMethod.Get, relativePath),
-                HttpCompletionOption.ResponseHeadersRead,
-                ct),
-            ct,
-            allowTokenRenewal: true,
-            clientLease: clientLease).ConfigureAwait(false);
-
-        try
-        {
-            response.EnsureSuccessStatusCode();
-
-            var contentType = response.Content.Headers.ContentType;
-            var mediaType = contentType?.MediaType;
-            if (!ContractOperation.DownloadNoteMaterialFile.ResponseMediaTypes.Any(
-                    allowed => string.Equals(
-                        allowed,
-                        mediaType,
-                        StringComparison.OrdinalIgnoreCase)
-                        || allowed.Contains(';')
-                            && string.Equals(
-                                allowed,
-                                contentType?.ToString(),
-                                StringComparison.OrdinalIgnoreCase)))
-            {
-                throw new InvalidDataException(
-                    "note material response must use a contract-declared content type");
-            }
-
-            var declaredLength = response.Content.Headers.ContentLength;
-            if (declaredLength is > 0 && declaredLength.Value > maxContentBytes)
-            {
-                throw new InvalidDataException(
-                    "note material declared content length exceeds the configured limit");
-            }
-
-            var headers = ParseNoteMaterialFileHeaders(response);
-            var content = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            var bounded = new BoundedHttpResponseStream(
-                content,
-                response,
-                maxContentBytes,
-                ownsResponse: true,
-                scope: "note material");
-            return new NoteMaterialFileDownload(headers, bounded);
-        }
-        catch
-        {
-            response.Dispose();
-            throw;
-        }
-    }
-
-    /// <summary><c>DELETE /api/v1/native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}</c>。</summary>
-    public Task<StringApiResponse?> DeleteNoteMaterialPartAsync(
-        Guid versionId,
-        int fileIndex,
-        int partIndex,
-        CancellationToken ct = default)
-        => SendAsync<StringApiResponse>(
-            ContractOperation.DeleteNoteMaterialPart,
-            [
-                ("versionId", RequireGuid(versionId, nameof(versionId)).ToString("D")),
-                ("fileIndex", fileIndex.ToString(CultureInfo.InvariantCulture)),
-                ("partIndex", partIndex.ToString(CultureInfo.InvariantCulture)),
-            ],
-            null,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/versions/{versionId}/promote</c>。</summary>
-    public Task<NoteMaterialUploadDtoApiResponse?> PromoteNoteMaterialVersionAsync(
-        Guid versionId,
-        PromoteNoteMaterialVersionRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteMaterialUploadDtoApiResponse>(
-            ContractOperation.PromoteNoteMaterialVersion,
-            [("versionId", RequireGuid(versionId, nameof(versionId)).ToString("D"))],
-            request,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/asr-tasks/sources</c>。</summary>
-    public Task<NoteAsrSourcesDtoApiResponse?> GetNoteAsrSourcesAsync(
-        int offset = 0,
-        int limit = 20,
-        CancellationToken ct = default)
-        => SendAsync<NoteAsrSourcesDtoApiResponse>(
-            ContractOperation.GetNoteAsrSources,
-            null,
-            null,
-            ct,
-            queryValues:
-            [
-                ("offset", offset.ToString(CultureInfo.InvariantCulture)),
-                ("limit", limit.ToString(CultureInfo.InvariantCulture)),
-            ]);
-
-    /// <summary><c>POST /api/v1/native-notes/asr-tasks</c>。</summary>
-    public Task<NoteAsrTaskDtoApiResponse?> StartNoteAsrTaskAsync(
-        StartNoteAsrRequest request,
-        CancellationToken ct = default)
-        => SendJsonAsync<NoteAsrTaskDtoApiResponse>(
-            ContractOperation.StartNoteAsrTask,
-            request,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/asr-tasks</c>。</summary>
-    public Task<NoteAsrTaskDtoIReadOnlyListApiResponse?> GetNoteAsrTasksAsync(
-        CancellationToken ct = default)
-        => SendAsync<NoteAsrTaskDtoIReadOnlyListApiResponse>(
-            ContractOperation.GetNoteAsrTasks,
-            null,
-            null,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/asr-tasks/{taskId}</c>。</summary>
-    public Task<NoteAsrTaskDtoApiResponse?> GetNoteAsrTaskAsync(
-        Guid taskId,
-        CancellationToken ct = default)
-        => SendAsync<NoteAsrTaskDtoApiResponse>(
-            ContractOperation.GetNoteAsrTask,
-            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/asr-tasks/{taskId}/segments</c>。</summary>
-    public Task<NoteAsrSegmentsDtoApiResponse?> GetNoteAsrTaskSegmentsAsync(
-        Guid taskId,
-        int offset = 0,
-        int limit = 10,
-        CancellationToken ct = default)
-        => SendAsync<NoteAsrSegmentsDtoApiResponse>(
-            ContractOperation.GetNoteAsrTaskSegments,
-            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
-            null,
-            ct,
-            queryValues:
-            [
-                ("offset", offset.ToString(CultureInfo.InvariantCulture)),
-                ("limit", limit.ToString(CultureInfo.InvariantCulture)),
-            ]);
-
-    /// <summary><c>GET /api/v1/native-notes/derived-tasks/sources</c>。</summary>
-    public Task<NoteAsrSourcesDtoApiResponse?> GetNoteDerivedSourcesAsync(
-        int offset = 0,
-        int limit = 20,
-        CancellationToken ct = default)
-        => SendAsync<NoteAsrSourcesDtoApiResponse>(
-            ContractOperation.GetNoteDerivedSources,
-            null,
-            null,
-            ct,
-            queryValues:
-            [
-                ("offset", offset.ToString(CultureInfo.InvariantCulture)),
-                ("limit", limit.ToString(CultureInfo.InvariantCulture)),
-            ]);
-
-    /// <summary><c>GET /api/v1/native-notes/derived-tasks?noteId=</c>。</summary>
-    public Task<NoteDerivedTaskDtoIReadOnlyListApiResponse?> GetNoteDerivedTasksAsync(
-        Guid? noteId = null,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedTaskDtoIReadOnlyListApiResponse>(
-            ContractOperation.GetNoteDerivedTasks,
-            null,
-            null,
-            ct,
-            queryValues: noteId is { } value
-                ? [("noteId", RequireGuid(value, nameof(noteId)).ToString("D"))]
-                : []);
-
-    /// <summary><c>POST /api/v1/native-notes/derived-tasks</c>。</summary>
-    public Task<NoteDerivedTaskDtoApiResponse?> StartNoteDerivedTaskAsync(
-        StartNoteDerivedTaskRequest request,
-        CancellationToken ct = default)
-        => SendJsonAsync<NoteDerivedTaskDtoApiResponse>(
-            ContractOperation.StartNoteDerivedTask,
-            request,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/derived-tasks/{taskId}</c>。</summary>
-    public Task<NoteDerivedTaskDtoApiResponse?> GetNoteDerivedTaskAsync(
-        Guid taskId,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedTaskDtoApiResponse>(
-            ContractOperation.GetNoteDerivedTask,
-            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/derived-tasks/{taskId}/steps</c>。</summary>
-    public Task<NoteDerivedStepsDtoApiResponse?> GetNoteDerivedTaskStepsAsync(
-        Guid taskId,
-        int offset = 0,
-        int limit = 10,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedStepsDtoApiResponse>(
-            ContractOperation.GetNoteDerivedTaskSteps,
-            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
-            null,
-            ct,
-            queryValues:
-            [
-                ("offset", offset.ToString(CultureInfo.InvariantCulture)),
-                ("limit", limit.ToString(CultureInfo.InvariantCulture)),
-            ]);
-
-    /// <summary><c>POST /api/v1/native-notes/derived-tasks/{taskId}/retry</c>。</summary>
-    public Task<NoteDerivedTaskDtoApiResponse?> RetryNoteDerivedTaskAsync(
-        Guid taskId,
-        RetryNoteDerivedTaskRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedTaskDtoApiResponse>(
-            ContractOperation.RetryNoteDerivedTask,
-            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
-            request,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/derived-tasks/{taskId}/stop</c>。</summary>
-    public Task<NoteDerivedTaskDtoApiResponse?> StopNoteDerivedTaskAsync(
-        Guid taskId,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedTaskDtoApiResponse>(
-            ContractOperation.StopNoteDerivedTask,
-            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/processing?noteId=&amp;versionId=</c>。</summary>
-    public Task<NoteProcessingStatusDtoApiResponse?> GetNoteProcessingStatusAsync(
-        Guid noteId,
-        Guid versionId,
-        CancellationToken ct = default)
-        => SendAsync<NoteProcessingStatusDtoApiResponse>(
-            ContractOperation.GetNoteProcessingStatus,
-            null,
-            null,
-            ct,
-            queryValues:
-            [
-                ("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D")),
-                ("versionId", RequireGuid(versionId, nameof(versionId)).ToString("D")),
-            ]);
-
-    /// <summary><c>GET /api/v1/native-notes/derived-artifacts?noteId=</c>。</summary>
-    public Task<NoteDerivedArtifactDtoIReadOnlyListApiResponse?> GetNoteDerivedArtifactsAsync(
-        Guid noteId,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedArtifactDtoIReadOnlyListApiResponse>(
-            ContractOperation.GetNoteDerivedArtifacts,
-            null,
-            null,
-            ct,
-            queryValues:
-            [
-                ("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D")),
-            ]);
-
-    /// <summary><c>GET /api/v1/native-notes/derived-artifacts/{artifactId}</c>。</summary>
-    public Task<NoteDerivedArtifactDtoApiResponse?> GetNoteDerivedArtifactAsync(
-        Guid artifactId,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedArtifactDtoApiResponse>(
-            ContractOperation.GetNoteDerivedArtifact,
-            [("artifactId", RequireGuid(artifactId, nameof(artifactId)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary><c>GET /api/v1/native-notes/derived-artifacts/{artifactId}/versions/{versionId}</c>。</summary>
-    public Task<NoteDerivedVersionDtoApiResponse?> GetNoteDerivedArtifactVersionAsync(
-        Guid artifactId,
-        Guid versionId,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedVersionDtoApiResponse>(
-            ContractOperation.GetNoteDerivedArtifactVersion,
-            [
-                ("artifactId", RequireGuid(artifactId, nameof(artifactId)).ToString("D")),
-                ("versionId", RequireGuid(versionId, nameof(versionId)).ToString("D")),
-            ],
-            null,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/derived-artifacts/{artifactId}/manual-revisions</c>。</summary>
-    public Task<NoteDerivedMutationDtoApiResponse?> SaveNoteDerivedManualRevisionAsync(
-        Guid artifactId,
-        SaveNoteDerivedManualRevisionRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedMutationDtoApiResponse>(
-            ContractOperation.SaveNoteDerivedManualRevision,
-            [("artifactId", RequireGuid(artifactId, nameof(artifactId)).ToString("D"))],
-            request,
-            ct);
-
-    /// <summary><c>POST /api/v1/native-notes/derived-artifacts/{artifactId}/select</c>。</summary>
-    public Task<NoteDerivedArtifactDtoApiResponse?> SelectNoteDerivedArtifactVersionAsync(
-        Guid artifactId,
-        SelectNoteDerivedVersionRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedArtifactDtoApiResponse>(
-            ContractOperation.SelectNoteDerivedArtifactVersion,
-            [("artifactId", RequireGuid(artifactId, nameof(artifactId)).ToString("D"))],
-            request,
-            ct);
-
-    /// <summary>列出契约批准的笔记派生任务目标目录。</summary>
-    public Task<NoteDerivedDestinationsDtoApiResponse?> GetNoteDerivedDestinationsAsync(
-        CancellationToken ct = default)
-        => SendAsync<NoteDerivedDestinationsDtoApiResponse>(
-            ContractOperation.GetNoteDerivedDestinations,
-            null,
-            null,
-            ct);
-
-    /// <summary>读取当前账号任务建议提取记录。</summary>
-    public Task<NoteTaskSuggestionExtractionDtoApiResponse?> StartNoteTaskSuggestionExtractionAsync(
-        StartNoteTaskSuggestionExtractionRequest request,
-        CancellationToken ct = default)
-        => SendJsonAsync<NoteTaskSuggestionExtractionDtoApiResponse>(
-            ContractOperation.StartNoteTaskSuggestionExtraction,
-            request ?? throw new ArgumentNullException(nameof(request)),
-            ct);
-
-    /// <summary>读取任务建议提取状态。</summary>
-    public Task<NoteTaskSuggestionExtractionDtoApiResponse?> GetNoteTaskSuggestionExtractionAsync(
-        Guid id,
-        CancellationToken ct = default)
-        => SendAsync<NoteTaskSuggestionExtractionDtoApiResponse>(
-            ContractOperation.GetNoteTaskSuggestionExtraction,
-            [("id", RequireGuid(id, nameof(id)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary>按笔记和可选状态读取任务建议。</summary>
-    public Task<NoteTaskSuggestionListDtoApiResponse?> GetNoteTaskSuggestionsAsync(
-        Guid? noteId = null,
-        NoteTaskSuggestionStatusDto? status = null,
-        CancellationToken ct = default)
-        => SendAsync<NoteTaskSuggestionListDtoApiResponse>(
-            ContractOperation.GetNoteTaskSuggestions,
-            null,
-            null,
-            ct,
-            queryValues:
-            [
-                ("noteId", noteId is { } value
-                    ? RequireGuid(value, nameof(noteId)).ToString("D")
-                    : null),
-                ("status", status?.ToString()),
-            ]);
-
-    /// <summary>读取单条任务建议。</summary>
-    public Task<NoteTaskSuggestionDtoApiResponse?> GetNoteTaskSuggestionAsync(
-        Guid id,
-        CancellationToken ct = default)
-        => SendAsync<NoteTaskSuggestionDtoApiResponse>(
-            ContractOperation.GetNoteTaskSuggestion,
-            [("id", RequireGuid(id, nameof(id)).ToString("D"))],
-            null,
-            ct);
-
-    /// <summary>以 revision CAS 更新任务建议草稿。</summary>
-    public Task<NoteTaskSuggestionDtoApiResponse?> UpdateNoteTaskSuggestionAsync(
-        Guid id,
-        UpdateNoteTaskSuggestionRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteTaskSuggestionDtoApiResponse>(
-            ContractOperation.UpdateNoteTaskSuggestion,
-            [("id", RequireGuid(id, nameof(id)).ToString("D"))],
-            request ?? throw new ArgumentNullException(nameof(request)),
-            ct);
-
-    /// <summary>以稳定 requestId 幂等确认任务建议。</summary>
-    public Task<NoteTaskSuggestionDtoApiResponse?> ConfirmNoteTaskSuggestionAsync(
-        Guid id,
-        ConfirmNoteTaskSuggestionRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteTaskSuggestionDtoApiResponse>(
-            ContractOperation.ConfirmNoteTaskSuggestion,
-            [("id", RequireGuid(id, nameof(id)).ToString("D"))],
-            request ?? throw new ArgumentNullException(nameof(request)),
-            ct);
-
-    /// <summary>按 revision CAS 放弃任务建议。</summary>
-    public Task<NoteTaskSuggestionDtoApiResponse?> DismissNoteTaskSuggestionAsync(
-        Guid id,
-        DismissNoteTaskSuggestionRequest request,
-        CancellationToken ct = default)
-        => SendAsync<NoteTaskSuggestionDtoApiResponse>(
-            ContractOperation.DismissNoteTaskSuggestion,
-            [("id", RequireGuid(id, nameof(id)).ToString("D"))],
-            request ?? throw new ArgumentNullException(nameof(request)),
-            ct);
-
     // -----------------------------------------------------------------------
     // 内部实现：只接受生成物里的 operation，平静态类型化的请求体
     // -----------------------------------------------------------------------
@@ -1210,17 +234,26 @@ public class ApiClient
         object? body,
         CancellationToken ct,
         bool allowTokenRenewal = true,
-        (string Name, string? Value)[]? queryValues = null)
+        (string Name, string? Value)[]? queryValues = null,
+        bool logRouteTemplate = false)
     {
         var relativePath = operation.Resolve(routeValues ?? [])
             + operation.ResolveQuery(queryValues ?? []);
 
         var clientLease = CaptureClientLease();
+        var captureNoteError = operation == ContractOperation.Search
+            || operation == ContractOperation.BeginNoteMaterialUpload
+            || operation == ContractOperation.CompleteNoteMaterialUpload
+            || operation == ContractOperation.CreateFileUploadSession
+            || operation == ContractOperation.CompleteFileUploadSession
+            || operation == ContractOperation.GetFileDownloadUrl;
         return await SendWithAuthRetryAsync<TResponse>(
             () => SendHttpAsync(clientLease.Client, operation, relativePath, body, ct),
             ct,
             allowTokenRenewal,
-            clientLease);
+            clientLease,
+            captureNoteError,
+            logRouteTemplate ? $"{operation.HttpMethod} {operation.PathTemplate}" : null);
     }
 
     private Task<HttpResponseMessage> SendHttpAsync(
@@ -1260,13 +293,25 @@ public class ApiClient
         Func<Task<HttpResponseMessage>> request,
         CancellationToken ct,
         bool allowTokenRenewal,
-        ClientLease clientLease)
+        ClientLease clientLease,
+        bool captureNoteError,
+        string? timingLabel = null)
     {
         using var response = await SendResponseWithAuthRetryAsync(
             request,
             ct,
             allowTokenRenewal,
-            clientLease).ConfigureAwait(false);
+            clientLease,
+            timingLabel).ConfigureAwait(false);
+
+        if (captureNoteError && !response.IsSuccessStatusCode)
+        {
+            var failure = await NoteApiResponseException.ReadAsync(response, ct).ConfigureAwait(false);
+            if (failure is not null)
+            {
+                throw failure;
+            }
+        }
 
         response.EnsureSuccessStatusCode();
 
@@ -1277,8 +322,12 @@ public class ApiClient
         Func<Task<HttpResponseMessage>> request,
         CancellationToken ct,
         bool allowTokenRenewal,
-        ClientLease clientLease)
+        ClientLease clientLease,
+        string? timingLabel = null)
     {
+        string DescribeTiming(HttpResponseMessage received) =>
+            timingLabel ?? $"{received.RequestMessage?.Method} {received.RequestMessage?.RequestUri}";
+
         // 到期前主动续期（REQ-5）：令牌进入临期窗口就先换新，再发本次请求。
         if (allowTokenRenewal)
         {
@@ -1309,16 +358,27 @@ public class ApiClient
                     response = null;
                     sw.Restart();
                     response = await StartPinnedRequest(clientLease, request).ConfigureAwait(false);
-                    RequestTiming?.Invoke($"{response.RequestMessage?.Method} {response.RequestMessage?.RequestUri} (after refresh)", sw.ElapsedMilliseconds);
+                    RequestTiming?.Invoke($"{DescribeTiming(response)} (after refresh)", sw.ElapsedMilliseconds);
                 }
                 else
                 {
-                    RequestTiming?.Invoke($"{response.RequestMessage?.Method} {response.RequestMessage?.RequestUri}", firstHopMs);
+                    RequestTiming?.Invoke(DescribeTiming(response), firstHopMs);
                 }
             }
             else
             {
-                RequestTiming?.Invoke($"{response.RequestMessage?.Method} {response.RequestMessage?.RequestUri}", firstHopMs);
+                RequestTiming?.Invoke(DescribeTiming(response), firstHopMs);
+            }
+
+            if (IsRedirectStatusCode(response.StatusCode))
+            {
+                // 不跟随重定向：登录/续期请求体里是密码或 refresh token，
+                // Authorization 也附着在同一个 HttpClient 上。跟随到另一个 origin
+                // 或从 HTTPS 降级到 HTTP 都会把凭据带出当前部署边界。
+                response.Dispose();
+                throw new HttpRequestException(
+                    "服务器返回了重定向，客户端已中止请求；为避免登录凭据被发送到其他地址，"
+                    + "不会自动跟随重定向。请把服务器地址改为最终的 HTTPS 地址。");
             }
 
             return response;
@@ -1354,18 +414,10 @@ public class ApiClient
     /// </summary>
     internal ApiOperationScope BeginOperationScope()
     {
-        ClientLease lease;
-        lock (_clientSync)
-        {
-            lease = new ClientLease(
-                _httpClient,
-                _clientGeneration,
-                _externalCredentialGeneration);
-        }
-
+        var lease = CaptureClientLease();
         var previous = _operationLease.Value;
         _operationLease.Value = lease;
-        return new ApiOperationScope(this, previous);
+        return new ApiOperationScope(this, lease, previous);
     }
 
     internal void EnsureOperationScopeCurrent()
@@ -1421,14 +473,19 @@ public class ApiClient
     internal sealed class ApiOperationScope : IDisposable
     {
         private readonly ApiClient _owner;
+        private readonly ClientLease _lease;
         private readonly ClientLease? _previous;
         private bool _disposed;
 
-        internal ApiOperationScope(ApiClient owner, ClientLease? previous)
+        internal ApiOperationScope(ApiClient owner, ClientLease lease, ClientLease? previous)
         {
             _owner = owner;
+            _lease = lease;
             _previous = previous;
         }
+
+        internal (long Client, long Credential) Generation
+            => (_lease.Generation, _lease.ExternalCredentialGeneration);
 
         public void Dispose()
         {
@@ -1571,6 +628,9 @@ public class ApiClient
 
         return path.Length == 0 ? "/" : path;
     }
+
+    private static bool IsRedirectStatusCode(HttpStatusCode statusCode)
+        => (int)statusCode is >= 300 and < 400;
 
     private static NativeAsrSegmentHeaders ParseNativeAsrSegmentHeaders(
         HttpResponseMessage response)
@@ -1803,6 +863,61 @@ public class ApiClient
         HttpClient Client,
         long Generation,
         long ExternalCredentialGeneration);
+}
+
+public sealed class NoteApiResponseException(
+    HttpStatusCode status, int? code, string? correlationId, string? reason, TimeSpan? retryAfter)
+    : HttpRequestException($"HTTP {(int)status} {status}", null, status)
+{
+    public int? Code { get; } = code;
+    public string? CorrelationId { get; } = correlationId;
+    public string? Reason { get; } = reason;
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+
+    internal static async Task<NoteApiResponseException?> ReadAsync(
+        HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        string? correlationId = null;
+        if (response.Headers.TryGetValues("X-Correlation-Id", out var values)
+            && values.FirstOrDefault() is { Length: > 0 and <= 128 } id
+            && id.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' or ':'))
+        {
+            correlationId = id;
+        }
+
+        int? code = null;
+        string? reason = null;
+        if (response.Content.Headers.ContentType?.MediaType == "application/json")
+        {
+            try
+            {
+                using var payload = await response.Content.ReadFromJsonAsync<JsonDocument>(
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (payload?.RootElement is { ValueKind: JsonValueKind.Object } body
+                    && body.TryGetProperty("code", out var value)
+                    && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var apiCode))
+                {
+                    code = apiCode;
+                    if (body.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String)
+                    {
+                        reason = message.GetString();
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or IOException)
+            {
+                // Preserve the HTTP status and header even when the error payload cannot be decoded.
+            }
+        }
+
+        var retryAfter = response.Headers.RetryAfter?.Delta
+            ?? (response.Headers.RetryAfter?.Date is { } retryAt ? retryAt - DateTimeOffset.UtcNow : null);
+        var isTemporary = response.StatusCode is HttpStatusCode.RequestTimeout
+            or HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500;
+        return !isTemporary && correlationId is null && code is null
+            ? null
+            : new NoteApiResponseException(response.StatusCode, code, correlationId, reason, retryAfter);
+    }
 }
 
 internal sealed class LeaveOpenReadStream : Stream

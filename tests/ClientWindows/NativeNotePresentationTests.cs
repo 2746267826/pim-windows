@@ -24,7 +24,7 @@ public sealed class NativeNotePresentationTests
             query: string.Empty);
         Assert.Equal(NativeNoteLibraryState.EmptyLibrary, emptyLibrary.State);
         Assert.True(emptyLibrary.ShowCreateAction);
-        Assert.Equal("从一页空白开始", emptyLibrary.Title);
+        Assert.Equal("还没有笔记", emptyLibrary.Title);
 
         var emptySearch = NativeNotePresentation.Library(
             isLoading: false,

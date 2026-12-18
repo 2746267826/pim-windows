@@ -1,5 +1,6 @@
 using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
+using Pim.Client.App.Services;
 using Pim.Client.Core.Services;
 
 namespace Pim.Client.App;
@@ -8,19 +9,22 @@ public partial class NativeWorkbenchWindow : Window
 {
     private readonly AuthService _auth;
     private readonly ApiClient _api;
+    private readonly FileTransferQueueStore? _transferStore;
 
     public NativeWorkbenchWindow()
         : this(
             App.Services.GetRequiredService<AuthService>(),
-            App.Services.GetRequiredService<ApiClient>())
+            App.Services.GetRequiredService<ApiClient>(),
+            App.Services.GetRequiredService<FileTransferQueueStore>())
     {
     }
 
-    internal NativeWorkbenchWindow(AuthService auth, ApiClient api)
+    internal NativeWorkbenchWindow(AuthService auth, ApiClient api, FileTransferQueueStore? transferStore = null)
     {
         InitializeComponent();
         _auth = auth;
         _api = api;
+        _transferStore = transferStore;
         _api.ExternalScopeChanged += OnExternalScopeChanged;
         RefreshAccountState();
     }
@@ -59,10 +63,23 @@ public partial class NativeWorkbenchWindow : Window
     private void OnOpenNotes(object sender, RoutedEventArgs e)
         => App.ShowNotesWindow();
 
+    private void OnOpenFiles(object sender, RoutedEventArgs e)
+        => WindowSummoner.ShowOrActivate(OwnedWindows.OfType<NativeFilesWindow>(),
+            () => new NativeFilesWindow(_auth, _api, _transferStore) { Owner = this });
+
+    private void OnOpenDiagnostics(object sender, RoutedEventArgs e)
+        => WindowSummoner.ShowOrActivate(
+            Application.Current.Windows.OfType<DiagnosticExportWindow>(),
+            () => new DiagnosticExportWindow(_auth, _api) { Owner = this });
+
     private void OnOpenComputerHistory(object sender, RoutedEventArgs e)
         => WindowSummoner.ShowOrActivate(
             Application.Current.Windows.OfType<ComputerHistoryWindow>(),
             () => new ComputerHistoryWindow { Owner = this });
+
+    private void OnOpenLocationHistory(object sender, RoutedEventArgs e)
+        => WindowSummoner.ShowOrActivate(OwnedWindows.OfType<NativeLocationHistoryWindow>(),
+            () => new NativeLocationHistoryWindow(_auth, _api) { Owner = this });
 
     private void OnOpenAppKnowledge(object sender, RoutedEventArgs e)
         => WindowSummoner.ShowOrActivate(

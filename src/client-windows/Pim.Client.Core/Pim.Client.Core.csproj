@@ -12,5 +12,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Pim.Client.Tests" />
     <InternalsVisibleTo Include="Pim.Client.App.Tests" />
+    <InternalsVisibleTo Include="Pim.Client.App" />
   </ItemGroup>
 </Project>

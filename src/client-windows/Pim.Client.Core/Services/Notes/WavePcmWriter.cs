@@ -4,7 +4,7 @@ namespace Pim.Client.Core.Services.Notes;
 
 public sealed record WavePcmResult(long DataBytes, TimeSpan Duration, double PeakLevel);
 
-public sealed class WavePcmWriter : IDisposable
+public sealed class WavePcmWriter : IRecordingWriter
 {
     private readonly object _sync = new();
     private readonly FileStream _stream;
@@ -54,6 +54,18 @@ public sealed class WavePcmWriter : IDisposable
     }
 
     public string Path { get; }
+
+    public long SourceSamples => DataBytes / 2;
+
+    public int RecordingSegment { get; init; } = 1;
+
+    public int ChunkIndex { get; init; } = 1;
+
+    public long StartSourceSample { get; init; }
+
+    public string MediaType => "audio/wav";
+
+    public bool NeedsRollover => false;
 
     public long DataBytes
     {
@@ -146,12 +158,15 @@ public sealed class WavePcmWriter : IDisposable
         }
     }
 
+    public ReadOnlyMemory<byte> TakeOverflow() => ReadOnlyMemory<byte>.Empty;
+
     private WavePcmResult BuildResult()
     {
         var blockAlign = _channels * (_bitsPerSample / 8);
-        var duration = _sampleRate <= 0 || blockAlign <= 0
+        var bytesPerSecond = _sampleRate * blockAlign;
+        var duration = _dataBytes <= 0 || bytesPerSecond <= 0
             ? TimeSpan.Zero
-            : TimeSpan.FromSeconds((double)_dataBytes / blockAlign / _sampleRate);
+            : TimeSpan.FromTicks(_dataBytes * TimeSpan.TicksPerSecond / bytesPerSecond);
         return new WavePcmResult(_dataBytes, duration, _peakLevel);
     }
 

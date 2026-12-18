@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Pim.RecordingRecovery.Host</AssemblyName>
+    <RootNamespace>Pim.RecordingRecovery.Host</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\client-windows\Pim.Client.App\Pim.Client.App.csproj" />
+    <ProjectReference Include="..\..\src\client-windows\Pim.Client.Core\Pim.Client.Core.csproj" />
+  </ItemGroup>
+</Project>

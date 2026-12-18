@@ -3,29 +3,149 @@ using System.IO;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App.Services;
 using Pim.Client.Core;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
 
+internal readonly record struct ExitRecordingConfirmation(Guid? RecordingId);
+
+internal sealed class ExitRecordingConfirmationRequiredException(Guid recordingId)
+    : Exception("检测到尚未取得本次退出确认的新录音；已保留录音、窗口与输入。")
+{
+    public Guid RecordingId { get; } = recordingId;
+}
+
 public partial class TrayIcon : IDisposable
 {
     private System.Windows.Forms.NotifyIcon? _notifyIcon;
     private WindowsRecordingService? _recording;
-    private System.Windows.Forms.ToolStripMenuItem? _startRecordingItem;
+    private bool _exitInProgress;
+    private bool _exitConfirmed;
+    private Guid? _exitConfirmedRecordingId;
+    private System.Windows.Forms.ToolStripMenuItem? _returnToRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _pauseRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _continueRecordingItem;
+    private System.Windows.Forms.ToolStripMenuItem? _storageManagementItem;
     private System.Windows.Forms.ToolStripMenuItem? _stopRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _recordingStatusItem;
+    private EndpointNotificationActionRequest? _pendingNotificationAction;
+    private Func<EndpointNotificationActionRequest, CancellationToken, Task<NotificationActionRoute>>?
+        _notificationRouteHandler;
+    private Action<string>? _detailLinkOpener;
+    private Action<string>? _balloonTextPresenter;
+
+    // Q06 narrow slice (review 6345915106, path B): this tray-side route is a
+    // click consumer only. There is currently no production producer that
+    // constructs EndpointNotificationActionRequest and passes it here: all
+    // production NotifyWarning callers pass text only, so the click route
+    // stays dormant until a real notification producer exists. This PR makes
+    // no production-entry claim.
 
     /// <summary>安全告警气泡（登录凭据保存失败等）。NotifyIcon 未就绪时静默，由调用方日志兜底。</summary>
-    public void NotifyWarning(string text)
+    public void NotifyWarning(string text, EndpointNotificationActionRequest? notificationAction = null)
     {
+        _pendingNotificationAction = notificationAction;
         _notifyIcon?.ShowBalloonTip(
             timeout: 5000,
             tipTitle: "PIM 守护程序",
             text,
             System.Windows.Forms.ToolTipIcon.Warning);
+    }
+
+    internal void SetNotificationRouteHandlerForTests(
+        Func<EndpointNotificationActionRequest, CancellationToken, Task<NotificationActionRoute>> handler)
+        => _notificationRouteHandler = handler;
+
+    internal void SetDetailLinkOpenerForTests(Action<string> opener)
+        => _detailLinkOpener = opener;
+
+    internal void SetBalloonTextPresenterForTests(Action<string> presenter)
+        => _balloonTextPresenter = presenter;
+
+    internal void QueuePendingNotificationActionForTests(EndpointNotificationActionRequest? request)
+        => _pendingNotificationAction = request;
+
+    internal bool TryConsumePendingNotificationActionForTests(
+        out EndpointNotificationActionRequest? request)
+        => TryConsumePendingNotificationAction(out request);
+
+    private bool TryConsumePendingNotificationAction(
+        out EndpointNotificationActionRequest? request)
+    {
+        request = _pendingNotificationAction;
+        _pendingNotificationAction = null;
+        return request is not null;
+    }
+
+    internal async Task<NotificationActionRoute?> RoutePendingNotificationActionAsync(
+        CancellationToken ct = default)
+    {
+        if (!TryConsumePendingNotificationAction(out var request) || request is null)
+        {
+            return null;
+        }
+
+        return await HandleNotificationActionAsync(request, ct);
+    }
+
+    internal static string DescribeNotificationRouteForTray(NotificationActionRoute route)
+    {
+        var detail = string.IsNullOrWhiteSpace(route.DetailUrl)
+            ? "（无详情链接）"
+            : route.DetailUrl;
+        return $"{route.Kind} | 详情：{detail} | {route.Message}";
+    }
+
+    internal async Task<NotificationActionRoute> HandleNotificationActionAsync(
+        EndpointNotificationActionRequest request,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var route = _notificationRouteHandler is not null
+                ? await _notificationRouteHandler(request, ct)
+                : await App.Services.GetRequiredService<NotificationActionRouter>()
+                    .RouteToastActionAsync(Environment.MachineName, request, ct);
+            if (string.Equals(route.Kind, "OpenDetailRequired", StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(route.DetailUrl))
+            {
+                if (_detailLinkOpener is not null)
+                {
+                    _detailLinkOpener(route.DetailUrl);
+                }
+                else
+                {
+                    WebCompatibilityLinks.Open(DaemonConfig.Load().ServerUrl, route.DetailUrl);
+                }
+            }
+            else if (!string.Equals(route.Kind, "Executed", StringComparison.Ordinal))
+            {
+                PresentBalloonText(DescribeNotificationRouteForTray(route));
+            }
+
+            return route;
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Notification action routing failed: {ex.GetType().Name}");
+            PresentBalloonText("通知动作处理失败，请在 Web 工作台查看。");
+            return new NotificationActionRoute(
+                "Rejected", null, "通知动作处理失败，请在 Web 工作台查看。");
+        }
+    }
+
+    private void PresentBalloonText(string text)
+    {
+        if (_balloonTextPresenter is not null)
+        {
+            _pendingNotificationAction = null;
+            _balloonTextPresenter(text);
+            return;
+        }
+
+        NotifyWarning(text);
     }
 
     public void Show()
@@ -53,25 +173,35 @@ public partial class TrayIcon : IDisposable
             ContextMenuStrip = menu,
         };
 
-        _notifyIcon.DoubleClick += (_, _) => OpenNativeWorkbenchWindow();
+        _notifyIcon.BalloonTipClicked += async (_, _) => await RoutePendingNotificationActionAsync();
+        _notifyIcon.DoubleClick += (_, _) =>
+        {
+            if (!_exitInProgress) OpenNativeWorkbenchWindow();
+        };
     }
 
-    internal void BuildContextMenu(System.Windows.Forms.ContextMenuStrip menu)
+    internal void BuildContextMenu(
+        System.Windows.Forms.ContextMenuStrip menu,
+        Func<TrayHealthSnapshot>? readHealth = null)
     {
         menu.Items.Add("原生工作台", null, (_, _) => OpenNativeWorkbenchWindow());
         menu.Items.Add("原生今日", null, (_, _) => OpenNativeTodayWindow());
         menu.Items.Add("原生日历与任务", null, (_, _) => OpenNativePlannerWindow());
         menu.Items.Add("打开笔记", null, (_, _) => App.ShowNotesWindow());
+        menu.Items.Add("新建笔记", null, async (_, _) => await App.CreateNoteAsync());
+        _returnToRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
+            "返回正在录音的笔记",
+            null,
+            async (_, _) => await ReturnToRecordingNoteAsync())
+        {
+            Enabled = false,
+        };
+        menu.Items.Add(_returnToRecordingItem);
         _recordingStatusItem = new System.Windows.Forms.ToolStripMenuItem("录音：未开始")
         {
             Enabled = false,
         };
         menu.Items.Add(_recordingStatusItem);
-        _startRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
-            "开始笔记录音",
-            null,
-            async (_, _) => await StartQuickNoteRecordingAsync());
-        menu.Items.Add(_startRecordingItem);
         _pauseRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "暂停笔记录音",
             null,
@@ -88,6 +218,14 @@ public partial class TrayIcon : IDisposable
             Enabled = false,
         };
         menu.Items.Add(_continueRecordingItem);
+        _storageManagementItem = new System.Windows.Forms.ToolStripMenuItem(
+            "管理存储",
+            null,
+            (_, _) => OpenStorageManagement())
+        {
+            Enabled = false,
+        };
+        menu.Items.Add(_storageManagementItem);
         _stopRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "停止并保存本次录音",
             null,
@@ -96,7 +234,23 @@ public partial class TrayIcon : IDisposable
             Enabled = false,
         };
         menu.Items.Add(_stopRecordingItem);
-        menu.Items.Add("打开状态中心", null, (_, _) => ShowStatusWindow());
+        var statusCenter = menu.Items.Add("打开状态中心", null, (_, _) => ShowStatusWindow());
+        readHealth ??= TrayHealthSnapshot.Read;
+        menu.Opening += (_, _) =>
+        {
+            TrayHealthSnapshot snapshot;
+            try
+            {
+                snapshot = readHealth();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Tray health snapshot unavailable: {ex.GetType().Name}");
+                snapshot = default;
+            }
+
+            statusCenter.Text = $"打开状态中心（{snapshot.Label}）";
+        };
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("立即同步", null, async (_, _) => await TriggerSyncAsync());
         menu.Items.Add("Web 兼容：打开 Web 工作台", null, (_, _) => OpenWebWorkbench());
@@ -108,14 +262,14 @@ public partial class TrayIcon : IDisposable
         menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem(trayMenu.Items[1].Text, null, async (_, _) => await CheckUpdateAsync(version)));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("登录...", null, (_, _) => ShowLogin());
-        menu.Items.Add("退出", null, (_, _) => ConfirmAndExit());
+        menu.Items.Add("退出", null, async (_, _) => await ConfirmAndExitAsync());
     }
 
     internal void ApplyRecordingState(WindowsRecordingState state)
     {
-        if (_startRecordingItem is not null)
+        if (_returnToRecordingItem is not null)
         {
-            _startRecordingItem.Enabled = !state.IsRecording;
+            _returnToRecordingItem.Enabled = state.IsRecording && state.NoteId.HasValue;
         }
 
         if (_pauseRecordingItem is not null)
@@ -130,9 +284,18 @@ public partial class TrayIcon : IDisposable
                 && state.Phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted;
         }
 
+        if (_storageManagementItem is not null)
+        {
+            _storageManagementItem.Enabled = IsStorageRefusal(state);
+        }
+
         if (_stopRecordingItem is not null)
         {
-            _stopRecordingItem.Enabled = state.IsRecording;
+            _stopRecordingItem.Enabled = state.IsRecording
+                && state.Phase != WindowsRecordingPhase.Stopping;
+            _stopRecordingItem.Text = state.Phase == WindowsRecordingPhase.StopFailed
+                ? "重试保存本次录音"
+                : "停止并保存本次录音";
         }
 
         var status = RecordTrayStatus(state);
@@ -150,6 +313,7 @@ public partial class TrayIcon : IDisposable
 
         if (!string.IsNullOrWhiteSpace(state.Notice))
         {
+            _pendingNotificationAction = null;
             _notifyIcon?.ShowBalloonTip(
                 timeout: 5000,
                 tipTitle: "PIM 录音",
@@ -174,6 +338,10 @@ public partial class TrayIcon : IDisposable
                 => $"录音中（已自动续接） · {label} · {clock}",
             WindowsRecordingPhase.Interrupted
                 => $"录音已中断 · {label} · {clock}",
+            WindowsRecordingPhase.Stopping
+                => $"正在保存录音 · {label} · {clock}",
+            WindowsRecordingPhase.StopFailed
+                => $"录音已停止，待重试保存 · {label} · {clock}",
             WindowsRecordingPhase.Completed
                 => $"录音已结束 · {label} · {clock}",
             _ => state.IsRecording
@@ -272,27 +440,12 @@ public partial class TrayIcon : IDisposable
         }
     }
 
-    private static async Task StartQuickNoteRecordingAsync()
+    private static async Task ReturnToRecordingNoteAsync()
     {
-        try
+        var recording = App.Services.GetService<WindowsRecordingService>();
+        if (recording?.CurrentState is { IsRecording: true, NoteId: { } noteId })
         {
-            var recording = App.Services.GetRequiredService<WindowsRecordingService>();
-            if (recording.IsRecording)
-            {
-                System.Windows.Forms.MessageBox.Show("已有录音正在进行。", "PIM 笔记",
-                    System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
-                return;
-            }
-
-            var store = App.Services.GetRequiredService<Pim.Client.Core.Services.Notes.LocalNoteStore>();
-            var note = await store.CreateAsync($"录音笔记 {DateTime.Now:yyyy-MM-dd HH:mm}");
-            await recording.StartAsync(note.NoteId);
-            App.ShowNotesWindow();
-        }
-        catch (Exception ex)
-        {
-            System.Windows.Forms.MessageBox.Show($"无法开始主动录音：\n{ex.Message}", "PIM 笔记",
-                System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+            await App.OpenNoteAsync(noteId);
         }
     }
 
@@ -317,12 +470,29 @@ public partial class TrayIcon : IDisposable
             return;
         }
 
+        if (_recording?.CurrentState is { } state && IsStorageRefusal(state))
+        {
+            if (_storageManagementItem is not null)
+            {
+                _storageManagementItem.Enabled = true;
+            }
+
+            return;
+        }
+
         System.Windows.Forms.MessageBox.Show(
             "录音未能继续；已采集的音频仍会保留。",
             "PIM 录音",
             System.Windows.Forms.MessageBoxButtons.OK,
             System.Windows.Forms.MessageBoxIcon.Warning);
     }
+
+    private void OpenStorageManagement()
+        => _recording?.OpenStorageManagement();
+
+    private static bool IsStorageRefusal(WindowsRecordingState state)
+        => (state.Notice?.Contains("管理存储", StringComparison.Ordinal) ?? false)
+            || (state.Error?.Contains("管理存储", StringComparison.Ordinal) ?? false);
 
     private static async Task StopNoteRecordingAsync()
     {
@@ -367,25 +537,90 @@ public partial class TrayIcon : IDisposable
         return errors.Count == 0 ? null : string.Join("\n", errors);
     }
 
-    private void ConfirmAndExit()
+    private async Task ConfirmAndExitAsync()
     {
-        var result = System.Windows.Forms.MessageBox.Show(
-            "确定要退出 PIM 守护程序吗？",
-            "PIM",
-            System.Windows.Forms.MessageBoxButtons.YesNo,
-            System.Windows.Forms.MessageBoxIcon.Question);
-
-        if (result == System.Windows.Forms.DialogResult.Yes)
+        if (_exitInProgress) return;
+        _exitInProgress = true;
+        var menu = _notifyIcon?.ContextMenuStrip;
+        try
         {
-            Dispose();
-            System.Windows.Application.Current.Shutdown();
+            var recording = _recording?.CurrentState;
+            var activeRecordingId = recording is { IsRecording: true }
+                ? recording.RecordingId
+                : null;
+            if (!_exitConfirmed
+                || (activeRecordingId is not null
+                    && activeRecordingId != _exitConfirmedRecordingId))
+            {
+                if (!ConfirmExit(newRecordingDetected: false)) return;
+                _exitConfirmed = true;
+                _exitConfirmedRecordingId = activeRecordingId;
+            }
+            if (menu is not null) menu.Enabled = false;
+            if (System.Windows.Application.Current is not App app)
+                throw new InvalidOperationException("无法连接本机退出服务。");
+
+            var confirmation = new ExitRecordingConfirmation(
+                _exitConfirmedRecordingId);
+            for (var reconfirmations = 0; ; reconfirmations++)
+            {
+                try
+                {
+                    await app.PrepareExplicitExitAsync(confirmation);
+                    app.Shutdown();
+                    return;
+                }
+                catch (ExitRecordingConfirmationRequiredException required)
+                {
+                    if (reconfirmations >= 2)
+                    {
+                        throw new IOException(
+                            "录音身份在退出过程中持续变化，未取得稳定的退出确认；已保留录音与窗口。",
+                            required);
+                    }
+
+                    if (!ConfirmExit(newRecordingDetected: true)) return;
+                    _exitConfirmed = true;
+                    _exitConfirmedRecordingId = required.RecordingId;
+                    confirmation = new ExitRecordingConfirmation(
+                        required.RecordingId);
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            Logger.Warn($"Explicit exit incomplete: {error.GetType().Name}");
+            System.Windows.Forms.MessageBox.Show($"未退出 PIM。{error.Message}\n处理后再选托盘“退出”重试。",
+                "PIM", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (menu is not null && !menu.IsDisposed) menu.Enabled = true;
+            _exitInProgress = false;
         }
     }
+
+    private static bool ConfirmExit(bool newRecordingDetected)
+        => System.Windows.Forms.MessageBox.Show(
+            newRecordingDetected
+                ? "退出过程中检测到尚未确认的新录音。继续退出会结束并保存该录音，确定吗？"
+                : "确定退出 PIM 吗？将保存本机输入、结束并保存活动录音，待任务与采集安全收尾后退出。",
+            "PIM",
+            System.Windows.Forms.MessageBoxButtons.YesNo,
+            System.Windows.Forms.MessageBoxIcon.Question,
+            System.Windows.Forms.MessageBoxDefaultButton.Button2)
+            == System.Windows.Forms.DialogResult.Yes;
 
     private static string ResolveServerUrl(string? serverUrl)
     {
         if (!string.IsNullOrWhiteSpace(serverUrl)) return serverUrl!.Trim();
-        try { return DaemonConfig.Load().ServerUrl?.Trim() ?? ClientDefaults.DefaultServerUrl; }
+        try
+        {
+            var persisted = DaemonConfig.Load().ServerUrl?.Trim();
+            return string.IsNullOrWhiteSpace(persisted)
+                ? ClientDefaults.DefaultServerUrl
+                : persisted;
+        }
         catch { return ClientDefaults.DefaultServerUrl; }
     }
 
@@ -434,6 +669,7 @@ public partial class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        _pendingNotificationAction = null;
         if (_recording is not null)
         {
             _recording.StateChanged -= OnRecordingStateChanged;

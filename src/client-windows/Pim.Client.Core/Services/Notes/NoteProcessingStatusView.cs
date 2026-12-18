@@ -147,7 +147,7 @@ public sealed record NoteProcessingStatusView(
         {
             parts.Add("已生成结果");
         }
-        var waitingReason = UserVisibleText(chain.WaitingReason);
+        var waitingReason = SanitizeUserVisibleText(chain.WaitingReason);
         if (!string.IsNullOrWhiteSpace(waitingReason)
             && !string.Equals(waitingReason, state, StringComparison.Ordinal))
         {
@@ -182,7 +182,7 @@ public sealed record NoteProcessingStatusView(
 
     private static string BuildHintText(NoteProcessingStatusDto status)
     {
-        var pendingReason = UserVisibleText(status.PendingReason);
+        var pendingReason = SanitizeUserVisibleText(status.PendingReason);
         if (!string.IsNullOrWhiteSpace(pendingReason))
         {
             return "说明：" + pendingReason;
@@ -233,11 +233,11 @@ public sealed record NoteProcessingStatusView(
             .Select(issue => issue.Message)
             .Concat(status.Asr.Errors ?? [])
             .Concat(status.Derived.Errors ?? [])
-            .Select(UserVisibleText)
+            .Select(SanitizeUserVisibleText)
             .Where(message => !string.IsNullOrWhiteSpace(message))
             .Where(message => !string.Equals(
                 message,
-                UserVisibleText(status.PendingReason),
+                SanitizeUserVisibleText(status.PendingReason),
                 StringComparison.Ordinal))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
@@ -252,7 +252,7 @@ public sealed record NoteProcessingStatusView(
             : $"需核对：{shown}（另有 {messages.Length - 3} 条）";
     }
 
-    private static string UserVisibleText(string? message)
+    public static string SanitizeUserVisibleText(string? message)
     {
         if (string.IsNullOrWhiteSpace(message))
         {

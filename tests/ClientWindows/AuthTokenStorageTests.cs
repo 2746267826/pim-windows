@@ -41,6 +41,7 @@ public sealed class AuthTokenStorageTests : IDisposable
         "access-token-test",
         "refresh-token-test",
         expiresAt ?? DateTimeOffset.UtcNow.AddHours(2),
+        "http://127.0.0.1:5858/api/v1",
         "user-1",
         "testuser",
         "Test User");
@@ -52,6 +53,7 @@ public sealed class AuthTokenStorageTests : IDisposable
             ["AccessToken"] = shape.AccessToken,
             ["RefreshToken"] = shape.RefreshToken,
             ["ExpiresAt"] = shape.ExpiresAt,
+            ["ServerBaseUrl"] = shape.ServerBaseUrl,
             ["UserId"] = shape.UserId,
             ["Username"] = shape.Username,
             ["DisplayName"] = shape.DisplayName,
@@ -118,6 +120,7 @@ public sealed class AuthTokenStorageTests : IDisposable
             ["AccessToken"] = shape.AccessToken,
             ["RefreshToken"] = shape.RefreshToken,
             ["ExpiresAt"] = shape.ExpiresAt,
+            ["ServerBaseUrl"] = shape.ServerBaseUrl,
             ["UserId"] = shape.UserId,
             ["Username"] = shape.Username,
             ["DisplayName"] = shape.DisplayName,
@@ -162,6 +165,7 @@ public sealed class AuthTokenStorageTests : IDisposable
             ["AccessToken"] = "enc-access",
             ["RefreshToken"] = "enc-refresh",
             ["ExpiresAt"] = DateTimeOffset.UtcNow.AddHours(1),
+            ["ServerBaseUrl"] = "http://127.0.0.1:5858/api/v1",
         }));
         await File.WriteAllBytesAsync(_tokenPath, protector.Protect(protectedBytes));
         var auth = new AuthService(new ApiClient(), _tokenPath, tokenProtector: protector);
@@ -219,6 +223,7 @@ public sealed class AuthTokenStorageTests : IDisposable
                     ["AccessToken"] = shape.AccessToken,
                     ["RefreshToken"] = shape.RefreshToken,
                     ["ExpiresAt"] = shape.ExpiresAt,
+                    ["ServerBaseUrl"] = shape.ServerBaseUrl,
                     ["UserId"] = shape.UserId,
                     ["Username"] = shape.Username,
                     ["DisplayName"] = shape.DisplayName,
@@ -241,6 +246,7 @@ public sealed class AuthTokenStorageTests : IDisposable
         string AccessToken,
         string RefreshToken,
         DateTimeOffset ExpiresAt,
+        string ServerBaseUrl,
         string UserId,
         string Username,
         string DisplayName);

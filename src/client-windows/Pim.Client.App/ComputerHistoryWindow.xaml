@@ -117,7 +117,20 @@
                 </StackPanel>
                 <TextBlock x:Name="DetailText" Text="选择左侧记录查看详情。"
                            TextWrapping="Wrap" VerticalAlignment="Top"
-                           Foreground="{StaticResource PimTextBrush}" />
+                           Foreground="{StaticResource PimTextBrush}"
+                           Margin="0,0,0,16" />
+                <StackPanel>
+                    <TextBlock Text="浏览器连接状态" FontSize="15" FontWeight="SemiBold"
+                               Foreground="{StaticResource PimTextBrush}" />
+                    <TextBlock x:Name="BrowserConnectionSummaryText" Text="浏览器连接: 读取中…"
+                               Margin="0,4,0,8" TextWrapping="Wrap" FontSize="12"
+                               Foreground="{StaticResource PimMutedTextBrush}" />
+                    <ListBox x:Name="BrowserConnectionList" BorderBrush="{StaticResource PimBorderBrush}"
+                             DisplayMemberPath="Label" MaxHeight="220" />
+                    <TextBlock Text="仅只读展示桥接快照；URL 与标题只作文本，不会打开。"
+                               Margin="0,6,0,0" TextWrapping="Wrap" FontSize="12"
+                               Foreground="{StaticResource PimMutedTextBrush}" />
+                </StackPanel>
             </DockPanel>
         </Border>
     </Grid>

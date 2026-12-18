@@ -10,7 +10,7 @@ public readonly record struct NativeNoteBlockSize(int Width, int Height);
 public static class NativeNoteBlockLayout
 {
     public const int MinWidth = 80;
-    public const int MaxWidth = 760;
+    public const int MaxWidth = 2_048;
     public const int MinHeight = 80;
     public const int MaxHeight = 4_096;
     public const int DefaultWidth = 320;
@@ -68,6 +68,26 @@ public static class NativeNoteBlockLayout
         IEnumerable<LocalInkStroke> strokes)
     {
         ArgumentNullException.ThrowIfNull(strokes);
+        return MinimumInkSize(strokes, ResizePadding);
+    }
+
+    /// <summary>
+    /// Smallest canvas that still contains every point and its complete stroke
+    /// width, without the drag-only white margin. Restoring a previously
+    /// authored size must pass this stricter data-loss check while a normal
+    /// shrink gesture keeps <see cref="ResizePadding"/>.
+    /// </summary>
+    public static NativeNoteBlockSize MinimumPaintableSize(
+        IEnumerable<LocalInkStroke> strokes)
+    {
+        ArgumentNullException.ThrowIfNull(strokes);
+        return MinimumInkSize(strokes, 0);
+    }
+
+    private static NativeNoteBlockSize MinimumInkSize(
+        IEnumerable<LocalInkStroke> strokes,
+        double padding)
+    {
         var width = (double)MinWidth;
         var height = (double)MinHeight;
         foreach (var stroke in strokes)
@@ -77,10 +97,10 @@ public static class NativeNoteBlockLayout
             {
                 width = Math.Max(
                     width,
-                    point.X + radius + ResizePadding);
+                    point.X + radius + padding);
                 height = Math.Max(
                     height,
-                    point.Y + radius + ResizePadding);
+                    point.Y + radius + padding);
             }
         }
 
@@ -91,9 +111,9 @@ public static class NativeNoteBlockLayout
 
     /// <summary>
     /// Applies one independent-axis drag delta. The width follows the current
-    /// body column (never above 760), while the height may go to 4096. Both
-    /// axes stop at the saved stroke extent, so an existing stroke is never
-    /// clipped by a resize.
+    /// body column while never exceeding the model's authored width bound
+    /// (2048); the height may go to 4096. Both axes stop at the saved stroke
+    /// extent, so an existing stroke is never clipped by a resize.
     /// </summary>
     public static NativeNoteBlockSize ResizeFromDrag(
         NativeNoteBlockSize start,

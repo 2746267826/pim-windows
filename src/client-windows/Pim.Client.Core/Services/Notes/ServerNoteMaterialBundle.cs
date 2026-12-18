@@ -428,8 +428,16 @@ public sealed class ServerNoteMaterialBundleBuilder
             ["createdAtMillis"] = note.CreatedAt.ToUnixTimeMilliseconds(),
             ["title"] = version.Title,
             ["blocks"] = new JsonArray(blocks.ToArray()),
-        }.ToJsonString(JsonOptions);
-        var noteBytes = Encoding.UTF8.GetBytes(noteJson);
+        };
+        // e139: a known local content save time travels as note.updatedAtMillis;
+        // an unknown edit time (legacy note or historical frozen version) omits
+        // the key instead of substituting the version or creation clock.
+        if (version.ContentUpdatedAt is { } contentUpdatedAt)
+        {
+            noteJson["updatedAtMillis"] = contentUpdatedAt.ToUnixTimeMilliseconds();
+        }
+        var noteJsonText = noteJson.ToJsonString(JsonOptions);
+        var noteBytes = Encoding.UTF8.GetBytes(noteJsonText);
         var documentMarkdown = string.Join("\n\n", markdownBlocks);
         outputs.Insert(0, Inline("document.md", "Markdown", documentMarkdown));
         outputs.Insert(0, new ServerNoteMaterialFile(
@@ -445,7 +453,7 @@ public sealed class ServerNoteMaterialBundleBuilder
             ["schemaVersion"] = SchemaVersion,
             ["id"] = version.VersionId.ToString("D"),
             ["createdAtMillis"] = version.CreatedAt.ToUnixTimeMilliseconds(),
-            ["note"] = JsonNode.Parse(noteJson),
+            ["note"] = JsonNode.Parse(noteJsonText),
             ["recordings"] = new JsonArray(recordings.ToArray()),
         }.ToJsonString(JsonOptions);
         var manifestJson = new JsonObject

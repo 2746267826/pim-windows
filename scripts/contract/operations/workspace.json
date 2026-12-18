@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "apiClient": "SearchAsync",
+      "method": "GET",
+      "path": "/api/v1/search"
+    }
+  ],
+  "schemaVersion": 1
+}

@@ -34,21 +34,11 @@ namespace Pim.UnitTests.ClientWindows;
 /// </summary>
 public class ContractBoundaryTests
 {
-    /// <summary>operation 清单：客户端实际使用的接口，生成器/门禁都读它。</summary>
-    private const string OperationsRelativePath = "scripts/contract/client-operations.json";
-
     private static readonly string[] AllowedBaseAddressLiterals =
     {
         "/",
         "/api/v1",
         "/api/v1/",
-    };
-
-    /// <summary>生成物：契约 DTO 与 operation 定义（均由 scripts/contract/generate-csharp.py 产出）。</summary>
-    private static readonly string[] GeneratedArtifacts =
-    {
-        "src/client-windows/Pim.Client.Core/Contract/ContractModels.cs",
-        "src/client-windows/Pim.Client.Core/Contract/ContractOperations.cs",
     };
 
     [Fact]
@@ -86,12 +76,14 @@ public class ContractBoundaryTests
     [Fact]
     public void ApiClient_ContainsNoHardcodedContractPathLiterals()
     {
-        var source = File.ReadAllText(RepoPath("src", "client-windows", "Pim.Client.Core", "Services", "ApiClient.cs"));
-        var literals = FindHardcodedContractPathLiterals(source);
+        var services = Path.GetDirectoryName(RepoPath("src", "client-windows", "Pim.Client.Core", "Services", "ApiClient.cs"))!;
+        var literals = Directory.EnumerateFiles(services, "ApiClient*.cs")
+            .SelectMany(file => FindHardcodedContractPathLiterals(File.ReadAllText(file)))
+            .ToArray();
 
         Assert.True(
-            literals.Count == 0,
-            "ApiClient.cs 里不得出现硬编码接口路径字面量（路径必须来自契约生成物）：" + string.Join(", ", literals));
+            literals.Length == 0,
+            "ApiClient 里不得出现硬编码接口路径字面量（路径必须来自契约生成物）：" + string.Join(", ", literals));
     }
 
     [Fact]
@@ -106,19 +98,12 @@ public class ContractBoundaryTests
     }
 
     [Fact]
-    public void GeneratedArtifacts_ExistAndEmbedTheContractSnapshotHash()
+    public void GeneratedFilesCoverTheLockedOperations()
     {
-        var snapshotHash = CanonicalSha256(RepoPath("contract", "openapi.json"));
-
-        foreach (var relative in GeneratedArtifacts)
-        {
-            var path = RepoPath(relative.Split('/'));
-            var content = File.ReadAllText(path);
-
-            Assert.Contains("GENERATED FILE", content);
-            Assert.Contains("请勿手工修改", content);
-            Assert.Contains(snapshotHash, content);
-        }
+        var declared = ReadLockedOperations().Count;
+        var actual = typeof(ContractOperation).GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Count(field => field.FieldType == typeof(ContractOperation));
+        Assert.Equal(declared, actual);
     }
 
     // ---- helpers ------------------------------------------------------------------
@@ -141,14 +126,42 @@ public class ContractBoundaryTests
     private static bool IsUnconstrainedBody(ParameterInfo parameter)
         => parameter.ParameterType == typeof(object);
 
-    private static List<string> DeclaredOperationClientMethods()
+    private static List<string> DeclaredOperationClientMethods() => ReadLockedOperations()
+        .Select(entry => entry.GetProperty("apiClient").GetString()!)
+        .OrderBy(name => name, StringComparer.Ordinal)
+        .ToList();
+
+    internal static List<JsonElement> ReadLockedOperations()
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(RepoPath(OperationsRelativePath.Split('/'))));
-        return document.RootElement.GetProperty("operations")
-            .EnumerateArray()
-            .Select(entry => entry.GetProperty("apiClient").GetString()!)
-            .OrderBy(x => x, StringComparer.Ordinal)
-            .ToList();
+        var root = Path.GetDirectoryName(RepoPath("contract", "routing.json"))!;
+        var scripts = Path.Combine(Directory.GetParent(root)!.FullName, "scripts", "contract", "operations");
+        return Directory.EnumerateFiles(scripts, "*.json").SelectMany(file =>
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(file));
+            return document.RootElement.GetProperty("operations").EnumerateArray()
+                .Where(entry => entry.TryGetProperty("apiClient", out _))
+                .Select(entry => entry.Clone()).ToArray();
+        }).ToList();
+    }
+
+    internal static JsonDocument ReadLockedContract()
+    {
+        var root = Path.GetDirectoryName(RepoPath("contract", "routing.json"))!;
+        var combinedPaths = new System.Text.Json.Nodes.JsonObject();
+        var combinedSchemas = new System.Text.Json.Nodes.JsonObject();
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "modules"), "*.json"))
+        {
+            var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
+            foreach (var (path, value) in document["paths"]!.AsObject())
+                combinedPaths.Add(path, value!.DeepClone());
+            foreach (var (name, value) in document["components"]?["schemas"]?.AsObject() ?? new())
+                combinedSchemas[name] = value!.DeepClone();
+        }
+        return JsonDocument.Parse(new System.Text.Json.Nodes.JsonObject
+        {
+            ["paths"] = combinedPaths,
+            ["components"] = new System.Text.Json.Nodes.JsonObject { ["schemas"] = combinedSchemas },
+        }.ToJsonString());
     }
 
     private static IEnumerable<string> StringLiterals(string source)
@@ -194,26 +207,6 @@ public class ContractBoundaryTests
     /// Normalize only line endings here so Windows working trees verify the same
     /// canonical bytes without touching generated files.
     /// </summary>
-    private static string CanonicalSha256(string path)
-    {
-        var bytes = File.ReadAllBytes(path);
-        var normalized = new byte[bytes.Length];
-        var length = 0;
-        for (var index = 0; index < bytes.Length; index++)
-        {
-            if (bytes[index] == (byte)'\r'
-                && index + 1 < bytes.Length
-                && bytes[index + 1] == (byte)'\n')
-            {
-                continue;
-            }
-
-            normalized[length++] = bytes[index];
-        }
-
-        return Convert.ToHexString(SHA256.HashData(normalized.AsSpan(0, length))).ToLowerInvariant();
-    }
-
     private static string RepoPath(params string[] parts)
     {
         var current = AppContext.BaseDirectory;
@@ -234,7 +227,7 @@ public class ContractBoundaryTests
 
 /// <summary>
 /// 接口边界契约化的**行为**证据：真实装配 <see cref="ApiClient"/>（桩传输层拦截请求），
-/// 逐个 operation 断言「实际发出的 HTTP 方法 + 路径 + JSON 字段」与 <c>contract/openapi.json</c> 一致。
+/// 逐个 operation 断言「实际发出的 HTTP 方法 + 路径 + JSON 字段」与 <c>contract/modules/</c> 一致。
 ///
 /// 与 <see cref="ContractBoundaryTests"/> 的分工：那边证明「边界的形状受约束」（源码/反射/哈希），
 /// 这边证明「边界真的按契约收发」——请求体字段集合与契约 schema 的属性集合**逐个相等**，
@@ -246,7 +239,7 @@ public class ContractBoundaryBehaviorTests
     [Fact]
     public async Task EveryOperation_SendsContractMethodPathAndFieldSet()
     {
-        var contract = JsonDocument.Parse(File.ReadAllText(RepoPath("contract", "openapi.json")));
+        var contract = ContractBoundaryTests.ReadLockedContract();
         var cases = OperationCases();
 
         // 清单里的 operation 全部覆盖：少一个就说明边界与清单脱节。
@@ -273,6 +266,18 @@ public class ContractBoundaryBehaviorTests
                 sent.Path);
             Assert.Equal(testCase.ExpectedQuery ?? string.Empty, sent.Query);
 
+            if (testCase.MultipartBody)
+            {
+                Assert.True(sent.ContentType?.StartsWith("multipart/form-data; boundary=", StringComparison.OrdinalIgnoreCase) == true);
+                Assert.Matches("Content-Disposition: form-data; name=\"?providerId\"?(?:;|\r)", sent.Body!);
+                Assert.Contains(AlphaProviderId, sent.Body!);
+                Assert.Matches("Content-Disposition: form-data; name=\"?path\"?(?:;|\r)", sent.Body!);
+                Assert.Contains("/contract-upload.txt", sent.Body!);
+                Assert.Matches("filename=\"?contract-upload\\.txt\"?(?:;|\\r)", sent.Body!);
+                Assert.Contains("0123456789abcdef", sent.Body!);
+                continue;
+            }
+
             if (testCase.BinaryBody)
             {
                 Assert.Equal("0123456789abcdef", sent.Body);
@@ -295,6 +300,188 @@ public class ContractBoundaryBehaviorTests
             Assert.Equal(schemaProperties.OrderBy(x => x, StringComparer.Ordinal).ToList(), sentFields);
             Assert.Empty(required.Except(sentFields));
         }
+    }
+
+    [Theory]
+    [InlineData("/api/v1/files/providers", "k03.invalid", false)]
+    [InlineData("/api/v1/files/items", "k03-path-alpha", false)]
+    [InlineData("/api/v1/files/items/{id}/preview-url", BetaFileId, false)]
+    [InlineData("/api/v1/files/search", "q=", false)]
+    [InlineData("/api/v1/files/items/{id}/preview-url", BetaFileId, true)]
+    public async Task FileReadTiming_ReportsOnlyRouteTemplate(string route, string privateValue, bool retry)
+    {
+        var sample = OperationCases().Single(entry => entry.Path == route);
+        var attempts = 0;
+        var handler = new RecordingHandler(responseFactory: () =>
+        {
+            attempts++;
+            var status = retry && attempts == 1 ? System.Net.HttpStatusCode.Unauthorized : System.Net.HttpStatusCode.OK;
+            return new HttpResponseMessage(status)
+            {
+                Content = new StringContent(sample.ResponseBody, Encoding.UTF8, "application/json"),
+            };
+        });
+        var api = new ApiClient(() => handler) { RenewTokenAsync = () => Task.FromResult(true) };
+        api.SetBaseUrl("https://k03.invalid");
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        await sample.Invoke(api, null);
+
+        Assert.Equal(retry ? 2 : 1, attempts);
+        Assert.All(handler.Requests, request =>
+        {
+            Assert.Equal(sample.ExpectedPath ?? route, request.Path);
+            Assert.Equal(sample.ExpectedQuery ?? string.Empty, request.Query);
+        });
+        var label = Assert.Single(timings);
+        Assert.DoesNotContain(privateValue, label);
+        Assert.Equal("GET " + route + (retry ? " (after refresh)" : ""), label);
+    }
+
+    [Fact]
+    public async Task LocationHistory_UsesOnlyReadsAndOmitsIdentifiersFromTimings()
+    {
+        var cases = OperationCases().Where(entry => entry.Path.StartsWith("/api/v1/mobile/", StringComparison.Ordinal)
+            || entry.Path.StartsWith("/api/v1/tiles/", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(7, cases.Length);
+        foreach (var sample in cases)
+        {
+            var handler = new RecordingHandler(sample.ResponseBody, sample.ResponseFactory);
+            var api = new ApiClient(() => handler);
+            api.SetBaseUrl("https://pim.example.test/tenant");
+            var timings = new List<string>();
+            api.RequestTiming += (description, _) => timings.Add(description);
+
+            await sample.Invoke(api, null);
+
+            var sent = Assert.Single(handler.Requests);
+            Assert.Equal("GET", sent.Method);
+            Assert.Null(sent.Body);
+            Assert.Equal("/tenant" + (sample.ExpectedPath ?? sample.Path), sent.Path);
+            Assert.Equal("GET " + sample.Path, Assert.Single(timings));
+        }
+    }
+
+    [Fact]
+    public async Task LocationHistory_AllDevicesIncludesExcludedAndRejectsInvalidRangesAndTiles()
+    {
+        var handler = new RecordingHandler();
+        var api = new ApiClient(() => handler);
+        await api.GetLocationPointsAsync(LocationRange with { DeviceId = null });
+        Assert.Equal(LocationDates + "&IncludeExcluded=true&PageSize=100", Assert.Single(handler.Requests).Query);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            (LocationRange with { LastDay = LocationRange.FirstDay.AddDays(-1) }).Query());
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => api.GetMapTileAsync(2, 4, 0));
+        Assert.Single(handler.Requests);
+
+        // A successful JSON envelope is not a PNG tile.
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.GetMapTileAsync(2, 3, 0));
+        var oversizedWidth = Convert.FromBase64String(TilePng);
+        oversizedWidth[16] = 1;
+        foreach (var bytes in new[] { new byte[24], new byte[1024 * 1024 + 1], oversizedWidth })
+        {
+            var invalid = new ApiClient(() => new RecordingHandler(responseFactory: () => TileResponse(bytes)));
+            await Assert.ThrowsAsync<InvalidDataException>(() => invalid.GetMapTileAsync(0, 0, 0));
+        }
+        var tracks = ContractOperation.GetLocationTracks;
+        Assert.Equal("?MaxAccuracyMeters=25.5", tracks.ResolveQuery(("MaxAccuracyMeters", "25.5")));
+        Assert.Throws<ArgumentException>(() => tracks.ResolveQuery(("MaxAccuracyMeters", "NaN")));
+        Assert.Throws<ArgumentException>(() => tracks.ResolveQuery(("MaxAccuracyMeters", "1e999")));
+    }
+
+    [Fact]
+    public async Task FileNameSearch_PreservesSameNameItemsAcrossSources()
+    {
+        var handler = new RecordingHandler(FileResponse(new
+        {
+            items = new[]
+            {
+                FileEntry(AlphaFileId, AlphaProviderId, AlphaDirectory),
+                FileEntry(BetaFileId, BetaProviderId, BetaDirectory),
+            },
+            chunks = Array.Empty<object>(), totalCount = 2, totalPages = 1,
+        }));
+        var api = new ApiClient(() => handler);
+
+        var response = await api.SearchFilesAsync(SharedFileName);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("/api/v1/files/search", request.Path);
+        Assert.Equal("?q=k03-name-proof.txt&mode=keyword&page=1&pageSize=20", request.Query);
+        Assert.Collection(response!.Data!.Items,
+            item => Assert.Equal((AlphaProviderId, AlphaFileId, SharedFileName, AlphaDirectory + "/" + SharedFileName),
+                (item.ProviderId, item.Id, item.Name, item.Path)),
+            item => Assert.Equal((BetaProviderId, BetaFileId, SharedFileName, BetaDirectory + "/" + SharedFileName),
+                (item.ProviderId, item.Id, item.Name, item.Path)));
+    }
+
+    [Theory]
+    [InlineData(AlphaProviderId, AlphaDirectory, AlphaFileId, "https://preview.invalid/a?ticket=sample-a")]
+    [InlineData(BetaProviderId, BetaDirectory, BetaFileId, "https://preview.invalid/b?ticket=sample-b")]
+    public async Task FileDirectorySelection_PreviewsTheListedId(
+        string providerId, string directory, string fileId, string previewUrl)
+    {
+        var replies = new Queue<string>(new[]
+        {
+            FileResponse(new { result = new
+            {
+                items = new[] { FileEntry(fileId, providerId, directory) },
+                page = 1, pageSize = 100, totalCount = 1, totalPages = 1,
+            } }),
+            FileResponse(new { url = previewUrl }),
+        });
+        var handler = new RecordingHandler(responseFactory: () => new HttpResponseMessage
+        {
+            Content = new StringContent(replies.Dequeue(), Encoding.UTF8, "application/json"),
+        });
+        var api = new ApiClient(() => handler);
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        var listing = await api.GetFileItemsAsync(Guid.Parse(providerId), directory);
+        var item = Assert.Single(listing!.Data!.Result.Items);
+        Assert.Equal((providerId, fileId, SharedFileName, directory + "/" + SharedFileName),
+            (item.ProviderId, item.Id, item.Name, item.Path));
+        var preview = await api.GetFilePreviewUrlAsync(Guid.Parse(item.Id));
+
+        Assert.Equal(previewUrl, preview!.Data!.Url);
+        Assert.Collection(handler.Requests,
+            request => Assert.Equal(("GET", "/api/v1/files/items",
+                $"?path={Uri.EscapeDataString(directory)}&providerId={providerId}&page=1&pageSize=100"),
+                (request.Method, request.Path, request.Query)),
+            request => Assert.Equal(("GET", $"/api/v1/files/items/{fileId}/preview-url", ""),
+                (request.Method, request.Path, request.Query)));
+        Assert.Equal(new[] { "GET /api/v1/files/items", "GET /api/v1/files/items/{id}/preview-url" }, timings);
+    }
+
+    [Fact]
+    public async Task FileReadTiming_PreservesUnauthorizedStatusAfterDeclinedRenewal()
+    {
+        var handler = new RecordingHandler(responseFactory: () => new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized));
+        var api = new ApiClient(() => handler) { RenewTokenAsync = () => Task.FromResult(false) };
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => api.SearchFilesAsync(SharedFileName));
+
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, error.StatusCode);
+        Assert.Single(handler.Requests);
+        Assert.Equal("GET /api/v1/files/search", Assert.Single(timings));
+    }
+
+    [Fact]
+    public async Task NonFileTiming_PreservesOriginalDescription()
+    {
+        var handler = new RecordingHandler(ApiVersionBody);
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://k03.invalid");
+        var timings = new List<string>();
+        api.RequestTiming += (label, _) => timings.Add(label);
+
+        await api.GetApiVersionAsync();
+
+        Assert.Equal("GET https://k03.invalid/api/version", Assert.Single(timings));
     }
 
     [Fact]
@@ -522,7 +709,7 @@ public class ContractBoundaryBehaviorTests
     public void EveryGeneratedEnumRoundTripsEveryContractValue()
     {
         var assembly = typeof(ApiClient).Assembly;
-        using var contract = JsonDocument.Parse(File.ReadAllText(RepoPath("contract", "openapi.json")));
+        using var contract = ContractBoundaryTests.ReadLockedContract();
 
         var checkedEnums = 0;
         var checkedValues = 0;
@@ -703,6 +890,35 @@ public class ContractBoundaryBehaviorTests
     private const string IntEnvelopeBody =
         "{\"code\":0,\"data\":0,\"message\":\"\",\"timestamp\":\"2026-10-14T00:00:00Z\"}";
 
+    /// <summary>契约 <c>ApiVersionResponse</c> 是裸对象（不是 <c>ApiResponse</c> 信封）。</summary>
+    private const string ApiVersionBody =
+        "{\"version\":\"26.11.1073\",\"capabilities\":[]}";
+
+    private const string AlphaProviderId = "11111111-1111-1111-1111-111111111111";
+    private const string BetaProviderId = "22222222-2222-2222-2222-222222222222";
+    private const string AlphaFileId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    private const string BetaFileId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    private const string AlphaDirectory = "/K03 & 课/k03-path-alpha";
+    private const string BetaDirectory = "/K03 & 课/k03-path-beta";
+    private const string SharedFileName = "k03-name-proof.txt";
+    private const string FileTimestamp = "2026-12-09T00:00:00Z";
+
+    private static string FileResponse(object data) =>
+        JsonSerializer.Serialize(new { code = 0, message = "", timestamp = FileTimestamp, data });
+
+    private static object FileProvider(string id, string provider, bool isDefault) => new
+    {
+        id, provider, isDefault, status = "connected", createdAt = FileTimestamp, updatedAt = FileTimestamp,
+    };
+
+    private static object FileEntry(string id, string providerId, string directory) => new
+    {
+        id, providerId, externalFileId = id,
+        name = SharedFileName, path = directory + "/" + SharedFileName, itemType = "file",
+        size = 33, indexStatus = "indexed", isDeleted = false,
+        createdAt = FileTimestamp, modifiedAt = FileTimestamp, syncedAt = FileTimestamp,
+    };
+
     private sealed record OperationCase(
         string Method,
         string Path,
@@ -712,19 +928,185 @@ public class ContractBoundaryBehaviorTests
         Func<HttpResponseMessage>? ResponseFactory = null,
         string? ExpectedPath = null,
         string? ExpectedQuery = null,
-        bool BinaryBody = false);
+        bool BinaryBody = false,
+        bool MultipartBody = false);
+
+    private sealed record FileUploadCase(Guid ProviderId, string DirectoryPath, string FileName, string Contents);
+
+    private static readonly LocationHistoryRange LocationRange = new(
+        new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 2), "test phone&1");
+    private const string LocationDates = "?RangeStartUtc=2026-10-31T16%3A00%3A00.0000000Z"
+        + "&RangeEndUtc=2026-11-02T16%3A00%3A00.0000000Z&Timezone=Asia%2FShanghai";
+    private const string LocationFilter = LocationDates + "&DeviceId=test%20phone%261";
+    private const string TilePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    private static HttpResponseMessage TileResponse(byte[] bytes) => new()
+    {
+        Content = new ByteArrayContent(bytes)
+        {
+            Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png") },
+        },
+    };
 
     private static List<OperationCase> OperationCases() => new()
     {
         new("POST", "/api/v1/auth/login",
             new LoginRequest { Username = "u", Password = "p" },
             (api, req) => api.LoginAsync((LoginRequest)req!)),
-        new("POST", "/api/v1/auth/register",
-            new RegisterRequest { Username = "u", Email = "u@example.com", Password = "password1", DisplayName = "U" },
-            (api, req) => api.RegisterAsync((RegisterRequest)req!)),
         new("POST", "/api/v1/auth/refresh",
             new RefreshRequest { RefreshToken = "r" },
             (api, req) => api.RefreshTokenAsync((RefreshRequest)req!)),
+        new("GET", "/api/version", null,
+            (api, _) => api.GetApiVersionAsync(),
+            ResponseBody: ApiVersionBody),
+        new("GET", "/api/v1/mobile/devices", null, (api, _) => api.GetMobileDevicesAsync()),
+        new("GET", "/api/v1/mobile/location/analytics/overview", null,
+            (api, _) => api.GetLocationOverviewAsync(LocationRange, true),
+            ExpectedQuery: LocationFilter + "&force=true"),
+        new("GET", "/api/v1/mobile/location/analytics/tracks", null,
+            (api, _) => api.GetLocationTracksAsync(LocationRange, false),
+            ExpectedQuery: LocationFilter + "&force=false"),
+        new("GET", "/api/v1/mobile/location/analytics/frequent-places", null,
+            (api, _) => api.GetFrequentPlacesAsync(LocationRange, true),
+            ExpectedQuery: LocationFilter + "&force=true"),
+        new("GET", "/api/v1/mobile/location/analytics/movement-stats", null,
+            (api, _) => api.GetMovementStatsAsync(LocationRange, true),
+            ExpectedQuery: LocationFilter + "&force=true"),
+        new("GET", "/api/v1/mobile/location/points", null,
+            (api, _) => api.GetLocationPointsAsync(LocationRange, "segment:one", "abc+/="),
+            ExpectedQuery: LocationFilter + "&SegmentId=segment%3Aone&IncludeExcluded=false&Cursor=abc%2B%2F%3D&PageSize=100"),
+        new("GET", "/api/v1/tiles/{z}/{x}/{y}.png", null,
+            (api, _) => api.GetMapTileAsync(3, 6, 4),
+            ResponseFactory: () => TileResponse(Convert.FromBase64String(TilePng)),
+            ExpectedPath: "/api/v1/tiles/3/6/4.png"),
+        new("GET", "/api/v1/files/providers", null,
+            async (api, _) =>
+            {
+                var response = await api.GetFileProvidersAsync();
+                Assert.Collection(response!.Data!,
+                    provider => Assert.Equal((AlphaProviderId, "local", true, "connected"),
+                        (provider.Id, provider.Provider, provider.IsDefault, provider.Status)),
+                    provider => Assert.Equal((BetaProviderId, "onedrive", false, "connected"),
+                        (provider.Id, provider.Provider, provider.IsDefault, provider.Status)));
+            },
+            ResponseBody: FileResponse(new[]
+            {
+                FileProvider(AlphaProviderId, "local", true),
+                FileProvider(BetaProviderId, "onedrive", false),
+            })),
+        new("POST", "/api/v1/files/items/upload",
+            new FileUploadCase(Guid.Parse(AlphaProviderId), "/", "contract-upload.txt", "0123456789abcdef"),
+            async (api, req) =>
+            {
+                var upload = (FileUploadCase)req!;
+                var directory = Directory.CreateTempSubdirectory("pim-contract-upload-");
+                try
+                {
+                    var filePath = Path.Combine(directory.FullName, upload.FileName);
+                    await File.WriteAllTextAsync(filePath, upload.Contents);
+                    var response = await api.UploadFileAsync(upload.ProviderId, upload.DirectoryPath, filePath);
+                    Assert.Equal(AlphaFileId, response!.Data!.Id);
+                }
+                finally
+                {
+                    directory.Delete(recursive: true);
+                }
+            },
+            ResponseBody: FileResponse(FileEntry(AlphaFileId, AlphaProviderId, "/")),
+            MultipartBody: true),
+        new("POST", "/api/v1/files/items/upload-session",
+            new CreateUploadSessionRequest
+            {
+                ProviderId = AlphaProviderId,
+                Path = AlphaDirectory,
+                FileName = SharedFileName,
+            },
+            async (api, req) =>
+            {
+                var response = await api.CreateFileUploadSessionAsync((CreateUploadSessionRequest)req!);
+                Assert.Equal(SharedFileName, response!.Data!.FileName);
+                Assert.Equal(AlphaDirectory, response.Data.Path);
+            },
+            ResponseBody: FileResponse(new
+            {
+                uploadUrl = "https://upload.example.test/session",
+                fileName = SharedFileName,
+                path = AlphaDirectory,
+                expirationDateTime = FileTimestamp,
+            })),
+        new("POST", "/api/v1/files/items/upload-session/complete",
+            new CompleteUploadRequest
+            {
+                ProviderId = AlphaProviderId,
+                Path = AlphaDirectory,
+                FileName = SharedFileName,
+                UploadedItemId = AlphaFileId,
+            },
+            async (api, req) =>
+            {
+                var response = await api.CompleteFileUploadSessionAsync((CompleteUploadRequest)req!);
+                Assert.Equal(AlphaFileId, response!.Data!.Id);
+            },
+            ResponseBody: FileResponse(FileEntry(AlphaFileId, AlphaProviderId, AlphaDirectory))),
+        new("GET", "/api/v1/files/items/{id}/download-url", null,
+            async (api, _) =>
+            {
+                var response = await api.GetFileDownloadUrlAsync(Guid.Parse(BetaFileId));
+                Assert.Equal("https://download.example.test/opaque-beta", response!.Data!.Url);
+            },
+            ResponseBody: FileResponse(new { url = "https://download.example.test/opaque-beta" }),
+            ExpectedPath: "/api/v1/files/items/" + BetaFileId + "/download-url"),
+        new("GET", "/api/v1/files/items", null,
+            async (api, _) =>
+            {
+                var response = await api.GetFileItemsAsync(
+                    Guid.Parse(AlphaProviderId), AlphaDirectory, page: 2, pageSize: 1,
+                    query: "k03-name-proof", sort: "name", order: "asc", itemType: "file");
+                var page = response!.Data!.Result;
+                Assert.Equal((2, 1, 2, 2), (page.Page, page.PageSize, page.TotalCount, page.TotalPages));
+                var item = Assert.Single(page.Items);
+                Assert.Equal(AlphaFileId, item.Id);
+                Assert.Equal(AlphaProviderId, item.ProviderId);
+                Assert.Equal(AlphaDirectory + "/" + SharedFileName, item.Path);
+                Assert.Equal(SharedFileName, item.Name);
+                Assert.Equal(33L, item.Size);
+            },
+            ResponseBody: FileResponse(new { result = new
+            {
+                items = new[] { FileEntry(AlphaFileId, AlphaProviderId, AlphaDirectory) },
+                page = 2, pageSize = 1, totalCount = 2, totalPages = 2,
+            } }),
+            ExpectedQuery: "?path=%2FK03%20%26%20%E8%AF%BE%2Fk03-path-alpha&providerId=" + AlphaProviderId
+                + "&page=2&pageSize=1&q=k03-name-proof&sort=name&order=asc&type=file"),
+        new("GET", "/api/v1/files/items/{id}/preview-url", null,
+            async (api, _) =>
+            {
+                var response = await api.GetFilePreviewUrlAsync(Guid.Parse(BetaFileId));
+                Assert.Equal("https://preview.example.test/opaque-beta", response!.Data!.Url);
+            },
+            ResponseBody: FileResponse(new { url = "https://preview.example.test/opaque-beta" }),
+            ExpectedPath: "/api/v1/files/items/" + BetaFileId + "/preview-url"),
+        new("GET", "/api/v1/files/search", null,
+            async (api, _) =>
+            {
+                var response = await api.SearchFilesAsync(
+                    BetaDirectory, Guid.Parse(BetaProviderId), page: 2, pageSize: 1);
+                var results = response!.Data!;
+                Assert.Equal((2, 2), (results.TotalCount, results.TotalPages));
+                Assert.Empty(results.Chunks);
+                var item = Assert.Single(results.Items);
+                Assert.Equal(BetaFileId, item.Id);
+                Assert.Equal(BetaProviderId, item.ProviderId);
+                Assert.Equal(SharedFileName, item.Name);
+                Assert.Equal(BetaDirectory + "/" + SharedFileName, item.Path);
+            },
+            ResponseBody: FileResponse(new
+            {
+                items = new[] { FileEntry(BetaFileId, BetaProviderId, BetaDirectory) },
+                chunks = Array.Empty<object>(), totalCount = 2, totalPages = 2,
+            }),
+            ExpectedQuery: "?q=%2FK03%20%26%20%E8%AF%BE%2Fk03-path-beta&mode=keyword&providerId="
+                + BetaProviderId + "&page=2&pageSize=1"),
         new("POST", "/api/v1/daemon/heartbeat",
             new DaemonHeartbeatRequest
             {
@@ -1220,6 +1602,19 @@ public class ContractBoundaryBehaviorTests
                 Guid.Parse("11111111-1111-1111-1111-111111111111"),
                 NoteTaskSuggestionStatusDto.Draft),
             ExpectedQuery: "?noteId=11111111-1111-1111-1111-111111111111&status=Draft"),
+        new("GET", "/api/v1/search", null,
+            (api, _) => api.SearchAsync(
+                "梯度 学习率",
+                scope: "note",
+                match: "any",
+                sort: "recent_edited",
+                page: 2,
+                pageSize: 20),
+            ExpectedQuery: "?q=%E6%A2%AF%E5%BA%A6%20%E5%AD%A6%E4%B9%A0%E7%8E%87&scope=note&match=any&sort=recent_edited&page=2&pageSize=20"),
+        new("GET", "/api/v1/native-notes/{noteId}/current", null,
+            (api, _) => api.GetNativeNoteCurrentAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111")),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/current"),
         new("GET", "/api/v1/native-notes/task-suggestions/{id}", null,
             (api, _) => api.GetNoteTaskSuggestionAsync(
                 Guid.Parse("dddddddd-dddd-dddd-dddd-dddddddddddd")),
@@ -1319,14 +1714,9 @@ public class ContractBoundaryBehaviorTests
         return response;
     }
 
-    private static List<string> DeclaredOperations()
-    {
-        using var document = JsonDocument.Parse(File.ReadAllText(RepoPath("scripts", "contract", "client-operations.json")));
-        return document.RootElement.GetProperty("operations")
-            .EnumerateArray()
-            .Select(entry => $"{entry.GetProperty("method").GetString()} {entry.GetProperty("path").GetString()}")
-            .ToList();
-    }
+    private static List<string> DeclaredOperations() => ContractBoundaryTests.ReadLockedOperations()
+        .Select(entry => $"{entry.GetProperty("method").GetString()} {entry.GetProperty("path").GetString()}")
+        .ToList();
 
     /// <summary>从契约里取某个 operation 的请求体 schema：属性名集合 + required 集合。</summary>
     private static (List<string> Properties, List<string> Required) RequestSchema(
@@ -1389,7 +1779,7 @@ public class ContractBoundaryBehaviorTests
             _responseFactory = responseFactory;
         }
 
-        public List<(string Method, string Path, string Query, string? Body)> Requests { get; } = new();
+        public List<(string Method, string Path, string Query, string? ContentType, string? Body)> Requests { get; } = new();
 
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(
             System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
@@ -1402,20 +1792,18 @@ public class ContractBoundaryBehaviorTests
                 request.Method.Method,
                 request.RequestUri!.AbsolutePath,
                 request.RequestUri.Query,
+                request.Content?.Headers.ContentType?.ToString(),
                 body));
-
-            if (_responseFactory is not null)
-            {
-                return _responseFactory();
-            }
 
             // 契约给信封标了必填字段（code/message/timestamp），所以桩响应必须带上它们 ——
             // 这才是服务端真实会发出的形状。个别 operation 的 data 非可空，由调用方传入专用 body。
-            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            var response = _responseFactory?.Invoke() ?? new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new System.Net.Http.StringContent(
                     _responseBody, System.Text.Encoding.UTF8, "application/json"),
             };
+            response.RequestMessage ??= request;
+            return response;
         }
     }
 }

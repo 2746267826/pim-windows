@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
+using Pim.Client.Core.Utils;
 
 namespace Pim.Client.App;
 
@@ -18,6 +19,8 @@ public partial class NativeTodayWindow : Window
     private DateTimeOffset _dayStart;
     private DateTimeOffset _dayEnd;
     private bool _suppressSelection;
+    private bool _taskRetainedStale;
+    private bool _eventRetainedStale;
     private bool _closed;
 
     public NativeTodayWindow()
@@ -62,8 +65,9 @@ public partial class NativeTodayWindow : Window
         try
         {
             var now = DateTimeOffset.Now;
-            (_dayStart, _dayEnd) = GetLocalDayRange(now);
-            TodayDateText.Text = $"{now:yyyy年M月d日 dddd} · 日程与任务";
+            (_dayStart, _dayEnd) = GetBusinessDayRange(now);
+            var businessDate = BusinessDayUtils.GetBusinessDate(now);
+            TodayDateText.Text = $"{businessDate:yyyy年M月d日} · 日程与任务";
 
             var account = CurrentAccount();
             if (account is null)
@@ -101,6 +105,7 @@ public partial class NativeTodayWindow : Window
 
     private async Task<bool> RefreshTasksAsync(PlannerAccountIdentity account)
     {
+        var priorSelectedTaskId = (TaskList.SelectedItem as TodayTaskRow)?.Task.Id;
         var generation = _taskUi.BeginLoad();
         CompleteTaskButton.IsEnabled = false;
         CreateTaskButton.IsEnabled = false;
@@ -128,13 +133,21 @@ public partial class NativeTodayWindow : Window
             _suppressSelection = true;
             try
             {
+                _taskRetainedStale = false;
                 ApplyTaskBooks(workspace.TaskBooks, fence);
                 var rows = SelectOpenTasks(workspace.Tasks.Items, _dayStart, _dayEnd)
                     .Select(item => new TodayTaskRow(item, fence))
                     .ToArray();
                 TaskList.ItemsSource = rows;
-                TaskList.SelectedItem = null;
-                TaskDetailText.Text = "选择任务查看详情。";
+                var restoredIndex = FindRestoredSelectionIndex(rows, row => row.Task.Id, priorSelectedTaskId);
+                TaskList.SelectedItem = restoredIndex >= 0 ? rows[restoredIndex] : null;
+                TaskDetailText.Text = restoredIndex >= 0
+                    ? BuildTaskDetail(rows[restoredIndex].Task)
+                    : "选择任务查看详情。";
+                if (restoredIndex >= 0)
+                {
+                    CompleteTaskButton.IsEnabled = IsOpenTask(rows[restoredIndex].Task);
+                }
 
                 TaskSummaryText.Text = $"今日任务：{rows.Length} 个待办";
                 TaskListStateText.Text = rows.Length == 0
@@ -154,8 +167,19 @@ public partial class NativeTodayWindow : Window
             if (!_closed && _taskUi.IsLoadCurrent(generation, account)
                 && account == CurrentAccount())
             {
-                ClearTaskUi("读取今日任务失败。请检查网络、服务器地址与登录状态后重试。");
-                TaskSummaryText.Text = "今日任务：读取失败";
+                if (ShouldRetainRowsAfterFailure(TaskList.ItemsSource)
+                    && account == CurrentAccount())
+                {
+                    RetainTaskRowsAfterFailure();
+                    TaskSummaryText.Text = "今日任务：读取失败，已保留上次读取";
+                }
+                else
+                {
+                    _taskRetainedStale = false;
+                    ClearTaskUi("读取今日任务失败。请检查网络、服务器地址与登录状态后重试。");
+                    TaskSummaryText.Text = "今日任务：读取失败";
+                }
+
                 ShowFailure("读取今日任务失败", ex);
             }
 
@@ -165,6 +189,7 @@ public partial class NativeTodayWindow : Window
 
     private async Task<bool> RefreshEventsAsync(PlannerAccountIdentity account)
     {
+        var priorSelectedEventId = (EventList.SelectedItem as TodayEventRow)?.Event.Id;
         var generation = _eventUi.BeginLoad();
         EventSummaryText.Text = "今日日程：读取中";
 
@@ -188,13 +213,17 @@ public partial class NativeTodayWindow : Window
             _suppressSelection = true;
             try
             {
+                _eventRetainedStale = false;
                 var rows = agenda.Events.Items
                     .OrderBy(item => item.DtStart)
                     .Select(item => new TodayEventRow(item, fence))
                     .ToArray();
                 EventList.ItemsSource = rows;
-                EventList.SelectedItem = null;
-                EventDetailText.Text = "选择日程查看详情。";
+                var restoredIndex = FindRestoredSelectionIndex(rows, row => row.Event.Id, priorSelectedEventId);
+                EventList.SelectedItem = restoredIndex >= 0 ? rows[restoredIndex] : null;
+                EventDetailText.Text = restoredIndex >= 0
+                    ? BuildEventDetail(rows[restoredIndex].Event)
+                    : "选择日程查看详情。";
 
                 EventSummaryText.Text = $"今日日程：{rows.Length} 个";
                 EventListStateText.Text = rows.Length == 0
@@ -213,13 +242,93 @@ public partial class NativeTodayWindow : Window
             if (!_closed && _eventUi.IsLoadCurrent(generation, account)
                 && account == CurrentAccount())
             {
-                ClearEventUi("读取今日日程失败。请检查网络、服务器地址与登录状态后重试。");
-                EventSummaryText.Text = "今日日程：读取失败";
+                if (ShouldRetainRowsAfterFailure(EventList.ItemsSource)
+                    && account == CurrentAccount())
+                {
+                    RetainEventRowsAfterFailure();
+                    EventSummaryText.Text = "今日日程：读取失败，已保留上次读取";
+                }
+                else
+                {
+                    _eventRetainedStale = false;
+                    ClearEventUi("读取今日日程失败。请检查网络、服务器地址与登录状态后重试。");
+                    EventSummaryText.Text = "今日日程：读取失败";
+                }
+
                 ShowFailure("读取今日日程失败", ex);
             }
 
             return false;
         }
+    }
+
+    private static bool ShouldRetainRowsAfterFailure(object? itemsSource)
+        => itemsSource is System.Collections.IEnumerable rows
+           && rows.Cast<object?>().Any();
+
+    private static int FindRestoredSelectionIndex<TRow>(
+        IReadOnlyList<TRow> rows,
+        Func<TRow, string> idOf,
+        string? priorSelectedId)
+    {
+        if (string.IsNullOrWhiteSpace(priorSelectedId))
+        {
+            return -1;
+        }
+
+        for (var index = 0; index < rows.Count; index++)
+        {
+            if (string.Equals(idOf(rows[index]), priorSelectedId, StringComparison.Ordinal))
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    private void RetainTaskRowsAfterFailure()
+    {
+        _taskRetainedStale = true;
+        CompleteTaskButton.IsEnabled = false;
+        CreateTaskButton.IsEnabled = false;
+        TaskListStateText.Text =
+            "读取今日任务失败；已保留上次读取的任务、详情与任务本选择。可点击“刷新今日”重试，"
+            + "重试成功前不可新建或完成任务。";
+    }
+
+    private void RetainEventRowsAfterFailure()
+    {
+        _eventRetainedStale = true;
+        EventListStateText.Text =
+            "读取今日日程失败；已保留上次读取的日程与详情。可点击“刷新今日”重试。";
+    }
+
+    private static string BuildTaskDetail(TaskResponse item)
+        => $"标题：{item.Title}\n" +
+           $"状态：{StatusLabel(item.Status)} · 优先级：{item.Priority} · 完成度：{item.PercentComplete}%\n" +
+           $"到期：{FormatOptional(item.Due)}\n" +
+           $"说明：{Fallback(item.Description)}";
+
+    private static string BuildEventDetail(EventResponse item)
+        => $"标题：{item.Title}\n" +
+           $"时间：{FormatEventTime(item)}\n" +
+           $"地点：{Fallback(item.Location)}\n" +
+           $"来源：{item.Source} · 状态：{item.Status}\n" +
+           $"说明：{Fallback(item.Description)}";
+
+    private bool IsRetainedReadOnlySelection(
+        bool retainedStale,
+        out string message)
+    {
+        if (!retainedStale)
+        {
+            message = string.Empty;
+            return false;
+        }
+
+        message = "上次读取的列表已过期；本次操作未发送，输入内容仍保留，请点击“刷新今日”重试。";
+        return true;
     }
 
     private void OnTaskSelected(object sender, SelectionChangedEventArgs e)
@@ -229,21 +338,38 @@ public partial class NativeTodayWindow : Window
             return;
         }
 
-        if (TaskList.SelectedItem is not TodayTaskRow row
-            || _taskUi.CheckWrite(row.Fence, CurrentAccount()) != PlannerFenceFailure.None)
+        if (TaskList.SelectedItem is not TodayTaskRow row)
+        {
+            if (_taskRetainedStale)
+            {
+                CompleteTaskButton.IsEnabled = false;
+            }
+            else
+            {
+                TaskDetailText.Text = "账号或服务器已变更，请重新读取今日任务。";
+                CompleteTaskButton.IsEnabled = false;
+            }
+
+            return;
+        }
+
+        if (IsRetainedReadOnlySelection(_taskRetainedStale, out var retainedMessage))
+        {
+            TaskDetailText.Text = BuildTaskDetail(row.Task);
+            TaskListStateText.Text = retainedMessage;
+            CompleteTaskButton.IsEnabled = false;
+            return;
+        }
+
+        if (_taskUi.CheckWrite(row.Fence, CurrentAccount()) != PlannerFenceFailure.None)
         {
             TaskDetailText.Text = "账号或服务器已变更，请重新读取今日任务。";
             CompleteTaskButton.IsEnabled = false;
             return;
         }
 
-        var item = row.Task;
-        CompleteTaskButton.IsEnabled = IsOpenTask(item);
-        TaskDetailText.Text =
-            $"标题：{item.Title}\n" +
-            $"状态：{StatusLabel(item.Status)} · 优先级：{item.Priority} · 完成度：{item.PercentComplete}%\n" +
-            $"到期：{FormatOptional(item.Due)}\n" +
-            $"说明：{Fallback(item.Description)}";
+        CompleteTaskButton.IsEnabled = IsOpenTask(row.Task);
+        TaskDetailText.Text = BuildTaskDetail(row.Task);
     }
 
     private void OnEventSelected(object sender, SelectionChangedEventArgs e)
@@ -253,20 +379,30 @@ public partial class NativeTodayWindow : Window
             return;
         }
 
-        if (EventList.SelectedItem is not TodayEventRow row
-            || _eventUi.CheckWrite(row.Fence, CurrentAccount()) != PlannerFenceFailure.None)
+        if (EventList.SelectedItem is not TodayEventRow row)
+        {
+            if (!_eventRetainedStale)
+            {
+                EventDetailText.Text = "账号或服务器已变更，请重新读取今日日程。";
+            }
+
+            return;
+        }
+
+        if (IsRetainedReadOnlySelection(_eventRetainedStale, out var retainedMessage))
+        {
+            EventDetailText.Text = BuildEventDetail(row.Event);
+            EventListStateText.Text = retainedMessage;
+            return;
+        }
+
+        if (_eventUi.CheckWrite(row.Fence, CurrentAccount()) != PlannerFenceFailure.None)
         {
             EventDetailText.Text = "账号或服务器已变更，请重新读取今日日程。";
             return;
         }
 
-        var item = row.Event;
-        EventDetailText.Text =
-            $"标题：{item.Title}\n" +
-            $"时间：{FormatEventTime(item)}\n" +
-            $"地点：{Fallback(item.Location)}\n" +
-            $"来源：{item.Source} · 状态：{item.Status}\n" +
-            $"说明：{Fallback(item.Description)}";
+        EventDetailText.Text = BuildEventDetail(row.Event);
     }
 
     private async void OnCreateTask(object sender, RoutedEventArgs e)
@@ -291,6 +427,14 @@ public partial class NativeTodayWindow : Window
         }
 
         var account = CurrentAccount();
+        if (_taskRetainedStale)
+        {
+            TaskCreateStateText.Text =
+                "上次读取的列表已过期；本次操作未发送，输入内容仍保留，请点击“刷新今日”重试。";
+            CreateTaskButton.IsEnabled = false;
+            return;
+        }
+
         var fenceFailure = _taskUi.CheckWrite(taskBook.Fence, account);
         if (account is null || fenceFailure != PlannerFenceFailure.None)
         {
@@ -300,9 +444,11 @@ public partial class NativeTodayWindow : Window
         }
 
         var day = _dayStart == default
-            ? GetLocalDayRange(DateTimeOffset.Now).Start
+            ? GetBusinessDayRange(DateTimeOffset.Now).Start
             : _dayStart;
-        var due = ToLocalOffset(day.Date.AddHours(18));
+        // day is the Beijing business-day start (04:00 +08:00); 18:00 Beijing on that
+        // business day falls 14h later. Convert to the device-local offset for display/API.
+        var due = day.AddHours(14).ToOffset(TimeZoneInfo.Local.GetUtcOffset(day.AddHours(14)));
         CreateTaskButton.IsEnabled = false;
         TaskCreateStateText.Text = "正在创建今日任务…";
         try
@@ -360,6 +506,14 @@ public partial class NativeTodayWindow : Window
         }
 
         var account = CurrentAccount();
+        if (_taskRetainedStale)
+        {
+            TaskListStateText.Text =
+                "上次读取的列表已过期；本次操作未发送，输入内容仍保留，请点击“刷新今日”重试。";
+            CompleteTaskButton.IsEnabled = false;
+            return;
+        }
+
         var fenceFailure = _taskUi.CheckWrite(row.Fence, account);
         if (account is null || fenceFailure != PlannerFenceFailure.None)
         {
@@ -421,6 +575,7 @@ public partial class NativeTodayWindow : Window
 
     private void ClearTaskUi(string state)
     {
+        _taskRetainedStale = false;
         _suppressSelection = true;
         try
         {
@@ -441,6 +596,7 @@ public partial class NativeTodayWindow : Window
 
     private void ClearEventUi(string state)
     {
+        _eventRetainedStale = false;
         _suppressSelection = true;
         try
         {
@@ -522,12 +678,14 @@ public partial class NativeTodayWindow : Window
         });
     }
 
-    internal static (DateTimeOffset Start, DateTimeOffset End) GetLocalDayRange(DateTimeOffset now)
+    // WO-M05-WINDOWS-TODAY: Beijing (Asia/Shanghai) business day [04:00, next-day 04:00).
+    // Device-local date/offset never changes attribution; displayed item times are untouched.
+    internal static (DateTimeOffset Start, DateTimeOffset End) GetBusinessDayRange(DateTimeOffset now)
     {
-        var startLocal = DateTime.SpecifyKind(now.Date, DateTimeKind.Unspecified);
-        var start = new DateTimeOffset(startLocal, now.Offset);
-        var endLocal = DateTime.SpecifyKind(startLocal.AddDays(1), DateTimeKind.Unspecified);
-        return (start, new DateTimeOffset(endLocal, now.Offset));
+        var businessDate = BusinessDayUtils.GetBusinessDate(now);
+        var start = BusinessDayUtils.GetBusinessDayStart(businessDate);
+        var end = BusinessDayUtils.GetBusinessDayStart(businessDate.AddDays(1));
+        return (start, end);
     }
 
     internal static bool IsOpenTask(TaskResponse task)
@@ -545,12 +703,6 @@ public partial class NativeTodayWindow : Window
             .ThenBy(task => task.Priority)
             .ThenBy(task => task.Title, StringComparer.CurrentCulture)
             .ToArray();
-
-    private static DateTimeOffset ToLocalOffset(DateTime local)
-    {
-        var unspecified = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
-        return new DateTimeOffset(unspecified, TimeZoneInfo.Local.GetUtcOffset(unspecified));
-    }
 
     private static string FormatEventTime(EventResponse item)
     {

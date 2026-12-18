@@ -33,7 +33,11 @@ public sealed record ServerNoteMaterialRestorePackage(
     string Title,
     string Markdown,
     IReadOnlyList<ServerNoteMaterialRestoreBlock> Blocks,
-    IReadOnlyList<ServerNoteMaterialRestoreFile> Files);
+    IReadOnlyList<ServerNoteMaterialRestoreFile> Files)
+{
+    public DateTimeOffset? CreatedAt { get; init; }
+    public DateTimeOffset? ContentUpdatedAt { get; init; }
+}
 
 /// <summary>
 /// Reads the server's schema-v1 input.json/manifest.json pair and checks the
@@ -98,13 +102,19 @@ public static class ServerNoteMaterialRestoreParser
             var blocks = ParseBlocks(note);
             var files = ParseFiles(manifestRoot);
             ValidateReferences(blocks, files, markdown);
+            var createdAt = ReadContentClock(note, "createdAtMillis", "CreatedAtMillis");
+            var updatedAt = ReadContentClock(note, "updatedAtMillis", "UpdatedAtMillis");
             return new ServerNoteMaterialRestorePackage(
                 noteId,
                 versionId,
                 title,
                 ProjectMarkdown(blocks, files),
                 blocks,
-                files);
+                files)
+            {
+                CreatedAt = createdAt,
+                ContentUpdatedAt = createdAt is { } created && updatedAt >= created ? updatedAt : null,
+            };
         }
         catch (LocalNoteStoreException)
         {
@@ -115,6 +125,16 @@ public static class ServerNoteMaterialRestoreParser
         {
             throw new LocalNoteStoreException("服务器材料 schema-v1 元数据无效。", ex);
         }
+    }
+
+    private static DateTimeOffset? ReadContentClock(JsonElement note, params string[] names)
+    {
+        var property = PropertyOrNull(note, names);
+        return property is { ValueKind: JsonValueKind.Number } value
+            && value.TryGetInt64(out var millis)
+            && millis >= 0 && millis <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()
+            ? DateTimeOffset.FromUnixTimeMilliseconds(millis)
+            : null;
     }
 
     private static IReadOnlyList<ServerNoteMaterialRestoreBlock> ParseBlocks(JsonElement note)

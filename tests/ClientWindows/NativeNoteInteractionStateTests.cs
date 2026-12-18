@@ -358,6 +358,15 @@ public sealed class NativeNoteInteractionStateTests
             NativeNoteBlockLayout.MaxWidth + 1,
             NativeNoteBlockLayout.MinHeight,
             out _));
+        Assert.True(NativeNoteBlockLayout.TryNormalizeMarkerSize(
+            LocalInkDocumentCodec.MaxCanvasWidth,
+            LocalInkDocumentCodec.MaxCanvasHeight,
+            out var authoredMaximum));
+        Assert.Equal(
+            new NativeNoteBlockSize(
+                LocalInkDocumentCodec.MaxCanvasWidth,
+                LocalInkDocumentCodec.MaxCanvasHeight),
+            authoredMaximum);
 
         Assert.Equal(
             new NativeNoteBlockSize(
@@ -382,6 +391,11 @@ public sealed class NativeNoteInteractionStateTests
             NativeNoteBlockLayout.FitPreviewSize(
                 new NativeNoteBlockSize(760, 500),
                 300));
+        Assert.Equal(
+            new NativeNoteBlockSize(760, 1_520),
+            NativeNoteBlockLayout.FitPreviewSize(
+                new NativeNoteBlockSize(2_048, 4_096),
+                760));
 
         var strokes = new[]
         {
@@ -425,6 +439,14 @@ public sealed class NativeNoteInteractionStateTests
                 0,
                 30,
                 500));
+        Assert.Equal(
+            new NativeNoteBlockSize(2_048, 4_096),
+            NativeNoteBlockLayout.ResizeFromDrag(
+                new NativeNoteBlockSize(2_048, 4_096),
+                contentMinimum,
+                0,
+                0,
+                760));
         Assert.True(NativeNoteBlockLayout.CanResizeTo(
             new NativeNoteBlockSize(360, 270),
             contentMinimum,

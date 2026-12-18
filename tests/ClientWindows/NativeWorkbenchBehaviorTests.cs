@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
+using Pim.Client.App.Services;
 using Pim.Client.Core.Services;
 using Xunit;
 using Forms = System.Windows.Forms;
@@ -485,6 +486,9 @@ public sealed class NativeWorkbenchBehaviorTests(WpfApplicationFixture wpf)
                 .AddSingleton(Api)
                 .AddSingleton(Auth)
                 .AddSingleton(Planner)
+                .AddSingleton(new FileTransferQueueStore(
+                    Path.Combine(_root, "file-transfers.bin"),
+                    new PassthroughTokenProtector()))
                 .BuildServiceProvider();
 
         public void Dispose()

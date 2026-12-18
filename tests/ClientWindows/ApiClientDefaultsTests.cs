@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using Pim.Client.Core;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Models;
@@ -51,6 +52,50 @@ public class ApiClientDefaultsTests
         Assert.Contains("deployment changed", error.Message, StringComparison.Ordinal);
         Assert.Equal(0, oldHandler.RequestCount);
         Assert.Equal(0, newHandler.RequestCount);
+    }
+
+    [Fact]
+    public void ApiClient_NestedOperationScopeCannotAdoptNewCredentials()
+    {
+        var handler = new CountingHandler();
+        var client = new ApiClient(() => handler);
+        client.SetAccessToken("synthetic-original-access-token");
+        using var scope = client.BeginOperationScope();
+        client.SetAccessToken("synthetic-new-access-token");
+
+        var error = Assert.Throws<HttpRequestException>(() => client.BeginOperationScope());
+
+        Assert.Contains("credentials changed", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, handler.RequestCount);
+    }
+
+    [Fact]
+    public async Task FileTransfer_StopsBeforeUsingUploadCapabilityAfterCredentialSwitch()
+    {
+        var root = Directory.CreateTempSubdirectory("pim-transfer-scope-");
+        try
+        {
+            var filePath = Path.Combine(root.FullName, "transfer.bin");
+            await using (var file = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write))
+                file.SetLength(4L * 1024 * 1024 + 1);
+
+            ApiClient? clientForHandler = null;
+            var handler = new SessionScopeSwitchHandler(() =>
+                clientForHandler!.SetAccessToken("synthetic-new-access-token"));
+            var client = new ApiClient(() => handler);
+            clientForHandler = client;
+            client.SetAccessToken("synthetic-original-access-token");
+
+            var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+                FileTransferClient.UploadAsync(client, Guid.NewGuid(), "/", filePath));
+
+            Assert.Contains("credentials changed", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(1, handler.RequestCount);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -156,6 +201,34 @@ public class ApiClientDefaultsTests
         {
             RequestCount++;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }
+    }
+
+    private sealed class SessionScopeSwitchHandler(Action switchCredentials) : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            switchCredentials();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new
+                {
+                    code = 0,
+                    message = "ok",
+                    timestamp = DateTimeOffset.UtcNow,
+                    data = new
+                    {
+                        uploadUrl = "https://upload.example.test/session?ticket=synthetic",
+                        expirationDateTime = DateTimeOffset.UtcNow.AddMinutes(-1),
+                        path = "/",
+                        fileName = "transfer.bin",
+                    },
+                }),
+            });
         }
     }
 }

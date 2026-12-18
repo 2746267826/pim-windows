@@ -1,13 +1,18 @@
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
 using Pim.Client.App.Services;
+using Pim.Client.Core;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
+using Pim.Client.Core.Services.LocalRuntime;
+using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
 
@@ -15,6 +20,16 @@ public partial class App : Application
 {
     public static IServiceProvider Services { get; private set; } = null!;
     private readonly AppLaunchAction _launchAction;
+    private readonly Dictionary<Window, string> _workspaceScopes = new();
+    private readonly Dictionary<string, string> _lastPages = new(StringComparer.Ordinal);
+    private AppLaunchAction? _pendingActivation;
+    private bool _startupComplete;
+    private bool _exitPreparing;
+    private bool _exitPrepared;
+    private bool _trackerStopped;
+    private bool _collectorStopped;
+    private Guid? _exitRecordingSealedRecordingId;
+    private (Guid Note, Guid Recording)? _exitRecording;
     private TrayIcon? _trayIcon;
     private GlobalHotKeyHost? _globalHotKeyHost;
     private readonly CancellationTokenSource _shutdown = new();
@@ -94,10 +109,24 @@ public partial class App : Application
 
             Logger.Info("Daemon starting");
             Services = Pim.Client.App.Startup.ConfigureServices();
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
+                new RoutedEventHandler(ObserveWorkspaceWindow));
             Logger.Info("DI configured");
             BootstrapLog.Write("DI configured");
+            try
+            {
+                await Services.GetRequiredService<WindowsRecordingService>()
+                    .RecoverInterruptedRecordingsAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Interrupted recording recovery failed at startup: {ex.Message}");
+                BootstrapLog.Write($"Interrupted recording recovery failed at startup: {ex}");
+            }
+
             SingleInstanceCommandChannel.StartServer(
-                () => Dispatcher.Invoke(new Action(ShowNotesWindow)));
+                () => Dispatcher.Invoke(() => ActivateFromShell(AppLaunchAction.OpenNotes)),
+                () => Dispatcher.Invoke(() => ActivateFromShell(AppLaunchAction.None)));
 
             // Fire-once best-effort report of planned offline before shutdown/suspend/logoff.
             SystemEvents.SessionEnding += (_, e) =>
@@ -181,9 +210,31 @@ public partial class App : Application
 
             var config = DaemonConfig.Load();
             // Apply auto-start setting (synchronizes registry with config at every boot)
-            AutoStartManager.Set(config.AutoStart);
+            if (!AutoStartManager.Set(config.AutoStart))
+            {
+                Logger.Warn(
+                    $"Failed to apply auto-start={config.AutoStart} at startup; system state is not confirmed.");
+            }
             var apiClient = Services.GetRequiredService<ApiClient>();
             var authService = Services.GetRequiredService<AuthService>();
+            var localRuntimeGuard = Services.GetRequiredService<LocalRuntimeAccountGuard>();
+            // L09：登录/退出/更换服务器后，本机运行作用域必须立刻跟随会话，
+            // 旧账号已开始的本地运行会被取消并撤回能力，不能继续服务新目标。
+            authService.SessionChanged += () =>
+            {
+                try
+                {
+                    var scope = Pim.Client.App.Startup.CurrentLocalAsrScope(authService);
+                    _ = ObserveLocalRuntimeScopeSwitchAsync(
+                        localRuntimeGuard.SwitchScopeAsync(scope));
+                    if (_startupComplete) _ = ResumeUploadsAsync();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"Local runtime session scope switch failed: {ex.Message}");
+                }
+            };
+            string? startupServerUrlWarning = null;
             // 后台续期/迁移的持久化失败也必须可见（不只启动时检查一次）。
             authService.TokenSaveFailed += status =>
             {
@@ -199,17 +250,36 @@ public partial class App : Application
                     // 通知失败不影响主流程；日志已落。
                 }
             };
-            if (!string.IsNullOrEmpty(config.ServerUrl))
+            var serverConfigured = !string.IsNullOrWhiteSpace(config.ServerUrl);
+            if (serverConfigured)
             {
-                var serverUrl = ApiClient.NormalizeServerUrl(config.ServerUrl);
-                if (!string.Equals(config.ServerUrl, serverUrl, StringComparison.Ordinal))
+                if (ServerUrlPolicy.TryNormalize(
+                        config.ServerUrl,
+                        out var serverUrl,
+                        out var serverUrlError))
                 {
-                    config.ServerUrl = serverUrl;
-                    config.Save();
-                }
+                    if (!string.Equals(config.ServerUrl, serverUrl, StringComparison.Ordinal))
+                    {
+                        config.ServerUrl = serverUrl;
+                        if (!config.TrySave(out var saveError))
+                        {
+                            Logger.Warn($"Server URL normalization was not persisted: {saveError}");
+                        }
+                    }
 
-                apiClient.SetBaseUrl(serverUrl);
-                Logger.Info($"Server URL: {serverUrl}");
+                    apiClient.SetBaseUrl(serverUrl);
+                    Logger.Info($"Server URL: {serverUrl}");
+                }
+                else
+                {
+                    // 旧版本可能持久化了远程明文 HTTP。启动不能崩溃，也不能继续用它；
+                    // 回退到本机 API，并保留原配置让用户在状态页修正。
+                    apiClient.SetBaseUrl(ServerUrlPolicy.LocalDevelopmentUrl);
+                    startupServerUrlWarning =
+                        $"{serverUrlError} 已回退到本机 API {ServerUrlPolicy.LocalDevelopmentUrl}。";
+                    Logger.Warn("Stored server URL was rejected at startup: " + serverUrlError);
+                    BootstrapLog.Write(startupServerUrlWarning);
+                }
             }
 
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -219,11 +289,17 @@ public partial class App : Application
 
             _trayIcon = Services.GetRequiredService<TrayIcon>();
             _trayIcon.Show();
+            if (startupServerUrlWarning is not null)
+            {
+                _trayIcon.NotifyWarning(startupServerUrlWarning);
+            }
             Logger.Info("Tray icon shown");
             BootstrapLog.Write("Tray icon shown");
             StartGlobalHotKey();
 
-            var restoreResult = await authService.TryRestoreTokenDetailedAsync();
+            TokenRestoreResult? restoreResult = serverConfigured
+                ? await authService.TryRestoreTokenDetailedAsync()
+                : null;
             if (restoreResult == TokenRestoreResult.Success)
             {
                 Logger.Info($"Authenticated as {authService.CurrentUsername} (token restored)");
@@ -236,11 +312,21 @@ public partial class App : Application
                 BootstrapLog.Write("Token saved but network unreachable; will refresh in background");
                 WarnIfTokenSaveFailed(authService, "token restore");
             }
-            else
+            else if (_launchAction != AppLaunchAction.Background)
             {
-                Logger.Info("No saved token; showing login window");
-                BootstrapLog.Write("No saved token; showing login window");
-                var loginWindow = new LoginWindow();
+                // 保存过地址不等于首启完成：只有同一目标通过过匿名版本探测，
+                // 才允许直接进入登录页；否则仍从连接/重试入口开始。
+                var firstRun = !serverConfigured
+                    || !ServerUrlPolicy.AreSameTarget(
+                        config.VerifiedServerUrl,
+                        config.ServerUrl);
+                Logger.Info(firstRun
+                    ? "No server configured; showing first-run server setup"
+                    : "No valid saved session; showing login window");
+                BootstrapLog.Write(firstRun
+                    ? "No server configured; showing first-run server setup"
+                    : "No valid saved session; showing login window");
+                var loginWindow = new LoginWindow(startAtServerPage: firstRun);
                 var result = loginWindow.ShowDialog();
                 if (result == true)
                 {
@@ -256,6 +342,8 @@ public partial class App : Application
             }
 
             var tracker = Services.GetRequiredService<NativeTrackerService>();
+            tracker.UseExitOutbox(Path.Combine(LocalStateDirectory(), "collection-outbox"),
+                () => authService.CurrentUserId);
             tracker.Log = msg => Logger.Info(msg);
             tracker.Start();
             Logger.Info("NativeTrackerService started");
@@ -276,10 +364,10 @@ public partial class App : Application
             _heartbeatTask = Task.Run(() => RunHeartbeatLoopAsync(_shutdown.Token));
             Logger.Info("Daemon heartbeat loop started");
             BootstrapLog.Write("Heartbeat loop started");
-            if (_launchAction == AppLaunchAction.OpenNotes)
-            {
-                ShowNotesWindow();
-            }
+            _startupComplete = true;
+            ActivateFromShell(_pendingActivation ?? _launchAction);
+            _pendingActivation = null;
+            _ = ResumeUploadsAsync();
         }
         catch (Exception ex)
         {
@@ -289,18 +377,195 @@ public partial class App : Application
         }
     }
 
+    private static async Task ObserveLocalRuntimeScopeSwitchAsync(
+        Task<AccountSwitchResult> switchTask)
+    {
+        try
+        {
+            await switchTask.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Local runtime session scope switch failed: {ex.GetType().Name}");
+        }
+    }
+
     internal static void ShowNotesWindow()
     {
-        WindowSummoner.ShowOrActivate(
+        if (Current is not App { _exitPreparing: true }) ShowOrActivateNotesWindow();
+    }
+
+    internal static Task CreateNoteAsync()
+        => ShowOrActivateNotesWindow().CreateNewNoteAsync();
+
+    internal static Task OpenNoteAsync(Guid noteId)
+        => ShowOrActivateNotesWindow().OpenNoteAsync(noteId);
+
+    private static NativeNotesWindow ShowOrActivateNotesWindow()
+        => WindowSummoner.ShowOrActivate(
             Current.Windows.OfType<NativeNotesWindow>(),
             () => new NativeNotesWindow());
-    }
 
     internal static void ShowWorkbenchWindow()
     {
-        WindowSummoner.ShowOrActivate(
-            Current.Windows.OfType<NativeWorkbenchWindow>(),
+        if (Current is App app)
+            app.ActivateFromShell(AppLaunchAction.None);
+        else
+            WindowSummoner.ShowOrActivate(Current.Windows.OfType<NativeWorkbenchWindow>(), () => new NativeWorkbenchWindow());
+    }
+
+    private void ActivateFromShell(AppLaunchAction action)
+    {
+        if (_exitPreparing) throw new InvalidOperationException("正在保全并退出，暂不打开其他窗口。");
+        if (action == AppLaunchAction.Background) return;
+        if (!_startupComplete)
+        {
+            _pendingActivation = action;
+            Windows.OfType<LoginWindow>().FirstOrDefault()?.Activate();
+            return;
+        }
+        if (action == AppLaunchAction.OpenNotes)
+        {
+            ShowNotesWindow();
+            return;
+        }
+
+        var scope = WorkspaceScope();
+        var page = ReadWorkspacePage(scope);
+        var workbench = WindowSummoner.ShowOrActivate(Windows.OfType<NativeWorkbenchWindow>(),
             () => new NativeWorkbenchWindow());
+        switch (page)
+        {
+            case "Notes": ShowNotesWindow(); break;
+            case "Calendar":
+            case "Tasks":
+                ShowPlannerWindow(workbench);
+                Windows.OfType<NativePlannerWindow>().First(InCurrentWorkspace).PlannerTabs.SelectedIndex =
+                    page == "Tasks" ? 1 : 0;
+                break;
+            case "Files":
+                Recall(() => new NativeFilesWindow(
+                    Services.GetRequiredService<AuthService>(),
+                    Services.GetRequiredService<ApiClient>(),
+                    Services.GetRequiredService<FileTransferQueueStore>()));
+                break;
+            case "History": Recall(() => new ComputerHistoryWindow()); break;
+            case "LocationHistory":
+                Recall(() => new NativeLocationHistoryWindow(
+                    Services.GetRequiredService<AuthService>(), Services.GetRequiredService<ApiClient>()));
+                break;
+            case "Knowledge": Recall(() => new AppKnowledgeWindow()); break;
+            case "Devices": Recall(() => new DeviceCenterWindow()); break;
+            default: ShowTodayWindow(workbench); break;
+        }
+
+        void Recall<TWindow>(Func<TWindow> create) where TWindow : Window
+            => WindowSummoner.ShowOrActivate(Windows.OfType<TWindow>(), () =>
+            {
+                var window = create();
+                window.Owner = workbench;
+                return window;
+            });
+    }
+
+    private string WorkspaceScope()
+    {
+        var auth = Services.GetRequiredService<AuthService>();
+        var scope = Pim.Client.App.Startup.CurrentLocalAsrScope(auth);
+        var identity = scope is null ? "anonymous\n" + auth.ServerUrl
+            : scope.ServerBaseAddress + "\n" + scope.OwnerIdentity;
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+    }
+
+    internal static bool InCurrentWorkspace(Window window)
+        => Current is not App app || !app._workspaceScopes.TryGetValue(window, out var scope)
+            || string.Equals(scope, app.WorkspaceScope(), StringComparison.Ordinal);
+
+    private static string? BusinessPage(Window window) => window switch
+    {
+        NativeTodayWindow => "Today",
+        NativePlannerWindow planner => planner.PlannerTabs.SelectedIndex == 1 ? "Tasks" : "Calendar",
+        NativeNotesWindow => "Notes",
+        NativeFilesWindow => "Files",
+        ComputerHistoryWindow => "History",
+        NativeLocationHistoryWindow => "LocationHistory",
+        AppKnowledgeWindow => "Knowledge",
+        DeviceCenterWindow => "Devices",
+        _ => null,
+    };
+
+    internal IEnumerable<Window> WorkspacePages(NativeWorkbenchWindow workbench)
+        => Windows.Cast<Window>().Where(window => (window.Owner == workbench
+            || (window.Owner is null && BusinessPage(window) is not null
+                && InCurrentWorkspace(window))) && window.IsVisible);
+
+    private void ObserveWorkspaceWindow(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Window window || !ReferenceEquals(window, args.OriginalSource)
+            || (window is not NativeWorkbenchWindow && BusinessPage(window) is null)
+            || !_workspaceScopes.TryAdd(window, WorkspaceScope()))
+            return;
+        window.Closed += (_, _) => _workspaceScopes.Remove(window);
+        window.Activated += (_, _) => Remember();
+        if (window is NativePlannerWindow planner)
+            planner.PlannerTabs.SelectionChanged += (_, change) =>
+            {
+                if (ReferenceEquals(change.OriginalSource, planner.PlannerTabs)) Remember();
+            };
+        Remember();
+
+        void Remember()
+        {
+            if (!_startupComplete || !window.IsActive || !_workspaceScopes.TryGetValue(window, out var scope)
+                || !string.Equals(scope, WorkspaceScope(), StringComparison.Ordinal)
+                || BusinessPage(window) is not { } page) return;
+            if (_lastPages.TryGetValue(scope, out var previous) && previous == page) return;
+            _lastPages[scope] = page;
+            if (!Services.GetRequiredService<AuthService>().IsAuthenticated) return;
+            var path = WorkspacePagePath(scope);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path + ".tmp", page);
+                File.Move(path + ".tmp", path, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Logger.Warn($"Workspace page could not be saved: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    private string ReadWorkspacePage(string scope)
+    {
+        if (_lastPages.TryGetValue(scope, out var page)) return page;
+        if (Services.GetRequiredService<AuthService>().IsAuthenticated)
+        {
+            var path = WorkspacePagePath(scope);
+            try { if (File.Exists(path)) return File.ReadAllText(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Logger.Warn($"Workspace page could not be read: {ex.GetType().Name}");
+            }
+        }
+        return "Today";
+    }
+
+    private static string LocalStateDirectory()
+    {
+        var root = Environment.GetEnvironmentVariable("PIM_CONFIG_DIR");
+        if (string.IsNullOrWhiteSpace(root))
+            root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM");
+        return root;
+    }
+
+    private static string WorkspacePagePath(string scope) => Path.Combine(LocalStateDirectory(), "workspace", scope + ".page");
+
+    private async Task ResumeUploadsAsync()
+    {
+        try { await Services.GetRequiredService<CloudNoteMaterialService>().ResumePausedUploadsAsync(_shutdown.Token); }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) { }
+        catch (Exception error) { Logger.Warn($"Paused uploads remain pending: {error.GetBaseException().GetType().Name}"); }
     }
 
     private void StartGlobalHotKey()
@@ -324,9 +589,10 @@ public partial class App : Application
 
     internal static void ShowTodayWindow(Window? owner = null)
     {
-        var existing = Current.Windows.OfType<NativeTodayWindow>().FirstOrDefault();
+        var existing = Current.Windows.OfType<NativeTodayWindow>().FirstOrDefault(InCurrentWorkspace);
         if (existing is not null)
         {
+            if (owner is not null && existing.Owner is null) existing.Owner = owner;
             WindowSummoner.BringToFront(existing);
             return;
         }
@@ -336,9 +602,10 @@ public partial class App : Application
 
     internal static void ShowPlannerWindow(Window? owner = null)
     {
-        var existing = Current.Windows.OfType<NativePlannerWindow>().FirstOrDefault();
+        var existing = Current.Windows.OfType<NativePlannerWindow>().FirstOrDefault(InCurrentWorkspace);
         if (existing is not null)
         {
+            if (owner is not null && existing.Owner is null) existing.Owner = owner;
             WindowSummoner.BringToFront(existing);
             return;
         }
@@ -355,6 +622,7 @@ public partial class App : Application
             while (await _heartbeatTimer.WaitForNextTickAsync(ct))
             {
                 await ReportHeartbeatOnceAsync(ct);
+                if (_startupComplete) _ = ResumeUploadsAsync();
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -625,6 +893,181 @@ public partial class App : Application
         _ => "凭据持久化失败",
     };
 
+    internal Task PrepareExplicitExitAsync()
+        => PrepareExplicitExitCoreAsync(null);
+
+    internal Task PrepareExplicitExitAsync(ExitRecordingConfirmation confirmation)
+        => PrepareExplicitExitCoreAsync(confirmation);
+
+    private async Task PrepareExplicitExitCoreAsync(
+        ExitRecordingConfirmation? confirmation)
+    {
+        Dispatcher.VerifyAccess();
+        if (!_startupComplete || _exitPreparing)
+            throw new InvalidOperationException("启动或退出仍在进行，请稍后重试。");
+        var recording = Services.GetRequiredService<WindowsRecordingService>();
+        var original = recording.CurrentState;
+        if (original is { IsRecording: true, NoteId: { } note, RecordingId: { } session })
+            _exitRecording ??= (note, session);
+
+        var windows = Windows.Cast<Window>().ToArray();
+        var enabled = windows.Where(window => window.IsEnabled).ToArray();
+        _exitPreparing = true;
+        var uploads = Services.GetRequiredService<CloudNoteMaterialService>();
+        uploads.PreventNewUploadsForExit();
+        var step = "本机输入";
+        Window? pendingWindow = null;
+        try
+        {
+            foreach (var window in enabled)
+                window.SetCurrentValue(UIElement.IsEnabledProperty, false);
+            foreach (var window in windows)
+            {
+                pendingWindow = window;
+                switch (window)
+                {
+                    case NativeNotesWindow notes:
+                        using (var draftTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+                            await notes.PrepareDraftForExitAsync(draftTimeout.Token);
+                        break;
+                    case NativePlannerWindow planner when planner.TaskTitleBox.Text.Length != 0
+                        || planner.EventTitleBox.Text.Length != 0 || planner.EventLocationBox.Text.Length != 0
+                        || planner.EventDescriptionBox.Text.Length != 0:
+                    case NativeTodayWindow today when today.TaskTitleBox.Text.Length != 0:
+                        throw new InvalidOperationException("本页有未提交的任务或日程，请先在原页保存或清除。");
+                }
+            }
+            pendingWindow = null;
+            step = "录音封口";
+            await SealRecordingForExitAsync(recording, confirmation);
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            step = "固定版本上传";
+            foreach (var notes in windows.OfType<NativeNotesWindow>())
+            {
+                pendingWindow = notes;
+                await notes.PrepareUploadsForExitAsync(timeout.Token);
+            }
+            await uploads.PrepareUploadsForExitAsync(timeout.Token);
+            pendingWindow = null;
+            step = "窗口采集与浏览器监听";
+            if (!_trackerStopped)
+            {
+                await Services.GetRequiredService<NativeTrackerService>().StopForExitAsync(timeout.Token);
+                _trackerStopped = true;
+            }
+            step = "键鼠统计采集";
+            if (!_collectorStopped)
+            {
+                await Services.GetRequiredService<KeyStatsCollectorService>().StopForExitAsync(timeout.Token);
+                _collectorStopped = true;
+            }
+            step = "本实例辅助进程";
+            await Services.GetRequiredService<KeyStatsProcessManager>().StopOwnedForExitAsync(timeout.Token);
+            step = "守护程序心跳";
+            _shutdown.Cancel();
+            if (_heartbeatTask is not null) await _heartbeatTask.WaitAsync(timeout.Token);
+            RequireConfirmedRecordingUnchanged(recording, confirmation);
+            _exitPrepared = true;
+        }
+        catch (Exception error)
+        {
+            foreach (var window in enabled)
+                window.SetCurrentValue(UIElement.IsEnabledProperty, true);
+            _exitPreparing = false;
+            uploads.AllowUploadsAfterExitFailure();
+            if (pendingWindow is not null && Windows.Cast<Window>().Contains(pendingWindow)
+                && InCurrentWorkspace(pendingWindow))
+                WindowSummoner.BringToFront(pendingWindow);
+            if (error is ExitRecordingConfirmationRequiredException required)
+                throw required;
+            var detail = error is OperationCanceledException ? "等待实际回执超时" : error.Message;
+            throw new InvalidOperationException($"{step}：{detail}", error);
+        }
+    }
+
+    private async Task SealRecordingForExitAsync(
+        WindowsRecordingService recording,
+        ExitRecordingConfirmation? confirmation)
+    {
+        var state = recording.CurrentState;
+        RequireConfirmedRecordingUnchanged(recording, confirmation);
+        if (state.IsRecording && state.NoteId is { } noteId && state.RecordingId is { } recordingId)
+        {
+            if (_exitRecording is not { } current
+                || current.Note != noteId
+                || current.Recording != recordingId)
+            {
+                _exitRecording = (noteId, recordingId);
+                _exitRecordingSealedRecordingId = null;
+            }
+        }
+
+        if (_exitRecording is not { } identity)
+            return;
+
+        if (_exitRecordingSealedRecordingId == identity.Recording)
+            return;
+
+        if (!recording.IsRecording)
+        {
+            var note = await Services.GetRequiredService<LocalNoteStore>().LoadAsync(
+                identity.Note,
+                CancellationToken.None);
+            var hasRecording = note.Materials.Any(
+                material => material.RecordingId == identity.Recording && material.Length > 0);
+            if (!hasRecording && state.Phase != WindowsRecordingPhase.Completed)
+            {
+                throw new IOException(
+                    "原录音尚无可核验的 Ogg/Opus 封口回执；已保留原会话，未强制停止。");
+            }
+
+            _exitRecordingSealedRecordingId = identity.Recording;
+            return;
+        }
+
+        var result = await recording.StopAsync();
+        state = recording.CurrentState;
+        if (result is { } stopped)
+        {
+            if (stopped.NoteId != identity.Note || stopped.RecordingId != identity.Recording)
+            {
+                throw new IOException(
+                    "原录音封口回执身份不符；已保留原会话，未强制停止。");
+            }
+        }
+        else
+        {
+            var note = await Services.GetRequiredService<LocalNoteStore>().LoadAsync(
+                identity.Note,
+                CancellationToken.None);
+            var hasRecording = note.Materials.Any(
+                material => material.RecordingId == identity.Recording && material.Length > 0);
+            if (!hasRecording && state.Phase != WindowsRecordingPhase.Completed)
+            {
+                throw new IOException(
+                    "原录音封口尚未取得可核验回执；已保留原会话，未强制停止。");
+            }
+        }
+
+        _exitRecordingSealedRecordingId = identity.Recording;
+    }
+
+    private static void RequireConfirmedRecordingUnchanged(
+        WindowsRecordingService recording,
+        ExitRecordingConfirmation? confirmation)
+    {
+        if (confirmation is not { } confirmed)
+            return;
+
+        var state = recording.CurrentState;
+        if (state is { IsRecording: true, RecordingId: { } current }
+            && current != confirmed.RecordingId)
+        {
+            throw new ExitRecordingConfirmationRequiredException(current);
+        }
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         try
@@ -632,8 +1075,11 @@ public partial class App : Application
             // 先停心跳并等待在途心跳结束（避免在途心跳清掉 planned 标记），再上报；Cancel 幂等，多次调用安全。
             StopHeartbeatLoopAndWait();
             TryReportPlannedOffline("exit", wait: true);
-            try { Services.GetService<NativeTrackerService>()?.Stop(); } catch { }
-            try { Services.GetService<BrowserBridgeService>()?.Stop(); } catch { }
+            if (!_exitPrepared)
+            {
+                try { Services.GetService<NativeTrackerService>()?.Stop(); } catch { }
+                try { Services.GetService<BrowserBridgeService>()?.Stop(); } catch { }
+            }
             try
             {
                 Task.Run(async () => await Services.GetRequiredService<WindowsRecordingService>().DisposeAsync())

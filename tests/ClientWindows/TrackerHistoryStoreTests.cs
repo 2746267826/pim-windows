@@ -16,7 +16,10 @@ public sealed class TrackerHistoryStoreTests : IDisposable
     public async Task ClosedSessionsPersistAndQueryByCategorySearchAndRange()
     {
         var now = new DateTimeOffset(2026, 11, 1, 10, 0, 0, TimeSpan.Zero);
-        var store = new TrackerHistoryStore(_root);
+        // 保留期按注入时钟算。用真实时钟时，夹具日期一旦超过 30 天保留窗，
+        // 第二条会话会在查询时被裁掉，用例到某一天突然变红（2026-11-29 就是这样塌的）。
+        var clock = new MutableTimeProvider(now);
+        var store = new TrackerHistoryStore(_root, timeProvider: clock);
         await store.AppendAsync(Session(
             1,
             "devenv",
@@ -50,7 +53,7 @@ public sealed class TrackerHistoryStoreTests : IDisposable
         Assert.Single(search);
         Assert.Empty(outsideRange);
 
-        var reloaded = new TrackerHistoryStore(_root);
+        var reloaded = new TrackerHistoryStore(_root, timeProvider: clock);
         var persisted = await reloaded.QueryAsync(
             now.AddDays(-7),
             now.AddMinutes(1));
@@ -65,7 +68,8 @@ public sealed class TrackerHistoryStoreTests : IDisposable
     public async Task CorruptAndOversizedLinesDoNotHideValidHistory()
     {
         var now = new DateTimeOffset(2026, 11, 1, 10, 0, 0, TimeSpan.Zero);
-        var store = new TrackerHistoryStore(_root);
+        var clock = new MutableTimeProvider(now);
+        var store = new TrackerHistoryStore(_root, timeProvider: clock);
         await store.AppendAsync(Session(
             10,
             "WINWORD.EXE",
@@ -77,7 +81,7 @@ public sealed class TrackerHistoryStoreTests : IDisposable
             Path.Combine(_root, "sessions.jsonl"),
             "{broken-json}" + Environment.NewLine + new string('x', 300 * 1024) + Environment.NewLine);
 
-        var reloaded = new TrackerHistoryStore(_root);
+        var reloaded = new TrackerHistoryStore(_root, timeProvider: clock);
         var entries = await reloaded.QueryAsync(now.AddHours(-1), now.AddMinutes(1));
 
         var entry = Assert.Single(entries);

@@ -1,0 +1,46 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Pim.Client.Core.Contract;
+
+namespace Pim.Client.Core.Services;
+
+public partial class ApiClient
+{
+    /// <summary>
+    /// <c>GET /api/v1/search?q=&amp;scope=note&amp;match=&amp;sort=&amp;page=&amp;pageSize=</c>。
+    /// Matching, grouping, ordering and paging remain server-owned.
+    /// </summary>
+    public Task<GlobalSearchResultApiResponse?> SearchAsync(
+        string query,
+        string scope = "note",
+        string? match = null,
+        string? sort = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        if (page < 1)
+            throw new ArgumentOutOfRangeException(nameof(page));
+        if (pageSize is < 1 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(pageSize));
+
+        return SendAsync<GlobalSearchResultApiResponse>(
+            ContractOperation.Search,
+            null,
+            null,
+            ct,
+            queryValues:
+            [
+                ("q", query),
+                ("scope", scope),
+                ("match", match),
+                ("sort", sort),
+                ("page", page.ToString(CultureInfo.InvariantCulture)),
+                ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)),
+            ]);
+    }
+}

@@ -17,10 +17,19 @@ public static class Startup
         // Core services
         services.AddSingleton<ApiClient>();
         services.AddSingleton<AuthService>();
+        services.AddSingleton(_ => FileTransferQueueStore.CreateDefault());
         services.AddSingleton(_ => new LocalNoteStore(
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM", "Notes")));
         services.AddSingleton<ServerNoteMaterialBundleBuilder>();
-        services.AddSingleton<CloudNoteMaterialService>();
+        services.AddSingleton(sp => new CloudNoteMaterialService(
+            sp.GetRequiredService<ApiClient>(),
+            sp.GetRequiredService<AuthService>(),
+            sp.GetRequiredService<LocalNoteStore>(),
+            noteId =>
+            {
+                var recording = sp.GetRequiredService<WindowsRecordingService>();
+                return recording.IsRecording && recording.CurrentNoteId == noteId;
+            }));
         services.AddSingleton<NoteTaskSuggestionService>(sp => new NoteTaskSuggestionService(
             sp.GetRequiredService<ApiClient>(),
             sp.GetRequiredService<LocalNoteStore>(),
@@ -130,7 +139,7 @@ public static class Startup
         return services.BuildServiceProvider();
     }
 
-    private static LocalAccountScope? CurrentLocalAsrScope(AuthService auth)
+    internal static LocalAccountScope? CurrentLocalAsrScope(AuthService auth)
     {
         if (!auth.IsAuthenticated || string.IsNullOrWhiteSpace(auth.CurrentUserId))
         {
@@ -139,7 +148,11 @@ public static class Startup
 
         try
         {
-            var serverUrl = ApiClient.NormalizeServerUrl(auth.ServerUrl);
+            if (!ServerUrlPolicy.TryNormalize(auth.ServerUrl, out var serverUrl, out _))
+            {
+                return null;
+            }
+
             return new LocalAccountScope(serverUrl, auth.CurrentUserId);
         }
         catch (ArgumentException)

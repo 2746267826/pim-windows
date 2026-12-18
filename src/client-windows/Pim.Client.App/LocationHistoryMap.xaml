@@ -1,0 +1,38 @@
+<UserControl x:Class="Pim.Client.App.LocationHistoryMap"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Background="{StaticResource PimMutedSurfaceBrush}" ClipToBounds="True">
+        <Grid x:Name="Viewport" Background="Transparent" ClipToBounds="True"
+              SizeChanged="OnViewportChanged" MouseWheel="OnWheel"
+              MouseLeftButtonDown="OnDragStart" MouseMove="OnDrag" MouseLeftButtonUp="OnDragEnd"
+              LostMouseCapture="OnLostCapture">
+            <Grid>
+                <Grid.RenderTransform><TranslateTransform x:Name="Pan" /></Grid.RenderTransform>
+                <Canvas x:Name="TileLayer" IsHitTestVisible="False" />
+                <Canvas x:Name="PathLayer" />
+                <Canvas x:Name="MarkerLayer" IsHitTestVisible="False" />
+            </Grid>
+        </Grid>
+        <TextBlock x:Name="EmptyText" Text="暂无轨迹" VerticalAlignment="Center" HorizontalAlignment="Center"
+                   Foreground="{StaticResource PimMutedTextBrush}" IsHitTestVisible="False" />
+        <StackPanel x:Name="ZoomControls" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Visibility="Collapsed">
+            <Button x:Name="ZoomInButton" Content="＋" AutomationProperties.Name="放大地图" Click="OnZoomIn"
+                    Style="{StaticResource PimSecondaryButton}" Padding="8,5" />
+            <Button x:Name="ZoomOutButton" Content="－" AutomationProperties.Name="缩小地图" Click="OnZoomOut"
+                    Style="{StaticResource PimSecondaryButton}" Padding="8,5" />
+            <Button Content="全程" AutomationProperties.Name="显示整条轨迹" Click="OnFit"
+                    Style="{StaticResource PimSecondaryButton}" Padding="8,5" />
+        </StackPanel>
+        <Border x:Name="MapLegend" VerticalAlignment="Top" HorizontalAlignment="Left" Visibility="Collapsed"
+                Background="{StaticResource PimSurfaceBrush}" Padding="6,4" Margin="8" IsHitTestVisible="False">
+            <TextBlock FontSize="11"><Run Text="● 所选分段" Foreground="{StaticResource PimPrimaryBrush}" />
+                <Run Text="  ● 停留" Foreground="#087965" /><Run Text="  ● 移动" Foreground="#475569" />
+                <Run Text="  ● 所选点" Foreground="{StaticResource PimDangerBrush}" /></TextBlock>
+        </Border>
+        <Border x:Name="TileStatusPanel" VerticalAlignment="Bottom" HorizontalAlignment="Left" Visibility="Collapsed"
+                Background="{StaticResource PimSurfaceBrush}" Padding="6,3" IsHitTestVisible="False">
+            <TextBlock x:Name="TileStatus" FontSize="11" TextWrapping="Wrap" />
+        </Border>
+    </Grid>
+</UserControl>

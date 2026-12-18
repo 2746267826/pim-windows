@@ -90,7 +90,7 @@ public static class NativeNotePresentation
 
         return new(
             NativeNoteLibraryState.EmptyLibrary,
-            "从一页空白开始",
+            "还没有笔记",
             "新建一篇笔记，正文和录音都会先保存在本机。",
             ShowProgress: false,
             ShowCreateAction: true,

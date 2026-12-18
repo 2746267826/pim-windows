@@ -1,0 +1,215 @@
+{
+  "operations": [
+    {
+      "apiClient": "ClaimNativeAsrLeaseAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-routing/leases/claim"
+    },
+    {
+      "apiClient": "AckNativeAsrAttemptAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-routing/leases/{attemptId}/ack"
+    },
+    {
+      "apiClient": "RenewNativeAsrLeaseAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-routing/leases/{leaseId}/renew"
+    },
+    {
+      "apiClient": "GetNativeAsrSegmentContentAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/asr-routing/leases/{leaseId}/segments/{segmentIndex}/content"
+    },
+    {
+      "apiClient": "RegisterNativeAsrNodeAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-routing/nodes/register"
+    },
+    {
+      "apiClient": "HeartbeatNativeAsrNodeAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-routing/nodes/{nodeId}/heartbeat"
+    },
+    {
+      "apiClient": "WithdrawNativeAsrNodeAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-routing/nodes/{nodeId}/withdraw"
+    },
+    {
+      "apiClient": "GetNoteAsrTasksAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/asr-tasks"
+    },
+    {
+      "apiClient": "StartNoteAsrTaskAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks"
+    },
+    {
+      "apiClient": "GetNoteAsrSourcesAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/asr-tasks/sources"
+    },
+    {
+      "apiClient": "GetNoteAsrTaskAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}"
+    },
+    {
+      "apiClient": "GetNoteAsrTaskSegmentsAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments"
+    },
+    {
+      "apiClient": "GetNoteDerivedArtifactsAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/derived-artifacts"
+    },
+    {
+      "apiClient": "GetNoteDerivedArtifactAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/derived-artifacts/{artifactId}"
+    },
+    {
+      "apiClient": "SaveNoteDerivedManualRevisionAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/derived-artifacts/{artifactId}/manual-revisions"
+    },
+    {
+      "apiClient": "SelectNoteDerivedArtifactVersionAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/derived-artifacts/{artifactId}/select"
+    },
+    {
+      "apiClient": "GetNoteDerivedArtifactVersionAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/derived-artifacts/{artifactId}/versions/{versionId}"
+    },
+    {
+      "apiClient": "GetNoteDerivedTasksAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/derived-tasks"
+    },
+    {
+      "apiClient": "StartNoteDerivedTaskAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/derived-tasks"
+    },
+    {
+      "apiClient": "GetNoteDerivedDestinationsAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/derived-tasks/destinations"
+    },
+    {
+      "apiClient": "GetNoteDerivedSourcesAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/derived-tasks/sources"
+    },
+    {
+      "apiClient": "GetNoteDerivedTaskAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/derived-tasks/{taskId}"
+    },
+    {
+      "apiClient": "RetryNoteDerivedTaskAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/derived-tasks/{taskId}/retry"
+    },
+    {
+      "apiClient": "GetNoteDerivedTaskStepsAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/derived-tasks/{taskId}/steps"
+    },
+    {
+      "apiClient": "StopNoteDerivedTaskAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/derived-tasks/{taskId}/stop"
+    },
+    {
+      "apiClient": "GetNoteProcessingStatusAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/processing"
+    },
+    {
+      "apiClient": "GetNoteTaskSuggestionsAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/task-suggestions"
+    },
+    {
+      "apiClient": "StartNoteTaskSuggestionExtractionAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/task-suggestions/extractions"
+    },
+    {
+      "apiClient": "GetNoteTaskSuggestionExtractionAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/task-suggestions/extractions/{id}"
+    },
+    {
+      "apiClient": "GetNoteTaskSuggestionAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/task-suggestions/{id}"
+    },
+    {
+      "apiClient": "UpdateNoteTaskSuggestionAsync",
+      "method": "PUT",
+      "path": "/api/v1/native-notes/task-suggestions/{id}"
+    },
+    {
+      "apiClient": "ConfirmNoteTaskSuggestionAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/task-suggestions/{id}/confirm"
+    },
+    {
+      "apiClient": "DismissNoteTaskSuggestionAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/task-suggestions/{id}/dismiss"
+    },
+    {
+      "apiClient": "BeginNoteMaterialUploadAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/versions"
+    },
+    {
+      "apiClient": "GetNoteMaterialVersionAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/versions/{versionId}"
+    },
+    {
+      "apiClient": "CompleteNoteMaterialUploadAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/versions/{versionId}/complete"
+    },
+    {
+      "apiClient": "DownloadNoteMaterialFileAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}"
+    },
+    {
+      "apiClient": "DeleteNoteMaterialPartAsync",
+      "method": "DELETE",
+      "path": "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}"
+    },
+    {
+      "apiClient": "UploadNoteMaterialPartAsync",
+      "method": "PUT",
+      "path": "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}"
+    },
+    {
+      "apiClient": "PromoteNoteMaterialVersionAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/versions/{versionId}/promote"
+    },
+    {
+      "apiClient": "GetNativeNoteCurrentAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/{noteId}/current"
+    },
+    {
+      "apiClient": "GetNoteMaterialVersionsAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/{noteId}/versions"
+    }
+  ],
+  "schemaVersion": 1
+}
