@@ -450,6 +450,10 @@ public partial class App : Application
                     Services.GetRequiredService<FileTransferQueueStore>()));
                 break;
             case "History": Recall(() => new ComputerHistoryWindow()); break;
+            case "LocationHistory":
+                Recall(() => new NativeLocationHistoryWindow(
+                    Services.GetRequiredService<AuthService>(), Services.GetRequiredService<ApiClient>()));
+                break;
             case "Knowledge": Recall(() => new AppKnowledgeWindow()); break;
             case "Devices": Recall(() => new DeviceCenterWindow()); break;
             default: ShowTodayWindow(workbench); break;
@@ -484,6 +488,7 @@ public partial class App : Application
         NativeNotesWindow => "Notes",
         NativeFilesWindow => "Files",
         ComputerHistoryWindow => "History",
+        NativeLocationHistoryWindow => "LocationHistory",
         AppKnowledgeWindow => "Knowledge",
         DeviceCenterWindow => "Devices",
         _ => null,

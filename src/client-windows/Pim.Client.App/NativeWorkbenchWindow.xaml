@@ -70,6 +70,11 @@
                     <Button Content="设备中心" Height="58" Margin="0,0,0,8"
                             Style="{StaticResource PimSecondaryButton}"
                             Click="OnOpenDeviceCenter" />
+                    <Button x:Name="LocationHistoryButton" Content="历史位置"
+                            ToolTip="只读查看手机定位点、轨迹、分段和常去地点"
+                            Height="58" Margin="0,0,8,8"
+                            Style="{StaticResource PimSecondaryButton}"
+                            Click="OnOpenLocationHistory" />
                 </UniformGrid>
 
                 <GroupBox x:Name="CollectionGroup" Header="收集" Margin="0,8,0,0" Padding="8">

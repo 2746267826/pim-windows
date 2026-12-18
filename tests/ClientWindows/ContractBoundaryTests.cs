@@ -340,6 +340,57 @@ public class ContractBoundaryBehaviorTests
     }
 
     [Fact]
+    public async Task LocationHistory_UsesOnlyReadsAndOmitsIdentifiersFromTimings()
+    {
+        var cases = OperationCases().Where(entry => entry.Path.StartsWith("/api/v1/mobile/", StringComparison.Ordinal)
+            || entry.Path.StartsWith("/api/v1/tiles/", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(7, cases.Length);
+        foreach (var sample in cases)
+        {
+            var handler = new RecordingHandler(sample.ResponseBody, sample.ResponseFactory);
+            var api = new ApiClient(() => handler);
+            api.SetBaseUrl("https://pim.example.test/tenant");
+            var timings = new List<string>();
+            api.RequestTiming += (description, _) => timings.Add(description);
+
+            await sample.Invoke(api, null);
+
+            var sent = Assert.Single(handler.Requests);
+            Assert.Equal("GET", sent.Method);
+            Assert.Null(sent.Body);
+            Assert.Equal("/tenant" + (sample.ExpectedPath ?? sample.Path), sent.Path);
+            Assert.Equal("GET " + sample.Path, Assert.Single(timings));
+        }
+    }
+
+    [Fact]
+    public async Task LocationHistory_AllDevicesIncludesExcludedAndRejectsInvalidRangesAndTiles()
+    {
+        var handler = new RecordingHandler();
+        var api = new ApiClient(() => handler);
+        await api.GetLocationPointsAsync(LocationRange with { DeviceId = null });
+        Assert.Equal(LocationDates + "&IncludeExcluded=true&PageSize=100", Assert.Single(handler.Requests).Query);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            (LocationRange with { LastDay = LocationRange.FirstDay.AddDays(-1) }).Query());
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => api.GetMapTileAsync(2, 4, 0));
+        Assert.Single(handler.Requests);
+
+        // A successful JSON envelope is not a PNG tile.
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.GetMapTileAsync(2, 3, 0));
+        var oversizedWidth = Convert.FromBase64String(TilePng);
+        oversizedWidth[16] = 1;
+        foreach (var bytes in new[] { new byte[24], new byte[1024 * 1024 + 1], oversizedWidth })
+        {
+            var invalid = new ApiClient(() => new RecordingHandler(responseFactory: () => TileResponse(bytes)));
+            await Assert.ThrowsAsync<InvalidDataException>(() => invalid.GetMapTileAsync(0, 0, 0));
+        }
+        var tracks = ContractOperation.GetLocationTracks;
+        Assert.Equal("?MaxAccuracyMeters=25.5", tracks.ResolveQuery(("MaxAccuracyMeters", "25.5")));
+        Assert.Throws<ArgumentException>(() => tracks.ResolveQuery(("MaxAccuracyMeters", "NaN")));
+        Assert.Throws<ArgumentException>(() => tracks.ResolveQuery(("MaxAccuracyMeters", "1e999")));
+    }
+
+    [Fact]
     public async Task FileNameSearch_PreservesSameNameItemsAcrossSources()
     {
         var handler = new RecordingHandler(FileResponse(new
@@ -882,6 +933,21 @@ public class ContractBoundaryBehaviorTests
 
     private sealed record FileUploadCase(Guid ProviderId, string DirectoryPath, string FileName, string Contents);
 
+    private static readonly LocationHistoryRange LocationRange = new(
+        new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 2), "test phone&1");
+    private const string LocationDates = "?RangeStartUtc=2026-10-31T16%3A00%3A00.0000000Z"
+        + "&RangeEndUtc=2026-11-02T16%3A00%3A00.0000000Z&Timezone=Asia%2FShanghai";
+    private const string LocationFilter = LocationDates + "&DeviceId=test%20phone%261";
+    private const string TilePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    private static HttpResponseMessage TileResponse(byte[] bytes) => new()
+    {
+        Content = new ByteArrayContent(bytes)
+        {
+            Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png") },
+        },
+    };
+
     private static List<OperationCase> OperationCases() => new()
     {
         new("POST", "/api/v1/auth/login",
@@ -893,6 +959,26 @@ public class ContractBoundaryBehaviorTests
         new("GET", "/api/version", null,
             (api, _) => api.GetApiVersionAsync(),
             ResponseBody: ApiVersionBody),
+        new("GET", "/api/v1/mobile/devices", null, (api, _) => api.GetMobileDevicesAsync()),
+        new("GET", "/api/v1/mobile/location/analytics/overview", null,
+            (api, _) => api.GetLocationOverviewAsync(LocationRange, true),
+            ExpectedQuery: LocationFilter + "&force=true"),
+        new("GET", "/api/v1/mobile/location/analytics/tracks", null,
+            (api, _) => api.GetLocationTracksAsync(LocationRange, false),
+            ExpectedQuery: LocationFilter + "&force=false"),
+        new("GET", "/api/v1/mobile/location/analytics/frequent-places", null,
+            (api, _) => api.GetFrequentPlacesAsync(LocationRange, true),
+            ExpectedQuery: LocationFilter + "&force=true"),
+        new("GET", "/api/v1/mobile/location/analytics/movement-stats", null,
+            (api, _) => api.GetMovementStatsAsync(LocationRange, true),
+            ExpectedQuery: LocationFilter + "&force=true"),
+        new("GET", "/api/v1/mobile/location/points", null,
+            (api, _) => api.GetLocationPointsAsync(LocationRange, "segment:one", "abc+/="),
+            ExpectedQuery: LocationFilter + "&SegmentId=segment%3Aone&IncludeExcluded=false&Cursor=abc%2B%2F%3D&PageSize=100"),
+        new("GET", "/api/v1/tiles/{z}/{x}/{y}.png", null,
+            (api, _) => api.GetMapTileAsync(3, 6, 4),
+            ResponseFactory: () => TileResponse(Convert.FromBase64String(TilePng)),
+            ExpectedPath: "/api/v1/tiles/3/6/4.png"),
         new("GET", "/api/v1/files/providers", null,
             async (api, _) =>
             {

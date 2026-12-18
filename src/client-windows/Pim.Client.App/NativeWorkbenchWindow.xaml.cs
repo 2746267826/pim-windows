@@ -77,6 +77,10 @@ public partial class NativeWorkbenchWindow : Window
             Application.Current.Windows.OfType<ComputerHistoryWindow>(),
             () => new ComputerHistoryWindow { Owner = this });
 
+    private void OnOpenLocationHistory(object sender, RoutedEventArgs e)
+        => WindowSummoner.ShowOrActivate(OwnedWindows.OfType<NativeLocationHistoryWindow>(),
+            () => new NativeLocationHistoryWindow(_auth, _api) { Owner = this });
+
     private void OnOpenAppKnowledge(object sender, RoutedEventArgs e)
         => WindowSummoner.ShowOrActivate(
             Application.Current.Windows.OfType<AppKnowledgeWindow>(),
