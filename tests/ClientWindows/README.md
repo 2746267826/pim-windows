@@ -10,12 +10,12 @@
 | 工程 | TFM | 覆盖用例 | 运行环境 |
 | --- | --- | --- | --- |
 | `../Pim.Client.Tests` | `net8.0` | 18 个文件 / 129 个用例 | Linux（`test-client-core` job） |
-| `../Pim.Client.App.Tests` | `net8.0-windows` | 9 个文件 | Windows（`test-client-app` job） |
+| `../Pim.Client.App.Tests` | `net8.0-windows10.0.17763.0` | 9 个文件 | Windows（`test-client-app` job） |
 
 **为什么拆两个工程**：守护程序的核心逻辑（状态机、上报闸门、通道、keystats 等）不依赖
 WPF/WinForms，保持 `net8.0` 就能在 Linux runner 上跑——这些正是最容易回归的部分，
 让它们在**每次 PR** 上都真正执行，比"只在 Windows 上跑"更有价值。依赖托盘图标、
-状态中心窗口、单实例守卫等 UI 组件的用例才放进 `net8.0-windows` 工程。
+状态中心窗口、单实例守卫等 UI 组件的用例才放进 `net8.0-windows10.0.17763.0` 工程。
 
 **两个工程的 `Compile` 项都是显式列的**：清单即范围。新增用例文件后必须显式加入工程，
 否则它会静静地不参与编译与执行——这正是本次要修掉的老问题。

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -16,6 +17,7 @@ using Pim.Client.App.Services;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
+using Windows.UI.ViewManagement;
 using Point = System.Windows.Point;
 
 namespace Pim.Client.App;
@@ -36,6 +38,9 @@ public partial class NativeNotesWindow : Window
     private Button? _storageManagementButton;
     private readonly ObservableCollection<NativeNoteListRow> _notes = [];
     private readonly ObservableCollection<ServerSearchResultRow> _serverSearchRows = [];
+    private InputPane? _touchKeyboardInputPane;
+    private readonly TouchKeyboardOcclusionState _touchKeyboardOcclusion = new();
+    private bool _focusedEditorRevealQueued;
     private readonly Dictionary<string, Guid> _localSearchNoteIds = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SearchMaterialSnapshot> _searchMaterialSnapshots = [];
     private readonly Dictionary<Guid, Guid> _searchMaterialAnchors = [];
@@ -386,6 +391,7 @@ public partial class NativeNotesWindow : Window
         _recording.StateChanged += OnRecordingStateChanged;
         _api.ExternalScopeChanged += OnExternalScopeChanged;
         _cloud.UploadStateChanged += OnCloudUploadStateChanged;
+        Keyboard.AddGotKeyboardFocusHandler(this, OnKeyboardFocusChanged);
         DocumentFlowPanel.SizeChanged += (_, _) => ApplyInlineHandwritingPreviewSizes();
         DocumentFlowPanel.AddHandler(
             Mouse.PreviewMouseDownEvent,
@@ -396,6 +402,7 @@ public partial class NativeNotesWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        AttachTouchKeyboardEvents();
         ApplyResponsiveLayout();
         await EnsureInitialLibraryLoadAsync();
         try { await _cloud.ResumePausedUploadsAsync(); }
@@ -3390,6 +3397,246 @@ public partial class NativeNotesWindow : Window
     {
         _saveTimer.Stop();
         await SavePendingAsync();
+    }
+
+    private async void OnSaveNote(object sender, RoutedEventArgs e)
+    {
+        if (_current is null || _loading || _finishing || _closing)
+        {
+            return;
+        }
+
+        await SavePendingAsync();
+    }
+
+    private void AttachTouchKeyboardEvents()
+    {
+        if (_touchKeyboardInputPane is not null)
+        {
+            return;
+        }
+
+        var windowHandle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (windowHandle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            _touchKeyboardInputPane = InputPaneInterop.GetForWindow(windowHandle);
+            _touchKeyboardInputPane.Showing += OnTouchKeyboardShowing;
+            _touchKeyboardInputPane.Hiding += OnTouchKeyboardHiding;
+        }
+        catch (COMException)
+        {
+            _touchKeyboardInputPane = null;
+            Services.Logger.Info("Touch keyboard occlusion events are unavailable for this notes window.");
+        }
+    }
+
+    private void OnTouchKeyboardShowing(
+        InputPane sender,
+        InputPaneVisibilityEventArgs args)
+    {
+        // InputPane reports the occluded area in window-client DIPs.
+        var rect = args.OccludedRect;
+        ApplySystemTouchKeyboardOcclusion(
+            new Rect(rect.X, rect.Y, rect.Width, rect.Height));
+    }
+
+    private void OnTouchKeyboardHiding(
+        InputPane sender,
+        InputPaneVisibilityEventArgs args)
+        => ApplySystemTouchKeyboardOcclusion(Rect.Empty);
+
+    private void ApplySystemTouchKeyboardOcclusion(Rect windowClientRect)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(
+                DispatcherPriority.ApplicationIdle,
+                new Action(() => ApplySystemTouchKeyboardOcclusion(windowClientRect)));
+            return;
+        }
+
+        _touchKeyboardOcclusion.RefreshFromSystem(windowClientRect);
+        UpdateTouchKeyboardDock();
+        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current))
+        {
+            QueueFocusedEditorReveal();
+        }
+    }
+
+    internal void SetTouchKeyboardOcclusionForTest(Rect? windowClientRect)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(
+                DispatcherPriority.ApplicationIdle,
+                new Action(() => SetTouchKeyboardOcclusionForTest(windowClientRect)));
+            return;
+        }
+
+        _touchKeyboardOcclusion.SetTestOverride(windowClientRect);
+        UpdateTouchKeyboardDock();
+        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current))
+        {
+            QueueFocusedEditorReveal();
+        }
+    }
+
+    internal bool FocusedEditorRevealQueuedForTest => _focusedEditorRevealQueued;
+
+    private void UpdateTouchKeyboardDock()
+    {
+        if (EditorActionDock.Visibility != Visibility.Visible
+            || !HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current)
+            || !EditorColumnGrid.IsLoaded
+            || EditorColumnGrid.ActualWidth <= 0
+            || EditorColumnGrid.ActualHeight <= 0)
+        {
+            EditorActionDock.Margin = new Thickness(0);
+            return;
+        }
+
+        var editorOrigin = EditorColumnGrid.TranslatePoint(new Point(0, 0), this);
+        var editorBoundsInWindow = new Rect(
+            editorOrigin,
+            new System.Windows.Size(
+                EditorColumnGrid.ActualWidth,
+                EditorColumnGrid.ActualHeight));
+        var inset = CalculateKeyboardDockInset(
+            editorBoundsInWindow,
+            _touchKeyboardOcclusion.Current);
+        EditorActionDock.Margin = new Thickness(0, 0, 0, inset);
+    }
+
+    private void RefreshTouchKeyboardDock()
+    {
+        if (_touchKeyboardInputPane is { } inputPane)
+        {
+            var rect = inputPane.OccludedRect;
+            _touchKeyboardOcclusion.RefreshFromSystem(new Rect(
+                rect.X,
+                rect.Y,
+                rect.Width,
+                rect.Height));
+        }
+
+        UpdateTouchKeyboardDock();
+        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current))
+        {
+            QueueFocusedEditorReveal();
+        }
+    }
+
+    private static bool HasKeyboardDockOcclusion(Rect occlusionBounds)
+        // InputPane uses Top == 0 when the app is not occluded and Height == 0
+        // for a floating keyboard without docked client-area occlusion.
+        => !occlusionBounds.IsEmpty
+            && occlusionBounds.Width > 0
+            && occlusionBounds.Height > 0
+            && occlusionBounds.Top > 0;
+
+    internal static double CalculateKeyboardDockInset(
+        Rect editorBounds,
+        Rect occlusionBounds)
+    {
+        if (editorBounds.IsEmpty || !HasKeyboardDockOcclusion(occlusionBounds))
+        {
+            return 0;
+        }
+
+        var horizontalOverlap = Math.Min(editorBounds.Right, occlusionBounds.Right)
+            - Math.Max(editorBounds.Left, occlusionBounds.Left);
+        var verticalOverlap = Math.Min(editorBounds.Bottom, occlusionBounds.Bottom)
+            - Math.Max(editorBounds.Top, occlusionBounds.Top);
+        if (horizontalOverlap <= 0 || verticalOverlap <= 0)
+        {
+            return 0;
+        }
+
+        return Math.Max(
+            0,
+            editorBounds.Bottom - Math.Max(editorBounds.Top, occlusionBounds.Top));
+    }
+
+    private void OnKeyboardFocusChanged(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current)
+            && e.NewFocus is TextBox editor
+            && IsNativeNoteTextEditor(editor))
+        {
+            QueueFocusedEditorReveal();
+        }
+    }
+
+    private bool IsNativeNoteTextEditor(TextBox editor)
+        => ReferenceEquals(editor, TitleBox)
+            || _flowEditors.Values.Contains(editor);
+
+    private void QueueFocusedEditorReveal()
+    {
+        if (_focusedEditorRevealQueued)
+        {
+            return;
+        }
+
+        _focusedEditorRevealQueued = true;
+        Dispatcher.BeginInvoke(
+            DispatcherPriority.ApplicationIdle,
+            new Action(() =>
+            {
+                _focusedEditorRevealQueued = false;
+                KeepFocusedEditorVisible();
+            }));
+    }
+
+    private void KeepFocusedEditorVisible()
+    {
+        if (_closed
+            || DocumentScroll.Visibility != Visibility.Visible
+            || DocumentScroll.ViewportHeight <= 0
+            || Keyboard.FocusedElement is not TextBox editor
+            || !IsNativeNoteTextEditor(editor))
+        {
+            return;
+        }
+
+        var caretRect = editor.GetRectFromCharacterIndex(editor.CaretIndex);
+        if (caretRect.IsEmpty && editor.CaretIndex > 0)
+        {
+            caretRect = editor.GetRectFromCharacterIndex(editor.CaretIndex - 1);
+        }
+
+        if (caretRect.IsEmpty)
+        {
+            editor.BringIntoView();
+            return;
+        }
+
+        var caretInViewport = editor
+            .TransformToAncestor(DocumentScroll)
+            .TransformBounds(caretRect);
+        const double edgePadding = 8;
+        var visibleBottom = DocumentScroll.ViewportHeight - edgePadding;
+        if (caretInViewport.Bottom > visibleBottom)
+        {
+            DocumentScroll.ScrollToVerticalOffset(
+                DocumentScroll.VerticalOffset
+                + caretInViewport.Bottom
+                - visibleBottom);
+        }
+        else if (caretInViewport.Top < edgePadding)
+        {
+            DocumentScroll.ScrollToVerticalOffset(
+                Math.Max(
+                    0,
+                    DocumentScroll.VerticalOffset
+                    + caretInViewport.Top
+                    - edgePadding));
+        }
     }
 
     private async void OnAddPhoto(object sender, RoutedEventArgs e)
@@ -6398,6 +6645,7 @@ public partial class NativeNotesWindow : Window
                 : "返回正在录音的笔记";
         }
         FinishButton.IsEnabled = canEdit && !readOnly;
+        EditorSaveButton.IsEnabled = canEdit && !readOnly && !hasInlineDraft;
         CloudPanelToggleButton.IsEnabled = canEdit;
         NotesList.IsEnabled = canInteract;
         SearchBox.IsEnabled = canInteract;
@@ -9062,6 +9310,8 @@ public partial class NativeNotesWindow : Window
     private void ShowEditorLoading(string title, string detail)
     {
         DocumentScroll.Visibility = Visibility.Collapsed;
+        EditorActionDock.Visibility = Visibility.Collapsed;
+        EditorActionDock.Margin = new Thickness(0);
         EditorStatePanel.Visibility = Visibility.Visible;
         EditorStateProgress.Visibility = Visibility.Visible;
         EditorStateTitleText.Text = title;
@@ -9077,6 +9327,8 @@ public partial class NativeNotesWindow : Window
     private void ShowEditorEmpty()
     {
         DocumentScroll.Visibility = Visibility.Collapsed;
+        EditorActionDock.Visibility = Visibility.Collapsed;
+        EditorActionDock.Margin = new Thickness(0);
         EditorStatePanel.Visibility = Visibility.Visible;
         EditorStateProgress.Visibility = Visibility.Collapsed;
         EditorStateTitleText.Text = "从一页空白开始";
@@ -9096,6 +9348,8 @@ public partial class NativeNotesWindow : Window
         string? failureDetail = null)
     {
         DocumentScroll.Visibility = Visibility.Collapsed;
+        EditorActionDock.Visibility = Visibility.Collapsed;
+        EditorActionDock.Margin = new Thickness(0);
         EditorStatePanel.Visibility = Visibility.Visible;
         EditorStateProgress.Visibility = Visibility.Collapsed;
         EditorStateTitleText.Text = title;
@@ -9113,8 +9367,10 @@ public partial class NativeNotesWindow : Window
     private void ShowDocument()
     {
         DocumentScroll.Visibility = Visibility.Visible;
+        EditorActionDock.Visibility = Visibility.Visible;
         EditorStatePanel.Visibility = Visibility.Collapsed;
         ApplyEditorInteractionState();
+        UpdateTouchKeyboardDock();
         UpdateWindowChrome();
         _editorStateRetry = null;
     }
@@ -9206,7 +9462,23 @@ public partial class NativeNotesWindow : Window
     }
 
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
-        => ApplyResponsiveLayout();
+    {
+        ApplyResponsiveLayout();
+        if (_touchKeyboardInputPane is not null)
+        {
+            Dispatcher.BeginInvoke(
+                DispatcherPriority.Loaded,
+                new Action(RefreshTouchKeyboardDock));
+        }
+    }
+
+    private void OnWindowLocationChanged(object? sender, EventArgs e)
+    {
+        if (_touchKeyboardInputPane is not null)
+        {
+            RefreshTouchKeyboardDock();
+        }
+    }
 
     private void OnToggleLibrary(object sender, RoutedEventArgs e)
     {
@@ -9441,6 +9713,22 @@ public partial class NativeNotesWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _closed = true;
+        Keyboard.RemoveGotKeyboardFocusHandler(this, OnKeyboardFocusChanged);
+        if (_touchKeyboardInputPane is { } inputPane)
+        {
+            try
+            {
+                inputPane.Showing -= OnTouchKeyboardShowing;
+                inputPane.Hiding -= OnTouchKeyboardHiding;
+            }
+            catch (COMException)
+            {
+                Services.Logger.Warn("Could not detach touch keyboard events from the closed notes window.");
+            }
+
+            _touchKeyboardInputPane = null;
+        }
+
         CloseUploadHistory();
         Interlocked.Increment(ref _processingStatusGeneration);
         Interlocked.Increment(ref _notesLoadGeneration);

@@ -14,8 +14,10 @@ using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 using Xunit.Abstractions;
+using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
 using ListBox = System.Windows.Controls.ListBox;
+using Point = System.Windows.Point;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
@@ -46,6 +48,182 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
         "pim-native-material-save-tests-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task B14TouchKeyboardKeepsDockAndCaretVisibleAndDockSavePersistsTheDraft()
+    {
+        var notesRoot = Path.Combine(_root, "b14-keyboard-notes");
+        var now = CreatedAt;
+        var store = new LocalNoteStore(notesRoot, clock: () => now);
+        var created = await store.CreateAsync("B14 触控键盘编辑");
+        var recording = new WindowsRecordingService(
+            store,
+            new WindowCaptureFactory(),
+            Path.Combine(_root, "b14-keyboard-recordings"));
+        await using var provider = Services(store, recording);
+        var previous = SwapServices(provider);
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    Assert.True(await window.OpenNoteForTestAsync(created.NoteId));
+                    await window.Dispatcher.InvokeAsync(
+                        () => window.UpdateLayout(),
+                        DispatcherPriority.ApplicationIdle);
+
+                    var dock = Assert.IsType<Border>(window.FindName("EditorActionDock"));
+                    var saveButton = Assert.IsType<Button>(window.FindName("EditorSaveButton"));
+                    var scroll = Assert.IsType<ScrollViewer>(window.FindName("DocumentScroll"));
+                    var editorColumn = Assert.IsType<Grid>(window.FindName("EditorColumnGrid"));
+                    var editor = BodyEditor(window);
+                    Assert.Equal(Visibility.Visible, dock.Visibility);
+
+                    now = BodyEditedAt;
+                    var body = string.Join(
+                        Environment.NewLine,
+                        Enumerable.Range(1, 100).Select(index => $"B14 正文行 {index:D3}"));
+                    editor.Text = body;
+                    editor.CaretIndex = body.Length;
+                    window.UpdateLayout();
+                    var unoccludedViewportHeight = scroll.ViewportHeight;
+
+                    var keyboardTop = editorColumn.TranslatePoint(
+                        new Point(0, Math.Max(0, editorColumn.ActualHeight - 260)),
+                        window);
+                    var keyboardBottom = editorColumn.TranslatePoint(
+                        new Point(editorColumn.ActualWidth, editorColumn.ActualHeight),
+                        window);
+                    window.SetTouchKeyboardOcclusionForTest(
+                        new Rect(keyboardTop, keyboardBottom));
+                    Assert.True(editor.Focus());
+                    editor.CaretIndex = body.Length;
+                    await window.Dispatcher.InvokeAsync(
+                        () => window.UpdateLayout(),
+                        DispatcherPriority.ApplicationIdle);
+
+                    Assert.True(dock.Margin.Bottom > 0);
+                    Assert.True(scroll.ViewportHeight < unoccludedViewportHeight);
+                    var caretRect = editor.GetRectFromCharacterIndex(editor.CaretIndex);
+                    Assert.False(caretRect.IsEmpty);
+                    var caretInViewport = editor
+                        .TransformToAncestor(scroll)
+                        .TransformBounds(caretRect);
+                    Assert.True(caretInViewport.Top >= 0);
+                    Assert.True(caretInViewport.Bottom <= scroll.ViewportHeight);
+
+                    var heightBeforeKeyboardResize = window.ActualHeight;
+                    window.Height = Math.Max(
+                        window.MinHeight,
+                        heightBeforeKeyboardResize - 80);
+                    await window.Dispatcher.InvokeAsync(
+                        () => window.UpdateLayout(),
+                        DispatcherPriority.ApplicationIdle);
+                    Assert.True(dock.Margin.Bottom > 0);
+                    Assert.True(scroll.ViewportHeight < unoccludedViewportHeight);
+
+                    window.Height = heightBeforeKeyboardResize;
+                    await window.Dispatcher.InvokeAsync(
+                        () => window.UpdateLayout(),
+                        DispatcherPriority.ApplicationIdle);
+                    Assert.True(dock.Margin.Bottom > 0);
+
+                    saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForAsync(
+                        window,
+                        async () => (await store.LoadAsync(created.NoteId)).Markdown
+                            .Contains("B14 正文行 100", StringComparison.Ordinal),
+                        "触控键盘上方的保存按钮写回当前正文");
+                    var saved = await store.LoadAsync(created.NoteId);
+                    Assert.Equal(body, saved.Markdown);
+                    Assert.Equal(BodyEditedAt, saved.UpdatedAt);
+                    Assert.Contains("已保存", SaveStateText(window), StringComparison.Ordinal);
+
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    window.SetTouchKeyboardOcclusionForTest(
+                        new Rect(0, 0, editorColumn.ActualWidth, 260));
+                    var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
+                    Assert.True(title.Focus());
+                    Assert.False(window.FocusedEditorRevealQueuedForTest);
+                    editor.CaretIndex = body.Length;
+                    Assert.True(editor.Focus());
+                    Assert.False(window.FocusedEditorRevealQueuedForTest);
+
+                    window.SetTouchKeyboardOcclusionForTest(Rect.Empty);
+                    await window.Dispatcher.InvokeAsync(
+                        () => window.UpdateLayout(),
+                        DispatcherPriority.ApplicationIdle);
+                    Assert.Equal(0, dock.Margin.Bottom);
+
+                    window.Height = Math.Max(window.MinHeight, window.Height - 80);
+                    await window.Dispatcher.InvokeAsync(
+                        () => window.UpdateLayout(),
+                        DispatcherPriority.ApplicationIdle);
+                    Assert.Equal(Visibility.Visible, dock.Visibility);
+                }
+                finally
+                {
+                    Close(window);
+                }
+            });
+        }
+        finally
+        {
+            SwapServices(previous);
+        }
+    }
+
+    [Fact]
+    public void B14TouchKeyboardOcclusionRefreshKeepsSystemAndTestSourcesSeparate()
+    {
+        var state = new TouchKeyboardOcclusionState();
+        var initialSystemRect = new Rect(0, 620, 800, 260);
+        var resizedSystemRect = new Rect(0, 540, 800, 340);
+        var testRect = new Rect(0, 500, 800, 300);
+
+        state.RefreshFromSystem(initialSystemRect);
+        Assert.Equal(initialSystemRect, state.Current);
+
+        state.RefreshFromSystem(resizedSystemRect);
+        Assert.Equal(resizedSystemRect, state.Current);
+
+        state.SetTestOverride(testRect);
+        var latestSystemRect = new Rect(0, 520, 800, 280);
+        state.RefreshFromSystem(latestSystemRect);
+        Assert.Equal(latestSystemRect, state.SystemSnapshot);
+        Assert.Equal(testRect, state.Current);
+
+        state.SetTestOverride(null);
+        Assert.Equal(latestSystemRect, state.Current);
+
+        state.RefreshFromSystem(Rect.Empty);
+        Assert.Equal(Rect.Empty, state.Current);
+    }
+
+    [Theory]
+    [InlineData(0, 260)]
+    [InlineData(540, 0)]
+    public void B14KeyboardDockInsetIgnoresNonDockedOcclusion(
+        double occlusionTop,
+        double occlusionHeight)
+    {
+        var editorBounds = new Rect(0, 0, 800, 600);
+        var occlusionBounds = new Rect(0, occlusionTop, 800, occlusionHeight);
+
+        Assert.Equal(
+            0,
+            NativeNotesWindow.CalculateKeyboardDockInset(
+                editorBounds,
+                occlusionBounds));
+    }
 
     [Fact]
     public async Task FirstPhotoSaveFromTheWindowKeepsBodyAndCreatedTimeAndAdvancesEditTime()

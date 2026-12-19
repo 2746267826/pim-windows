@@ -4,7 +4,8 @@
         Title="{Binding WindowTitle}" Height="840" Width="1480" MinHeight="640" MinWidth="720"
         WindowStartupLocation="CenterOwner" Background="{StaticResource PimMutedSurfaceBrush}"
         Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed"
-        SizeChanged="OnWindowSizeChanged">
+        SizeChanged="OnWindowSizeChanged"
+        LocationChanged="OnWindowLocationChanged">
     <Grid x:Name="RootLayoutGrid" Margin="18">
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="LibraryColumn" Width="296" />
@@ -436,10 +437,7 @@
                         <TextBlock x:Name="EditorContextText" Text="{Binding EditorContext}"
                                    FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
                         <WrapPanel Margin="0,4,0,0">
-                            <TextBlock x:Name="SaveStateText" Text=""
-                                       VerticalAlignment="Center"
-                                       Foreground="{StaticResource PimMutedTextBrush}" />
-                            <TextBlock x:Name="RecordingStatusText" Text="" Margin="14,0,0,0"
+                            <TextBlock x:Name="RecordingStatusText" Text="" Margin="0"
                                        VerticalAlignment="Center" TextWrapping="Wrap"
                                        Foreground="{StaticResource PimActivityBrush}" />
                         </WrapPanel>
@@ -502,8 +500,13 @@
                         <ColumnDefinition x:Name="CloudColumn" Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <Grid Grid.Column="0">
-                        <ScrollViewer x:Name="DocumentScroll" Visibility="Collapsed"
+                    <Grid x:Name="EditorColumnGrid" Grid.Column="0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <ScrollViewer x:Name="DocumentScroll" Grid.Row="0" Visibility="Collapsed"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,10,0">
@@ -704,7 +707,7 @@
                             </StackPanel>
                         </ScrollViewer>
 
-                        <StackPanel x:Name="EditorStatePanel" VerticalAlignment="Center"
+                        <StackPanel x:Name="EditorStatePanel" Grid.Row="0" VerticalAlignment="Center"
                                     HorizontalAlignment="Center" MaxWidth="420"
                                     Visibility="Visible">
                             <ProgressBar x:Name="EditorStateProgress" IsIndeterminate="True"
@@ -728,6 +731,28 @@
                                     HorizontalAlignment="Center" Visibility="Collapsed"
                                     Click="OnRetryEditorState" />
                         </StackPanel>
+
+                        <Border x:Name="EditorActionDock" Grid.Row="1" Padding="12,9"
+                                Background="{StaticResource PimSurfaceBrush}"
+                                BorderBrush="{StaticResource PimBorderBrush}"
+                                BorderThickness="0,1,0,0" Visibility="Collapsed">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="SaveStateText" Text=""
+                                           VerticalAlignment="Center" TextWrapping="Wrap"
+                                           Foreground="{StaticResource PimMutedTextBrush}" />
+                                <Button x:Name="EditorSaveButton" Grid.Column="1"
+                                        Content="保存笔记" MinWidth="100" Height="38"
+                                        Margin="12,0,0,0"
+                                        Style="{StaticResource PimPrimaryButton}"
+                                        AutomationProperties.Name="保存笔记"
+                                        ToolTip="保存当前笔记标题和正文"
+                                        Click="OnSaveNote" />
+                            </Grid>
+                        </Border>
                     </Grid>
 
                     <Border x:Name="CloudPanel" Grid.Column="1" Width="360" Margin="16,0,0,0"

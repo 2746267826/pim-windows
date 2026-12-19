@@ -29,6 +29,8 @@ public sealed class HostedWindowsTheoryAttribute : TheoryAttribute
 
 public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
 {
+    private const string AppTargetFramework = "net8.0-windows10.0.17763.0";
+
     [Fact]
     public async Task ExitOnlyStopsTheChildOwnedByThisInstanceAndCanRetry()
     {
@@ -595,7 +597,14 @@ public sealed class TrayLaunchProcessTests(ITestOutputHelper output)
         var build = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
         {
-            var path = Path.Combine(directory.FullName, "src", "client-windows", "Pim.Client.App", "bin", build, "net8.0-windows");
+            var path = Path.Combine(
+                directory.FullName,
+                "src",
+                "client-windows",
+                "Pim.Client.App",
+                "bin",
+                build,
+                AppTargetFramework);
             if (File.Exists(Path.Combine(path, "Pim.Client.App.exe"))) return path;
         }
         throw new FileNotFoundException("Source-built Pim.Client.App.exe was not found.");
