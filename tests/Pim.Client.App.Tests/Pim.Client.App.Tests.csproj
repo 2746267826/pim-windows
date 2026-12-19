@@ -2,14 +2,15 @@
 
   <!--
     Windows 客户端里依赖 WPF / WinForms 程序集（Pim.Client.App）的测试。
-    TFM 必须是 net8.0-windows：这些用例直接 new 出托盘图标、状态中心窗口、
+    TFM 必须与 Pim.Client.App 的 net8.0-windows10.0.17763.0 保持兼容：
+    这些用例直接 new 出托盘图标、状态中心窗口、
     单实例守卫等 UI 组件，无法在 Linux 上编译，只能在 Windows runner 上执行。
 
     跨平台的守护程序核心逻辑测试在 ../Pim.Client.Tests（net8.0）。
     引用后端程序集（Pim.Core / Pim.Module.PcTracker）的用例暂不纳入，见 ../ClientWindows/README.md。
   -->
   <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.17763.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -113,7 +114,7 @@
 
   <Target Name="CopyRecordingRecoveryHost" AfterTargets="Build">
     <ItemGroup>
-      <RecordingRecoveryHostFiles Include="$(MSBuildThisFileDirectory)..\Pim.RecordingRecovery.Host\bin\$(Configuration)\net8.0-windows\**\*" />
+      <RecordingRecoveryHostFiles Include="$(MSBuildThisFileDirectory)..\Pim.RecordingRecovery.Host\bin\$(Configuration)\$(TargetFramework)\**\*" />
     </ItemGroup>
     <Copy SourceFiles="@(RecordingRecoveryHostFiles)"
           DestinationFolder="$(OutDir)recovery-host\%(RecursiveDir)"
