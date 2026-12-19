@@ -811,7 +811,8 @@ public partial class NativeTodayWindow : Window
             TaskDetailText.Text = restoredIndex >= 0
                 ? BuildTaskDetail(visibleRows[restoredIndex].Task)
                 : "选择任务查看详情。";
-            CompleteTaskButton.IsEnabled = restoredIndex >= 0
+            CompleteTaskButton.IsEnabled = !_taskRetainedStale
+                && restoredIndex >= 0
                 && IsOpenTask(visibleRows[restoredIndex].Task);
         }
         finally

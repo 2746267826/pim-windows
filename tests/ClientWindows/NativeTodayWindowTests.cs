@@ -436,7 +436,9 @@ public sealed class NativeTodayWindowTests(WpfApplicationFixture wpf)
             tasksBody.IndexOf("priorSelectedTaskId", StringComparison.Ordinal)
                 < tasksBody.IndexOf("_taskUi.BeginLoad()", StringComparison.Ordinal),
             "恢复选中项必须先捕获刷新前的选中任务");
-        Assert.Contains("FindRestoredSelectionIndex(rows, row => row.Task.Id", tasksBody, StringComparison.Ordinal);
+        Assert.Contains("RebuildTaskRows(priorSelectedTaskId)", tasksBody, StringComparison.Ordinal);
+        Assert.Contains("FindRestoredSelectionIndex(", code, StringComparison.Ordinal);
+        Assert.Contains("row => row.Task.Id, selectedTaskId", code, StringComparison.Ordinal);
 
         Assert.Contains("priorSelectedEventId", eventsBody, StringComparison.Ordinal);
         Assert.True(
@@ -489,8 +491,17 @@ public sealed class NativeTodayWindowTests(WpfApplicationFixture wpf)
         Assert.True(
             completeBody.IndexOf("_taskRetainedStale", StringComparison.Ordinal) >= 0
                 && completeBody.IndexOf("_taskRetainedStale", StringComparison.Ordinal)
-                    < completeBody.IndexOf("SetTaskCompletedAsync(", StringComparison.Ordinal),
+                    < completeBody.IndexOf("SetTaskCompletedWithReadbackAsync(", StringComparison.Ordinal),
             "保留态必须在完成请求发出前拦截");
+
+        var applyRowsBody = Slice(
+            code,
+            "private void ApplyTaskRows",
+            "private static string FormatEventTime");
+        Assert.Contains(
+            "CompleteTaskButton.IsEnabled = !_taskRetainedStale",
+            applyRowsBody,
+            StringComparison.Ordinal);
     }
 
     private static string Slice(string code, string startMarker, string endMarker)
