@@ -117,6 +117,22 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
                     Assert.True(caretInViewport.Top >= 0);
                     Assert.True(caretInViewport.Bottom <= scroll.ViewportHeight);
 
+                    var heightBeforeKeyboardResize = window.ActualHeight;
+                    window.Height = Math.Max(
+                        window.MinHeight,
+                        heightBeforeKeyboardResize - 80);
+                    await window.Dispatcher.InvokeAsync(
+                        () => window.UpdateLayout(),
+                        DispatcherPriority.ApplicationIdle);
+                    Assert.True(dock.Margin.Bottom > 0);
+                    Assert.True(scroll.ViewportHeight < unoccludedViewportHeight);
+
+                    window.Height = heightBeforeKeyboardResize;
+                    await window.Dispatcher.InvokeAsync(
+                        () => window.UpdateLayout(),
+                        DispatcherPriority.ApplicationIdle);
+                    Assert.True(dock.Margin.Bottom > 0);
+
                     saveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForAsync(
                         window,
@@ -150,6 +166,23 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
         {
             SwapServices(previous);
         }
+    }
+
+    [Theory]
+    [InlineData(0, 260)]
+    [InlineData(540, 0)]
+    public void B14KeyboardDockInsetIgnoresNonDockedOcclusion(
+        double occlusionTop,
+        double occlusionHeight)
+    {
+        var editorBounds = new Rect(0, 0, 800, 600);
+        var occlusionBounds = new Rect(0, occlusionTop, 800, occlusionHeight);
+
+        Assert.Equal(
+            0,
+            NativeNotesWindow.CalculateKeyboardDockInset(
+                editorBounds,
+                occlusionBounds));
     }
 
     [Fact]

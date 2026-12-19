@@ -3462,7 +3462,7 @@ public partial class NativeNotesWindow : Window
 
         _touchKeyboardOcclusionRect = windowClientRect;
         UpdateTouchKeyboardDock();
-        if (!windowClientRect.IsEmpty)
+        if (HasKeyboardDockOcclusion(windowClientRect))
         {
             QueueFocusedEditorReveal();
         }
@@ -3471,7 +3471,7 @@ public partial class NativeNotesWindow : Window
     private void UpdateTouchKeyboardDock()
     {
         if (EditorActionDock.Visibility != Visibility.Visible
-            || _touchKeyboardOcclusionRect.IsEmpty
+            || !HasKeyboardDockOcclusion(_touchKeyboardOcclusionRect)
             || !EditorColumnGrid.IsLoaded
             || EditorColumnGrid.ActualWidth <= 0
             || EditorColumnGrid.ActualHeight <= 0)
@@ -3494,7 +3494,7 @@ public partial class NativeNotesWindow : Window
 
     private void RefreshTouchKeyboardDock()
     {
-        if (_touchKeyboardInputPane is { Visible: true } inputPane)
+        if (_touchKeyboardInputPane is { } inputPane)
         {
             var rect = inputPane.OccludedRect;
             _touchKeyboardOcclusionRect = new Rect(
@@ -3505,17 +3505,25 @@ public partial class NativeNotesWindow : Window
         }
 
         UpdateTouchKeyboardDock();
-        if (!_touchKeyboardOcclusionRect.IsEmpty)
+        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusionRect))
         {
             QueueFocusedEditorReveal();
         }
     }
 
+    private static bool HasKeyboardDockOcclusion(Rect occlusionBounds)
+        // InputPane uses Top == 0 when the app is not occluded and Height == 0
+        // for a floating keyboard without docked client-area occlusion.
+        => !occlusionBounds.IsEmpty
+            && occlusionBounds.Width > 0
+            && occlusionBounds.Height > 0
+            && occlusionBounds.Top > 0;
+
     internal static double CalculateKeyboardDockInset(
         Rect editorBounds,
         Rect occlusionBounds)
     {
-        if (editorBounds.IsEmpty || occlusionBounds.IsEmpty)
+        if (editorBounds.IsEmpty || !HasKeyboardDockOcclusion(occlusionBounds))
         {
             return 0;
         }
@@ -9436,7 +9444,7 @@ public partial class NativeNotesWindow : Window
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
     {
         ApplyResponsiveLayout();
-        if (!_touchKeyboardOcclusionRect.IsEmpty)
+        if (_touchKeyboardInputPane is not null)
         {
             Dispatcher.BeginInvoke(
                 DispatcherPriority.Loaded,
@@ -9446,7 +9454,7 @@ public partial class NativeNotesWindow : Window
 
     private void OnWindowLocationChanged(object? sender, EventArgs e)
     {
-        if (!_touchKeyboardOcclusionRect.IsEmpty)
+        if (_touchKeyboardInputPane is not null)
         {
             RefreshTouchKeyboardDock();
         }
