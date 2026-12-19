@@ -100,7 +100,8 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
                     var keyboardBottom = editorColumn.TranslatePoint(
                         new Point(editorColumn.ActualWidth, editorColumn.ActualHeight),
                         window);
-                    window.ApplyTouchKeyboardOcclusion(new Rect(keyboardTop, keyboardBottom));
+                    window.SetTouchKeyboardOcclusionForTest(
+                        new Rect(keyboardTop, keyboardBottom));
                     Assert.True(editor.Focus());
                     editor.CaretIndex = body.Length;
                     await window.Dispatcher.InvokeAsync(
@@ -144,7 +145,19 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
                     Assert.Equal(BodyEditedAt, saved.UpdatedAt);
                     Assert.Contains("已保存", SaveStateText(window), StringComparison.Ordinal);
 
-                    window.ApplyTouchKeyboardOcclusion(Rect.Empty);
+                    await window.Dispatcher.InvokeAsync(
+                        () => { },
+                        DispatcherPriority.ApplicationIdle);
+                    window.SetTouchKeyboardOcclusionForTest(
+                        new Rect(0, 0, editorColumn.ActualWidth, 260));
+                    var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
+                    Assert.True(title.Focus());
+                    Assert.False(window.FocusedEditorRevealQueuedForTest);
+                    editor.CaretIndex = body.Length;
+                    Assert.True(editor.Focus());
+                    Assert.False(window.FocusedEditorRevealQueuedForTest);
+
+                    window.SetTouchKeyboardOcclusionForTest(Rect.Empty);
                     await window.Dispatcher.InvokeAsync(
                         () => window.UpdateLayout(),
                         DispatcherPriority.ApplicationIdle);
@@ -166,6 +179,33 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
         {
             SwapServices(previous);
         }
+    }
+
+    [Fact]
+    public void B14TouchKeyboardOcclusionRefreshKeepsSystemAndTestSourcesSeparate()
+    {
+        var state = new TouchKeyboardOcclusionState();
+        var initialSystemRect = new Rect(0, 620, 800, 260);
+        var resizedSystemRect = new Rect(0, 540, 800, 340);
+        var testRect = new Rect(0, 500, 800, 300);
+
+        state.RefreshFromSystem(initialSystemRect);
+        Assert.Equal(initialSystemRect, state.Current);
+
+        state.RefreshFromSystem(resizedSystemRect);
+        Assert.Equal(resizedSystemRect, state.Current);
+
+        state.SetTestOverride(testRect);
+        var latestSystemRect = new Rect(0, 520, 800, 280);
+        state.RefreshFromSystem(latestSystemRect);
+        Assert.Equal(latestSystemRect, state.SystemSnapshot);
+        Assert.Equal(testRect, state.Current);
+
+        state.SetTestOverride(null);
+        Assert.Equal(latestSystemRect, state.Current);
+
+        state.RefreshFromSystem(Rect.Empty);
+        Assert.Equal(Rect.Empty, state.Current);
     }
 
     [Theory]

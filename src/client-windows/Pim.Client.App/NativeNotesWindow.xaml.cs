@@ -39,7 +39,7 @@ public partial class NativeNotesWindow : Window
     private readonly ObservableCollection<NativeNoteListRow> _notes = [];
     private readonly ObservableCollection<ServerSearchResultRow> _serverSearchRows = [];
     private InputPane? _touchKeyboardInputPane;
-    private Rect _touchKeyboardOcclusionRect = Rect.Empty;
+    private readonly TouchKeyboardOcclusionState _touchKeyboardOcclusion = new();
     private bool _focusedEditorRevealQueued;
     private readonly Dictionary<string, Guid> _localSearchNoteIds = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SearchMaterialSnapshot> _searchMaterialSnapshots = [];
@@ -3441,37 +3441,57 @@ public partial class NativeNotesWindow : Window
     {
         // InputPane reports the occluded area in window-client DIPs.
         var rect = args.OccludedRect;
-        ApplyTouchKeyboardOcclusion(
+        ApplySystemTouchKeyboardOcclusion(
             new Rect(rect.X, rect.Y, rect.Width, rect.Height));
     }
 
     private void OnTouchKeyboardHiding(
         InputPane sender,
         InputPaneVisibilityEventArgs args)
-        => ApplyTouchKeyboardOcclusion(Rect.Empty);
+        => ApplySystemTouchKeyboardOcclusion(Rect.Empty);
 
-    internal void ApplyTouchKeyboardOcclusion(Rect windowClientRect)
+    private void ApplySystemTouchKeyboardOcclusion(Rect windowClientRect)
     {
         if (!Dispatcher.CheckAccess())
         {
             Dispatcher.BeginInvoke(
                 DispatcherPriority.ApplicationIdle,
-                new Action(() => ApplyTouchKeyboardOcclusion(windowClientRect)));
+                new Action(() => ApplySystemTouchKeyboardOcclusion(windowClientRect)));
             return;
         }
 
-        _touchKeyboardOcclusionRect = windowClientRect;
+        _touchKeyboardOcclusion.RefreshFromSystem(windowClientRect);
         UpdateTouchKeyboardDock();
-        if (HasKeyboardDockOcclusion(windowClientRect))
+        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current))
         {
             QueueFocusedEditorReveal();
         }
     }
 
+    internal void SetTouchKeyboardOcclusionForTest(Rect? windowClientRect)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(
+                DispatcherPriority.ApplicationIdle,
+                new Action(() => SetTouchKeyboardOcclusionForTest(windowClientRect)));
+            return;
+        }
+
+        _touchKeyboardOcclusion.SetTestOverride(windowClientRect);
+        UpdateTouchKeyboardDock();
+        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current))
+        {
+            QueueFocusedEditorReveal();
+        }
+    }
+
+    internal bool FocusedEditorRevealQueuedForTest => _focusedEditorRevealQueued;
+
     private void UpdateTouchKeyboardDock()
     {
         if (EditorActionDock.Visibility != Visibility.Visible
-            || !HasKeyboardDockOcclusion(_touchKeyboardOcclusionRect)
+            || !HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current)
             || !EditorColumnGrid.IsLoaded
             || EditorColumnGrid.ActualWidth <= 0
             || EditorColumnGrid.ActualHeight <= 0)
@@ -3488,7 +3508,7 @@ public partial class NativeNotesWindow : Window
                 EditorColumnGrid.ActualHeight));
         var inset = CalculateKeyboardDockInset(
             editorBoundsInWindow,
-            _touchKeyboardOcclusionRect);
+            _touchKeyboardOcclusion.Current);
         EditorActionDock.Margin = new Thickness(0, 0, 0, inset);
     }
 
@@ -3497,15 +3517,15 @@ public partial class NativeNotesWindow : Window
         if (_touchKeyboardInputPane is { } inputPane)
         {
             var rect = inputPane.OccludedRect;
-            _touchKeyboardOcclusionRect = new Rect(
+            _touchKeyboardOcclusion.RefreshFromSystem(new Rect(
                 rect.X,
                 rect.Y,
                 rect.Width,
-                rect.Height);
+                rect.Height));
         }
 
         UpdateTouchKeyboardDock();
-        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusionRect))
+        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current))
         {
             QueueFocusedEditorReveal();
         }
@@ -3544,7 +3564,7 @@ public partial class NativeNotesWindow : Window
 
     private void OnKeyboardFocusChanged(object sender, KeyboardFocusChangedEventArgs e)
     {
-        if (!_touchKeyboardOcclusionRect.IsEmpty
+        if (HasKeyboardDockOcclusion(_touchKeyboardOcclusion.Current)
             && e.NewFocus is TextBox editor
             && IsNativeNoteTextEditor(editor))
         {
