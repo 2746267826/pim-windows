@@ -250,7 +250,7 @@
                                 <TextBox x:Name="TaskTitleBox" Height="34" Padding="8,5" Margin="0,5,0,10"
                                          VerticalContentAlignment="Center" MaxLength="255" />
 
-                                <TextBlock Text="优先级（1 最高，9 最低）" FontSize="12"
+                                <TextBlock Text="优先级（9 最高，1 最低）" FontSize="12"
                                            Foreground="{StaticResource PimMutedTextBrush}" />
                                 <ComboBox x:Name="TaskPriorityBox" Height="34" Margin="0,5,0,10" />
 

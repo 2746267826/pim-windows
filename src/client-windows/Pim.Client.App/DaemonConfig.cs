@@ -30,6 +30,9 @@ public class DaemonConfig
     public bool AutoStart { get; set; } = true;
     public TrackerConfig Tracker { get; set; } = new();
 
+    /// <summary>今日任务的本机排序方式，默认按截止时间排列。</summary>
+    public string TodayTaskSortMode { get; set; } = "Due";
+
     /// <summary>最近一次成功登录的账号名，仅用于同一服务器目标的重新登录预填。</summary>
     public string LastUsername { get; set; } = "";
 

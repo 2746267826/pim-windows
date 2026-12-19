@@ -72,12 +72,17 @@
                                 DockPanel.Dock="Right"
                                 Style="{StaticResource PimPrimaryButton}"
                                 IsEnabled="False" Click="OnCompleteTask" />
-                        <StackPanel>
-                            <TextBlock Text="今日任务" FontSize="18" FontWeight="SemiBold"
-                                       Foreground="{StaticResource PimTextBrush}" />
-                            <TextBlock Text="只显示今天到期且尚未完成的任务。"
-                                       Margin="0,4,0,0" FontSize="11"
-                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <StackPanel>
+                                <TextBlock Text="今日任务" FontSize="18" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PimTextBrush}" />
+                                <TextBlock Text="当天开始或截止，以及已逾期的未完成任务。"
+                                           Margin="0,4,0,0" FontSize="11"
+                                           Foreground="{StaticResource PimMutedTextBrush}" />
+                            </StackPanel>
+                            <ComboBox x:Name="TaskSortBox" Width="112" Height="30"
+                                      Margin="14,0,0,0" VerticalAlignment="Center"
+                                      SelectionChanged="OnTaskSortChanged" />
                         </StackPanel>
                     </DockPanel>
 
@@ -93,7 +98,7 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold"
+                                        <TextBlock Text="{Binding DisplayTitle}" FontWeight="SemiBold"
                                                    Foreground="{StaticResource PimTextBrush}" />
                                         <TextBlock Text="{Binding Subtitle}" Margin="0,3,0,0"
                                                    FontSize="11" TextTrimming="CharacterEllipsis"
@@ -110,10 +115,16 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <TextBlock x:Name="TaskListStateText" Grid.Row="2"
-                               Margin="0,10,0,0" Text="正在读取今日任务…"
-                               TextWrapping="Wrap" FontSize="12"
-                               Foreground="{StaticResource PimMutedTextBrush}" />
+                    <DockPanel Grid.Row="2" Margin="0,10,0,0">
+                        <Button x:Name="TaskExpandButton" DockPanel.Dock="Right"
+                                Content="展开全部" Visibility="Collapsed"
+                                Style="{StaticResource PimSecondaryButton}"
+                                Click="OnToggleTaskExpansion" />
+                        <TextBlock x:Name="TaskListStateText" Text="正在读取今日任务…"
+                                   TextWrapping="Wrap" FontSize="12"
+                                   VerticalAlignment="Center"
+                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                    </DockPanel>
 
                     <TextBlock x:Name="TaskDetailText" Grid.Row="3"
                                Margin="0,12,0,0" Text="选择任务查看详情。"
