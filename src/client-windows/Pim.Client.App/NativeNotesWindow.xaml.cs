@@ -7162,7 +7162,7 @@ public partial class NativeNotesWindow : Window
                 {
                     Text = $"{offset} · 全篇 {timeline} · ",
                     FontSize = 10,
-                    Foreground = (Brush)FindResource("PimMutedTextBrush"),
+                    Foreground = (System.Windows.Media.Brush)FindResource("PimMutedTextBrush"),
                 });
                 var target = new TranscriptPlaybackTarget(
                     sourceNoteId,
@@ -7179,7 +7179,7 @@ public partial class NativeNotesWindow : Window
                         Text = string.IsNullOrWhiteSpace(reason)
                             ? $"{status} · "
                             : $"{status}：{reason} · ",
-                        Foreground = (Brush)FindResource("PimMutedTextBrush"),
+                        Foreground = (System.Windows.Media.Brush)FindResource("PimMutedTextBrush"),
                     });
                 }
 
@@ -7188,7 +7188,7 @@ public partial class NativeNotesWindow : Window
                     : segment.Transcript;
                 var link = new Hyperlink(new Run(transcript))
                 {
-                    Foreground = (Brush)FindResource("PimTextBrush"),
+                    Foreground = (System.Windows.Media.Brush)FindResource("PimTextBrush"),
                     TextDecorations = null,
                     IsEnabled = !IsRecordingCaptureActive(_recording.CurrentState),
                     ToolTip = string.IsNullOrWhiteSpace(segment.Transcript)
