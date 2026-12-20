@@ -164,8 +164,11 @@ public partial class NativeNotesWindow : Window
         bool BoundToAnotherNote);
 
     private sealed record TranscriptPlaybackTarget(
+        Guid SourceNoteId,
+        Guid SourceVersionId,
         Guid RecordingId,
         long RecordingOffsetSamples,
+        IReadOnlyList<NoteAsrSegmentDto> Segments,
         IReadOnlyList<LocalNoteMaterialFile> Materials);
 
     private sealed record NotesReadFailureRecord(int Attempt, string Details);
@@ -7064,7 +7067,11 @@ public partial class NativeNotesWindow : Window
             {
                 return;
             }
-            RenderTranscriptSegments(segments, materialFiles);
+            RenderTranscriptSegments(
+                segments,
+                materialFiles,
+                source.SourceNoteId,
+                source.SourceVersionId);
             var completed = segments.Count(segment =>
                 string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase));
             var failed = segments.Count(segment =>
@@ -7113,7 +7120,9 @@ public partial class NativeNotesWindow : Window
 
     private void RenderTranscriptSegments(
         IReadOnlyList<NoteAsrSegmentDto> segments,
-        IReadOnlyList<LocalNoteMaterialFile> materials)
+        IReadOnlyList<LocalNoteMaterialFile> materials,
+        Guid sourceNoteId,
+        Guid sourceVersionId)
     {
         TranscriptRecordingsPanel.Children.Clear();
         var recordingGroups = segments
@@ -7156,8 +7165,11 @@ public partial class NativeNotesWindow : Window
                     Foreground = (Brush)FindResource("PimMutedTextBrush"),
                 });
                 var target = new TranscriptPlaybackTarget(
+                    sourceNoteId,
+                    sourceVersionId,
                     recordingGroup.Key,
                     segment.RecordingOffsetSamples,
+                    recordingGroup.ToArray(),
                     recordingMaterials);
                 if (!string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase))
                 {
@@ -7174,24 +7186,17 @@ public partial class NativeNotesWindow : Window
                 var transcript = string.IsNullOrWhiteSpace(segment.Transcript)
                     ? "试听原音频"
                     : segment.Transcript;
-                if (recordingMaterials.Length > 0)
+                var link = new Hyperlink(new Run(transcript))
                 {
-                    var link = new Hyperlink(new Run(transcript))
-                    {
-                        Foreground = (Brush)FindResource("PimTextBrush"),
-                        TextDecorations = null,
-                        IsEnabled = !IsRecordingCaptureActive(_recording.CurrentState),
-                        ToolTip = string.IsNullOrWhiteSpace(segment.Transcript)
-                            ? "从该片段起点试听录音"
-                            : "从该片段起点播放录音",
-                    };
-                    link.Click += async (_, _) => await PlayTranscriptAtAsync(target);
-                    transcriptBody.Inlines.Add(link);
-                }
-                else
-                {
-                    transcriptBody.Inlines.Add(new Run(transcript));
-                }
+                    Foreground = (Brush)FindResource("PimTextBrush"),
+                    TextDecorations = null,
+                    IsEnabled = !IsRecordingCaptureActive(_recording.CurrentState),
+                    ToolTip = string.IsNullOrWhiteSpace(segment.Transcript)
+                        ? "从该片段起点试听录音"
+                        : "从该片段起点播放录音",
+                };
+                link.Click += async (_, _) => await PlayTranscriptAtAsync(target);
+                transcriptBody.Inlines.Add(link);
                 transcriptBody.Inlines.Add(new Run(" "));
             }
             TranscriptRecordingsPanel.Children.Add(transcriptBody);
@@ -7205,12 +7210,6 @@ public partial class NativeNotesWindow : Window
             RecordingStatusText.Text = "录音过程中无法回放。";
             return;
         }
-        if (target.Materials.Count == 0)
-        {
-            TranscriptStateText.Text = "本机没有该录音的可播放副本。";
-            return;
-        }
-
         if (_transcriptPlaybackRecordingId == target.RecordingId
             && _transcriptPlayer.Source is not null)
         {
@@ -7227,9 +7226,7 @@ public partial class NativeNotesWindow : Window
         TranscriptStateText.Text = "正在准备录音播放器…";
         try
         {
-            var wave = await Task.Run(() => RecordingPlaybackWave.Create(
-                target.Materials,
-                target.RecordingOffsetSamples));
+            var wave = await CreateTranscriptPlaybackWaveAsync(target);
             if (_closed
                 || _current?.NoteId != localNoteId
                 || _current?.ServerSource?.SourceVersionId != versionId
@@ -7255,6 +7252,217 @@ public partial class NativeNotesWindow : Window
             TranscriptStateText.Text = "录音暂时无法播放；原始材料仍保留。";
             Services.Logger.Warn(
                 $"Native note recording playback unavailable: {ex.GetType().Name}");
+        }
+    }
+
+    private async Task<RecordingPlaybackWaveFile> CreateTranscriptPlaybackWaveAsync(
+        TranscriptPlaybackTarget target)
+    {
+        if (target.Materials.Count > 0)
+        {
+            return await Task.Run(() => RecordingPlaybackWave.Create(
+                target.Materials,
+                target.RecordingOffsetSamples));
+        }
+
+        var response = await _api.GetNoteMaterialVersionAsync(target.SourceVersionId);
+        var version = response?.Data
+            ?? throw new InvalidDataException("服务器没有返回录音材料固定版本。");
+        if (!Guid.TryParse(version.Upload.NoteId, out var uploadedNoteId)
+            || uploadedNoteId != target.SourceNoteId
+            || !Guid.TryParse(version.Upload.VersionId, out var uploadedVersionId)
+            || uploadedVersionId != target.SourceVersionId
+            || version.Upload.Files.Count > version.Upload.Limits.MaxFiles)
+        {
+            throw new InvalidDataException("录音材料固定版本身份与转写来源不一致。");
+        }
+
+        var package = ServerNoteMaterialRestoreParser.Parse(
+            version.InputJson,
+            version.ManifestJson);
+        if (package.NoteId != target.SourceNoteId
+            || package.VersionId != target.SourceVersionId)
+        {
+            throw new InvalidDataException("服务器录音材料清单身份与转写来源不一致。");
+        }
+
+        var uploadFilesByIndex = version.Upload.Files.ToDictionary(file => file.Index);
+        var packageFilesByPath = package.Files.ToDictionary(
+            file => file.Path,
+            StringComparer.Ordinal);
+        foreach (var segment in target.Segments)
+        {
+            if (!uploadFilesByIndex.TryGetValue(segment.SourceFileIndex, out var sourceFile)
+                || !string.Equals(sourceFile.Path, segment.SourcePath, StringComparison.Ordinal)
+                || !string.Equals(sourceFile.Sha256, segment.SourceSha256, StringComparison.Ordinal)
+                || !packageFilesByPath.TryGetValue(segment.SourcePath, out var manifestFile)
+                || !IsRecordingMaterialKind(manifestFile.Kind)
+                || !string.Equals(
+                    manifestFile.RecordingId,
+                    target.RecordingId.ToString("D"),
+                    StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(manifestFile.Sha256, segment.SourceSha256, StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("转写片段引用的录音材料与固定版本不一致。");
+            }
+        }
+
+        var recordingFiles = package.Files
+            .Where(file => IsRecordingMaterialKind(file.Kind)
+                && string.Equals(
+                    file.RecordingId,
+                    target.RecordingId.ToString("D"),
+                    StringComparison.OrdinalIgnoreCase))
+            .OrderBy(file => file.Segment ?? 1)
+            .ThenBy(file => file.ChunkIndex ?? 1)
+            .ToArray();
+        if (recordingFiles.Length == 0)
+        {
+            throw new InvalidDataException("固定版本中没有该录音的材料文件。");
+        }
+
+        var totalBytes = recordingFiles.Aggregate(
+            0L,
+            (total, file) => checked(total + file.SizeBytes));
+        if (totalBytes > version.Upload.Limits.MaxVersionBytes)
+        {
+            throw new InvalidDataException("该录音材料超过固定版本容量上限。");
+        }
+
+        var temporaryDirectory = Path.Combine(
+            Path.GetTempPath(),
+            "pim-recording-source-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temporaryDirectory);
+        try
+        {
+            var materials = new List<LocalNoteMaterialFile>(recordingFiles.Length);
+            foreach (var file in recordingFiles)
+            {
+                if (!string.Equals(file.Kind, "AudioChunk", StringComparison.OrdinalIgnoreCase)
+                    || !Guid.TryParse(file.RecordingId, out var recordingId)
+                    || recordingId != target.RecordingId
+                    || file.SizeBytes <= 0)
+                {
+                    throw new InvalidDataException("录音材料清单字段无效。");
+                }
+                var kind = LocalNoteMaterialKind.RecordingSegment;
+
+                var uploadFile = version.Upload.Files.SingleOrDefault(candidate =>
+                    string.Equals(candidate.Path, file.Path, StringComparison.Ordinal));
+                if (uploadFile is null
+                    || uploadFile.SizeBytes != file.SizeBytes
+                    || !string.Equals(uploadFile.Sha256, file.Sha256, StringComparison.Ordinal))
+                {
+                    throw new InvalidDataException("服务器录音材料清单与固定版本文件索引不一致。");
+                }
+
+                var fileName = Path.GetFileName(file.Path);
+                var mediaType = Path.GetExtension(file.Path).ToLowerInvariant() switch
+                {
+                    ".ogg" or ".opus" => "audio/ogg",
+                    ".wav" => "audio/wav",
+                    _ => throw new InvalidDataException("录音材料格式暂不受播放器支持。"),
+                };
+                var download = await _api.DownloadNoteMaterialFileAsync(
+                    target.SourceVersionId,
+                    uploadFile.Index,
+                    file.SizeBytes);
+                if (download is null)
+                {
+                    throw new InvalidDataException("服务器没有返回录音材料文件。");
+                }
+
+                await using (download)
+                {
+                    if (!string.Equals(download.Headers.FileName, fileName, StringComparison.Ordinal)
+                        || !string.Equals(download.Headers.Sha256, file.Sha256, StringComparison.Ordinal))
+                    {
+                        throw new InvalidDataException("录音材料下载响应与固定版本清单不一致。");
+                    }
+
+                    var path = Path.Combine(
+                        temporaryDirectory,
+                        uploadFile.Index.ToString("D6", System.Globalization.CultureInfo.InvariantCulture)
+                            + ".bin");
+                    await CopyPlaybackMaterialAsync(download, path, file.SizeBytes, file.Sha256);
+                    materials.Add(new LocalNoteMaterialFile(
+                        new LocalNoteMaterial
+                        {
+                            MaterialId = Guid.NewGuid(),
+                            Kind = kind,
+                            DisplayName = fileName,
+                            ContentSha256 = file.Sha256,
+                            RelativePath = file.Path,
+                            MediaType = mediaType,
+                            Length = file.SizeBytes,
+                            AddedAt = DateTimeOffset.UtcNow,
+                            RecordingId = recordingId,
+                            RecordingSegment = file.Segment,
+                            RecordingChunkIndex = file.ChunkIndex,
+                            RecordingSamples = file.Samples,
+                        },
+                        path));
+                }
+            }
+
+            return await Task.Run(() => RecordingPlaybackWave.Create(
+                materials,
+                target.RecordingOffsetSamples));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(temporaryDirectory, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private static bool IsRecordingMaterialKind(string kind)
+        => string.Equals(kind, "AudioChunk", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task CopyPlaybackMaterialAsync(
+        NoteMaterialFileDownload download,
+        string path,
+        long expectedLength,
+        string expectedSha256)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        await using var output = new FileStream(
+            path,
+            FileMode.CreateNew,
+            FileAccess.Write,
+            FileShare.None,
+            64 * 1024,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var buffer = new byte[64 * 1024];
+        long totalLength = 0;
+        while (true)
+        {
+            var read = await download.Content.ReadAsync(buffer.AsMemory());
+            if (read == 0)
+            {
+                break;
+            }
+
+            totalLength = checked(totalLength + read);
+            if (totalLength > expectedLength)
+            {
+                throw new InvalidDataException("录音材料下载超过固定版本清单长度。");
+            }
+
+            hash.AppendData(buffer, 0, read);
+            await output.WriteAsync(buffer.AsMemory(0, read));
+        }
+
+        var actualSha256 = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        if (totalLength != expectedLength
+            || !string.Equals(actualSha256, expectedSha256, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("录音材料下载内容与固定版本清单不一致。");
         }
     }
 
