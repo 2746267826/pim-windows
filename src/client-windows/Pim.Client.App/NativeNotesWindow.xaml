@@ -653,6 +653,42 @@
                                                        TextWrapping="Wrap"
                                                        Margin="0,0,0,8"
                                                        Text="转写来自服务器当前处理结果。" />
+                                            <Border Padding="8" Margin="0,0,0,8"
+                                                    BorderBrush="{StaticResource PimBorderBrush}"
+                                                    BorderThickness="1" CornerRadius="4">
+                                                <StackPanel>
+                                                    <DockPanel LastChildFill="True">
+                                                        <Button x:Name="TranscriptPlaybackButton"
+                                                                Content="播放" MinWidth="72"
+                                                                IsEnabled="False"
+                                                                Click="OnTranscriptPlaybackToggle" />
+                                                        <ComboBox x:Name="TranscriptPlaybackSpeed"
+                                                                  Width="86" Margin="8,0,0,0"
+                                                                  SelectedIndex="2"
+                                                                  SelectionChanged="OnTranscriptPlaybackSpeedChanged">
+                                                            <ComboBoxItem Content="0.5×" Tag="0.5" />
+                                                            <ComboBoxItem Content="0.75×" Tag="0.75" />
+                                                            <ComboBoxItem Content="1×" Tag="1" />
+                                                            <ComboBoxItem Content="1.25×" Tag="1.25" />
+                                                            <ComboBoxItem Content="1.5×" Tag="1.5" />
+                                                            <ComboBoxItem Content="1.75×" Tag="1.75" />
+                                                            <ComboBoxItem Content="2×" Tag="2" />
+                                                        </ComboBox>
+                                                        <TextBlock x:Name="TranscriptPlaybackClock"
+                                                                   Text="00:00 / 00:00" Margin="12,0,0,0"
+                                                                   VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                    <Slider x:Name="TranscriptPlaybackPosition"
+                                                            Minimum="0" Maximum="1" Value="0"
+                                                            Margin="0,4,0,0"
+                                                            IsEnabled="False"
+                                                            PreviewMouseLeftButtonDown="OnTranscriptPlaybackSeekStart"
+                                                            PreviewMouseLeftButtonUp="OnTranscriptPlaybackSeek" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Grid x:Name="TranscriptPlaybackWaveform" Height="34" Margin="0,6,0,2"
+                                                  ClipToBounds="True" />
+                                            <StackPanel x:Name="TranscriptRecordingsPanel" />
                                             <TextBox x:Name="TranscriptBox" IsReadOnly="True"
                                                      AcceptsReturn="True" TextWrapping="Wrap"
                                                      VerticalScrollBarVisibility="Auto"
@@ -660,7 +696,8 @@
                                                      Padding="8"
                                                      BorderBrush="{StaticResource PimBorderBrush}"
                                                      Background="{StaticResource PimSurfaceBrush}"
-                                                     Foreground="{StaticResource PimTextBrush}" />
+                                                     Foreground="{StaticResource PimTextBrush}"
+                                                     Visibility="Collapsed" />
                                         </StackPanel>
                                     </TabItem>
                                 </TabControl>

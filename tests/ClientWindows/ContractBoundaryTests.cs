@@ -1476,6 +1476,19 @@ public class ContractBoundaryBehaviorTests
                 Guid.Parse("44444444-4444-4444-4444-444444444444")),
             ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments",
             ExpectedQuery: "?offset=0&limit=10"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/retry",
+            new RetryNoteAsrRequest
+            {
+                AcknowledgePossibleDuplicateCharge = true,
+                ExpectedRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                RetryId = "55555555-5555-5555-5555-555555555555",
+                SegmentIndexes = [0],
+            },
+            (api, req) => api.RetryNoteAsrTaskAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                (RetryNoteAsrRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/retry"),
         new("GET", "/api/v1/native-notes/derived-tasks/sources", null,
             (api, _) => api.GetNoteDerivedSourcesAsync(),
             ExpectedQuery: "?offset=0&limit=20"),

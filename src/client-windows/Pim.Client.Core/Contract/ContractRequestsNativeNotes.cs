@@ -14,6 +14,7 @@ internal static partial class ContractRequests
     internal static readonly (string Method, string Path) GetNoteAsrSources = ("GET", "/api/v1/native-notes/asr-tasks/sources");
     internal static readonly (string Method, string Path) GetNoteAsrTask = ("GET", "/api/v1/native-notes/asr-tasks/{taskId}");
     internal static readonly (string Method, string Path) GetNoteAsrTaskSegments = ("GET", "/api/v1/native-notes/asr-tasks/{taskId}/segments");
+    internal static readonly (string Method, string Path) RetryNoteAsrTask = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/retry");
     internal static readonly (string Method, string Path) GetNoteDerivedArtifacts = ("GET", "/api/v1/native-notes/derived-artifacts");
     internal static readonly (string Method, string Path) GetNoteDerivedArtifact = ("GET", "/api/v1/native-notes/derived-artifacts/{artifactId}");
     internal static readonly (string Method, string Path) SaveNoteDerivedManualRevision = ("POST", "/api/v1/native-notes/derived-artifacts/{artifactId}/manual-revisions");

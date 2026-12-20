@@ -399,6 +399,17 @@ public partial class ApiClient
                 ("limit", limit.ToString(CultureInfo.InvariantCulture)),
             ]);
 
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/retry</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> RetryNoteAsrTaskAsync(
+        Guid taskId,
+        RetryNoteAsrRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.RetryNoteAsrTask,
+            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
+            request,
+            ct);
+
     /// <summary><c>GET /api/v1/native-notes/derived-tasks/sources</c>。</summary>
     public Task<NoteAsrSourcesDtoApiResponse?> GetNoteDerivedSourcesAsync(
         int offset = 0,
