@@ -91,6 +91,14 @@ public sealed partial class ContractOperation
             null,
             new string[] { "application/json" },
             new ContractHeader[] {  });
+    public static readonly ContractOperation RetryNoteAsrTask =
+        new(ContractRequests.RetryNoteAsrTask.Method, ContractRequests.RetryNoteAsrTask.Path, "native-notes/asr-tasks/{taskId}/retry",
+            new ContractHeader[] { new("taskId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteAsrTaskSegments =
         new(ContractRequests.GetNoteAsrTaskSegments.Method, ContractRequests.GetNoteAsrTaskSegments.Path, "native-notes/asr-tasks/{taskId}/segments",
             new ContractHeader[] { new("taskId", "uuid") },

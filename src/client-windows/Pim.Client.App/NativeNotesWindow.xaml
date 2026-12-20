@@ -686,6 +686,8 @@
                                                             PreviewMouseLeftButtonUp="OnTranscriptPlaybackSeek" />
                                                 </StackPanel>
                                             </Border>
+                                            <Grid x:Name="TranscriptPlaybackWaveform" Height="34" Margin="0,6,0,2"
+                                                  ClipToBounds="True" />
                                             <StackPanel x:Name="TranscriptRecordingsPanel" />
                                             <TextBox x:Name="TranscriptBox" IsReadOnly="True"
                                                      AcceptsReturn="True" TextWrapping="Wrap"

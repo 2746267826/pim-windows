@@ -47,7 +47,7 @@ public partial class NativeNotesWindow : Window
     private readonly Dictionary<Guid, Guid> _searchMaterialAnchors = [];
     private readonly NoteSearchState _noteSearch = new();
     private readonly NoteSearchFailureLog _searchFailures;
-    private readonly MediaPlayer _transcriptPlayer = new();
+    private MediaPlayer _transcriptPlayer = new();
     private readonly DispatcherTimer _transcriptPlaybackTimer = new()
     {
         Interval = TimeSpan.FromMilliseconds(200),
@@ -119,13 +119,36 @@ public partial class NativeNotesWindow : Window
     private string? _transcriptLoadError;
     private SearchOpenTarget? _transcriptTargetForLoad;
     private string? _contentPageKey;
+    private string? _localRecordingPlaybackLoadedFor;
     private IReadOnlyList<(int Index, string Text)> _transcriptSegments = [];
     private string? _transcriptPlaybackPath;
     private Guid? _transcriptPlaybackRecordingId;
+    private TranscriptPlaybackSource? _transcriptPlaybackSource;
     private long _transcriptPlaybackTotalSamples;
     private long _pendingTranscriptPlaybackSample;
+    private long _pendingTranscriptPlaybackGlobalSample;
+    private long _transcriptPlaybackPositionSamples;
+    private long _transcriptPlaybackGeneration;
+    private long _transcriptPlaybackOperationGeneration;
+    private long _transcriptPlaybackPlayerSession;
+    private int _transcriptPlaybackChunkIndex;
+    private CancellationTokenSource? _transcriptPlaybackCancellation;
+    private readonly HashSet<CancellationTokenSource> _transcriptRetryCancellations = [];
+    private readonly SemaphoreSlim _transcriptRetryGate = new(1, 1);
     private bool _transcriptPlaybackOpening;
     private bool _transcriptPlaybackSeeking;
+    private bool _transcriptPlaybackResumeAfterOpen;
+    private readonly Dictionary<(long Generation, int ChunkIndex), RecordingPlaybackWaveFile> _transcriptPlaybackPrepared = [];
+    private readonly Dictionary<(long Generation, int ChunkIndex), Task<RecordingPlaybackWaveFile>> _transcriptPlaybackPreparing = [];
+    private readonly Dictionary<(long Generation, int ChunkIndex), CancellationTokenSource> _transcriptPlaybackChunkCancellations = [];
+    private readonly HashSet<string> _transcriptPlaybackWavePaths = new(StringComparer.Ordinal);
+    private readonly List<Border> _transcriptPlaybackWaveformBars = [];
+    private readonly Dictionary<int, IReadOnlyList<double>> _transcriptPlaybackWaveformPeaks = [];
+    private EventHandler? _transcriptPlayerMediaOpenedHandler;
+    private EventHandler? _transcriptPlayerMediaEndedHandler;
+    private EventHandler<ExceptionEventArgs>? _transcriptPlayerMediaFailedHandler;
+    private readonly Dictionary<(Guid TaskId, int SegmentIndex), RetryNoteAsrRequest> _pendingTranscriptRetries = [];
+    private readonly HashSet<(Guid TaskId, int SegmentIndex)> _transcriptRetryInFlight = [];
     private bool _transcriptLinksDisabledForRecording;
     private Guid? _materialSearchSnippetMaterialId;
     private string? _materialSearchSnippetText;
@@ -164,12 +187,37 @@ public partial class NativeNotesWindow : Window
         bool BoundToAnotherNote);
 
     private sealed record TranscriptPlaybackTarget(
+        Guid TaskId,
         Guid SourceNoteId,
         Guid SourceVersionId,
         Guid RecordingId,
+        int SourceFileIndex,
+        string SourcePath,
+        string SourceSha256,
+        long SourceOffsetSamples,
         long RecordingOffsetSamples,
         IReadOnlyList<NoteAsrSegmentDto> Segments,
-        IReadOnlyList<LocalNoteMaterialFile> Materials);
+        IReadOnlyList<LocalNoteMaterialFile> Materials,
+        LocalNoteServerSource ServerSource);
+
+    private sealed record TranscriptPlaybackChunk(
+        int SourceFileIndex,
+        string Path,
+        string Sha256,
+        long LengthBytes,
+        long Samples,
+        string MediaType,
+        LocalNoteMaterialFile? LocalFile,
+        int RecordingSegment,
+        int RecordingChunkIndex,
+        long BaseSample);
+
+    private sealed record TranscriptPlaybackSource(
+        Guid SourceNoteId,
+        Guid SourceVersionId,
+        Guid RecordingId,
+        IReadOnlyList<TranscriptPlaybackChunk> Chunks,
+        long TotalSamples);
 
     private sealed record NotesReadFailureRecord(int Attempt, string Details);
 
@@ -407,9 +455,6 @@ public partial class NativeNotesWindow : Window
         _searchFailures = new NoteSearchFailureLog(
             Path.Combine(_store.Root, "search-failures.jsonl"));
         _transcriptPlaybackTimer.Tick += OnTranscriptPlaybackTimerTick;
-        _transcriptPlayer.MediaOpened += OnTranscriptPlaybackMediaOpened;
-        _transcriptPlayer.MediaEnded += OnTranscriptPlaybackMediaEnded;
-        _transcriptPlayer.MediaFailed += OnTranscriptPlaybackMediaFailed;
         NotesList.ItemsSource = _notes;
         ServerSearchResultsList.ItemsSource = _serverSearchRows;
         _saveTimer.Tick += OnSaveTimer;
@@ -826,6 +871,9 @@ public partial class NativeNotesWindow : Window
 
         CloseUploadHistory();
         CancelAllUploads();
+        StopTranscriptPlayback(deleteWave: true);
+        CancelTranscriptRetries();
+        _pendingTranscriptRetries.Clear();
         _noteStatusCache.Clear();
         _expandedNoteStatusId = null;
         if (_noteSearch.Invalidate())
@@ -6750,6 +6798,7 @@ public partial class NativeNotesWindow : Window
             _transcriptLoadError = null;
             _transcriptTargetForLoad = null;
             _transcriptSegments = [];
+            _localRecordingPlaybackLoadedFor = null;
             TranscriptRecordingsPanel.Children.Clear();
             StopTranscriptPlayback(deleteWave: true);
             TranscriptBox.Text = string.Empty;
@@ -6791,7 +6840,11 @@ public partial class NativeNotesWindow : Window
         if (_current.ServerSource is not { } source)
         {
             TranscriptStateText.Text =
-                "本机笔记没有服务器转写；上传并完成转写后可在此查看。";
+                "本机笔记没有服务器转写；本机录音可在此试听。";
+            if (NoteContentTabs.SelectedIndex == 3)
+            {
+                _ = LoadLocalRecordingPlaybackAsync();
+            }
             RevalidateAppliedSearchTargetAfterSourcePages();
             return;
         }
@@ -6807,13 +6860,244 @@ public partial class NativeNotesWindow : Window
     {
         if (!ReferenceEquals(sender, NoteContentTabs)
             || NoteContentTabs.SelectedIndex != 3
-            || _current?.ServerSource is not { } source)
+            || _current is null)
         {
             return;
         }
 
-        // Re-selecting the transcript tab retries a previous load failure.
-        EnsureTranscriptLoad(source, retryFailed: true);
+        if (_current.ServerSource is { } source)
+        {
+            // Re-selecting the transcript tab retries a previous load failure.
+            EnsureTranscriptLoad(source, retryFailed: true);
+        }
+        else
+        {
+            _ = LoadLocalRecordingPlaybackAsync();
+        }
+    }
+
+    private async Task LoadLocalRecordingPlaybackAsync()
+    {
+        var current = _current;
+        if (current is null || current.ServerSource is not null)
+        {
+            return;
+        }
+
+        var loadKey = $"{current.NoteId:D}|{current.CurrentVersionId:D}";
+        if (_localRecordingPlaybackLoadedFor == loadKey
+            || _localRecordingPlaybackLoadedFor == "loading:" + loadKey)
+        {
+            return;
+        }
+
+        _localRecordingPlaybackLoadedFor = "loading:" + loadKey;
+        try
+        {
+            var materials = await _store.ResolveVersionMaterialsAsync(
+                current.NoteId,
+                current.CurrentVersionId);
+            if (_closed
+                || _current?.NoteId != current.NoteId
+                || _current.CurrentVersionId != current.CurrentVersionId
+                || NoteContentTabs.SelectedIndex != 3)
+            {
+                if (_localRecordingPlaybackLoadedFor == "loading:" + loadKey)
+                {
+                    _localRecordingPlaybackLoadedFor = null;
+                }
+                return;
+            }
+
+            TranscriptRecordingsPanel.Children.Clear();
+            var recordings = materials
+                .Where(material => material.Material.RecordingId is not null
+                    && material.Material.Kind is LocalNoteMaterialKind.Recording
+                        or LocalNoteMaterialKind.RecordingSegment)
+                .GroupBy(material => material.Material.RecordingId!.Value)
+                .OrderBy(group => group.Min(material => material.Material.AddedAt))
+                .ThenBy(group => group.Min(material => material.Material.RecordingSegment ?? 1))
+                .ToArray();
+            for (var index = 0; index < recordings.Length; index++)
+            {
+                var recordingId = recordings[index].Key;
+                var recordingMaterials = recordings[index]
+                    .OrderBy(material => material.Material.RecordingSegment ?? 1)
+                    .ThenBy(material => material.Material.RecordingChunkIndex ?? 1)
+                    .ToArray();
+                var group = new StackPanel { Margin = new Thickness(0, 8, 0, 4) };
+                group.Children.Add(new TextBlock
+                {
+                    Text = $"录音 {index + 1} · 本地",
+                    FontSize = 15,
+                    FontWeight = FontWeights.SemiBold,
+                });
+                var play = new Button
+                {
+                    Content = "试听原音频",
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(0, 4, 0, 0),
+                    IsEnabled = !IsRecordingCaptureActive(_recording.CurrentState),
+                };
+                play.Click += async (_, _) => await PlayLocalRecordingAsync(
+                    current.NoteId,
+                    current.CurrentVersionId,
+                    recordingId,
+                    recordingMaterials);
+                group.Children.Add(play);
+                TranscriptRecordingsPanel.Children.Add(group);
+            }
+
+            TranscriptStateText.Text = recordings.Length == 0
+                ? "当前固定版本没有可回放的本机录音。"
+                : "本机录音可在此试听。";
+            _localRecordingPlaybackLoadedFor = loadKey;
+        }
+        catch (Exception ex)
+        {
+            if (_current?.NoteId == current.NoteId
+                && _current.CurrentVersionId == current.CurrentVersionId)
+            {
+                _localRecordingPlaybackLoadedFor = null;
+                TranscriptStateText.Text = "本机录音材料暂不可用；可重新打开转写页后重试。";
+            }
+            Services.Logger.Warn(
+                $"Native local recording list unavailable: {ex.GetType().Name}");
+        }
+    }
+
+    private async Task PlayLocalRecordingAsync(
+        Guid noteId,
+        Guid versionId,
+        Guid recordingId,
+        IReadOnlyList<LocalNoteMaterialFile> recordingMaterials)
+    {
+        if (IsRecordingCaptureActive(_recording.CurrentState))
+        {
+            RecordingStatusText.Text = "录音过程中无法回放。";
+            return;
+        }
+
+        var current = _current;
+        if (current is null
+            || current.ServerSource is not null
+            || current.NoteId != noteId
+            || current.CurrentVersionId != versionId)
+        {
+            TranscriptStateText.Text = "本机笔记版本已变化，请重新打开转写后再播放。";
+            return;
+        }
+
+        StopTranscriptPlayback(deleteWave: true);
+        var cancellation = new CancellationTokenSource();
+        _transcriptPlaybackCancellation = cancellation;
+        var playbackGeneration = Interlocked.Read(ref _transcriptPlaybackGeneration);
+        try
+        {
+            var orderedMaterials = recordingMaterials
+                .Where(material => material.Material.RecordingId == recordingId
+                    && material.Material.Kind is LocalNoteMaterialKind.Recording
+                        or LocalNoteMaterialKind.RecordingSegment)
+                .OrderBy(material => material.Material.AddedAt)
+                .ThenBy(material => material.Material.RecordingSegment ?? 1)
+                .ThenBy(material => material.Material.RecordingChunkIndex ?? 1)
+                .ThenBy(material => material.Material.MaterialId)
+                .ToArray();
+            if (orderedMaterials.Length == 0)
+            {
+                throw new InvalidDataException("本机固定版本没有该录音的音频分片。");
+            }
+
+            var chunks = new List<TranscriptPlaybackChunk>(orderedMaterials.Length);
+            long baseSample = 0;
+            for (var index = 0; index < orderedMaterials.Length; index++)
+            {
+                cancellation.Token.ThrowIfCancellationRequested();
+                var material = orderedMaterials[index];
+                var mediaType = RecordingPlaybackWave.InferMediaType(material.Material.DisplayName);
+                if (mediaType == "application/octet-stream")
+                {
+                    mediaType = material.Material.MediaType.ToLowerInvariant() switch
+                    {
+                        "audio/ogg" => "audio/ogg",
+                        "audio/wav" or "audio/x-wav" => "audio/wav",
+                        _ => "application/octet-stream",
+                    };
+                }
+                if (mediaType is not ("audio/ogg" or "audio/wav"))
+                {
+                    throw new InvalidDataException("本机录音材料格式暂不受播放器支持。");
+                }
+
+                var playbackMaterial = material with
+                {
+                    Material = material.Material with { MediaType = mediaType },
+                };
+                var samples = playbackMaterial.Material.RecordingSamples
+                    ?? await Task.Run(
+                        () => RecordingPlaybackWave.GetSampleCount(playbackMaterial),
+                        cancellation.Token);
+                if (samples <= 0)
+                {
+                    throw new InvalidDataException("本机录音分片没有可播放样本。");
+                }
+
+                chunks.Add(new TranscriptPlaybackChunk(
+                    index,
+                    material.Material.RelativePath,
+                    material.Material.ContentSha256,
+                    material.Material.Length,
+                    samples,
+                    mediaType,
+                    playbackMaterial,
+                    material.Material.RecordingSegment ?? 1,
+                    material.Material.RecordingChunkIndex ?? index + 1,
+                    baseSample));
+                baseSample = checked(baseSample + samples);
+            }
+
+            current = _current;
+            if (!IsTranscriptPlaybackGenerationCurrent(playbackGeneration)
+                || current is null
+                || current.NoteId != noteId
+                || current.CurrentVersionId != versionId
+                || current.ServerSource is not null
+                || IsRecordingCaptureActive(_recording.CurrentState))
+            {
+                return;
+            }
+
+            var source = new TranscriptPlaybackSource(
+                noteId,
+                versionId,
+                recordingId,
+                chunks,
+                baseSample);
+            _transcriptPlaybackSource = source;
+            _transcriptPlaybackRecordingId = recordingId;
+            _transcriptPlaybackTotalSamples = baseSample;
+            TranscriptStateText.Text = "本机录音播放器已准备。";
+            await StartTranscriptPlaybackChunkAsync(
+                source,
+                0,
+                0,
+                0,
+                resumeAfterOpen: true,
+                playbackGeneration);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsTranscriptPlaybackGenerationCurrent(playbackGeneration))
+            {
+                StopTranscriptPlayback(deleteWave: true);
+                TranscriptStateText.Text = "本机录音暂时无法播放；原始材料仍保留。";
+                Services.Logger.Warn(
+                    $"Native local recording playback unavailable: {ex.GetType().Name}");
+            }
+        }
     }
 
     private void EnsureTranscriptLoad(
@@ -7068,10 +7352,10 @@ public partial class NativeNotesWindow : Window
                 return;
             }
             RenderTranscriptSegments(
+                taskId,
                 segments,
                 materialFiles,
-                source.SourceNoteId,
-                source.SourceVersionId);
+                source);
             var completed = segments.Count(segment =>
                 string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase));
             var failed = segments.Count(segment =>
@@ -7119,10 +7403,10 @@ public partial class NativeNotesWindow : Window
            && _current?.NoteId == localNoteId;
 
     private void RenderTranscriptSegments(
+        Guid taskId,
         IReadOnlyList<NoteAsrSegmentDto> segments,
         IReadOnlyList<LocalNoteMaterialFile> materials,
-        Guid sourceNoteId,
-        Guid sourceVersionId)
+        LocalNoteServerSource serverSource)
     {
         TranscriptRecordingsPanel.Children.Clear();
         var recordingGroups = segments
@@ -7142,7 +7426,7 @@ public partial class NativeNotesWindow : Window
                 .ToArray();
             var heading = new TextBlock
             {
-                Text = $"录音 {recordingNumber}",
+                Text = $"录音 {recordingNumber} · 已同步",
                 FontSize = 15,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 8, 0, 4),
@@ -7165,12 +7449,18 @@ public partial class NativeNotesWindow : Window
                     Foreground = (System.Windows.Media.Brush)FindResource("PimMutedTextBrush"),
                 });
                 var target = new TranscriptPlaybackTarget(
-                    sourceNoteId,
-                    sourceVersionId,
+                    taskId,
+                    serverSource.SourceNoteId,
+                    serverSource.SourceVersionId,
                     recordingGroup.Key,
+                    segment.SourceFileIndex,
+                    segment.SourcePath,
+                    segment.SourceSha256,
+                    segment.SourceOffsetSamples,
                     segment.RecordingOffsetSamples,
                     recordingGroup.ToArray(),
-                    recordingMaterials);
+                    recordingMaterials,
+                    serverSource);
                 if (!string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase))
                 {
                     var reason = segment.Attempts.LastOrDefault()?.ErrorMessage;
@@ -7197,10 +7487,374 @@ public partial class NativeNotesWindow : Window
                 };
                 link.Click += async (_, _) => await PlayTranscriptAtAsync(target);
                 transcriptBody.Inlines.Add(link);
+                if (segment.Attempts.Count > 0)
+                {
+                    var details = new Button
+                    {
+                        Content = "处理详情",
+                        Margin = new Thickness(4, 0, 0, 0),
+                        Padding = new Thickness(5, 1, 5, 1),
+                        ToolTip = "按需查看该片段的处理尝试、请求编号和失败信息。",
+                    };
+                    details.Click += (_, _) => ShowTranscriptAttemptDetails(segment);
+                    transcriptBody.Inlines.Add(new InlineUIContainer(details));
+                }
+
+                var hasPendingRetry = _pendingTranscriptRetries.ContainsKey((taskId, segment.Index));
+                if (CanRetryTranscriptSegment(segment) || hasPendingRetry)
+                {
+                    var retry = new Button
+                    {
+                        Content = hasPendingRetry ? "核对恢复结果" : "重试此段",
+                        Margin = new Thickness(6, 0, 0, 0),
+                        Padding = new Thickness(7, 1, 7, 1),
+                        IsEnabled = !IsRecordingCaptureActive(_recording.CurrentState),
+                        ToolTip = hasPendingRetry
+                            ? "使用原恢复标识核对请求结果，不会创建新的恢复任务。"
+                            : "只重新处理此失败片段，已成功片段保持不变。",
+                    };
+                    retry.Click += async (_, _) =>
+                    {
+                        retry.IsEnabled = false;
+                        var submitted = false;
+                        try
+                        {
+                            submitted = await RetryTranscriptSegmentAsync(target, segment);
+                        }
+                        finally
+                        {
+                            retry.IsEnabled = !submitted
+                                && !_closed
+                                && !IsRecordingCaptureActive(_recording.CurrentState)
+                                && (CanRetryTranscriptSegment(segment)
+                                    || _pendingTranscriptRetries.ContainsKey((taskId, segment.Index)));
+                        }
+                    };
+                    transcriptBody.Inlines.Add(new InlineUIContainer(retry));
+                }
                 transcriptBody.Inlines.Add(new Run(" "));
             }
             TranscriptRecordingsPanel.Children.Add(transcriptBody);
         }
+    }
+
+    private void ShowTranscriptAttemptDetails(NoteAsrSegmentDto segment)
+    {
+        var details = segment.Attempts.Count == 0
+            ? "尚无处理尝试记录。"
+            : string.Join(
+                Environment.NewLine + Environment.NewLine,
+                segment.Attempts.Select((attempt, index) =>
+                {
+                    var text = $"尝试 {index + 1} · {DescribeTranscriptSegmentStatus(attempt.Status)}"
+                        + Environment.NewLine
+                        + $"请求编号：{attempt.RequestId}";
+                    if (!string.IsNullOrWhiteSpace(attempt.ErrorMessage))
+                    {
+                        text += Environment.NewLine + $"原因：{attempt.ErrorMessage}";
+                    }
+
+                    return text;
+                }));
+        MessageBox.Show(
+            this,
+            $"片段 {segment.Index + 1} · 共 {segment.Attempts.Count} 次尝试"
+                + Environment.NewLine + Environment.NewLine + details,
+            "转写处理详情",
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
+    }
+
+    internal static bool CanRetryTranscriptSegment(NoteAsrSegmentDto segment)
+        => CanRetryTranscriptSegment(segment.Status, segment.Attempts.Count);
+
+    internal static bool CanRetryTranscriptSegment(string status, int attempts)
+        => attempts < 10
+           && status.ToUpperInvariant() is "FAILED"
+               or "BLOCKED"
+               or "TIMEDOUT"
+               or "FAILEDVALIDATION"
+               or "CANCELLED"
+               or "INCOMPLETE"
+               or "UNKNOWN";
+
+    private async Task<bool> RetryTranscriptSegmentAsync(
+        TranscriptPlaybackTarget target,
+        NoteAsrSegmentDto segment)
+    {
+        var retryKey = (target.TaskId, segment.Index);
+        if (_transcriptRetryInFlight.Contains(retryKey)
+            || IsRecordingCaptureActive(_recording.CurrentState)
+            || !CanRetryTranscriptSegment(segment)
+                && !_pendingTranscriptRetries.ContainsKey(retryKey))
+        {
+            return false;
+        }
+
+        _transcriptRetryInFlight.Add(retryKey);
+        var retryCancellation = new CancellationTokenSource();
+        _transcriptRetryCancellations.Add(retryCancellation);
+        var retryGateAcquired = false;
+        try
+        {
+            await _transcriptRetryGate.WaitAsync(retryCancellation.Token);
+            retryGateAcquired = true;
+            var current = _current;
+            var source = current?.ServerSource;
+            if (current is null
+                || source is null
+                || source.SourceNoteId != target.SourceNoteId
+                || source.SourceVersionId != target.SourceVersionId)
+            {
+                TranscriptStateText.Text = "笔记版本已变化，请重新打开转写后再恢复片段。";
+                return false;
+            }
+
+            var auth = App.Services.GetRequiredService<AuthService>();
+            var accountScope = _cloud.CurrentAccountScope;
+            if (!auth.IsAuthenticated
+                || !Guid.TryParse(auth.CurrentUserId, out var accountId)
+                || accountScope is null
+                || !string.Equals(accountScope.AccountId, accountId.ToString("D"), StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(
+                    accountScope.ServerUrl,
+                    ApiClient.NormalizeServerUrl(auth.ServerUrl),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                TranscriptStateText.Text = "登录账号或服务器已变化，请重新登录并刷新笔记后再恢复片段。";
+                return false;
+            }
+
+            var localNoteId = current.NoteId;
+            var sourceVersionId = source.SourceVersionId;
+            var transcriptGeneration = Interlocked.Read(ref _transcriptLoadGeneration);
+            var cancellationToken = retryCancellation.Token;
+            var segmentsResponse = await _api.GetNoteAsrTaskSegmentsAsync(
+                target.TaskId,
+                segment.Index,
+                1,
+                cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var freshSegments = segmentsResponse is { Code: 0, Data: { } page }
+                ? page.Items
+                : throw new InvalidDataException(
+                    segmentsResponse?.Message ?? "无法刷新当前转写片段状态。");
+            var freshSegment = freshSegments.SingleOrDefault(item => item.Index == segment.Index);
+            var hasPendingRequest = _pendingTranscriptRetries.TryGetValue(retryKey, out var pendingRequest);
+            if (freshSegment is null
+                || !CanRetryTranscriptSegment(freshSegment) && !hasPendingRequest
+                || !string.Equals(freshSegment.RecordingId, segment.RecordingId, StringComparison.OrdinalIgnoreCase)
+                || freshSegment.SourceFileIndex != segment.SourceFileIndex
+                || !string.Equals(freshSegment.SourcePath, segment.SourcePath, StringComparison.Ordinal)
+                || !string.Equals(freshSegment.SourceSha256, segment.SourceSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                TranscriptStateText.Text = "该片段状态或来源已变化，未提交恢复请求；请刷新转写后核对。";
+                return false;
+            }
+            segment = freshSegment;
+
+            var taskResponse = await _api.GetNoteAsrTaskAsync(target.TaskId, cancellationToken);
+            var task = taskResponse is { Code: 0 } successfulResponse
+                ? successfulResponse.Data
+                : throw new InvalidDataException(
+                    taskResponse?.Message ?? "无法读取当前转写任务状态。");
+            if (task is null
+                || !Guid.TryParse(task.TaskId, out var returnedTaskId)
+                || returnedTaskId != target.TaskId
+                || !Guid.TryParse(task.NoteId, out var returnedNoteId)
+                || returnedNoteId != target.SourceNoteId
+                || !Guid.TryParse(task.VersionId, out var returnedVersionId)
+                || returnedVersionId != target.SourceVersionId
+                || !IsTranscriptRetryContextCurrent(
+                    auth,
+                    accountScope,
+                    accountId,
+                    localNoteId,
+                    sourceVersionId,
+                    transcriptGeneration))
+            {
+                TranscriptStateText.Text = "转写任务或登录范围已变化，请刷新后重新核对片段。";
+                return false;
+            }
+
+            var isLocal = string.Equals(task.Route, "Local", StringComparison.OrdinalIgnoreCase);
+            var retryConsent = task.Destination is null
+                ? null
+                : new AiAsrDestinationConsent
+                {
+                    Confirmed = task.Destination.Confirmed,
+                    Endpoint = task.Destination.Endpoint,
+                    ModelId = task.Destination.ModelId,
+                    ModelRevision = task.Destination.ModelRevision,
+                    PresetId = task.Destination.PresetId,
+                    PresetVersion = task.Destination.PresetVersion,
+                };
+            if (!hasPendingRequest && !isLocal)
+            {
+                if (retryConsent is null || !retryConsent.Confirmed)
+                {
+                    TranscriptStateText.Text = "固定云端转写目标缺少有效确认信息，未提交恢复请求。";
+                    return false;
+                }
+
+                var unknownResult = string.Equals(
+                    segment.Status,
+                    "Unknown",
+                    StringComparison.OrdinalIgnoreCase);
+                var warning = unknownResult
+                    ? "上次调用结果未知，服务商可能已经处理并计费。再次提交可能重复计费。"
+                    : "服务器会按原云端目标重新处理此片段，可能产生重复计费。";
+                var targetLabel = $"{retryConsent.Endpoint} · {retryConsent.ModelId} {retryConsent.ModelRevision}";
+                if (!_confirm(
+                    $"只恢复片段 {segment.Index + 1}，保留已成功片段。{warning}\n\n原目标：{targetLabel}\n\n确认继续吗？",
+                    "确认恢复转写片段",
+                    MessageBoxImage.Warning))
+                {
+                    return false;
+                }
+            }
+
+            RetryNoteAsrRequest request;
+            if (hasPendingRequest && pendingRequest is not null)
+            {
+                if (!string.Equals(
+                        pendingRequest.ExpectedUserId,
+                        accountId.ToString("D"),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    _pendingTranscriptRetries.Remove(retryKey);
+                    TranscriptStateText.Text = "登录账号已变化，旧恢复请求已丢弃，请刷新后重新确认。";
+                    return false;
+                }
+
+                request = pendingRequest;
+            }
+            else
+            {
+                if (!Guid.TryParse(task.Revision, out _))
+                {
+                    TranscriptStateText.Text = "当前转写修订号无效，请刷新任务后重试。";
+                    return false;
+                }
+
+                request = new RetryNoteAsrRequest
+                {
+                    AcknowledgePossibleDuplicateCharge = !isLocal,
+                    Consent = isLocal ? null : retryConsent,
+                    ExpectedRevision = task.Revision,
+                    ExpectedUserId = accountId.ToString("D"),
+                    RetryId = Guid.NewGuid().ToString("D"),
+                    SegmentIndexes = [segment.Index],
+                };
+                _pendingTranscriptRetries[retryKey] = request;
+            }
+
+            if (!string.Equals(request.ExpectedUserId, accountId.ToString("D"), StringComparison.OrdinalIgnoreCase)
+                || !Guid.TryParse(request.RetryId, out _)
+                || request.SegmentIndexes.Count != 1
+                || request.SegmentIndexes[0] != segment.Index)
+            {
+                _pendingTranscriptRetries.Remove(retryKey);
+                TranscriptStateText.Text = "待恢复请求的账号或片段已变化，旧请求已丢弃，请重新确认。";
+                return false;
+            }
+
+            if (!IsTranscriptRetryContextCurrent(
+                auth,
+                accountScope,
+                accountId,
+                localNoteId,
+                sourceVersionId,
+                transcriptGeneration))
+            {
+                TranscriptStateText.Text = "登录范围或笔记版本已变化，未提交恢复请求。";
+                return false;
+            }
+
+            var retryResponse = await _api.RetryNoteAsrTaskAsync(target.TaskId, request, cancellationToken);
+            if (retryResponse is null || retryResponse.Code != 0)
+            {
+                _pendingTranscriptRetries.Remove(retryKey);
+                TranscriptStateText.Text = retryResponse?.Message ?? "恢复请求未被服务器接受。";
+                return false;
+            }
+
+            if (retryResponse.Data is not { } retriedTask
+                || !Guid.TryParse(retriedTask.TaskId, out var retriedTaskId)
+                || retriedTaskId != target.TaskId
+                || !Guid.TryParse(retriedTask.NoteId, out var retriedNoteId)
+                || retriedNoteId != target.SourceNoteId
+                || !Guid.TryParse(retriedTask.VersionId, out var retriedVersionId)
+                || retriedVersionId != target.SourceVersionId)
+            {
+                throw new InvalidDataException("服务器恢复响应与原转写任务不一致。");
+            }
+
+            _pendingTranscriptRetries.Remove(retryKey);
+            TranscriptStateText.Text = $"已提交片段 {segment.Index + 1} 的恢复请求，正在刷新处理状态…";
+            if (IsTranscriptRetryContextCurrent(
+                auth,
+                accountScope,
+                accountId,
+                localNoteId,
+                sourceVersionId,
+                transcriptGeneration)
+                && _current?.ServerSource is { } currentSource)
+            {
+                _transcriptLoadedFor = null;
+                StartTranscriptLoad(currentSource, null);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (!_closed && ex is not OperationCanceledException)
+            {
+                TranscriptStateText.Text = "恢复请求暂未确认；可重新尝试核对同一请求。";
+                Services.Logger.Warn(
+                    $"Native note single-segment retry unavailable: {ex.GetType().Name}");
+            }
+            return false;
+        }
+        finally
+        {
+            _transcriptRetryCancellations.Remove(retryCancellation);
+            retryCancellation.Dispose();
+            _transcriptRetryInFlight.Remove(retryKey);
+            if (retryGateAcquired)
+            {
+                _transcriptRetryGate.Release();
+            }
+        }
+    }
+
+    private void CancelTranscriptRetries()
+    {
+        foreach (var cancellation in _transcriptRetryCancellations.ToArray())
+        {
+            cancellation.Cancel();
+        }
+    }
+
+    private bool IsTranscriptRetryContextCurrent(
+        AuthService auth,
+        CloudNoteAccountScope accountScope,
+        Guid accountId,
+        Guid localNoteId,
+        Guid sourceVersionId,
+        long transcriptGeneration)
+    {
+        var currentScope = _cloud.CurrentAccountScope;
+        return !_closed
+            && _current?.NoteId == localNoteId
+            && _current.ServerSource?.SourceVersionId == sourceVersionId
+            && Interlocked.Read(ref _transcriptLoadGeneration) == transcriptGeneration
+            && auth.IsAuthenticated
+            && Guid.TryParse(auth.CurrentUserId, out var currentAccountId)
+            && currentAccountId == accountId
+            && currentScope is not null
+            && string.Equals(currentScope.AccountId, accountScope.AccountId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(currentScope.ServerUrl, accountScope.ServerUrl, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task PlayTranscriptAtAsync(TranscriptPlaybackTarget target)
@@ -7210,214 +7864,590 @@ public partial class NativeNotesWindow : Window
             RecordingStatusText.Text = "录音过程中无法回放。";
             return;
         }
-        if (_transcriptPlaybackRecordingId == target.RecordingId
-            && _transcriptPlayer.Source is not null)
+
+        if (_current?.ServerSource is not { } currentSource
+            || currentSource.SourceNoteId != target.SourceNoteId
+            || currentSource.SourceVersionId != target.SourceVersionId)
         {
-            SeekTranscriptPlayback(target.RecordingOffsetSamples);
-            _transcriptPlayer.Play();
-            _transcriptPlaybackTimer.Start();
-            TranscriptPlaybackButton.Content = "暂停";
+            TranscriptStateText.Text = "笔记版本已变化，请刷新转写后再播放。";
             return;
         }
 
-        var localNoteId = _current?.NoteId;
-        var versionId = _current?.ServerSource?.SourceVersionId;
-        var generation = Interlocked.Read(ref _transcriptLoadGeneration);
-        TranscriptStateText.Text = "正在准备录音播放器…";
-        try
+        var source = _transcriptPlaybackSource;
+        if (source is null
+            || source.SourceNoteId != target.SourceNoteId
+            || source.SourceVersionId != target.SourceVersionId
+            || source.RecordingId != target.RecordingId)
         {
-            var wave = await CreateTranscriptPlaybackWaveAsync(target);
-            if (_closed
-                || _current?.NoteId != localNoteId
-                || _current?.ServerSource?.SourceVersionId != versionId
-                || Interlocked.Read(ref _transcriptLoadGeneration) != generation
-                || IsRecordingCaptureActive(_recording.CurrentState))
+            StopTranscriptPlayback(deleteWave: true);
+            _transcriptPlaybackCancellation = new CancellationTokenSource();
+            var generation = Interlocked.Read(ref _transcriptPlaybackGeneration);
+            var localNoteId = _current.NoteId;
+            var transcriptGeneration = Interlocked.Read(ref _transcriptLoadGeneration);
+            try
             {
-                File.Delete(wave.Path);
+                TranscriptStateText.Text = "正在读取录音固定版本…";
+                source = await CreateTranscriptPlaybackSourceAsync(
+                    target,
+                    _transcriptPlaybackCancellation.Token);
+                if (!IsTranscriptPlaybackGenerationCurrent(generation)
+                    || _current?.NoteId != localNoteId
+                    || _current.ServerSource?.SourceVersionId != target.SourceVersionId
+                    || Interlocked.Read(ref _transcriptLoadGeneration) != transcriptGeneration
+                    || IsRecordingCaptureActive(_recording.CurrentState))
+                {
+                    return;
+                }
+
+                _transcriptPlaybackSource = source;
+                _transcriptPlaybackRecordingId = source.RecordingId;
+                _transcriptPlaybackTotalSamples = source.TotalSamples;
+                TranscriptStateText.Text = "录音播放器已准备。";
+            }
+            catch (OperationCanceledException)
+            {
                 return;
             }
+            catch (Exception ex)
+            {
+                if (IsTranscriptPlaybackGenerationCurrent(generation))
+                {
+                    StopTranscriptPlayback(deleteWave: true);
+                    TranscriptStateText.Text = "录音暂时无法播放；原始材料仍保留。";
+                    Services.Logger.Warn(
+                        $"Native note recording playback unavailable: {ex.GetType().Name}");
+                }
+                return;
+            }
+        }
 
-            StopTranscriptPlayback(deleteWave: true);
-            _transcriptPlaybackPath = wave.Path;
-            _transcriptPlaybackRecordingId = target.RecordingId;
-            _transcriptPlaybackTotalSamples = wave.TotalSamples;
-            _pendingTranscriptPlaybackSample = wave.StartSample;
-            _transcriptPlaybackOpening = true;
-            TranscriptStateText.Text = "正在打开录音…";
-            _transcriptPlayer.Open(new Uri(wave.Path));
+        try
+        {
+            var (chunkIndex, localSample) = ResolveTranscriptPlaybackOffset(source, target);
+            var sourceGeneration = Interlocked.Read(ref _transcriptPlaybackGeneration);
+            await StartTranscriptPlaybackChunkAsync(
+                source,
+                chunkIndex,
+                localSample,
+                target.RecordingOffsetSamples,
+                resumeAfterOpen: true,
+                sourceGeneration);
         }
         catch (Exception ex)
         {
-            StopTranscriptPlayback(deleteWave: true);
-            TranscriptStateText.Text = "录音暂时无法播放；原始材料仍保留。";
+            TranscriptStateText.Text = "转写片段的录音定位与固定版本不一致，未开始播放。";
             Services.Logger.Warn(
-                $"Native note recording playback unavailable: {ex.GetType().Name}");
+                $"Native note transcript playback target invalid: {ex.GetType().Name}");
         }
     }
 
-    private async Task<RecordingPlaybackWaveFile> CreateTranscriptPlaybackWaveAsync(
-        TranscriptPlaybackTarget target)
+    private async Task<TranscriptPlaybackSource> CreateTranscriptPlaybackSourceAsync(
+        TranscriptPlaybackTarget target,
+        CancellationToken cancellationToken)
     {
-        if (target.Materials.Count > 0)
-        {
-            return await Task.Run(() => RecordingPlaybackWave.Create(
-                target.Materials,
-                target.RecordingOffsetSamples));
-        }
-
-        var response = await _api.GetNoteMaterialVersionAsync(target.SourceVersionId);
-        var version = response?.Data
-            ?? throw new InvalidDataException("服务器没有返回录音材料固定版本。");
-        if (!Guid.TryParse(version.Upload.NoteId, out var uploadedNoteId)
-            || uploadedNoteId != target.SourceNoteId
-            || !Guid.TryParse(version.Upload.VersionId, out var uploadedVersionId)
-            || uploadedVersionId != target.SourceVersionId
-            || version.Upload.Files.Count > version.Upload.Limits.MaxFiles)
-        {
-            throw new InvalidDataException("录音材料固定版本身份与转写来源不一致。");
-        }
-
         var package = ServerNoteMaterialRestoreParser.Parse(
-            version.InputJson,
-            version.ManifestJson);
+            target.ServerSource.InputJson,
+            target.ServerSource.ManifestJson);
         if (package.NoteId != target.SourceNoteId
-            || package.VersionId != target.SourceVersionId)
+            || package.VersionId != target.SourceVersionId
+            || target.ServerSource.SourceNoteId != target.SourceNoteId
+            || target.ServerSource.SourceVersionId != target.SourceVersionId)
         {
-            throw new InvalidDataException("服务器录音材料清单身份与转写来源不一致。");
+            throw new InvalidDataException("固定版本录音材料清单身份与转写来源不一致。");
         }
 
-        var uploadFilesByIndex = version.Upload.Files.ToDictionary(file => file.Index);
         var packageFilesByPath = package.Files.ToDictionary(
             file => file.Path,
             StringComparer.Ordinal);
-        foreach (var segment in target.Segments)
-        {
-            if (!uploadFilesByIndex.TryGetValue(segment.SourceFileIndex, out var sourceFile)
-                || !string.Equals(sourceFile.Path, segment.SourcePath, StringComparison.Ordinal)
-                || !string.Equals(sourceFile.Sha256, segment.SourceSha256, StringComparison.Ordinal)
-                || !packageFilesByPath.TryGetValue(segment.SourcePath, out var manifestFile)
-                || !IsRecordingMaterialKind(manifestFile.Kind)
-                || !string.Equals(
-                    manifestFile.RecordingId,
-                    target.RecordingId.ToString("D"),
-                    StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(manifestFile.Sha256, segment.SourceSha256, StringComparison.Ordinal))
-            {
-                throw new InvalidDataException("转写片段引用的录音材料与固定版本不一致。");
-            }
-        }
+        var sourceFilesByPath = target.ServerSource.Files.ToDictionary(
+            file => file.Path,
+            StringComparer.Ordinal);
+        var sourceFileIndexes = target.Segments
+            .GroupBy(segment => segment.SourcePath, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group =>
+                {
+                    var indexes = group.Select(segment => segment.SourceFileIndex).Distinct().ToArray();
+                    var hashes = group.Select(segment => segment.SourceSha256).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    if (indexes.Length != 1 || hashes.Length != 1 || indexes[0] < 0)
+                    {
+                        throw new InvalidDataException("同一录音文件的转写来源索引不一致。");
+                    }
 
+                    return (Index: indexes[0], Sha256: hashes[0]);
+                },
+                StringComparer.Ordinal);
         var recordingFiles = package.Files
             .Where(file => IsRecordingMaterialKind(file.Kind)
                 && string.Equals(
                     file.RecordingId,
                     target.RecordingId.ToString("D"),
                     StringComparison.OrdinalIgnoreCase))
-            .OrderBy(file => file.Segment ?? 1)
-            .ThenBy(file => file.ChunkIndex ?? 1)
+            .OrderBy(file => file.Segment)
+            .ThenBy(file => file.ChunkIndex)
             .ToArray();
         if (recordingFiles.Length == 0)
         {
             throw new InvalidDataException("固定版本中没有该录音的材料文件。");
         }
 
-        var totalBytes = recordingFiles.Aggregate(
-            0L,
-            (total, file) => checked(total + file.SizeBytes));
-        if (totalBytes > version.Upload.Limits.MaxVersionBytes)
+        var chunks = new List<TranscriptPlaybackChunk>(recordingFiles.Length);
+        long baseSample = 0;
+        foreach (var file in recordingFiles)
         {
-            throw new InvalidDataException("该录音材料超过固定版本容量上限。");
-        }
-
-        var temporaryDirectory = Path.Combine(
-            Path.GetTempPath(),
-            "pim-recording-source-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(temporaryDirectory);
-        try
-        {
-            var materials = new List<LocalNoteMaterialFile>(recordingFiles.Length);
-            foreach (var file in recordingFiles)
+            if (!string.Equals(file.Kind, "AudioChunk", StringComparison.OrdinalIgnoreCase)
+                || !Guid.TryParse(file.RecordingId, out var recordingId)
+                || recordingId != target.RecordingId
+                || file.SizeBytes <= 0
+                || file.Segment is not > 0
+                || file.ChunkIndex is not > 0
+                || !packageFilesByPath.TryGetValue(file.Path, out var packageFile)
+                || packageFile.SizeBytes != file.SizeBytes
+                || !string.Equals(packageFile.Sha256, file.Sha256, StringComparison.OrdinalIgnoreCase)
+                || !sourceFilesByPath.TryGetValue(file.Path, out var sourceFile)
+                || !string.Equals(sourceFile.Kind, "AudioChunk", StringComparison.OrdinalIgnoreCase)
+                || sourceFile.SizeBytes != file.SizeBytes
+                || !string.Equals(sourceFile.Sha256, file.Sha256, StringComparison.OrdinalIgnoreCase)
+                || !sourceFileIndexes.TryGetValue(file.Path, out var sourceIndex)
+                || !string.Equals(sourceIndex.Sha256, file.Sha256, StringComparison.OrdinalIgnoreCase))
             {
-                if (!string.Equals(file.Kind, "AudioChunk", StringComparison.OrdinalIgnoreCase)
-                    || !Guid.TryParse(file.RecordingId, out var recordingId)
-                    || recordingId != target.RecordingId
-                    || file.SizeBytes <= 0)
-                {
-                    throw new InvalidDataException("录音材料清单字段无效。");
-                }
-                var kind = LocalNoteMaterialKind.RecordingSegment;
-
-                var uploadFile = version.Upload.Files.SingleOrDefault(candidate =>
-                    string.Equals(candidate.Path, file.Path, StringComparison.Ordinal));
-                if (uploadFile is null
-                    || uploadFile.SizeBytes != file.SizeBytes
-                    || !string.Equals(uploadFile.Sha256, file.Sha256, StringComparison.Ordinal))
-                {
-                    throw new InvalidDataException("服务器录音材料清单与固定版本文件索引不一致。");
-                }
-
-                var fileName = Path.GetFileName(file.Path);
-                var mediaType = Path.GetExtension(file.Path).ToLowerInvariant() switch
-                {
-                    ".ogg" or ".opus" => "audio/ogg",
-                    ".wav" => "audio/wav",
-                    _ => throw new InvalidDataException("录音材料格式暂不受播放器支持。"),
-                };
-                var download = await _api.DownloadNoteMaterialFileAsync(
-                    target.SourceVersionId,
-                    uploadFile.Index,
-                    file.SizeBytes);
-                if (download is null)
-                {
-                    throw new InvalidDataException("服务器没有返回录音材料文件。");
-                }
-
-                await using (download)
-                {
-                    if (!string.Equals(download.Headers.FileName, fileName, StringComparison.Ordinal)
-                        || !string.Equals(download.Headers.Sha256, file.Sha256, StringComparison.Ordinal))
-                    {
-                        throw new InvalidDataException("录音材料下载响应与固定版本清单不一致。");
-                    }
-
-                    var path = Path.Combine(
-                        temporaryDirectory,
-                        uploadFile.Index.ToString("D6", System.Globalization.CultureInfo.InvariantCulture)
-                            + ".bin");
-                    await CopyPlaybackMaterialAsync(download, path, file.SizeBytes, file.Sha256);
-                    materials.Add(new LocalNoteMaterialFile(
-                        new LocalNoteMaterial
-                        {
-                            MaterialId = Guid.NewGuid(),
-                            Kind = kind,
-                            DisplayName = fileName,
-                            ContentSha256 = file.Sha256,
-                            RelativePath = file.Path,
-                            MediaType = mediaType,
-                            Length = file.SizeBytes,
-                            AddedAt = DateTimeOffset.UtcNow,
-                            RecordingId = recordingId,
-                            RecordingSegment = file.Segment,
-                            RecordingChunkIndex = file.ChunkIndex,
-                            RecordingSamples = file.Samples,
-                        },
-                        path));
-                }
+                throw new InvalidDataException("服务器录音材料清单与固定版本文件索引不一致。");
             }
 
-            return await Task.Run(() => RecordingPlaybackWave.Create(
-                materials,
-                target.RecordingOffsetSamples));
+            var mediaType = RecordingPlaybackWave.InferMediaType(file.Path);
+            if (mediaType is not ("audio/ogg" or "audio/wav"))
+            {
+                throw new InvalidDataException("录音材料格式暂不受播放器支持。");
+            }
+
+            var localMatch = RecordingPlaybackWave.FindVerifiedLocalFile(
+                sourceFile.MaterialId,
+                file.SizeBytes,
+                file.Sha256,
+                target.Materials);
+            var localFile = localMatch is null
+                ? null
+                : CreatePlaybackMaterialFile(
+                    file,
+                    target.RecordingId,
+                    mediaType,
+                    localMatch.AbsolutePath);
+            var samples = file.Samples ?? localMatch?.Material.RecordingSamples;
+            if (samples is null && localFile is not null)
+            {
+                samples = await Task.Run(
+                    () => RecordingPlaybackWave.GetSampleCount(localFile),
+                    cancellationToken);
+            }
+            if (samples is not > 0)
+            {
+                throw new InvalidDataException("录音材料缺少可核对的 PCM 样本数。");
+            }
+
+            localFile = localMatch is null
+                ? null
+                : CreatePlaybackMaterialFile(
+                    file,
+                    target.RecordingId,
+                    mediaType,
+                    localMatch.AbsolutePath,
+                    samples);
+            chunks.Add(new TranscriptPlaybackChunk(
+                sourceIndex.Index,
+                file.Path,
+                file.Sha256,
+                file.SizeBytes,
+                samples.Value,
+                mediaType,
+                localFile,
+                file.Segment.Value,
+                file.ChunkIndex.Value,
+                baseSample));
+            baseSample = checked(baseSample + samples.Value);
+        }
+
+        var source = new TranscriptPlaybackSource(
+            target.SourceNoteId,
+            target.SourceVersionId,
+            target.RecordingId,
+            chunks,
+            baseSample);
+        foreach (var segment in target.Segments)
+        {
+            _ = ResolveTranscriptPlaybackOffset(source, target.RecordingId, segment);
+        }
+
+        _ = ResolveTranscriptPlaybackOffset(source, target);
+        return source;
+    }
+
+    private static LocalNoteMaterialFile CreatePlaybackMaterialFile(
+        ServerNoteMaterialRestoreFile file,
+        Guid recordingId,
+        string mediaType,
+        string absolutePath,
+        long? samples = null)
+        => new(
+            new LocalNoteMaterial
+            {
+                MaterialId = Guid.NewGuid(),
+                Kind = LocalNoteMaterialKind.RecordingSegment,
+                DisplayName = Path.GetFileName(file.Path),
+                ContentSha256 = file.Sha256,
+                RelativePath = file.Path,
+                MediaType = mediaType,
+                Length = file.SizeBytes,
+                AddedAt = DateTimeOffset.UtcNow,
+                RecordingId = recordingId,
+                RecordingSegment = file.Segment,
+                RecordingChunkIndex = file.ChunkIndex,
+                RecordingSamples = samples ?? file.Samples,
+            },
+            absolutePath);
+
+    private static (int ChunkIndex, long LocalSample) ResolveTranscriptPlaybackOffset(
+        TranscriptPlaybackSource source,
+        TranscriptPlaybackTarget target)
+    {
+        if (target.RecordingId != source.RecordingId)
+        {
+            throw new InvalidDataException("转写片段所属录音与播放器不一致。");
+        }
+
+        var matchingChunk = source.Chunks
+            .Select((chunk, index) => (chunk, index))
+            .SingleOrDefault(pair => pair.chunk.SourceFileIndex == target.SourceFileIndex);
+        if (matchingChunk.chunk is null
+            || !string.Equals(matchingChunk.chunk.Path, target.SourcePath, StringComparison.Ordinal)
+            || !string.Equals(matchingChunk.chunk.Sha256, target.SourceSha256, StringComparison.OrdinalIgnoreCase)
+            || target.SourceOffsetSamples < 0
+            || target.SourceOffsetSamples >= matchingChunk.chunk.Samples
+            || matchingChunk.chunk.BaseSample + target.SourceOffsetSamples != target.RecordingOffsetSamples)
+        {
+            throw new InvalidDataException("转写片段样本定位与固定版本录音时间轴不一致。");
+        }
+
+        return (matchingChunk.index, target.SourceOffsetSamples);
+    }
+
+    private static (int ChunkIndex, long LocalSample) ResolveTranscriptPlaybackOffset(
+        TranscriptPlaybackSource source,
+        Guid recordingId,
+        NoteAsrSegmentDto segment)
+    {
+        var target = new TranscriptPlaybackTarget(
+            Guid.Empty,
+            source.SourceNoteId,
+            source.SourceVersionId,
+            recordingId,
+            segment.SourceFileIndex,
+            segment.SourcePath,
+            segment.SourceSha256,
+            segment.SourceOffsetSamples,
+            segment.RecordingOffsetSamples,
+            [],
+            []);
+        var result = ResolveTranscriptPlaybackOffset(source, target);
+        if (segment.Samples <= 0
+            || result.LocalSample + segment.Samples > source.Chunks[result.ChunkIndex].Samples)
+        {
+            throw new InvalidDataException("转写片段覆盖范围超出其固定版本录音分片。");
+        }
+
+        return result;
+    }
+
+    private async Task StartTranscriptPlaybackChunkAsync(
+        TranscriptPlaybackSource source,
+        int chunkIndex,
+        long localSample,
+        long globalSample,
+        bool resumeAfterOpen,
+        long sourceGeneration)
+    {
+        var operationGeneration = Interlocked.Increment(ref _transcriptPlaybackOperationGeneration);
+        if (chunkIndex < 0 || chunkIndex >= source.Chunks.Count)
+        {
+            return;
+        }
+
+        _transcriptPlaybackChunkIndex = chunkIndex;
+        PrunePreparedTranscriptPlaybackChunks(sourceGeneration, chunkIndex);
+        _transcriptPlaybackTimer.Stop();
+        _transcriptPlayer.Pause();
+        TranscriptPlaybackButton.Content = "正在准备…";
+        TranscriptPlaybackButton.IsEnabled = false;
+        TranscriptPlaybackPosition.IsEnabled = false;
+        _transcriptPlaybackOpening = true;
+        _transcriptPlaybackResumeAfterOpen = resumeAfterOpen;
+        try
+        {
+            var prepared = await PrepareTranscriptPlaybackChunkAsync(source, chunkIndex, sourceGeneration);
+            if (!IsTranscriptPlaybackOperationCurrent(source, sourceGeneration, operationGeneration))
+            {
+                return;
+            }
+            if (localSample < 0 || localSample > prepared.TotalSamples
+                || prepared.TotalSamples != source.Chunks[chunkIndex].Samples)
+            {
+                throw new InvalidDataException("录音播放器样本范围与固定版本索引不一致。");
+            }
+
+            _transcriptPlaybackPath = prepared.Path;
+            _pendingTranscriptPlaybackSample = localSample;
+            _pendingTranscriptPlaybackGlobalSample = globalSample;
+            _transcriptPlaybackPositionSamples = globalSample;
+            _transcriptPlaybackTotalSamples = source.TotalSamples;
+            TranscriptPlaybackPosition.Maximum = Math.Max(1, source.TotalSamples);
+            TranscriptPlaybackPosition.Value = Math.Clamp(globalSample, 0, source.TotalSamples);
+            MergeTranscriptPlaybackWaveform(chunkIndex, prepared.WaveformPeaks);
+            RenderTranscriptPlaybackWaveform(globalSample);
+            ReplaceTranscriptPlaybackPlayer();
+            PrunePreparedTranscriptPlaybackChunks(sourceGeneration, chunkIndex);
+            _transcriptPlayer.Open(new Uri(prepared.Path));
+
+            var nextChunkIndex = chunkIndex + 1;
+            if (nextChunkIndex < source.Chunks.Count)
+            {
+                _ = PrefetchTranscriptPlaybackChunkAsync(source, nextChunkIndex, sourceGeneration);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsTranscriptPlaybackOperationCurrent(source, sourceGeneration, operationGeneration))
+            {
+                _transcriptPlaybackOpening = false;
+                TranscriptPlaybackButton.IsEnabled = true;
+                TranscriptPlaybackPosition.IsEnabled = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsTranscriptPlaybackOperationCurrent(source, sourceGeneration, operationGeneration))
+            {
+                StopTranscriptPlayback(deleteWave: true);
+                TranscriptStateText.Text = "录音暂时无法播放；原始材料仍保留。";
+                Services.Logger.Warn(
+                    $"Native note recording chunk playback unavailable: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    private async Task<RecordingPlaybackWaveFile> PrepareTranscriptPlaybackChunkAsync(
+        TranscriptPlaybackSource source,
+        int chunkIndex,
+        long sourceGeneration)
+    {
+        if (!IsTranscriptPlaybackGenerationCurrent(sourceGeneration)
+            || !ReferenceEquals(_transcriptPlaybackSource, source))
+        {
+            throw new OperationCanceledException();
+        }
+
+        var key = (sourceGeneration, chunkIndex);
+        if (_transcriptPlaybackPrepared.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        if (!_transcriptPlaybackPreparing.TryGetValue(key, out var preparation))
+        {
+            var cancellation = _transcriptPlaybackCancellation is { } sourceCancellation
+                ? CancellationTokenSource.CreateLinkedTokenSource(sourceCancellation.Token)
+                : new CancellationTokenSource();
+            _transcriptPlaybackChunkCancellations[key] = cancellation;
+            preparation = CreateTranscriptPlaybackWaveAsync(
+                source.Chunks[chunkIndex],
+                source.RecordingId,
+                source.SourceVersionId,
+                cancellation.Token);
+            _transcriptPlaybackPreparing[key] = preparation;
+        }
+
+        try
+        {
+            var wave = await preparation;
+            if (!IsTranscriptPlaybackGenerationCurrent(sourceGeneration)
+                || !ReferenceEquals(_transcriptPlaybackSource, source)
+                || chunkIndex < _transcriptPlaybackChunkIndex
+                || chunkIndex > _transcriptPlaybackChunkIndex + 1)
+            {
+                DeletePlaybackWaveFile(wave.Path);
+                throw new OperationCanceledException();
+            }
+
+            _transcriptPlaybackPrepared[key] = wave;
+            _transcriptPlaybackWavePaths.Add(wave.Path);
+            return wave;
+        }
+        catch
+        {
+            _transcriptPlaybackPreparing.Remove(key);
+            throw;
+        }
+        finally
+        {
+            if (preparation.IsCompleted)
+            {
+                _transcriptPlaybackPreparing.Remove(key);
+                if (_transcriptPlaybackChunkCancellations.Remove(key, out var cancellation))
+                {
+                    cancellation.Dispose();
+                }
+            }
+        }
+    }
+
+    private async Task<RecordingPlaybackWaveFile> CreateTranscriptPlaybackWaveAsync(
+        TranscriptPlaybackChunk chunk,
+        Guid recordingId,
+        Guid sourceVersionId,
+        CancellationToken cancellationToken)
+    {
+        if (chunk.LocalFile is { } localFile)
+        {
+            return await Task.Run(
+                () => RecordingPlaybackWave.CreateChunk(localFile, startSample: 0),
+                cancellationToken);
+        }
+
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "pim-recording-source-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "recording.bin");
+        try
+        {
+            var download = await _api.DownloadNoteMaterialFileAsync(
+                sourceVersionId,
+                chunk.SourceFileIndex,
+                chunk.LengthBytes,
+                cancellationToken);
+            if (download is null)
+            {
+                throw new InvalidDataException("服务器没有返回录音材料文件。");
+            }
+
+            await using (download)
+            {
+                if (!string.Equals(
+                        download.Headers.FileName,
+                        Path.GetFileName(chunk.Path),
+                        StringComparison.Ordinal)
+                    || !string.Equals(
+                        download.Headers.Sha256,
+                        chunk.Sha256,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException("录音材料下载响应与固定版本清单不一致。");
+                }
+
+                await CopyPlaybackMaterialAsync(
+                    download,
+                    path,
+                    chunk.LengthBytes,
+                    chunk.Sha256,
+                    cancellationToken);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var material = CreatePlaybackMaterialFile(
+                new ServerNoteMaterialRestoreFile(
+                    chunk.Path,
+                    "AudioChunk",
+                    chunk.Sha256,
+                    chunk.LengthBytes,
+                    null,
+                    recordingId.ToString("D"),
+                    chunk.RecordingSegment,
+                    chunk.RecordingChunkIndex,
+                    chunk.Samples),
+                recordingId,
+                chunk.MediaType,
+                path,
+                chunk.Samples);
+            return await Task.Run(
+                () => RecordingPlaybackWave.CreateChunk(material, startSample: 0),
+                cancellationToken);
         }
         finally
         {
             try
             {
-                Directory.Delete(temporaryDirectory, recursive: true);
+                Directory.Delete(directory, recursive: true);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
             }
+        }
+    }
+
+    private async Task PrefetchTranscriptPlaybackChunkAsync(
+        TranscriptPlaybackSource source,
+        int chunkIndex,
+        long sourceGeneration)
+    {
+        try
+        {
+            _ = await PrepareTranscriptPlaybackChunkAsync(source, chunkIndex, sourceGeneration);
+            if (_transcriptPlaybackPrepared.TryGetValue((sourceGeneration, chunkIndex), out var prepared))
+            {
+                MergeTranscriptPlaybackWaveform(chunkIndex, prepared.WaveformPeaks);
+                RenderTranscriptPlaybackWaveform(_transcriptPlaybackPositionSamples);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (IsTranscriptPlaybackGenerationCurrent(sourceGeneration))
+            {
+                Services.Logger.Warn(
+                    $"Native note next recording chunk prefetch unavailable: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    private bool IsTranscriptPlaybackGenerationCurrent(long generation)
+        => !_closed && Interlocked.Read(ref _transcriptPlaybackGeneration) == generation;
+
+    private bool IsTranscriptPlaybackOperationCurrent(
+        TranscriptPlaybackSource source,
+        long sourceGeneration,
+        long operationGeneration)
+        => IsTranscriptPlaybackGenerationCurrent(sourceGeneration)
+            && ReferenceEquals(_transcriptPlaybackSource, source)
+            && Interlocked.Read(ref _transcriptPlaybackOperationGeneration) == operationGeneration;
+
+    private void PrunePreparedTranscriptPlaybackChunks(long sourceGeneration, int currentChunkIndex)
+    {
+        foreach (var pair in _transcriptPlaybackChunkCancellations.ToArray())
+        {
+            if (pair.Key.Generation == sourceGeneration
+                && pair.Key.ChunkIndex != currentChunkIndex
+                && pair.Key.ChunkIndex != currentChunkIndex + 1)
+            {
+                pair.Value.Cancel();
+            }
+        }
+
+        foreach (var pair in _transcriptPlaybackPrepared.ToArray())
+        {
+            if (pair.Key.Generation != sourceGeneration)
+            {
+                continue;
+            }
+
+            var index = pair.Key.ChunkIndex;
+            if (index == currentChunkIndex || index == currentChunkIndex + 1)
+            {
+                continue;
+            }
+
+            DeletePlaybackWaveFile(pair.Value.Path);
+            _transcriptPlaybackPrepared.Remove(pair.Key);
         }
     }
 
@@ -7428,7 +8458,8 @@ public partial class NativeNotesWindow : Window
         NoteMaterialFileDownload download,
         string path,
         long expectedLength,
-        string expectedSha256)
+        string expectedSha256,
+        CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         await using var output = new FileStream(
@@ -7442,7 +8473,7 @@ public partial class NativeNotesWindow : Window
         long totalLength = 0;
         while (true)
         {
-            var read = await download.Content.ReadAsync(buffer.AsMemory());
+            var read = await download.Content.ReadAsync(buffer.AsMemory(), cancellationToken);
             if (read == 0)
             {
                 break;
@@ -7455,44 +8486,171 @@ public partial class NativeNotesWindow : Window
             }
 
             hash.AppendData(buffer, 0, read);
-            await output.WriteAsync(buffer.AsMemory(0, read));
+            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
         }
 
         var actualSha256 = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         if (totalLength != expectedLength
-            || !string.Equals(actualSha256, expectedSha256, StringComparison.Ordinal))
+            || !string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException("录音材料下载内容与固定版本清单不一致。");
         }
     }
 
-    private void OnTranscriptPlaybackMediaOpened(object? sender, EventArgs e)
+    private void DeletePlaybackWaveFile(string path)
     {
-        if (!_transcriptPlaybackOpening)
+        try
+        {
+            File.Delete(path);
+            _transcriptPlaybackWavePaths.Remove(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Services.Logger.Warn("Could not remove a temporary native note playback file.");
+        }
+    }
+
+    private void ReplaceTranscriptPlaybackPlayer()
+    {
+        CloseTranscriptPlaybackPlayer();
+        var player = new MediaPlayer();
+        _transcriptPlayer = player;
+        var session = Interlocked.Read(ref _transcriptPlaybackPlayerSession);
+        _transcriptPlayerMediaOpenedHandler = (_, args) =>
+            OnTranscriptPlaybackMediaOpened(player, session, args);
+        _transcriptPlayerMediaEndedHandler = (_, args) =>
+            OnTranscriptPlaybackMediaEnded(player, session, args);
+        _transcriptPlayerMediaFailedHandler = (_, args) =>
+            OnTranscriptPlaybackMediaFailed(player, session, args);
+        player.MediaOpened += _transcriptPlayerMediaOpenedHandler;
+        player.MediaEnded += _transcriptPlayerMediaEndedHandler;
+        player.MediaFailed += _transcriptPlayerMediaFailedHandler;
+    }
+
+    private void CloseTranscriptPlaybackPlayer()
+    {
+        Interlocked.Increment(ref _transcriptPlaybackPlayerSession);
+        if (_transcriptPlayerMediaOpenedHandler is { } openedHandler)
+        {
+            _transcriptPlayer.MediaOpened -= openedHandler;
+            _transcriptPlayerMediaOpenedHandler = null;
+        }
+        if (_transcriptPlayerMediaEndedHandler is { } endedHandler)
+        {
+            _transcriptPlayer.MediaEnded -= endedHandler;
+            _transcriptPlayerMediaEndedHandler = null;
+        }
+        if (_transcriptPlayerMediaFailedHandler is { } failedHandler)
+        {
+            _transcriptPlayer.MediaFailed -= failedHandler;
+            _transcriptPlayerMediaFailedHandler = null;
+        }
+
+        _transcriptPlayer.Stop();
+        _transcriptPlayer.Close();
+    }
+
+    private bool IsTranscriptPlaybackPlayerCurrent(MediaPlayer player, long session)
+        => ReferenceEquals(player, _transcriptPlayer)
+            && Interlocked.Read(ref _transcriptPlaybackPlayerSession) == session;
+
+    private void OnTranscriptPlaybackMediaOpened(
+        MediaPlayer player,
+        long session,
+        EventArgs e)
+    {
+        if (!IsTranscriptPlaybackPlayerCurrent(player, session)
+            || !_transcriptPlaybackOpening
+            || _transcriptPlaybackSource is null
+            || _transcriptPlaybackPath is null
+            || !string.Equals(
+                _transcriptPlayer.Source?.LocalPath,
+                _transcriptPlaybackPath,
+                StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
         _transcriptPlaybackOpening = false;
-        _transcriptPlayer.SpeedRatio = SelectedTranscriptPlaybackSpeed();
+        player.SpeedRatio = SelectedTranscriptPlaybackSpeed();
+        player.Position = TimeSpan.FromSeconds(
+            _pendingTranscriptPlaybackSample / (double)RecordingPlaybackWave.SampleRate);
+        _transcriptPlaybackPositionSamples = _pendingTranscriptPlaybackGlobalSample;
         TranscriptPlaybackButton.IsEnabled = true;
         TranscriptPlaybackPosition.IsEnabled = true;
         TranscriptPlaybackPosition.Maximum = Math.Max(1, _transcriptPlaybackTotalSamples);
-        SeekTranscriptPlayback(_pendingTranscriptPlaybackSample);
-        _transcriptPlayer.Play();
-        TranscriptPlaybackButton.Content = "暂停";
-        _transcriptPlaybackTimer.Start();
+        TranscriptPlaybackPosition.Value = Math.Clamp(
+            _transcriptPlaybackPositionSamples,
+            0,
+            _transcriptPlaybackTotalSamples);
+        UpdateTranscriptPlaybackClock(_transcriptPlaybackPositionSamples);
+        UpdateTranscriptPlaybackWaveform(_pendingTranscriptPlaybackGlobalSample);
+        if (_transcriptPlaybackResumeAfterOpen)
+        {
+            player.Play();
+            TranscriptPlaybackButton.Content = "暂停";
+            _transcriptPlaybackTimer.Start();
+        }
+        else
+        {
+            player.Pause();
+            TranscriptPlaybackButton.Content = "继续";
+            _transcriptPlaybackTimer.Stop();
+        }
     }
 
-    private void OnTranscriptPlaybackMediaEnded(object? sender, EventArgs e)
+    private async void OnTranscriptPlaybackMediaEnded(
+        MediaPlayer player,
+        long session,
+        EventArgs e)
     {
+        if (!IsTranscriptPlaybackPlayerCurrent(player, session))
+        {
+            return;
+        }
+
+        var source = _transcriptPlaybackSource;
+        if (_transcriptPlaybackOpening
+            || source is null
+            || _transcriptPlaybackChunkIndex < 0
+            || _transcriptPlaybackChunkIndex >= source.Chunks.Count)
+        {
+            return;
+        }
+
         _transcriptPlaybackTimer.Stop();
+        var currentChunk = source.Chunks[_transcriptPlaybackChunkIndex];
+        _transcriptPlaybackPositionSamples = currentChunk.BaseSample + currentChunk.Samples;
+        var nextChunkIndex = _transcriptPlaybackChunkIndex + 1;
+        if (nextChunkIndex < source.Chunks.Count)
+        {
+            await StartTranscriptPlaybackChunkAsync(
+                source,
+                nextChunkIndex,
+                0,
+                source.Chunks[nextChunkIndex].BaseSample,
+                resumeAfterOpen: true,
+                Interlocked.Read(ref _transcriptPlaybackGeneration));
+            return;
+        }
+
+        _transcriptPlaybackPositionSamples = source.TotalSamples;
+        TranscriptPlaybackPosition.Value = source.TotalSamples;
         TranscriptPlaybackButton.Content = "重播";
-        UpdateTranscriptPlaybackClock(_transcriptPlaybackTotalSamples);
+        UpdateTranscriptPlaybackClock(source.TotalSamples);
+        UpdateTranscriptPlaybackWaveform(source.TotalSamples);
     }
 
-    private void OnTranscriptPlaybackMediaFailed(object? sender, ExceptionEventArgs e)
+    private void OnTranscriptPlaybackMediaFailed(
+        MediaPlayer player,
+        long session,
+        ExceptionEventArgs e)
     {
+        if (!IsTranscriptPlaybackPlayerCurrent(player, session))
+        {
+            return;
+        }
+
         StopTranscriptPlayback(deleteWave: true);
         TranscriptStateText.Text = "Windows 音频播放暂不可用；录音原件已保留。";
         Services.Logger.Warn(
@@ -7501,22 +8659,33 @@ public partial class NativeNotesWindow : Window
 
     private void OnTranscriptPlaybackTimerTick(object? sender, EventArgs e)
     {
-        var currentSamples = checked((long)Math.Round(
-            _transcriptPlayer.Position.TotalSeconds * RecordingPlaybackWave.SampleRate));
+        var source = _transcriptPlaybackSource;
+        if (source is null || _transcriptPlaybackChunkIndex >= source.Chunks.Count)
+        {
+            return;
+        }
+
+        var chunk = source.Chunks[_transcriptPlaybackChunkIndex];
+        var localSamples = Math.Clamp(
+            checked((long)Math.Round(
+                _transcriptPlayer.Position.TotalSeconds * RecordingPlaybackWave.SampleRate)),
+            0,
+            chunk.Samples);
+        var globalSamples = Math.Clamp(chunk.BaseSample + localSamples, 0, source.TotalSamples);
+        _transcriptPlaybackPositionSamples = globalSamples;
         if (!_transcriptPlaybackSeeking)
         {
-            TranscriptPlaybackPosition.Maximum = Math.Max(1, _transcriptPlaybackTotalSamples);
-            TranscriptPlaybackPosition.Value = Math.Clamp(
-                currentSamples,
-                0,
-                Math.Max(1, _transcriptPlaybackTotalSamples));
+            TranscriptPlaybackPosition.Maximum = Math.Max(1, source.TotalSamples);
+            TranscriptPlaybackPosition.Value = globalSamples;
         }
-        UpdateTranscriptPlaybackClock(currentSamples);
+        UpdateTranscriptPlaybackClock(globalSamples);
+        UpdateTranscriptPlaybackWaveform(globalSamples);
     }
 
     private void OnTranscriptPlaybackToggle(object sender, RoutedEventArgs e)
     {
-        if (_transcriptPlayer.Source is null || _transcriptPlaybackOpening)
+        var source = _transcriptPlaybackSource;
+        if (source is null || _transcriptPlaybackOpening)
         {
             return;
         }
@@ -7526,19 +8695,37 @@ public partial class NativeNotesWindow : Window
             _transcriptPlayer.Pause();
             _transcriptPlaybackTimer.Stop();
             TranscriptPlaybackButton.Content = "继续";
+            return;
         }
-        else
+
+        if (_transcriptPlaybackPositionSamples >= source.TotalSamples)
         {
-            if (_transcriptPlaybackTotalSamples > 0
-                && _transcriptPlayer.Position.TotalSeconds
-                    >= _transcriptPlaybackTotalSamples / (double)RecordingPlaybackWave.SampleRate)
-            {
-                SeekTranscriptPlayback(0);
-            }
-            _transcriptPlayer.Play();
-            _transcriptPlaybackTimer.Start();
-            TranscriptPlaybackButton.Content = "暂停";
+            _ = StartTranscriptPlaybackChunkAsync(
+                source,
+                0,
+                0,
+                0,
+                resumeAfterOpen: true,
+                Interlocked.Read(ref _transcriptPlaybackGeneration));
+            return;
         }
+
+        if (_transcriptPlayer.Source is null)
+        {
+            SeekTranscriptPlayback(_transcriptPlaybackPositionSamples, resumeAfterSeek: true);
+            return;
+        }
+
+        if (_transcriptPlaybackPositionSamples >= source.Chunks[_transcriptPlaybackChunkIndex].BaseSample
+                + source.Chunks[_transcriptPlaybackChunkIndex].Samples)
+        {
+            SeekTranscriptPlayback(_transcriptPlaybackPositionSamples, resumeAfterSeek: true);
+            return;
+        }
+
+        _transcriptPlayer.Play();
+        _transcriptPlaybackTimer.Start();
+        TranscriptPlaybackButton.Content = "暂停";
     }
 
     private void OnTranscriptPlaybackSpeedChanged(object sender, SelectionChangedEventArgs e)
@@ -7552,24 +8739,155 @@ public partial class NativeNotesWindow : Window
     private void OnTranscriptPlaybackSeek(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         _transcriptPlaybackSeeking = false;
-        SeekTranscriptPlayback(checked((long)TranscriptPlaybackPosition.Value));
+        SeekTranscriptPlayback(
+            checked((long)TranscriptPlaybackPosition.Value),
+            TranscriptPlaybackButton.Content?.ToString() == "暂停");
     }
 
     private void OnTranscriptPlaybackSeekStart(object sender, System.Windows.Input.MouseButtonEventArgs e)
         => _transcriptPlaybackSeeking = true;
 
-    private void SeekTranscriptPlayback(long samples)
+    private void SeekTranscriptPlayback(long samples, bool resumeAfterSeek = false)
     {
-        if (_transcriptPlayer.Source is null)
+        var source = _transcriptPlaybackSource;
+        if (source is null)
         {
             return;
         }
 
-        var bounded = Math.Clamp(samples, 0, _transcriptPlaybackTotalSamples);
-        _transcriptPlayer.Position = TimeSpan.FromSeconds(
-            bounded / (double)RecordingPlaybackWave.SampleRate);
-        TranscriptPlaybackPosition.Value = bounded;
-        UpdateTranscriptPlaybackClock(bounded);
+        var bounded = Math.Clamp(samples, 0, source.TotalSamples);
+        Interlocked.Increment(ref _transcriptPlaybackOperationGeneration);
+        _transcriptPlaybackSeeking = false;
+        if (bounded >= source.TotalSamples)
+        {
+            _transcriptPlaybackTimer.Stop();
+            _transcriptPlayer.Pause();
+            CloseTranscriptPlaybackPlayer();
+            _transcriptPlaybackPath = null;
+            _transcriptPlaybackOpening = false;
+            _transcriptPlaybackPositionSamples = source.TotalSamples;
+            TranscriptPlaybackPosition.Value = source.TotalSamples;
+            TranscriptPlaybackButton.Content = "重播";
+            UpdateTranscriptPlaybackClock(source.TotalSamples);
+            UpdateTranscriptPlaybackWaveform(source.TotalSamples);
+            return;
+        }
+
+        var chunkIndex = RecordingPlaybackWave.FindChunkIndex(
+            source.Chunks.Select(chunk => (chunk.BaseSample, chunk.Samples)).ToArray(),
+            bounded);
+
+        var selectedChunk = source.Chunks[chunkIndex];
+        var localSample = bounded - selectedChunk.BaseSample;
+        if (chunkIndex == _transcriptPlaybackChunkIndex
+            && _transcriptPlayer.Source is not null
+            && !_transcriptPlaybackOpening)
+        {
+            _transcriptPlayer.Position = TimeSpan.FromSeconds(
+                localSample / (double)RecordingPlaybackWave.SampleRate);
+            _transcriptPlaybackPositionSamples = bounded;
+            TranscriptPlaybackPosition.Value = bounded;
+            UpdateTranscriptPlaybackClock(bounded);
+            UpdateTranscriptPlaybackWaveform(bounded);
+            if (resumeAfterSeek)
+            {
+                _transcriptPlayer.Play();
+                _transcriptPlaybackTimer.Start();
+                TranscriptPlaybackButton.Content = "暂停";
+            }
+            return;
+        }
+
+        _ = StartTranscriptPlaybackChunkAsync(
+            source,
+            chunkIndex,
+            localSample,
+            bounded,
+            resumeAfterSeek,
+            Interlocked.Read(ref _transcriptPlaybackGeneration));
+    }
+
+    private void MergeTranscriptPlaybackWaveform(
+        int chunkIndex,
+        IReadOnlyList<double> peaks)
+    {
+        if (peaks.Count > 0 && !_transcriptPlaybackWaveformPeaks.ContainsKey(chunkIndex))
+        {
+            _transcriptPlaybackWaveformPeaks.Add(chunkIndex, peaks);
+        }
+    }
+
+    private void RenderTranscriptPlaybackWaveform(long currentSample)
+    {
+        TranscriptPlaybackWaveform.Children.Clear();
+        TranscriptPlaybackWaveform.ColumnDefinitions.Clear();
+        _transcriptPlaybackWaveformBars.Clear();
+        var source = _transcriptPlaybackSource;
+        if (source is null || source.TotalSamples <= 0)
+        {
+            return;
+        }
+
+        var remainingBrush = (Brush)FindResource("PimMutedTextBrush");
+        var timelineChunks = source.Chunks
+            .Select(chunk => (chunk.BaseSample, chunk.Samples))
+            .ToArray();
+        for (var index = 0; index < RecordingPlaybackWave.WaveformPeakCount; index++)
+        {
+            TranscriptPlaybackWaveform.ColumnDefinitions.Add(
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var sample = (long)((index + 0.5) * source.TotalSamples
+                / RecordingPlaybackWave.WaveformPeakCount);
+            var chunkIndex = RecordingPlaybackWave.FindChunkIndex(timelineChunks, sample);
+            var peak = chunkIndex >= 0
+                && _transcriptPlaybackWaveformPeaks.TryGetValue(chunkIndex, out var peaks)
+                ? Math.Clamp(
+                    peaks[Math.Clamp(
+                        (int)((sample - source.Chunks[chunkIndex].BaseSample)
+                            * peaks.Count / source.Chunks[chunkIndex].Samples),
+                        0,
+                        peaks.Count - 1)],
+                    0,
+                    1)
+                : 0;
+            var bar = new Border
+            {
+                Width = 3,
+                Height = Math.Clamp(3 + peak * 27, 3, 30),
+                Margin = new Thickness(1, 0, 1, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Background = remainingBrush,
+                CornerRadius = new CornerRadius(1.5),
+            };
+            Grid.SetColumn(bar, index);
+            TranscriptPlaybackWaveform.Children.Add(bar);
+            _transcriptPlaybackWaveformBars.Add(bar);
+        }
+
+        UpdateTranscriptPlaybackWaveform(currentSample);
+    }
+
+    private void UpdateTranscriptPlaybackWaveform(long globalSample)
+    {
+        var source = _transcriptPlaybackSource;
+        if (source is null || _transcriptPlaybackWaveformBars.Count == 0)
+        {
+            return;
+        }
+
+        var progress = source.TotalSamples <= 0
+            ? 0
+            : Math.Clamp(globalSample / (double)source.TotalSamples, 0, 1);
+        var playedBars = (int)Math.Floor(progress * _transcriptPlaybackWaveformBars.Count);
+        var playedBrush = (Brush)FindResource("PimTextBrush");
+        var remainingBrush = (Brush)FindResource("PimMutedTextBrush");
+        for (var index = 0; index < _transcriptPlaybackWaveformBars.Count; index++)
+        {
+            _transcriptPlaybackWaveformBars[index].Background = index < playedBars
+                ? playedBrush
+                : remainingBrush;
+        }
     }
 
     private double SelectedTranscriptPlaybackSpeed()
@@ -7584,30 +8902,51 @@ public partial class NativeNotesWindow : Window
 
     private void StopTranscriptPlayback(bool deleteWave)
     {
+        Interlocked.Increment(ref _transcriptPlaybackGeneration);
+        Interlocked.Increment(ref _transcriptPlaybackOperationGeneration);
+        if (_transcriptPlaybackCancellation is { } cancellation)
+        {
+            cancellation.Cancel();
+            cancellation.Dispose();
+            _transcriptPlaybackCancellation = null;
+        }
         _transcriptPlaybackTimer.Stop();
         _transcriptPlaybackOpening = false;
         _transcriptPlaybackSeeking = false;
-        _transcriptPlayer.Stop();
-        _transcriptPlayer.Close();
+        foreach (var cancellation in _transcriptPlaybackChunkCancellations.Values)
+        {
+            cancellation.Cancel();
+        }
+        CloseTranscriptPlaybackPlayer();
+        _transcriptPlaybackSource = null;
         _transcriptPlaybackRecordingId = null;
         _transcriptPlaybackTotalSamples = 0;
+        _transcriptPlaybackPositionSamples = 0;
+        _transcriptPlaybackChunkIndex = 0;
+        _pendingTranscriptPlaybackSample = 0;
+        _pendingTranscriptPlaybackGlobalSample = 0;
+        _transcriptPlaybackResumeAfterOpen = false;
         TranscriptPlaybackButton.Content = "播放";
         TranscriptPlaybackButton.IsEnabled = false;
         TranscriptPlaybackPosition.Value = 0;
         TranscriptPlaybackPosition.Maximum = 1;
         TranscriptPlaybackPosition.IsEnabled = false;
         TranscriptPlaybackClock.Text = "00:00 / 00:00";
-        if (deleteWave && _transcriptPlaybackPath is { } path)
+        TranscriptPlaybackWaveform.Children.Clear();
+        TranscriptPlaybackWaveform.ColumnDefinitions.Clear();
+        _transcriptPlaybackWaveformBars.Clear();
+        _transcriptPlaybackWaveformPeaks.Clear();
+        _transcriptPlaybackPreparing.Clear();
+        if (deleteWave)
         {
-            try
+            foreach (var path in _transcriptPlaybackWavePaths.ToArray())
             {
-                File.Delete(path);
+                DeletePlaybackWaveFile(path);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
-            _transcriptPlaybackPath = null;
+            _transcriptPlaybackPrepared.Clear();
         }
+
+        _transcriptPlaybackPath = null;
     }
 
     private static string DescribeTranscriptSegmentStatus(string status)
@@ -10339,10 +11678,8 @@ public partial class NativeNotesWindow : Window
         _cloud.UploadStateChanged -= OnCloudUploadStateChanged;
         _api.ExternalScopeChanged -= OnExternalScopeChanged;
         _recording.StateChanged -= OnRecordingStateChanged;
-        _transcriptPlayer.MediaOpened -= OnTranscriptPlaybackMediaOpened;
-        _transcriptPlayer.MediaEnded -= OnTranscriptPlaybackMediaEnded;
-        _transcriptPlayer.MediaFailed -= OnTranscriptPlaybackMediaFailed;
         _transcriptPlaybackTimer.Tick -= OnTranscriptPlaybackTimerTick;
+        CancelTranscriptRetries();
         StopTranscriptPlayback(deleteWave: true);
     }
 
@@ -11649,6 +12986,7 @@ public partial class NativeNotesWindow : Window
         ".png" => "image/png",
         ".jpg" or ".jpeg" => "image/jpeg",
         ".wav" => "audio/wav",
+        ".ogg" or ".opus" => "audio/ogg",
         _ => "application/octet-stream",
     };
 

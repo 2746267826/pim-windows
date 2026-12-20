@@ -56,6 +56,11 @@
       "path": "/api/v1/native-notes/asr-tasks/{taskId}"
     },
     {
+      "apiClient": "RetryNoteAsrTaskAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/retry"
+    },
+    {
       "apiClient": "GetNoteAsrTaskSegmentsAsync",
       "method": "GET",
       "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments"

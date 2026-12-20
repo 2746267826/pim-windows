@@ -1,43 +1,125 @@
 using System.Buffers.Binary;
 using System.IO;
+using System.Security.Cryptography;
 using OpusSharp.Core;
 using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
 
-internal sealed record RecordingPlaybackWaveFile(string Path, long TotalSamples, long StartSample);
+internal sealed record RecordingPlaybackWaveFile(
+    string Path,
+    long TotalSamples,
+    long StartSample,
+    IReadOnlyList<double> WaveformPeaks);
 
 internal static class RecordingPlaybackWave
 {
     internal const int SampleRate = 16_000;
+    internal const int WaveformPeakCount = 72;
     private const int HeaderLength = 44;
 
-    public static RecordingPlaybackWaveFile Create(
-        IReadOnlyList<LocalNoteMaterialFile> chunks,
-        long recordingOffsetSamples)
+    internal static int FindChunkIndex(
+        IReadOnlyList<(long BaseSample, long Samples)> chunks,
+        long sample)
     {
-        if (chunks.Count == 0 || recordingOffsetSamples < 0)
+        if (chunks.Count == 0 || sample < 0)
         {
-            throw new InvalidDataException("该录音没有可播放的音频分片。");
+            throw new InvalidDataException("录音样本定位无效。");
         }
 
-        var ordered = chunks
-            .OrderBy(chunk => chunk.Material.RecordingSegment ?? 1)
-            .ThenBy(chunk => chunk.Material.RecordingChunkIndex ?? 1)
-            .ToArray();
-        var samplesByChunk = ordered
-            .Select(chunk => (Chunk: chunk, Samples: ResolveSampleCount(chunk)))
-            .ToArray();
-        var totalSamples = samplesByChunk.Sum(item => item.Samples);
-        if (totalSamples <= 0 || recordingOffsetSamples > totalSamples)
+        for (var index = 0; index < chunks.Count; index++)
         {
-            throw new InvalidDataException("转写定位样本超出录音范围。");
+            var chunk = chunks[index];
+            if (chunk.Samples <= 0 || chunk.BaseSample < 0)
+            {
+                throw new InvalidDataException("录音分片时间轴无效。");
+            }
+
+            if (sample < checked(chunk.BaseSample + chunk.Samples))
+            {
+                return index;
+            }
         }
 
-        var byteLength = checked(totalSamples * sizeof(short));
-        if (byteLength > uint.MaxValue - HeaderLength)
+        if (sample == checked(chunks[^1].BaseSample + chunks[^1].Samples))
         {
-            throw new InvalidDataException("录音超过播放器支持的长度。");
+            return chunks.Count - 1;
+        }
+
+        throw new InvalidDataException("录音样本定位超出连续时间轴。");
+    }
+
+    internal static string InferMediaType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".wav" => "audio/wav",
+        ".ogg" or ".opus" => "audio/ogg",
+        _ => "application/octet-stream",
+    };
+
+    internal static LocalNoteMaterialFile? FindVerifiedLocalFile(
+        Guid? materialId,
+        long expectedLength,
+        string expectedSha256,
+        IReadOnlyList<LocalNoteMaterialFile> materials)
+    {
+        if (materialId is not { } id || id == Guid.Empty)
+        {
+            return null;
+        }
+
+        return materials.FirstOrDefault(material =>
+            material.Material.MaterialId == id
+            && material.Material.Length == expectedLength
+            && string.Equals(
+                material.Material.ContentSha256,
+                expectedSha256,
+                StringComparison.OrdinalIgnoreCase)
+            && File.Exists(material.AbsolutePath));
+    }
+
+    public static RecordingPlaybackWaveFile CreateChunk(
+        LocalNoteMaterialFile chunk,
+        long startSample)
+    {
+        if (startSample < 0)
+        {
+            throw new InvalidDataException("转写定位样本不能为负数。");
+        }
+
+        var bytes = File.ReadAllBytes(chunk.AbsolutePath);
+        if (chunk.Material.Length != bytes.Length
+            || !string.IsNullOrWhiteSpace(chunk.Material.ContentSha256)
+                && !string.Equals(
+                    Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+                    chunk.Material.ContentSha256,
+                    StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("录音分片内容与固定材料信息不一致。");
+        }
+
+        short[] samples;
+        if (string.Equals(chunk.Material.MediaType, "audio/wav", StringComparison.OrdinalIgnoreCase))
+        {
+            samples = ReadPcmWaveChunk(bytes, chunk.Material.RecordingSamples);
+        }
+        else if (string.Equals(chunk.Material.MediaType, "audio/ogg", StringComparison.OrdinalIgnoreCase))
+        {
+            samples = DecodeOpusChunk(bytes, chunk.Material.RecordingSamples);
+        }
+        else
+        {
+            throw new InvalidDataException("录音格式暂不受播放器支持。");
+        }
+
+        if (samples.Length == 0 || startSample > samples.Length)
+        {
+            throw new InvalidDataException("转写定位样本超出录音分片范围。");
+        }
+
+        var dataLength = checked((long)samples.Length * sizeof(short));
+        if (dataLength > uint.MaxValue - HeaderLength)
+        {
+            throw new InvalidDataException("录音分片超过播放器支持的长度。");
         }
 
         var directory = Path.Combine(Path.GetTempPath(), "pim-recording-playback");
@@ -46,20 +128,20 @@ internal static class RecordingPlaybackWave
         try
         {
             using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-            WriteWaveHeader(output, byteLength);
-            foreach (var item in samplesByChunk)
+            WriteWaveHeader(output, dataLength);
+            using (var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true))
             {
-                DecodeChunk(item.Chunk, output);
-            }
-            if (output.Length != HeaderLength + byteLength)
-            {
-                throw new InvalidDataException("录音解码样本数与材料清单不一致。");
+                foreach (var sample in samples)
+                {
+                    writer.Write(sample);
+                }
             }
 
             return new RecordingPlaybackWaveFile(
                 path,
-                totalSamples,
-                Math.Min(recordingOffsetSamples, totalSamples));
+                samples.Length,
+                startSample,
+                CalculateWaveformPeaks(samples));
         }
         catch
         {
@@ -68,24 +150,54 @@ internal static class RecordingPlaybackWave
         }
     }
 
-    private static void DecodeChunk(LocalNoteMaterialFile chunk, Stream output)
+    public static long GetSampleCount(LocalNoteMaterialFile chunk)
     {
         var bytes = File.ReadAllBytes(chunk.AbsolutePath);
-        if (string.Equals(chunk.Material.MediaType, "audio/wav", StringComparison.OrdinalIgnoreCase))
+        if (chunk.Material.Length != bytes.Length
+            || !string.IsNullOrWhiteSpace(chunk.Material.ContentSha256)
+                && !string.Equals(
+                    Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+                    chunk.Material.ContentSha256,
+                    StringComparison.OrdinalIgnoreCase))
         {
-            CopyPcmWaveChunk(bytes, chunk.Material.RecordingSamples, output);
-            return;
-        }
-        if (!string.Equals(chunk.Material.MediaType, "audio/ogg", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidDataException("录音格式暂不受播放器支持。");
+            throw new InvalidDataException("录音分片长度与固定材料信息不一致。");
         }
 
+        if (string.Equals(chunk.Material.MediaType, "audio/wav", StringComparison.OrdinalIgnoreCase))
+        {
+            var (_, dataLength) = InspectPcmWaveChunk(bytes);
+            var samples = dataLength / sizeof(short);
+            if (chunk.Material.RecordingSamples is { } expected && expected != samples)
+            {
+                throw new InvalidDataException("录音 WAV 样本数与固定材料信息不一致。");
+            }
+
+            return samples;
+        }
+
+        if (string.Equals(chunk.Material.MediaType, "audio/ogg", StringComparison.OrdinalIgnoreCase))
+        {
+            var inspection = OpusOggInspector.Inspect(bytes);
+            if (!inspection.HasEos
+                || inspection.CompleteBytes != bytes.Length
+                || chunk.Material.RecordingSamples is { } expected
+                    && inspection.ValidSamples != expected)
+            {
+                throw new InvalidDataException("录音分片未通过 Ogg/Opus 完整性校验。");
+            }
+
+            return inspection.ValidSamples;
+        }
+
+        throw new InvalidDataException("录音格式暂不受播放器支持。");
+    }
+
+    private static short[] DecodeOpusChunk(byte[] bytes, long? expectedSamples)
+    {
         var inspection = OpusOggInspector.Inspect(bytes);
         if (!inspection.HasEos
             || inspection.CompleteBytes != bytes.Length
-            || chunk.Material.RecordingSamples is { } expectedSamples
-                && inspection.ValidSamples != expectedSamples)
+            || expectedSamples is { } expected && inspection.ValidSamples != expected)
         {
             throw new InvalidDataException("录音分片未通过 Ogg/Opus 完整性校验。");
         }
@@ -128,53 +240,54 @@ internal static class RecordingPlaybackWave
             cursor += 27 + lacingCount + lacing.ToArray().Sum(value => (int)value);
         }
 
-        var playable = decoded
-            .Skip(inspection.PreSkip / 3)
-            .Take(checked((int)inspection.ValidSamples));
-        using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
-        foreach (var sample in playable)
+        var preSkipSamples = inspection.PreSkip / 3;
+        var validSamples = checked((int)inspection.ValidSamples);
+        var playable = decoded.Skip(preSkipSamples).Take(validSamples).ToArray();
+        if (playable.Length != validSamples)
         {
-            writer.Write(sample);
+            throw new InvalidDataException("录音 Ogg/Opus 解码样本数与固定材料信息不一致。");
         }
+
+        return playable;
     }
 
-    private static void CopyPcmWaveChunk(byte[] bytes, long? expectedSamples, Stream output)
+    private static short[] ReadPcmWaveChunk(byte[] bytes, long? expectedSamples)
     {
         var (dataOffset, dataLength) = InspectPcmWaveChunk(bytes);
         var actualSamples = dataLength / sizeof(short);
         if (expectedSamples is { } samples && samples != actualSamples)
         {
-            throw new InvalidDataException("录音 WAV 格式或样本数与固定材料信息不一致。");
+            throw new InvalidDataException("录音 WAV 样本数与固定材料信息不一致。");
         }
 
-        output.Write(bytes, dataOffset, dataLength);
+        var result = new short[actualSamples];
+        for (var index = 0; index < result.Length; index++)
+        {
+            result[index] = BinaryPrimitives.ReadInt16LittleEndian(
+                bytes.AsSpan(dataOffset + index * sizeof(short), sizeof(short)));
+        }
+
+        return result;
     }
 
-    private static long ResolveSampleCount(LocalNoteMaterialFile chunk)
+    private static IReadOnlyList<double> CalculateWaveformPeaks(short[] samples)
     {
-        if (chunk.Material.RecordingSamples is { } samples)
+        var peakCount = Math.Min(WaveformPeakCount, samples.Length);
+        var peaks = new double[peakCount];
+        for (var peakIndex = 0; peakIndex < peakCount; peakIndex++)
         {
-            return samples;
-        }
-
-        var bytes = File.ReadAllBytes(chunk.AbsolutePath);
-        if (string.Equals(chunk.Material.MediaType, "audio/wav", StringComparison.OrdinalIgnoreCase))
-        {
-            var (_, dataLength) = InspectPcmWaveChunk(bytes);
-            return dataLength / sizeof(short);
-        }
-        if (string.Equals(chunk.Material.MediaType, "audio/ogg", StringComparison.OrdinalIgnoreCase))
-        {
-            var inspection = OpusOggInspector.Inspect(bytes);
-            if (!inspection.HasEos || inspection.CompleteBytes != bytes.Length)
+            var start = (int)((long)peakIndex * samples.Length / peakCount);
+            var end = Math.Max(start + 1, (int)((long)(peakIndex + 1) * samples.Length / peakCount));
+            var peak = 0.0;
+            for (var sampleIndex = start; sampleIndex < end; sampleIndex++)
             {
-                throw new InvalidDataException("录音分片未通过 Ogg/Opus 完整性校验。");
+                peak = Math.Max(peak, Math.Abs((int)samples[sampleIndex]) / 32768.0);
             }
 
-            return inspection.ValidSamples;
+            peaks[peakIndex] = peak;
         }
 
-        throw new InvalidDataException("录音格式暂不受播放器支持。");
+        return peaks;
     }
 
     private static (int DataOffset, int DataLength) InspectPcmWaveChunk(byte[] bytes)
