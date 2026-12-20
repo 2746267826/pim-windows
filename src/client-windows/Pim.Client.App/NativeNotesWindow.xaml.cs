@@ -19,6 +19,7 @@ using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Windows.UI.ViewManagement;
+using WpfBrush = System.Windows.Media.Brush;
 using Point = System.Windows.Point;
 
 namespace Pim.Client.App;
@@ -8109,26 +8110,43 @@ public partial class NativeNotesWindow : Window
     private static (int ChunkIndex, long LocalSample) ResolveTranscriptPlaybackOffset(
         TranscriptPlaybackSource source,
         TranscriptPlaybackTarget target)
+        => ResolveTranscriptPlaybackOffset(
+            source,
+            target.RecordingId,
+            target.SourceFileIndex,
+            target.SourcePath,
+            target.SourceSha256,
+            target.SourceOffsetSamples,
+            target.RecordingOffsetSamples);
+
+    private static (int ChunkIndex, long LocalSample) ResolveTranscriptPlaybackOffset(
+        TranscriptPlaybackSource source,
+        Guid recordingId,
+        int sourceFileIndex,
+        string sourcePath,
+        string sourceSha256,
+        long sourceOffsetSamples,
+        long recordingOffsetSamples)
     {
-        if (target.RecordingId != source.RecordingId)
+        if (recordingId != source.RecordingId)
         {
             throw new InvalidDataException("转写片段所属录音与播放器不一致。");
         }
 
         var matchingChunk = source.Chunks
             .Select((chunk, index) => (chunk, index))
-            .SingleOrDefault(pair => pair.chunk.SourceFileIndex == target.SourceFileIndex);
+            .SingleOrDefault(pair => pair.chunk.SourceFileIndex == sourceFileIndex);
         if (matchingChunk.chunk is null
-            || !string.Equals(matchingChunk.chunk.Path, target.SourcePath, StringComparison.Ordinal)
-            || !string.Equals(matchingChunk.chunk.Sha256, target.SourceSha256, StringComparison.OrdinalIgnoreCase)
-            || target.SourceOffsetSamples < 0
-            || target.SourceOffsetSamples >= matchingChunk.chunk.Samples
-            || matchingChunk.chunk.BaseSample + target.SourceOffsetSamples != target.RecordingOffsetSamples)
+            || !string.Equals(matchingChunk.chunk.Path, sourcePath, StringComparison.Ordinal)
+            || !string.Equals(matchingChunk.chunk.Sha256, sourceSha256, StringComparison.OrdinalIgnoreCase)
+            || sourceOffsetSamples < 0
+            || sourceOffsetSamples >= matchingChunk.chunk.Samples
+            || matchingChunk.chunk.BaseSample + sourceOffsetSamples != recordingOffsetSamples)
         {
             throw new InvalidDataException("转写片段样本定位与固定版本录音时间轴不一致。");
         }
 
-        return (matchingChunk.index, target.SourceOffsetSamples);
+        return (matchingChunk.index, sourceOffsetSamples);
     }
 
     private static (int ChunkIndex, long LocalSample) ResolveTranscriptPlaybackOffset(
@@ -8136,19 +8154,14 @@ public partial class NativeNotesWindow : Window
         Guid recordingId,
         NoteAsrSegmentDto segment)
     {
-        var target = new TranscriptPlaybackTarget(
-            Guid.Empty,
-            source.SourceNoteId,
-            source.SourceVersionId,
+        var result = ResolveTranscriptPlaybackOffset(
+            source,
             recordingId,
             segment.SourceFileIndex,
             segment.SourcePath,
             segment.SourceSha256,
             segment.SourceOffsetSamples,
-            segment.RecordingOffsetSamples,
-            [],
-            []);
-        var result = ResolveTranscriptPlaybackOffset(source, target);
+            segment.RecordingOffsetSamples);
         if (segment.Samples <= 0
             || result.LocalSample + segment.Samples > source.Chunks[result.ChunkIndex].Samples)
         {
@@ -8828,7 +8841,7 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        var remainingBrush = (Brush)FindResource("PimMutedTextBrush");
+        var remainingBrush = (WpfBrush)FindResource("PimMutedTextBrush");
         var timelineChunks = source.Chunks
             .Select(chunk => (chunk.BaseSample, chunk.Samples))
             .ToArray();
@@ -8880,8 +8893,8 @@ public partial class NativeNotesWindow : Window
             ? 0
             : Math.Clamp(globalSample / (double)source.TotalSamples, 0, 1);
         var playedBars = (int)Math.Floor(progress * _transcriptPlaybackWaveformBars.Count);
-        var playedBrush = (Brush)FindResource("PimTextBrush");
-        var remainingBrush = (Brush)FindResource("PimMutedTextBrush");
+        var playedBrush = (WpfBrush)FindResource("PimTextBrush");
+        var remainingBrush = (WpfBrush)FindResource("PimMutedTextBrush");
         for (var index = 0; index < _transcriptPlaybackWaveformBars.Count; index++)
         {
             _transcriptPlaybackWaveformBars[index].Background = index < playedBars
@@ -8913,9 +8926,9 @@ public partial class NativeNotesWindow : Window
         _transcriptPlaybackTimer.Stop();
         _transcriptPlaybackOpening = false;
         _transcriptPlaybackSeeking = false;
-        foreach (var cancellation in _transcriptPlaybackChunkCancellations.Values)
+        foreach (var chunkCancellation in _transcriptPlaybackChunkCancellations.Values)
         {
-            cancellation.Cancel();
+            chunkCancellation.Cancel();
         }
         CloseTranscriptPlaybackPlayer();
         _transcriptPlaybackSource = null;
