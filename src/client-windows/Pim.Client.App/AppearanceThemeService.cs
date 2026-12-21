@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Color = System.Windows.Media.Color;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Pim.Client.App.Services;
