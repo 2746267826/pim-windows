@@ -162,7 +162,10 @@ public partial class TrayIcon : IDisposable
             _appearanceTheme.Changed -= OnAppearanceThemeChanged;
         }
         _appearanceTheme = App.AppearanceTheme;
-        _appearanceTheme?.Changed += OnAppearanceThemeChanged;
+        if (_appearanceTheme is not null)
+        {
+            _appearanceTheme.Changed += OnAppearanceThemeChanged;
+        }
         var menu = new System.Windows.Forms.ContextMenuStrip();
         BuildContextMenu(menu);
         ApplyContextMenuTheme(menu, _appearanceTheme?.EffectiveMode ?? AppearanceMode.Light);
@@ -282,21 +285,30 @@ public partial class TrayIcon : IDisposable
 
         var dark = mode == AppearanceMode.Dark;
         var surface = dark ? Color.Black : Color.White;
-        var text = dark ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0x0F, 0x17, 0x2A);
-        var disabled = dark ? Color.FromArgb(0x64, 0x74, 0x8B) : Color.FromArgb(0x94, 0xA3, 0xB8);
         var border = dark ? Color.FromArgb(0x33, 0x41, 0x55) : Color.FromArgb(0xDF, 0xE7, 0xF1);
         var focus = dark ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x25, 0x63, 0xEB);
         var hover = dark ? Color.Black : Color.FromArgb(0xDB, 0xEAFE);
 
         menu.BackColor = surface;
-        menu.ForeColor = text;
+        menu.ForeColor = MenuItemTextColor(true, mode);
         menu.Renderer = new System.Windows.Forms.ToolStripProfessionalRenderer(
             new TrayMenuColorTable(surface, border, focus, hover));
         foreach (System.Windows.Forms.ToolStripItem item in menu.Items)
         {
             item.BackColor = surface;
-            item.ForeColor = item.Enabled ? text : disabled;
+            item.ForeColor = MenuItemTextColor(item.Enabled, mode);
         }
+    }
+
+    private static Color MenuItemTextColor(bool enabled, AppearanceMode mode)
+    {
+        var dark = mode == AppearanceMode.Dark;
+        if (enabled)
+        {
+            return dark ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0x0F, 0x17, 0x2A);
+        }
+
+        return dark ? Color.FromArgb(0x64, 0x74, 0x8B) : Color.FromArgb(0x94, 0xA3, 0xB8);
     }
 
     private void OnAppearanceThemeChanged(
@@ -331,32 +343,22 @@ public partial class TrayIcon : IDisposable
 
     internal void ApplyRecordingState(WindowsRecordingState state)
     {
-        if (_returnToRecordingItem is not null)
-        {
-            _returnToRecordingItem.Enabled = state.IsRecording && state.NoteId.HasValue;
-        }
-
-        if (_pauseRecordingItem is not null)
-        {
-            _pauseRecordingItem.Enabled = state.Phase is
-                WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed;
-        }
-
-        if (_continueRecordingItem is not null)
-        {
-            _continueRecordingItem.Enabled = state.IsRecording
-                && state.Phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted;
-        }
-
-        if (_storageManagementItem is not null)
-        {
-            _storageManagementItem.Enabled = IsStorageRefusal(state);
-        }
-
+        SetRecordingMenuItemEnabled(
+            _returnToRecordingItem,
+            state.IsRecording && state.NoteId.HasValue);
+        SetRecordingMenuItemEnabled(
+            _pauseRecordingItem,
+            state.Phase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed);
+        SetRecordingMenuItemEnabled(
+            _continueRecordingItem,
+            state.IsRecording
+                && state.Phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted);
+        SetRecordingMenuItemEnabled(_storageManagementItem, IsStorageRefusal(state));
+        SetRecordingMenuItemEnabled(
+            _stopRecordingItem,
+            state.IsRecording && state.Phase != WindowsRecordingPhase.Stopping);
         if (_stopRecordingItem is not null)
         {
-            _stopRecordingItem.Enabled = state.IsRecording
-                && state.Phase != WindowsRecordingPhase.Stopping;
             _stopRecordingItem.Text = state.Phase == WindowsRecordingPhase.StopFailed
                 ? "重试保存本次录音"
                 : "停止并保存本次录音";
@@ -384,6 +386,21 @@ public partial class TrayIcon : IDisposable
                 tipText: state.Notice,
                 System.Windows.Forms.ToolTipIcon.Warning);
         }
+    }
+
+    private void SetRecordingMenuItemEnabled(
+        System.Windows.Forms.ToolStripMenuItem? item,
+        bool enabled)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        item.Enabled = enabled;
+        item.ForeColor = MenuItemTextColor(
+            enabled,
+            _appearanceTheme?.EffectiveMode ?? AppearanceMode.Light);
     }
 
     internal static string RecordTrayStatus(WindowsRecordingState state)

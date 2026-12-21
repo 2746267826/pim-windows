@@ -17,6 +17,7 @@ using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
+using DrawingColor = System.Drawing.Color;
 using Forms = System.Windows.Forms;
 using Wpf = System.Windows;
 
@@ -121,6 +122,8 @@ public class TrayIconTests
         var resume = menu.Items
             .OfType<System.Windows.Forms.ToolStripMenuItem>()
             .Single(item => item.Text == "继续笔记录音");
+        Assert.Equal(DrawingColor.FromArgb(0x94, 0xA3, 0xB8), pause.ForeColor);
+        Assert.Equal(DrawingColor.FromArgb(0x94, 0xA3, 0xB8), resume.ForeColor);
 
         tray.ApplyRecordingState(new WindowsRecordingState(
             true,
@@ -136,6 +139,8 @@ public class TrayIconTests
         Assert.True(pause.Enabled);
         Assert.False(resume.Enabled);
         Assert.True(stop.Enabled);
+        Assert.Equal(DrawingColor.FromArgb(0x0F, 0x17, 0x2A), pause.ForeColor);
+        Assert.Equal(DrawingColor.FromArgb(0x94, 0xA3, 0xB8), resume.ForeColor);
 
         tray.ApplyRecordingState(new WindowsRecordingState(
             true,
@@ -151,6 +156,8 @@ public class TrayIconTests
         Assert.False(pause.Enabled);
         Assert.True(resume.Enabled);
         Assert.True(stop.Enabled);
+        Assert.Equal(DrawingColor.FromArgb(0x94, 0xA3, 0xB8), pause.ForeColor);
+        Assert.Equal(DrawingColor.FromArgb(0x0F, 0x17, 0x2A), resume.ForeColor);
 
         tray.ApplyRecordingState(new WindowsRecordingState(
             true,
