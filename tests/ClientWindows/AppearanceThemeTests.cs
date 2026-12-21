@@ -39,29 +39,31 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
         {
             var store = new MemoryAppearanceStore();
             using var theme = CreateTheme(store, systemIsDark: false);
-            theme.Initialize();
-            Assert.Equal(
-                Color.FromRgb(0x64, 0x74, 0x8B),
-                Brush("PimMutedTextBrush").Color);
+            try
+            {
+                theme.Initialize();
+                Assert.Equal(
+                    Color.FromRgb(0x64, 0x74, 0x8B),
+                    Brush("PimMutedTextBrush").Color);
 
-            var result = theme.TrySetPreference(AppearancePreference.Dark);
+                var result = theme.TrySetPreference(AppearancePreference.Dark);
 
-            Assert.True(result.Saved);
-            Assert.Equal(AppearancePreference.Dark, store.SavedPreference);
-            Assert.Equal(AppearanceMode.Dark, theme.EffectiveMode);
-            Assert.Equal(Colors.Black, Brush("PimSurfaceBrush").Color);
-            Assert.Equal(Colors.Black, Brush("PimMutedSurfaceBrush").Color);
-            Assert.Equal(
-                Color.FromRgb(0xF8, 0xFA, 0xFC),
-                Brush("PimTextBrush").Color);
-            Assert.Equal(
-                Color.FromRgb(0x94, 0xA3, 0xB8),
-                Brush("PimMutedTextBrush").Color);
-
-            theme.TrySetPreference(AppearancePreference.Light);
-            Assert.Equal(
-                Color.FromRgb(0x64, 0x74, 0x8B),
-                Brush("PimMutedTextBrush").Color);
+                Assert.True(result.Saved);
+                Assert.Equal(AppearancePreference.Dark, store.SavedPreference);
+                Assert.Equal(AppearanceMode.Dark, theme.EffectiveMode);
+                Assert.Equal(Colors.Black, Brush("PimSurfaceBrush").Color);
+                Assert.Equal(Colors.Black, Brush("PimMutedSurfaceBrush").Color);
+                Assert.Equal(
+                    Color.FromRgb(0xF8, 0xFA, 0xFC),
+                    Brush("PimTextBrush").Color);
+                Assert.Equal(
+                    Color.FromRgb(0x94, 0xA3, 0xB8),
+                    Brush("PimMutedTextBrush").Color);
+            }
+            finally
+            {
+                theme.TrySetPreference(AppearancePreference.Light);
+            }
         });
     }
 
@@ -73,14 +75,18 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
             var surfaceBrush = Brush("PimSurfaceBrush");
             var store = new MemoryAppearanceStore();
             using var theme = CreateTheme(store, systemIsDark: false);
-            theme.Initialize();
+            try
+            {
+                theme.Initialize();
+                theme.TrySetPreference(AppearancePreference.Dark);
 
-            theme.TrySetPreference(AppearancePreference.Dark);
-
-            Assert.Same(surfaceBrush, Brush("PimSurfaceBrush"));
-            Assert.Equal(Colors.Black, surfaceBrush.Color);
-
-            theme.TrySetPreference(AppearancePreference.Light);
+                Assert.Same(surfaceBrush, Brush("PimSurfaceBrush"));
+                Assert.Equal(Colors.Black, surfaceBrush.Color);
+            }
+            finally
+            {
+                theme.TrySetPreference(AppearancePreference.Light);
+            }
         });
     }
 
@@ -92,23 +98,27 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
             var systemIsDark = false;
             var store = new MemoryAppearanceStore();
             using var theme = CreateTheme(store, () => systemIsDark);
-            theme.Initialize();
+            try
+            {
+                theme.Initialize();
+                Assert.Equal(AppearanceMode.Light, theme.EffectiveMode);
+                systemIsDark = true;
+                theme.RefreshSystemAppearance();
+                Assert.Equal(AppearanceMode.Dark, theme.EffectiveMode);
+                Assert.Equal(0, store.SaveCount);
 
-            Assert.Equal(AppearanceMode.Light, theme.EffectiveMode);
-            systemIsDark = true;
-            theme.RefreshSystemAppearance();
-            Assert.Equal(AppearanceMode.Dark, theme.EffectiveMode);
-            Assert.Equal(0, store.SaveCount);
-
-            theme.TrySetPreference(AppearancePreference.Light);
-            systemIsDark = false;
-            theme.RefreshSystemAppearance();
-            Assert.Equal(AppearanceMode.Light, theme.EffectiveMode);
-            systemIsDark = true;
-            theme.RefreshSystemAppearance();
-            Assert.Equal(AppearanceMode.Light, theme.EffectiveMode);
-
-            theme.TrySetPreference(AppearancePreference.Light);
+                theme.TrySetPreference(AppearancePreference.Light);
+                systemIsDark = false;
+                theme.RefreshSystemAppearance();
+                Assert.Equal(AppearanceMode.Light, theme.EffectiveMode);
+                systemIsDark = true;
+                theme.RefreshSystemAppearance();
+                Assert.Equal(AppearanceMode.Light, theme.EffectiveMode);
+            }
+            finally
+            {
+                theme.TrySetPreference(AppearancePreference.Light);
+            }
         });
     }
 
@@ -124,25 +134,30 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
                 store,
                 () => false,
                 warnings.Add);
-            theme.Initialize();
+            try
+            {
+                theme.Initialize();
+                var failed = theme.TrySetPreference(AppearancePreference.Dark);
 
-            var failed = theme.TrySetPreference(AppearancePreference.Dark);
+                Assert.False(failed.Saved);
+                Assert.Equal("synthetic config write failure", failed.Error);
+                Assert.Equal(AppearancePreference.Dark, theme.Preference);
+                Assert.Equal(AppearanceMode.Dark, theme.EffectiveMode);
+                Assert.Equal(Colors.Black, Brush("PimSurfaceBrush").Color);
+                Assert.Contains(
+                    warnings,
+                    warning => warning.Contains("synthetic config write failure", StringComparison.Ordinal));
 
-            Assert.False(failed.Saved);
-            Assert.Equal("synthetic config write failure", failed.Error);
-            Assert.Equal(AppearancePreference.Dark, theme.Preference);
-            Assert.Equal(AppearanceMode.Dark, theme.EffectiveMode);
-            Assert.Equal(Colors.Black, Brush("PimSurfaceBrush").Color);
-            Assert.Contains(
-                warnings,
-                warning => warning.Contains("synthetic config write failure", StringComparison.Ordinal));
+                store.FailSave = false;
+                var retried = theme.TrySetPreference(AppearancePreference.Dark);
 
-            store.FailSave = false;
-            var retried = theme.TrySetPreference(AppearancePreference.Dark);
-
-            Assert.True(retried.Saved);
-            Assert.Equal(AppearancePreference.Dark, store.SavedPreference);
-            theme.TrySetPreference(AppearancePreference.Light);
+                Assert.True(retried.Saved);
+                Assert.Equal(AppearancePreference.Dark, store.SavedPreference);
+            }
+            finally
+            {
+                theme.TrySetPreference(AppearancePreference.Light);
+            }
         });
     }
 

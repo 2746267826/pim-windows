@@ -122,6 +122,9 @@ public class TrayIconTests
         var resume = menu.Items
             .OfType<System.Windows.Forms.ToolStripMenuItem>()
             .Single(item => item.Text == "继续笔记录音");
+        var storage = menu.Items
+            .OfType<System.Windows.Forms.ToolStripMenuItem>()
+            .Single(item => item.Text == "管理存储");
         Assert.Equal(DrawingColor.FromArgb(0x94, 0xA3, 0xB8), pause.ForeColor);
         Assert.Equal(DrawingColor.FromArgb(0x94, 0xA3, 0xB8), resume.ForeColor);
 
@@ -204,6 +207,32 @@ public class TrayIconTests
         Assert.False(resume.Enabled);
         Assert.False(stop.Enabled);
         Assert.Equal("停止并保存本次录音", stop.Text);
+
+        tray.ApplyRecordingState(new WindowsRecordingState(
+            true,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            2,
+            TimeSpan.FromSeconds(12),
+            0.25,
+            "磁盘空间不足，请管理存储。",
+            WindowsRecordingPhase.Interrupted));
+
+        Assert.True(storage.Enabled);
+        Assert.Equal(DrawingColor.FromArgb(0x0F, 0x17, 0x2A), storage.ForeColor);
+
+        tray.ApplyRecordingState(new WindowsRecordingState(
+            false,
+            null,
+            null,
+            2,
+            TimeSpan.FromSeconds(12),
+            0,
+            null,
+            WindowsRecordingPhase.Completed));
+
+        Assert.False(storage.Enabled);
+        Assert.Equal(DrawingColor.FromArgb(0x94, 0xA3, 0xB8), storage.ForeColor);
 
         tray.ApplyRecordingState(new WindowsRecordingState(
             true,

@@ -553,10 +553,7 @@ public partial class TrayIcon : IDisposable
 
         if (_recording?.CurrentState is { } state && IsStorageRefusal(state))
         {
-            if (_storageManagementItem is not null)
-            {
-                _storageManagementItem.Enabled = true;
-            }
+            SetRecordingMenuItemEnabled(_storageManagementItem, enabled: true);
 
             return;
         }
