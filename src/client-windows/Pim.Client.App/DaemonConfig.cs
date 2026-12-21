@@ -30,6 +30,9 @@ public class DaemonConfig
     public bool AutoStart { get; set; } = true;
     public TrackerConfig Tracker { get; set; } = new();
 
+    /// <summary>Windows 本机外观偏好。旧配置缺少该字段时默认跟随系统。</summary>
+    public string AppearancePreference { get; set; } = "System";
+
     /// <summary>今日任务的本机排序方式，默认按截止时间排列。</summary>
     public string TodayTaskSortMode { get; set; } = "Due";
 

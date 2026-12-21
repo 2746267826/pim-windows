@@ -342,6 +342,48 @@
                                    FontSize="11"
                                    Margin="0,0,0,16"/>
 
+                        <TextBlock Text="外观"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}"
+                                   Margin="0,0,0,6"/>
+                        <TextBlock Text="跟随系统、浅色或深色。深色界面使用纯黑表面，照片保留原色，手写纸面保持浅色。"
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                   FontSize="11"
+                                   Margin="0,0,0,8"/>
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="180"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="AppearanceComboBox"
+                                      Height="30"
+                                      SelectedValuePath="Tag"
+                                      SelectionChanged="OnAppearanceChanged">
+                                <ComboBoxItem Content="跟随系统" Tag="System"/>
+                                <ComboBoxItem Content="浅色" Tag="Light"/>
+                                <ComboBoxItem Content="深色" Tag="Dark"/>
+                            </ComboBox>
+                            <Button x:Name="AppearanceRetryButton"
+                                    Grid.Column="1"
+                                    Content="重试保存"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Padding="12,5"
+                                    Margin="8,0,0,0"
+                                    Visibility="Collapsed"
+                                    Click="OnRetryAppearanceSave"/>
+                        </Grid>
+                        <TextBlock x:Name="AppearanceEffectiveText"
+                                   Text="当前生效：浅色"
+                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                   FontSize="11"/>
+                        <TextBlock x:Name="AppearanceStatusText"
+                                   Text=""
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                   FontSize="11"
+                                   Margin="0,4,0,16"/>
+
                         <CheckBox x:Name="AutoStartCheckBox"
                                   Content="开机自启动"
                                   Margin="0,0,0,16"
