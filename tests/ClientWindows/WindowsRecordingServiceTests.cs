@@ -87,6 +87,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             captures,
             Path.Combine(_root, "recordings"));
         var microphoneReady = true;
+        var states = new List<WindowsRecordingState>();
+        service.StateChanged += (_, state) => states.Add(state);
         service.MicrophonePreflight = () => microphoneReady
             ? WindowsMicrophonePreflightResult.Ready
             : WindowsMicrophonePreflightResult.Failure("麦克风隐私设置未允许访问。");
@@ -109,7 +111,11 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Equal(WindowsRecordingPhase.Interrupted, blocked.Phase);
             Assert.Equal(recordingId, blocked.RecordingId);
             Assert.True(blocked.NeedsMicrophonePrivacySettings);
-            Assert.Contains("麦克风隐私设置", blocked.Notice, StringComparison.Ordinal);
+            Assert.Contains(
+                states,
+                state => state.Notice?.Contains(
+                    "麦克风隐私设置",
+                    StringComparison.Ordinal) == true);
             Assert.Equal(1, captures.CreatedCount);
             Assert.Equal(recordedFiles, Directory.EnumerateFiles(
                 Path.Combine(_root, "recordings"),
@@ -139,6 +145,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             captures,
             Path.Combine(_root, "recordings"));
         var microphoneReady = true;
+        var states = new List<WindowsRecordingState>();
+        service.StateChanged += (_, state) => states.Add(state);
         service.MicrophonePreflight = () => microphoneReady
             ? WindowsMicrophonePreflightResult.Ready
             : WindowsMicrophonePreflightResult.Failure("麦克风隐私设置未允许访问。");
@@ -157,7 +165,11 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Equal(WindowsRecordingPhase.Interrupted, blocked.Phase);
             Assert.Equal(recordingId, blocked.RecordingId);
             Assert.True(blocked.NeedsMicrophonePrivacySettings);
-            Assert.Contains("麦克风隐私设置", blocked.Notice, StringComparison.Ordinal);
+            Assert.Contains(
+                states,
+                state => state.Notice?.Contains(
+                    "麦克风隐私设置",
+                    StringComparison.Ordinal) == true);
             Assert.Equal(1, captures.CreatedCount);
 
             microphoneReady = true;
@@ -166,6 +178,82 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Equal(recordingId, service.CurrentState.RecordingId);
             Assert.Equal(2, captures.CreatedCount);
             Assert.NotNull(await service.StopAsync());
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task RestoredContinuationPreflightRefusalKeepsInterruptedIdentityUntilExplicitRetry()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("重启恢复后继续录音");
+        var recordingId = Guid.NewGuid();
+        await store.UpsertInterruptedRecordingAsync(
+            note.NoteId,
+            new LocalNoteInterruptedRecording(
+                recordingId,
+                RecordingNumber: 4,
+                NextRecordingSegment: 3,
+                InterruptedAt: DateTimeOffset.UtcNow,
+                Reason: "test restored interruption"));
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(store, captures, recordingsRoot);
+        var microphoneReady = false;
+        var preflightChecks = 0;
+        var states = new List<WindowsRecordingState>();
+        service.StateChanged += (_, state) => states.Add(state);
+        service.MicrophonePreflight = () =>
+        {
+            Interlocked.Increment(ref preflightChecks);
+            return microphoneReady
+                ? WindowsMicrophonePreflightResult.Ready
+                : WindowsMicrophonePreflightResult.Failure(
+                    "麦克风隐私设置未允许访问，返回后请再次点击继续录音。");
+        };
+
+        try
+        {
+            Assert.False(await service.ContinueInterruptedRecordingAsync(note.NoteId, recordingId));
+
+            var blocked = service.CurrentState;
+            Assert.True(blocked.IsRecording);
+            Assert.Equal(note.NoteId, blocked.NoteId);
+            Assert.Equal(recordingId, blocked.RecordingId);
+            Assert.Equal(WindowsRecordingPhase.Interrupted, blocked.Phase);
+            Assert.True(blocked.NeedsMicrophonePrivacySettings);
+            Assert.Contains("麦克风隐私设置", blocked.Error, StringComparison.Ordinal);
+            Assert.Contains(
+                states,
+                state => state.Notice?.Contains(
+                    "返回后请再次点击继续录音",
+                    StringComparison.Ordinal) == true);
+            Assert.Equal(1, Volatile.Read(ref preflightChecks));
+            Assert.Equal(0, captures.CreatedCount);
+            Assert.False(Directory.Exists(recordingsRoot));
+
+            var persisted = await store.LoadAsync(note.NoteId);
+            Assert.Contains(
+                persisted.EffectiveInterruptedRecordings,
+                interrupted => interrupted.RecordingId == recordingId);
+
+            microphoneReady = true;
+            Assert.True(service.TryContinue());
+            Assert.Equal(2, Volatile.Read(ref preflightChecks));
+            Assert.Equal(1, captures.CreatedCount);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+            Assert.False(service.CurrentState.NeedsMicrophonePrivacySettings);
+
+            captures.Last.Emit([0, 0, 0, 32]);
+            var result = await service.StopAsync();
+            Assert.NotNull(result);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.DoesNotContain(
+                (await store.LoadAsync(note.NoteId)).EffectiveInterruptedRecordings,
+                interrupted => interrupted.RecordingId == recordingId);
         }
         finally
         {

@@ -5557,6 +5557,13 @@ public partial class NativeNotesWindow : Window
                         ?? RecordingStatusText.Text;
                     EnsureStorageManagementButton().Visibility = Visibility.Visible;
                 }
+                else if (currentState.NeedsMicrophonePrivacySettings)
+                {
+                    RecordingStatusText.Text = currentState.Error
+                        ?? currentState.Notice
+                        ?? "麦克风预检未通过；请在 Windows 麦克风隐私设置中允许访问后再次点击继续录音。";
+                    MicrophonePrivacySettingsButton.Visibility = Visibility.Visible;
+                }
                 else
                 {
                     RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
