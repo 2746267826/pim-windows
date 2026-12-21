@@ -40,6 +40,9 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
             var store = new MemoryAppearanceStore();
             using var theme = CreateTheme(store, systemIsDark: false);
             theme.Initialize();
+            Assert.Equal(
+                Color.FromRgb(0x64, 0x74, 0x8B),
+                Brush("PimMutedTextBrush").Color);
 
             var result = theme.TrySetPreference(AppearancePreference.Dark);
 
@@ -51,8 +54,14 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
             Assert.Equal(
                 Color.FromRgb(0xF8, 0xFA, 0xFC),
                 Brush("PimTextBrush").Color);
+            Assert.Equal(
+                Color.FromRgb(0x94, 0xA3, 0xB8),
+                Brush("PimMutedTextBrush").Color);
 
             theme.TrySetPreference(AppearancePreference.Light);
+            Assert.Equal(
+                Color.FromRgb(0x64, 0x74, 0x8B),
+                Brush("PimMutedTextBrush").Color);
         });
     }
 

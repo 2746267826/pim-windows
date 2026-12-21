@@ -114,7 +114,7 @@ internal sealed class AppearanceThemeService : IDisposable
         new("PimTextColor", "PimTextBrush",
             Color.FromRgb(0x0F, 0x17, 0x2A), Color.FromRgb(0xF8, 0xFA, 0xFC)),
         new("PimMutedTextColor", "PimMutedTextBrush",
-            Color.FromRgb(0x64, 0x7, 0x8B), Color.FromRgb(0x94, 0xA3, 0xB8)),
+            Color.FromRgb(0x64, 0x74, 0x8B), Color.FromRgb(0x94, 0xA3, 0xB8)),
         new("PimSurfaceColor", "PimSurfaceBrush", Colors.White, Colors.Black),
         new("PimMutedSurfaceColor", "PimMutedSurfaceBrush",
             Color.FromRgb(0xF8, 0xFA, 0xFC), Colors.Black),
