@@ -21,6 +21,7 @@ public partial class TrayIcon : IDisposable
 {
     private System.Windows.Forms.NotifyIcon? _notifyIcon;
     private WindowsRecordingService? _recording;
+    private AppearanceThemeService? _appearanceTheme;
     private bool _exitInProgress;
     private bool _exitConfirmed;
     private Guid? _exitConfirmedRecordingId;
@@ -156,8 +157,15 @@ public partial class TrayIcon : IDisposable
         }
 
         _notifyIcon?.Dispose();
+        if (_appearanceTheme is not null)
+        {
+            _appearanceTheme.Changed -= OnAppearanceThemeChanged;
+        }
+        _appearanceTheme = App.AppearanceTheme;
+        _appearanceTheme?.Changed += OnAppearanceThemeChanged;
         var menu = new System.Windows.Forms.ContextMenuStrip();
         BuildContextMenu(menu);
+        ApplyContextMenuTheme(menu, _appearanceTheme?.EffectiveMode ?? AppearanceMode.Light);
         _recording = App.Services.GetService<WindowsRecordingService>();
         if (_recording is not null)
         {
@@ -263,6 +271,62 @@ public partial class TrayIcon : IDisposable
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("登录...", null, (_, _) => ShowLogin());
         menu.Items.Add("退出", null, async (_, _) => await ConfirmAndExitAsync());
+        ApplyContextMenuTheme(menu, _appearanceTheme?.EffectiveMode ?? AppearanceMode.Light);
+    }
+
+    internal static void ApplyContextMenuTheme(
+        System.Windows.Forms.ContextMenuStrip menu,
+        AppearanceMode mode)
+    {
+        ArgumentNullException.ThrowIfNull(menu);
+
+        var dark = mode == AppearanceMode.Dark;
+        var surface = dark ? Color.Black : Color.White;
+        var text = dark ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0x0F, 0x17, 0x2A);
+        var disabled = dark ? Color.FromArgb(0x64, 0x74, 0x8B) : Color.FromArgb(0x94, 0xA3, 0xB8);
+        var border = dark ? Color.FromArgb(0x33, 0x41, 0x55) : Color.FromArgb(0xDF, 0xE7, 0xF1);
+        var focus = dark ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x25, 0x63, 0xEB);
+        var hover = dark ? Color.Black : Color.FromArgb(0xDB, 0xEAFE);
+
+        menu.BackColor = surface;
+        menu.ForeColor = text;
+        menu.Renderer = new System.Windows.Forms.ToolStripProfessionalRenderer(
+            new TrayMenuColorTable(surface, border, focus, hover));
+        foreach (System.Windows.Forms.ToolStripItem item in menu.Items)
+        {
+            item.BackColor = surface;
+            item.ForeColor = item.Enabled ? text : disabled;
+        }
+    }
+
+    private void OnAppearanceThemeChanged(
+        object? sender,
+        AppearanceThemeChangedEventArgs args)
+    {
+        var menu = _notifyIcon?.ContextMenuStrip;
+        if (menu is null)
+        {
+            return;
+        }
+
+        ApplyContextMenuTheme(menu, args.EffectiveMode);
+    }
+
+    private sealed class TrayMenuColorTable(
+        Color surface,
+        Color border,
+        Color focus,
+        Color hover) : System.Windows.Forms.ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground => surface;
+        public override Color MenuBorder => border;
+        public override Color MenuItemBorder => focus;
+        public override Color MenuItemSelected => hover;
+        public override Color SeparatorDark => border;
+        public override Color SeparatorLight => surface;
+        public override Color ImageMarginGradientBegin => surface;
+        public override Color ImageMarginGradientMiddle => surface;
+        public override Color ImageMarginGradientEnd => surface;
     }
 
     internal void ApplyRecordingState(WindowsRecordingState state)
@@ -670,6 +734,11 @@ public partial class TrayIcon : IDisposable
     public void Dispose()
     {
         _pendingNotificationAction = null;
+        if (_appearanceTheme is not null)
+        {
+            _appearanceTheme.Changed -= OnAppearanceThemeChanged;
+            _appearanceTheme = null;
+        }
         if (_recording is not null)
         {
             _recording.StateChanged -= OnRecordingStateChanged;
