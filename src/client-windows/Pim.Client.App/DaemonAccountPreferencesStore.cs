@@ -69,6 +69,26 @@ public sealed class DaemonAccountPreferencesStore : IAccountPreferencesStore
         }
     }
 
+    internal string ReadAppearancePreference()
+    {
+        lock (ConfigGate)
+        {
+            return DaemonConfig.Load().AppearancePreference;
+        }
+    }
+
+    internal bool TrySaveAppearancePreference(
+        AppearancePreference preference,
+        out string? error)
+    {
+        lock (ConfigGate)
+        {
+            var config = DaemonConfig.Load();
+            config.AppearancePreference = AppearancePreferenceValues.ToStorageValue(preference);
+            return config.TrySave(out error);
+        }
+    }
+
     public bool TrySaveServerTarget(
         string serverUrl,
         out bool targetChanged,

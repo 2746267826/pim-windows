@@ -19,6 +19,9 @@ namespace Pim.Client.App;
 public partial class App : Application
 {
     public static IServiceProvider Services { get; private set; } = null!;
+    internal static AppearanceThemeService? AppearanceTheme
+        => (Current as App)?._appearanceTheme;
+
     private readonly AppLaunchAction _launchAction;
     private readonly Dictionary<Window, string> _workspaceScopes = new();
     private readonly Dictionary<string, string> _lastPages = new(StringComparer.Ordinal);
@@ -39,6 +42,7 @@ public partial class App : Application
     private Task? _plannedOfflineTask;
     private readonly object _plannedOfflineLock = new();
     private readonly SemaphoreSlim _reportSemaphore = new(1, 1);
+    private AppearanceThemeService? _appearanceTheme;
 
     /// <summary>最近一次「计划内下线」请求是否真的被服务端接受（1 = 已送达）。</summary>
     private int _plannedOfflineDelivered;
@@ -99,6 +103,14 @@ public partial class App : Application
 
     private static string Describe(Exception? ex) => ex is null ? "unknown exception" : ex.ToString();
 
+    private void ApplyThemeToLoadedWindow(object sender, RoutedEventArgs args)
+    {
+        if (args.OriginalSource is Window window)
+        {
+            _appearanceTheme?.ApplyWindowChrome(window);
+        }
+    }
+
     protected override async void OnStartup(StartupEventArgs e)
     {
         try
@@ -107,10 +119,15 @@ public partial class App : Application
             Logger.Initialize();
             BootstrapLog.Write("Logger initialized");
 
+            _appearanceTheme = new AppearanceThemeService(this);
+            _appearanceTheme.Initialize();
+
             Logger.Info("Daemon starting");
             Services = Pim.Client.App.Startup.ConfigureServices();
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler(ObserveWorkspaceWindow));
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
+                new RoutedEventHandler(ApplyThemeToLoadedWindow));
             Logger.Info("DI configured");
             BootstrapLog.Write("DI configured");
             try
@@ -1101,6 +1118,7 @@ public partial class App : Application
             {
                 Logger.Warn($"Global hotkey disposal failed: {ex.Message}");
             }
+            _appearanceTheme?.Dispose();
             _trayIcon?.Dispose();
         }
         finally

@@ -3,6 +3,7 @@ using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Windows;
+using System.Windows.Controls;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.Core;
 using Pim.Client.Core.Models;
@@ -31,6 +32,8 @@ public partial class StatusWindow : Window
     private string? _ksSkipReason;
     private bool _apiOk;
     private bool _suppressAutoStartToggle;
+    private bool _suppressAppearanceChange;
+    private readonly AppearanceThemeService? _appearanceTheme;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     public StatusWindow()
@@ -66,8 +69,91 @@ public partial class StatusWindow : Window
         {
             _suppressAutoStartToggle = false;
         }
+        _appearanceTheme = App.AppearanceTheme;
+        InitializeAppearanceControls();
         OnLocalModelsRefresh(this, new RoutedEventArgs());
         RefreshAll();
+    }
+
+    private void InitializeAppearanceControls()
+    {
+        _suppressAppearanceChange = true;
+        try
+        {
+            AppearanceComboBox.SelectedValue = AppearancePreferenceValues.ToStorageValue(
+                _appearanceTheme?.Preference ?? AppearancePreference.System);
+        }
+        finally
+        {
+            _suppressAppearanceChange = false;
+        }
+
+        if (_appearanceTheme is null)
+        {
+            AppearanceEffectiveText.Text = "当前生效：浅色";
+            AppearanceStatusText.Text = "外观服务尚未初始化，请重新打开状态中心。";
+            return;
+        }
+
+        _appearanceTheme.Changed += OnAppearanceThemeChanged;
+        UpdateAppearanceLabels();
+    }
+
+    private void OnAppearanceThemeChanged(
+        object? sender,
+        AppearanceThemeChangedEventArgs args)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => OnAppearanceThemeChanged(sender, args));
+            return;
+        }
+
+        UpdateAppearanceLabels();
+    }
+
+    private void UpdateAppearanceLabels()
+    {
+        if (_appearanceTheme is null)
+        {
+            return;
+        }
+
+        AppearanceEffectiveText.Text =
+            $"当前生效：{AppearancePreferenceValues.ToDisplayName(_appearanceTheme.EffectiveMode)}";
+    }
+
+    private void OnAppearanceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressAppearanceChange)
+        {
+            return;
+        }
+
+        SaveAppearanceSelection();
+    }
+
+    private void OnRetryAppearanceSave(object sender, RoutedEventArgs e)
+        => SaveAppearanceSelection();
+
+    private void SaveAppearanceSelection()
+    {
+        if (_appearanceTheme is null
+            || AppearanceComboBox.SelectedValue is not string storageValue)
+        {
+            return;
+        }
+
+        var preference = AppearancePreferenceValues.Parse(storageValue);
+        var result = _appearanceTheme.TrySetPreference(preference);
+        AppearanceRetryButton.Visibility = result.Saved
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+        var displayName = AppearancePreferenceValues.ToDisplayName(preference);
+        AppearanceStatusText.Text = result.Saved
+            ? $"外观已设为{displayName}。"
+            : $"外观已设为{displayName}，但偏好保存失败：{result.Error}。请重试保存。";
+        UpdateAppearanceLabels();
     }
 
     private void OnAuthSessionChanged()
@@ -797,6 +883,10 @@ public partial class StatusWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (_appearanceTheme is not null)
+        {
+            _appearanceTheme.Changed -= OnAppearanceThemeChanged;
+        }
         DisposeLocalAsrBacklog();
         _refreshGate.Dispose();
         base.OnClosed(e);
