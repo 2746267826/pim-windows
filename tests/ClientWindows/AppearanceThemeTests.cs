@@ -1,9 +1,10 @@
 using System.IO;
 using System.Text.Json;
-using System.Windows;
 using System.Windows.Media;
 using DrawingColor = System.Drawing.Color;
 using Forms = System.Windows.Forms;
+using WpfApplication = System.Windows.Application;
+using WpfColor = System.Windows.Media.Color;
 using Pim.Client.App;
 using Xunit;
 
@@ -43,7 +44,7 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
             {
                 theme.Initialize();
                 Assert.Equal(
-                    Color.FromRgb(0x64, 0x74, 0x8B),
+                    WpfColor.FromRgb(0x64, 0x74, 0x8B),
                     Brush("PimMutedTextBrush").Color);
 
                 var result = theme.TrySetPreference(AppearancePreference.Dark);
@@ -54,10 +55,10 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
                 Assert.Equal(Colors.Black, Brush("PimSurfaceBrush").Color);
                 Assert.Equal(Colors.Black, Brush("PimMutedSurfaceBrush").Color);
                 Assert.Equal(
-                    Color.FromRgb(0xF8, 0xFA, 0xFC),
+                    WpfColor.FromRgb(0xF8, 0xFA, 0xFC),
                     Brush("PimTextBrush").Color);
                 Assert.Equal(
-                    Color.FromRgb(0x94, 0xA3, 0xB8),
+                    WpfColor.FromRgb(0x94, 0xA3, 0xB8),
                     Brush("PimMutedTextBrush").Color);
             }
             finally
@@ -130,7 +131,7 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
             var store = new MemoryAppearanceStore { FailSave = true };
             var warnings = new List<string>();
             using var theme = new AppearanceThemeService(
-                Application.Current,
+                WpfApplication.Current,
                 store,
                 () => false,
                 warnings.Add);
@@ -203,10 +204,10 @@ public sealed class AppearanceThemeTests(WpfApplicationFixture wpf)
     private static AppearanceThemeService CreateTheme(
         MemoryAppearanceStore store,
         Func<bool> systemDarkReader)
-        => new(Application.Current, store, systemDarkReader);
+        => new(WpfApplication.Current, store, systemDarkReader);
 
     private static SolidColorBrush Brush(string key)
-        => Assert.IsType<SolidColorBrush>(Application.Current.FindResource(key));
+        => Assert.IsType<SolidColorBrush>(WpfApplication.Current.FindResource(key));
 
     private static string RepoPath(params string[] parts)
     {
