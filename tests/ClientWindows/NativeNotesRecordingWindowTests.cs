@@ -1143,6 +1143,107 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
         }
     }
 
+    [Fact]
+    public async Task MicrophonePreflightFailureOffersPrivacySettingsAndKeepsDraftForExplicitRetry()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("原始标题");
+        await store.SaveAsync(note.NoteId, note.Title, "原始正文");
+        var captures = new WindowCaptureFactory();
+        var recording = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        recording.MicrophonePreflight = () => WindowsMicrophonePreflightResult.Failure(
+            "无法访问麦克风。请检查 Windows 麦克风隐私设置和输入设备后重试。");
+        System.Diagnostics.ProcessStartInfo? launched = null;
+        recording.MicrophonePrivacyLauncher = startInfo => launched = startInfo;
+        var api = new ApiClient(() => new ThrowingHandler());
+        var cloud = new CloudNoteMaterialService(api, store, () => null);
+        await using var provider = new ServiceCollection()
+            .AddSingleton(store)
+            .AddSingleton(recording)
+            .AddSingleton(cloud)
+            .AddSingleton(api)
+            .BuildServiceProvider();
+        var appServices = typeof(App).GetProperty(nameof(App.Services))!;
+        var previous = appServices.GetValue(null);
+        appServices.SetValue(null, provider);
+
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var window = new NativeNotesWindow();
+                try
+                {
+                    window.Show();
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+                    var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
+                    var editor = BodyEditor(window);
+                    title.Text = "预检失败时仍保留的标题";
+                    editor.Text = "预检失败时仍保留的正文";
+
+                    await window.ToggleRecordingAsync();
+
+                    var status = Assert.IsType<TextBlock>(
+                        window.FindName("RecordingStatusText"));
+                    var privacyButton = Assert.IsType<Button>(
+                        window.FindName("MicrophonePrivacySettingsButton"));
+                    await WaitForWindowAsync(
+                        window,
+                        () => privacyButton.Visibility == Visibility.Visible
+                            && status.Text.Contains("麦克风", StringComparison.Ordinal),
+                        "麦克风预检失败后应显示可操作的设置入口");
+                    Assert.False(recording.IsRecording);
+                    Assert.Equal(0, captures.CreatedCount);
+                    Assert.Equal("预检失败时仍保留的标题", title.Text);
+                    Assert.Equal("预检失败时仍保留的正文", editor.Text);
+                    var saved = await store.LoadAsync(note.NoteId);
+                    Assert.Equal("预检失败时仍保留的标题", saved.Title);
+                    Assert.Equal("预检失败时仍保留的正文", saved.Markdown);
+
+                    privacyButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.NotNull(launched);
+                    Assert.Equal("ms-settings:privacy-microphone", launched!.FileName);
+                    Assert.True(launched.UseShellExecute);
+
+                    var preflightChecks = 0;
+                    recording.MicrophonePreflight = () =>
+                    {
+                        preflightChecks++;
+                        return WindowsMicrophonePreflightResult.Ready;
+                    };
+                    await window.ToggleRecordingAsync();
+                    await WaitForWindowAsync(
+                        window,
+                        () => recording.IsRecording,
+                        "返回应用后应由用户再次点击开始录音并重新检查");
+                    Assert.Equal(1, preflightChecks);
+                    Assert.Equal(1, captures.CreatedCount);
+
+                    await window.ToggleRecordingAsync();
+                    await WaitForWindowAsync(
+                        window,
+                        () => !recording.IsRecording,
+                        "测试录音应能通过既有停止路径结束");
+                }
+                finally
+                {
+                    typeof(NativeNotesWindow)
+                        .GetField("_allowClose", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .SetValue(window, true);
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            appServices.SetValue(null, previous);
+            await recording.DisposeAsync();
+        }
+    }
+
     public void Dispose()
     {
         try

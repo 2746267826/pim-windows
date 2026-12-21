@@ -440,6 +440,11 @@
                             <TextBlock x:Name="RecordingStatusText" Text="" Margin="0"
                                        VerticalAlignment="Center" TextWrapping="Wrap"
                                        Foreground="{StaticResource PimActivityBrush}" />
+                            <Button x:Name="MicrophonePrivacySettingsButton"
+                                    Content="打开麦克风隐私设置"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="8,0,0,6" Visibility="Collapsed"
+                                    Click="OnOpenMicrophonePrivacySettings" />
                         </WrapPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
