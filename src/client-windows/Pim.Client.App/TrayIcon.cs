@@ -287,7 +287,7 @@ public partial class TrayIcon : IDisposable
         var surface = dark ? Color.Black : Color.White;
         var border = dark ? Color.FromArgb(0x33, 0x41, 0x55) : Color.FromArgb(0xDF, 0xE7, 0xF1);
         var focus = dark ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x25, 0x63, 0xEB);
-        var hover = dark ? Color.Black : Color.FromArgb(0xDB, 0xEAFE);
+        var hover = dark ? Color.Black : Color.FromArgb(0xDB, 0xEA, 0xFE);
 
         menu.BackColor = surface;
         menu.ForeColor = MenuItemTextColor(true, mode);

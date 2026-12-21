@@ -311,7 +311,7 @@ internal sealed class AppearanceThemeService : IDisposable
         {
             _application.Dispatcher.BeginInvoke(
                 DispatcherPriority.Normal,
-                new Action(RefreshSystemAppearance));
+                new Action(() => RefreshSystemAppearance()));
         }
         catch (InvalidOperationException)
         {
