@@ -42,11 +42,11 @@
 
 不做静默降级的形状（一律 fail-closed，宁可刷新时停下来问）：内联对象属性、`allOf`/`oneOf`/
 `anyOf`/`not`（单个 nullable `$ref` 包装除外）、`properties` 与 `additionalProperties` 同时出现、具名对象根上的 typed
-`additionalProperties`（允许任意额外键）、内联 `enum`、整数枚举
+`additionalProperties`（允许任意额外键）、path/header/cookie 参数上的内联 `enum`、整数枚举
 （契约没给成员名，臆造名字等于编造接口）、字符串枚举取值无法与 C# 成员名逐字相同
 （`JsonStringEnumConverter` 按成员名上线，改名就是改线格式）、operation 请求体/响应体根
-不是 `$ref`、以及 `in: header|cookie` 等本生成器尚未表达的 operation 参数。
-query 参数只额外支持 `style=form`、默认 explode 的可重复字符串枚举数组；其它数组形状仍拒绝产出。
+不是 `$ref`、以及 path/header/cookie 上未建模的 operation 参数 enum。
+query 参数还支持标量字符串枚举和 `style=form`、默认 explode 的可重复字符串枚举数组；其它数组形状仍拒绝产出。
 
 输出固定 UTF-8 + LF（`newline="\n"`）：Windows 上刷新与 Linux 上 CI 复跑必须逐字节相同。
 
@@ -335,6 +335,51 @@ def query_enum_array_values(parameter: dict, op_path: str, name: str) -> list[st
     return values
 
 
+def query_inline_enum_values(parameter: dict, op_path: str, name: str) -> list[str]:
+    """Validate a scalar inline query enum without dropping its allowed values."""
+    schema = parameter.get("schema") or {}
+    if parameter.get("in") != "query":
+        raise GenerationError(
+            f"operation {op_path} 的参数 {name} 不是 query 参数：拒绝生成内联枚举。")
+
+    schema_unknown = sorted(
+        key for key in schema
+        if key not in {
+            "type", "enum", "description", "example", "title",
+            "deprecated", "default", "nullable",
+        } and not key.startswith("x-"))
+    values = schema.get("enum")
+    if schema_unknown or schema.get("type") != "string" \
+            or schema.get("nullable") is True \
+            or not isinstance(values, list) \
+            or not values \
+            or any(not isinstance(value, str) or not value for value in values) \
+            or len(values) != len(set(values)):
+        raise GenerationError(
+            f"operation {op_path} 的参数 {name} 只支持非空且唯一的标量字符串 enum：拒绝产出。")
+
+    for annotation in ("example", "default"):
+        if annotation in schema and (
+                not isinstance(schema[annotation], str) or schema[annotation] not in values):
+            raise GenerationError(
+                f"operation {op_path} 的参数 {name} 的 {annotation} 不属于 enum：拒绝产出。")
+
+    if parameter.get("style") not in (None, "form") \
+            or parameter.get("explode") is False \
+            or parameter.get("allowReserved") is True:
+        raise GenerationError(
+            f"operation {op_path} 的参数 {name} 使用了未建模的 query 序列化规则：拒绝产出。")
+    return values
+
+
+def query_enum_values(parameter: dict, op_path: str, name: str,
+                      contract: dict | None) -> list[str]:
+    schema = parameter.get("schema") or {}
+    if schema.get("$ref") is not None:
+        return query_enum_reference(parameter, op_path, name, contract)[1]
+    return query_inline_enum_values(parameter, op_path, name)
+
+
 def validate_parameter_schema(parameter: dict, op_path: str, name: str,
                               contract: dict | None = None,
                               allow_query_enum_ref: bool = False,
@@ -348,6 +393,9 @@ def validate_parameter_schema(parameter: dict, op_path: str, name: str,
                 f"operation {op_path} 的参数 {name} 是数组：只有 query 的字符串枚举数组已建模。")
         query_enum_array_values(parameter, op_path, name)
         return "System.Collections.Generic.IReadOnlyList<string>", "enum-array"
+    if "enum" in schema:
+        query_inline_enum_values(parameter, op_path, name)
+        return "string", "enum"
     allowed_keys = {"$ref", "type", "format", "description", "example", "title", "deprecated", "default", "nullable"}
     unknown = sorted(key for key in schema if key not in allowed_keys and not key.startswith("x-"))
     if unknown:
@@ -1220,7 +1268,7 @@ def operation_metadata(entry: dict, contract: dict) -> dict:
             route_kinds.append((name, shape))
         elif parameter.get("in") == "query":
             if shape == "enum":
-                allowed_values = query_enum_reference(parameter, full_path, name, contract)[1]
+                allowed_values = query_enum_values(parameter, full_path, name, contract)
             elif shape == "enum-array":
                 allowed_values = query_enum_array_values(parameter, full_path, name)
             else:

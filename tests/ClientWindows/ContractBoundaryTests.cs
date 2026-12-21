@@ -579,6 +579,15 @@ public class ContractBoundaryBehaviorTests
                 ("status", "IN-PROCESS")));
         Assert.Throws<ArgumentException>(() => tasks.ResolveQuery(("status", "needs-action")));
         Assert.Throws<ArgumentException>(() => tasks.ResolveQuery(("page", "1"), ("page", "2")));
+
+        var taskSort = Assert.Single(
+            tasks.QueryParameters, parameter => parameter.Name == "sortBy");
+        Assert.Equal("enum", taskSort.Kind);
+        Assert.Equal(new[] { "due", "priority" }, taskSort.AllowedValues);
+        Assert.Equal("?sortBy=priority", tasks.ResolveQuery(("sortBy", "priority")));
+        Assert.Throws<ArgumentException>(() => tasks.ResolveQuery(("sortBy", "recent")));
+        Assert.Throws<ArgumentException>(() => tasks.ResolveQuery(
+            ("sortBy", "due"), ("sortBy", "priority")));
     }
 
     [Fact]

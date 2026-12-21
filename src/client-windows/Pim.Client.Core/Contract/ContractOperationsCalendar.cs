@@ -38,7 +38,7 @@ public sealed partial class ContractOperation
     public static readonly ContractOperation GetTasks =
         new(ContractRequests.GetTasks.Method, ContractRequests.GetTasks.Path, "calendar/tasks",
             new ContractHeader[] {  },
-            new ContractQueryParameter[] { new("inbox", "boolean", false), new("search", "plain-string", false), new("calendarId", "uuid", false), new("status", "enum-array", false, new string[] { "NEEDS-ACTION", "IN-PROCESS", "COMPLETED", "CANCELLED" }), new("priority", "int32", false), new("plannedFrom", "date-time", false), new("plannedTo", "date-time", false), new("dueFrom", "date-time", false), new("dueTo", "date-time", false), new("taskBookId", "uuid", false), new("page", "int32", false), new("pageSize", "int32", false) },
+            new ContractQueryParameter[] { new("inbox", "boolean", false), new("search", "plain-string", false), new("calendarId", "uuid", false), new("status", "enum-array", false, new string[] { "NEEDS-ACTION", "IN-PROCESS", "COMPLETED", "CANCELLED" }), new("priority", "int32", false), new("plannedFrom", "date-time", false), new("plannedTo", "date-time", false), new("dueFrom", "date-time", false), new("dueTo", "date-time", false), new("taskBookId", "uuid", false), new("withoutTaskBook", "boolean", false), new("dueToday", "boolean", false), new("plannedToday", "boolean", false), new("sortBy", "enum", false, new string[] { "due", "priority" }), new("page", "int32", false), new("pageSize", "int32", false) },
             new ContractHeader[] {  },
             null,
             new string[] { "application/json" },
