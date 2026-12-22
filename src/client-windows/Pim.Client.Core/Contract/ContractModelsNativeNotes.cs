@@ -637,6 +637,12 @@ public sealed class NoteAsrSourceDto
     /// <summary>契约字段 <c>createdAt</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
     public required System.DateTimeOffset CreatedAt { get; set; }
+    /// <summary>契约字段 <c>failedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("failedAt")]
+    public System.DateTimeOffset? FailedAt { get; set; }
+    /// <summary>契约字段 <c>failureReason</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("failureReason")]
+    public string? FailureReason { get; set; }
     /// <summary>契约字段 <c>hasConflict</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("hasConflict")]
     public required bool HasConflict { get; set; }
@@ -1439,6 +1445,12 @@ public sealed class NoteMaterialUploadDto
     /// <summary>契约字段 <c>expiresAt</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("expiresAt")]
     public required System.DateTimeOffset ExpiresAt { get; set; }
+    /// <summary>契约字段 <c>failedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("failedAt")]
+    public System.DateTimeOffset? FailedAt { get; set; }
+    /// <summary>契约字段 <c>failureReason</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("failureReason")]
+    public string? FailureReason { get; set; }
     /// <summary>契约字段 <c>files</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("files")]
     public required System.Collections.Generic.List<NoteMaterialUploadFileDto> Files { get; set; }
