@@ -101,7 +101,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.True(service.Pause());
             var recordedFiles = Directory.EnumerateFiles(
                 Path.Combine(_root, "recordings"),
-                "*.opus").ToArray();
+                "*.wav").ToArray();
             Assert.NotEmpty(recordedFiles);
 
             microphoneReady = false;
@@ -119,7 +119,7 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Equal(1, captures.CreatedCount);
             Assert.Equal(recordedFiles, Directory.EnumerateFiles(
                 Path.Combine(_root, "recordings"),
-                "*.opus").ToArray());
+                "*.wav").ToArray());
 
             microphoneReady = true;
             Assert.True(service.TryContinue());
