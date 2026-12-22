@@ -27,7 +27,24 @@ public sealed record WindowsRecordingState(
     double PeakLevel,
     string? Error,
     WindowsRecordingPhase Phase = WindowsRecordingPhase.Idle,
-    string? Notice = null);
+    string? Notice = null)
+{
+    public bool NeedsMicrophonePrivacySettings { get; init; }
+}
+
+public sealed record WindowsMicrophonePreflightResult(
+    bool IsReady,
+    string? FailureMessage = null)
+{
+    public const string DefaultFailureMessage =
+        "无法访问麦克风或未检测到录音输入设备。请在 Windows 麦克风隐私设置中允许此应用访问麦克风，\n"
+        + "并检查输入设备后返回笔记，再次点击“开始录音”。当前笔记和编辑内容仍保留。";
+
+    public static WindowsMicrophonePreflightResult Ready { get; } = new(true);
+
+    public static WindowsMicrophonePreflightResult Failure(string? message = null)
+        => new(false, string.IsNullOrWhiteSpace(message) ? DefaultFailureMessage : message);
+}
 
 public sealed record WindowsRecordingResult(
     Guid NoteId,
@@ -51,6 +68,14 @@ public interface IAudioCaptureBackend : IDisposable
 public interface IAudioCaptureBackendFactory
 {
     IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample);
+}
+
+internal interface IAudioCapturePreflight
+{
+    WindowsMicrophonePreflightResult CheckMicrophoneAvailability(
+        int sampleRate,
+        short channels,
+        short bitsPerSample);
 }
 
 public sealed class WindowsRecordingService : IAsyncDisposable
@@ -189,6 +214,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private long _restoredDataBytes;
     private int _restoredNextSegment;
     private string? _lastError;
+    private bool _needsMicrophonePrivacySettings;
     private WindowsRecordingState? _lastPublishedState;
     private Task<WindowsRecordingResult?>? _stopOperation;
     private Guid? _stopOperationRecordingId;
@@ -237,6 +263,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     internal Action<System.Diagnostics.ProcessStartInfo>? StorageManagementLauncher { get; set; }
 
+    internal Action<System.Diagnostics.ProcessStartInfo>? MicrophonePrivacyLauncher { get; set; }
+
+    internal Func<WindowsMicrophonePreflightResult>? MicrophonePreflight { get; set; }
+
     public void OpenStorageManagement()
     {
         try
@@ -256,6 +286,88 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         {
             Services.Logger.Warn($"打开存储管理失败：{ex.Message}");
         }
+    }
+
+    public void OpenMicrophonePrivacySettings()
+    {
+        try
+        {
+            var startInfo = new System.Diagnostics.ProcessStartInfo(
+                "ms-settings:privacy-microphone") { UseShellExecute = true };
+            if (MicrophonePrivacyLauncher is { } launcher)
+            {
+                launcher(startInfo);
+            }
+            else
+            {
+                using var process = System.Diagnostics.Process.Start(startInfo);
+            }
+        }
+        catch (Exception ex)
+        {
+            Services.Logger.Warn($"打开麦克风隐私设置失败：{ex.Message}");
+        }
+    }
+
+    private WindowsMicrophonePreflightResult CheckMicrophoneAvailability()
+    {
+        try
+        {
+            var result = MicrophonePreflight is { } probe
+                ? probe()
+                : _captureFactory is IAudioCapturePreflight preflight
+                    ? preflight.CheckMicrophoneAvailability(SampleRate, Channels, BitsPerSample)
+                    : WindowsMicrophonePreflightResult.Ready;
+            if (result.IsReady)
+            {
+                return WindowsMicrophonePreflightResult.Ready;
+            }
+
+            return WindowsMicrophonePreflightResult.Failure(
+                string.IsNullOrWhiteSpace(result.FailureMessage)
+                    ? WindowsMicrophonePreflightResult.DefaultFailureMessage
+                    : result.FailureMessage);
+        }
+        catch (Exception ex)
+        {
+            Services.Logger.Warn($"C18 microphone preflight failed: {ex.Message}");
+            return WindowsMicrophonePreflightResult.Failure();
+        }
+    }
+
+    private void RefuseMicrophoneStart(string message)
+    {
+        lock (_sync)
+        {
+            _needsMicrophonePrivacySettings = true;
+            _notice = message;
+            _lastError = message;
+            _phase = WindowsRecordingPhase.Idle;
+        }
+
+        Services.Logger.Warn("C18 microphone preflight refused recording start.");
+    }
+
+    private void RefuseMicrophoneContinuation(string message)
+    {
+        lock (_sync)
+        {
+            if (_recordingId is null
+                || _stopping
+                || _phase is not (WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted))
+            {
+                return;
+            }
+
+            _needsMicrophonePrivacySettings = true;
+            _suspendedForSleep = false;
+            _phase = WindowsRecordingPhase.Interrupted;
+            _notice = message;
+            _lastError = message;
+            _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+
+        Services.Logger.Warn("C18 microphone preflight refused recording continuation.");
     }
 
     private long? ProbeAvailableBytes()
@@ -419,6 +531,21 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         try
         {
             var note = await _store.LoadAsync(noteId, cancellationToken);
+            var microphone = CheckMicrophoneAvailability();
+            if (!microphone.IsReady)
+            {
+                var message = microphone.FailureMessage
+                    ?? WindowsMicrophonePreflightResult.DefaultFailureMessage;
+                RefuseMicrophoneStart(message);
+                PublishState();
+                throw new InvalidOperationException(message);
+            }
+
+            lock (_sync)
+            {
+                _needsMicrophonePrivacySettings = false;
+            }
+
             if (!EnsureSpaceForCapture("开始录音", out var refusalMessage))
             {
                 PublishState();
@@ -1163,6 +1290,21 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 }
             }
 
+            var microphone = CheckMicrophoneAvailability();
+            if (!microphone.IsReady)
+            {
+                RefuseMicrophoneContinuation(
+                    microphone.FailureMessage
+                    ?? WindowsMicrophonePreflightResult.DefaultFailureMessage);
+                PublishState();
+                return;
+            }
+
+            lock (_sync)
+            {
+                _needsMicrophonePrivacySettings = false;
+            }
+
             if (!EnsureSpaceForCapture("恢复录音", out _))
             {
                 PublishState();
@@ -1212,10 +1354,28 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 && _phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted;
         }
 
-        if (continuable && !EnsureSpaceForCapture("继续录音", out _))
+        if (continuable)
         {
-            PublishState();
-            return false;
+            var microphone = CheckMicrophoneAvailability();
+            if (!microphone.IsReady)
+            {
+                RefuseMicrophoneContinuation(
+                    microphone.FailureMessage
+                    ?? WindowsMicrophonePreflightResult.DefaultFailureMessage);
+                PublishState();
+                return false;
+            }
+
+            lock (_sync)
+            {
+                _needsMicrophonePrivacySettings = false;
+            }
+
+            if (!EnsureSpaceForCapture("继续录音", out _))
+            {
+                PublishState();
+                return false;
+            }
         }
 
         var started = false;
@@ -2124,7 +2284,13 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
         lock (_sync)
         {
-            if (_disposed || _recordingId is not null || _starting)
+            var microphoneBlockedContinuation = _needsMicrophonePrivacySettings
+                && _phase == WindowsRecordingPhase.Interrupted
+                && _capture is null
+                && _writer is null;
+            if (_disposed
+                || _starting
+                || (_recordingId is not null && !microphoneBlockedContinuation))
             {
                 return false;
             }
@@ -2157,12 +2323,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 return false;
             }
 
-            if (!EnsureSpaceForCapture("继续录音", out _))
-            {
-                PublishState();
-                return false;
-            }
-
             var materials = note.Materials
                 .Where(material => material.RecordingId == interrupted.RecordingId
                     && (material.Kind is LocalNoteMaterialKind.Recording
@@ -2191,6 +2351,33 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         / 1000.0));
             restoredDataBytes = checked(
                 restoredSamples * (Channels * (BitsPerSample / 8)));
+
+            var microphone = CheckMicrophoneAvailability();
+            if (!microphone.IsReady)
+            {
+                RefuseRestoredMicrophoneContinuation(
+                    noteId,
+                    interrupted,
+                    recordingNumber,
+                    nextSegment,
+                    restoredDataBytes,
+                    microphone.FailureMessage
+                    ?? WindowsMicrophonePreflightResult.DefaultFailureMessage);
+                PublishState();
+                return false;
+            }
+
+            lock (_sync)
+            {
+                _needsMicrophonePrivacySettings = false;
+            }
+
+            if (!EnsureSpaceForCapture("继续录音", out _))
+            {
+                PublishState();
+                return false;
+            }
+
             Directory.CreateDirectory(_recordingsRoot);
             writer = CreateRecordingWriter(
                 noteId,
@@ -2285,6 +2472,42 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _starting = false;
             }
         }
+    }
+
+    private void RefuseRestoredMicrophoneContinuation(
+        Guid noteId,
+        LocalNoteInterruptedRecording interrupted,
+        int recordingNumber,
+        int nextSegment,
+        long restoredDataBytes,
+        string message)
+    {
+        lock (_sync)
+        {
+            _capture = null;
+            _writer = null;
+            _noteId = noteId;
+            _recordingId = interrupted.RecordingId;
+            _segmentNumber = Math.Max(recordingNumber, 1);
+            _recordingSegment = Math.Max(nextSegment, 2);
+            _stopping = false;
+            _suspendedForSleep = false;
+            _preserveInterruptedStateOnEmptyStop = true;
+            _phase = WindowsRecordingPhase.Interrupted;
+            _notice = message;
+            _lastError = message;
+            _restoredDataBytes = restoredDataBytes;
+            _restoredNextSegment = Math.Max(nextSegment, 2);
+            _pendingSegments.Clear();
+            _pendingRollover = null;
+            _writerFailure = null;
+            _needsMicrophonePrivacySettings = true;
+            _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+
+        Services.Logger.Warn(
+            $"C18 microphone preflight refused restored recording continuation noteId={noteId} "
+            + $"recordingId={interrupted.RecordingId}");
     }
 
     private int FindHighestPendingRecordingSegment(Guid noteId, Guid recordingId)
@@ -3180,6 +3403,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             Interlocked.Increment(ref _captureGeneration);
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             _lastError = message;
+            _needsMicrophonePrivacySettings = false;
         }
 
         foreach (var retainedWriter in retainedWriters)
@@ -3242,7 +3466,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             BuildPeakLevelLocked(),
             _lastError,
             _phase,
-            _notice);
+            _notice)
+        {
+            NeedsMicrophonePrivacySettings = _needsMicrophonePrivacySettings,
+        };
 
     private static int CountExistingRecordingSessions(LocalNoteDocument note)
         => note.Materials
@@ -3521,10 +3748,16 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
 }
 
-internal sealed class WinMmAudioCaptureFactory : IAudioCaptureBackendFactory
+internal sealed class WinMmAudioCaptureFactory : IAudioCaptureBackendFactory, IAudioCapturePreflight
 {
     public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample) =>
         new WaveInAudioCapture(sampleRate, channels, bitsPerSample);
+
+    public WindowsMicrophonePreflightResult CheckMicrophoneAvailability(
+        int sampleRate,
+        short channels,
+        short bitsPerSample)
+        => WaveInAudioCapture.CheckMicrophoneAvailability(sampleRate, channels, bitsPerSample);
 }
 
 internal sealed class WaveInAudioCapture : IAudioCaptureBackend
@@ -3557,6 +3790,45 @@ internal sealed class WaveInAudioCapture : IAudioCaptureBackend
 
     public event Action<byte[]>? DataAvailable;
 
+    internal static WindowsMicrophonePreflightResult CheckMicrophoneAvailability(
+        int sampleRate,
+        short channels,
+        short bitsPerSample)
+    {
+        if (waveInGetNumDevs() == 0)
+        {
+            return WindowsMicrophonePreflightResult.Failure(
+                WindowsMicrophonePreflightResult.DefaultFailureMessage);
+        }
+
+        var format = CreateFormat(sampleRate, channels, bitsPerSample);
+        var handle = IntPtr.Zero;
+        try
+        {
+            var openResult = waveInOpen(
+                out handle,
+                WaveMapper,
+                ref format,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                0);
+            if (openResult != MmSysErrNoError || handle == IntPtr.Zero)
+            {
+                return WindowsMicrophonePreflightResult.Failure(
+                    WindowsMicrophonePreflightResult.DefaultFailureMessage);
+            }
+
+            return WindowsMicrophonePreflightResult.Ready;
+        }
+        finally
+        {
+            if (handle != IntPtr.Zero)
+            {
+                waveInClose(handle);
+            }
+        }
+    }
+
     public void Start()
     {
         if (waveInGetNumDevs() == 0)
@@ -3564,16 +3836,7 @@ internal sealed class WaveInAudioCapture : IAudioCaptureBackend
             throw new InvalidOperationException("未检测到录音输入设备。请连接麦克风并检查 Windows 隐私权限。");
         }
 
-        var format = new WaveFormatEx
-        {
-            wFormatTag = WaveFormatPcm,
-            nChannels = _channels,
-            nSamplesPerSec = _sampleRate,
-            nAvgBytesPerSec = _sampleRate * _channels * _bitsPerSample / 8,
-            nBlockAlign = (short)(_channels * _bitsPerSample / 8),
-            wBitsPerSample = _bitsPerSample,
-            cbSize = 0,
-        };
+        var format = CreateFormat(_sampleRate, _channels, _bitsPerSample);
         var callbackPointer = Marshal.GetFunctionPointerForDelegate(_callback);
         var openResult = waveInOpen(
             out _handle,
@@ -3732,6 +3995,21 @@ internal sealed class WaveInAudioCapture : IAudioCaptureBackend
     }
 
     private sealed record BufferState(IntPtr DataPointer, IntPtr HeaderPointer, int Length);
+
+    private static WaveFormatEx CreateFormat(
+        int sampleRate,
+        short channels,
+        short bitsPerSample)
+        => new()
+        {
+            wFormatTag = WaveFormatPcm,
+            nChannels = channels,
+            nSamplesPerSec = sampleRate,
+            nAvgBytesPerSec = sampleRate * channels * bitsPerSample / 8,
+            nBlockAlign = (short)(channels * bitsPerSample / 8),
+            wBitsPerSample = bitsPerSample,
+            cbSize = 0,
+        };
 
     private delegate void WaveInCallback(
         IntPtr handle,

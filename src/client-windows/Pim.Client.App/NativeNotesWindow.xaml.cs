@@ -5019,8 +5019,15 @@ public partial class NativeNotesWindow : Window
         }
         catch (Exception ex)
         {
-            RecordingStatusText.Text = "录音操作未完成；正文仍保留";
-            ShowFailure("主动录音失败", ex);
+            var state = _recording.CurrentState;
+            RecordingStatusText.Text = state.NeedsMicrophonePrivacySettings
+                ? state.Error ?? "麦克风预检未通过；正文仍保留"
+                : "录音操作未完成；正文仍保留";
+            ShowFailure(
+                state.NeedsMicrophonePrivacySettings
+                    ? "麦克风预检未通过；正文仍保留"
+                    : "主动录音失败",
+                ex);
         }
         finally
         {
@@ -5360,6 +5367,9 @@ public partial class NativeNotesWindow : Window
         EnsureStorageManagementButton().Visibility = IsStorageRefusal(state)
             ? Visibility.Visible
             : Visibility.Collapsed;
+        MicrophonePrivacySettingsButton.Visibility = state.NeedsMicrophonePrivacySettings
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         var otherNote = _current is not null
             && state.NoteId is { } recordingNoteId
@@ -5547,6 +5557,13 @@ public partial class NativeNotesWindow : Window
                         ?? RecordingStatusText.Text;
                     EnsureStorageManagementButton().Visibility = Visibility.Visible;
                 }
+                else if (currentState.NeedsMicrophonePrivacySettings)
+                {
+                    RecordingStatusText.Text = currentState.Error
+                        ?? currentState.Notice
+                        ?? "麦克风预检未通过；请在 Windows 麦克风隐私设置中允许访问后再次点击继续录音。";
+                    MicrophonePrivacySettingsButton.Visibility = Visibility.Visible;
+                }
                 else
                 {
                     RecordingStatusText.Text = "录音未能继续；已采集的音频仍会保留。";
@@ -5603,6 +5620,9 @@ public partial class NativeNotesWindow : Window
 
     private void OnOpenStorageManagement(object sender, RoutedEventArgs e)
         => _recording.OpenStorageManagement();
+
+    private void OnOpenMicrophonePrivacySettings(object sender, RoutedEventArgs e)
+        => _recording.OpenMicrophonePrivacySettings();
 
     private async Task ImportFilesAsync(IReadOnlyList<string> paths, LocalNoteMaterialKind kind)
     {
