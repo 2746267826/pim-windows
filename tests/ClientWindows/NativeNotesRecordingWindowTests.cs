@@ -148,7 +148,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 Click(window, "RecordingControlExpandButton");
                 Assert.Equal(Visibility.Visible, expanded.Visibility);
                 Assert.Equal(Visibility.Collapsed, collapsed.Visibility);
-                Assert.Equal(HorizontalAlignment.Right, expanded.HorizontalAlignment);
+                Assert.Equal(System.Windows.HorizontalAlignment.Right, expanded.HorizontalAlignment);
                 Assert.Equal(VerticalAlignment.Top, expanded.VerticalAlignment);
                 Assert.True(Assert.IsType<Button>(window.FindName("RecordButton")).IsVisible);
 
@@ -156,28 +156,28 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
-                Assert.Equal(HorizontalAlignment.Left, expanded.HorizontalAlignment);
+                Assert.Equal(System.Windows.HorizontalAlignment.Left, expanded.HorizontalAlignment);
                 Assert.Equal(VerticalAlignment.Bottom, expanded.VerticalAlignment);
 
                 window.Width = 1090;
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
-                Assert.Equal(HorizontalAlignment.Right, expanded.HorizontalAlignment);
+                Assert.Equal(System.Windows.HorizontalAlignment.Right, expanded.HorizontalAlignment);
                 Assert.Equal(VerticalAlignment.Top, expanded.VerticalAlignment);
 
                 Click(window, "LibraryToggleButton");
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
-                Assert.Equal(HorizontalAlignment.Left, expanded.HorizontalAlignment);
+                Assert.Equal(System.Windows.HorizontalAlignment.Left, expanded.HorizontalAlignment);
                 Assert.Equal(VerticalAlignment.Bottom, expanded.VerticalAlignment);
 
                 Click(window, "LibraryToggleButton");
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
-                Assert.Equal(HorizontalAlignment.Right, expanded.HorizontalAlignment);
+                Assert.Equal(System.Windows.HorizontalAlignment.Right, expanded.HorizontalAlignment);
                 Assert.Equal(VerticalAlignment.Top, expanded.VerticalAlignment);
 
                 Click(window, "RecordingControlCollapseButton");
