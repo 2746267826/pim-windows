@@ -370,9 +370,9 @@ public partial class NativeWorkbenchWindow : Window
         }
 
         _selectedNavigationItem = button;
-        button.Background = (Brush)FindResource("PimPrimaryBrush");
-        button.Foreground = Brushes.White;
-        button.BorderBrush = (Brush)FindResource("PimPrimaryBrush");
+        button.Background = (System.Windows.Media.Brush)FindResource("PimPrimaryBrush");
+        button.Foreground = System.Windows.Media.Brushes.White;
+        button.BorderBrush = (System.Windows.Media.Brush)FindResource("PimPrimaryBrush");
         SelectedPageText.Text = _navigationItems
             .First(item => ReferenceEquals(item.Button, button)).Label;
     }
