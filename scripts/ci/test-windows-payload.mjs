@@ -25,7 +25,7 @@ import {
 const REQUIRED_FILES = [
   'Pim.Client.App.exe',
   'OpusSharp.Core.dll',
-  'runtimes/win-x64/native/opus.dll',
+  'opus.dll',
   'KeyStats.exe',
   'fix-keystats-session.ps1',
   'ThirdPartyNotices/OpusSharp-1.6.8-LICENSE.txt',
@@ -75,11 +75,16 @@ test('missing required files fail instead of producing a green partial payload',
   const result = validateWindowsPayloadEntries(REQUIRED_FILES.filter((entry) => entry !== 'KeyStats.exe'))
   assert.ok(result.errors.some((error) => error.includes('KeyStats.exe')))
   const missingCodec = validateWindowsPayloadEntries(
-    REQUIRED_FILES.filter((entry) => entry !== 'runtimes/win-x64/native/opus.dll'),
+    REQUIRED_FILES.filter((entry) => entry !== 'opus.dll'),
   )
   assert.ok(
-    missingCodec.errors.some((error) => error.includes('runtimes/win-x64/native/opus.dll')),
+    missingCodec.errors.some((error) => error.includes('Windows Opus native library')),
   )
+  const ridScopedCodec = validateWindowsPayloadEntries([
+    ...REQUIRED_FILES.filter((entry) => entry !== 'opus.dll'),
+    'runtimes/win-x64/native/opus.dll',
+  ])
+  assert.deepEqual(ridScopedCodec.errors, [])
 })
 
 test('staging directory and ZIP both reject a retired shell payload', () => {

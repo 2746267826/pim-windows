@@ -19,7 +19,6 @@ import { inspectZip, listFilesRecursive } from './zip-writer.mjs'
 const REQUIRED_FILES = [
   'Pim.Client.App.exe',
   'OpusSharp.Core.dll',
-  'runtimes/win-x64/native/opus.dll',
   'KeyStats.exe',
   'fix-keystats-session.ps1',
   'ThirdPartyNotices/OpusSharp-1.6.8-LICENSE.txt',
@@ -31,6 +30,11 @@ const REQUIRED_FILES = [
   'browser-extension-firefox/manifest.json',
   'browser-extension-site/manifest.json',
   'browser-extension-site-firefox/manifest.json',
+]
+
+const OPUS_NATIVE_ASSET_PATHS = [
+  'opus.dll',
+  'runtimes/win-x64/native/opus.dll',
 ]
 
 const RETIRED_PAYLOAD_PATTERNS = [
@@ -65,6 +69,12 @@ export function validateWindowsPayloadEntries(entries) {
     if (!entrySet.has(required)) {
       errors.push(`missing required payload entry: ${required}`)
     }
+  }
+
+  if (!OPUS_NATIVE_ASSET_PATHS.some((assetPath) => entrySet.has(assetPath))) {
+    errors.push(
+      `missing required Windows Opus native library (expected one of: ${OPUS_NATIVE_ASSET_PATHS.join(', ')})`,
+    )
   }
 
   for (const entry of normalized) {
