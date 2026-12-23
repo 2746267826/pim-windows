@@ -802,7 +802,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     row = await WaitForUploadRowAsync(window, note.NoteId, "上传：有未上传修改", wire);
                     Assert.Equal(newer.CurrentVersionId, row.Note.CurrentVersionId);
                     Assert.Equal(newer.UpdatedAt, row.Note.UpdatedAt);
-                    await WaitForOpenedNoteAsync(window, note.NoteId);
+                    Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
                     var reopenedBundle = await new ServerNoteMaterialBundleBuilder(reopenedStore)
                         .BuildAsync(note.NoteId, version);
                     Assert.Equal(bundle.InputJson, reopenedBundle.InputJson);
@@ -1119,25 +1119,6 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
             + string.Join(", ", list.Items.OfType<NativeNoteListRow>()
                 .Select(row => $"{row.UploadStatusText} ({row.UploadErrorText})"))
             + $"；分片和完成回执：{JsonSerializer.Serialize(new { parts = wire?.Parts, completions = wire?.Completions })}");
-    }
-
-    private static async Task WaitForOpenedNoteAsync(NativeNotesWindow window, Guid noteId)
-    {
-        var saveState = Assert.IsType<TextBlock>(window.FindName("SaveStateText"));
-        for (var attempt = 0; attempt < 320; attempt++)
-        {
-            await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
-            if (window.CurrentNoteIdForTest == noteId && saveState.Text == "已加载固定版本")
-            {
-                return;
-            }
-
-            await Task.Delay(50);
-        }
-
-        throw new XunitException(
-            $"重新打开的笔记 {noteId} 未完成自动载入；当前笔记={window.CurrentNoteIdForTest}，"
-            + $"状态={saveState.Text}。");
     }
 
     private static async Task ClickUploadButtonAsync(NativeNotesWindow window, NativeNoteListRow previousRow, string label)
