@@ -492,7 +492,7 @@ public partial class NativeNotesWindow : Window
         ApplyNotesPresentation();
         if (_current is null)
         {
-            ShowEditorLoading("正在准备笔记库…", "正文、照片、手写和录音先保存在本机。");
+            ShowEditorLoading("正在准备笔记库…", string.Empty);
         }
 
         try
@@ -11305,7 +11305,7 @@ public partial class NativeNotesWindow : Window
         EditorStateTitleText.Text = "从一页空白开始";
         EditorStateTitleText.Foreground =
             (System.Windows.Media.Brush)FindResource("PimTextBrush");
-        EditorStateDetailText.Text = "新建一篇笔记，正文、照片、手写和录音都会先保存在本机。";
+        EditorStateDetailText.Text = string.Empty;
         EditorStateCreateButton.Visibility = Visibility.Visible;
         EditorStateRetryButton.Visibility = Visibility.Collapsed;
         ApplyEditorInteractionState();

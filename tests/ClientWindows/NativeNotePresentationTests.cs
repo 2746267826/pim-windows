@@ -14,6 +14,8 @@ public sealed class NativeNotePresentationTests
             noteCount: 0,
             query: null);
         Assert.Equal(NativeNoteLibraryState.Loading, loading.State);
+        Assert.Equal("正在读取笔记…", loading.Title);
+        Assert.Empty(loading.Detail);
         Assert.True(loading.ShowProgress);
         Assert.False(loading.ShowCreateAction);
 
@@ -25,6 +27,7 @@ public sealed class NativeNotePresentationTests
         Assert.Equal(NativeNoteLibraryState.EmptyLibrary, emptyLibrary.State);
         Assert.True(emptyLibrary.ShowCreateAction);
         Assert.Equal("还没有笔记", emptyLibrary.Title);
+        Assert.Empty(emptyLibrary.Detail);
 
         var emptySearch = NativeNotePresentation.Library(
             isLoading: false,

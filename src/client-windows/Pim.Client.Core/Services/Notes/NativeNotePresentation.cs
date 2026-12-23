@@ -35,8 +35,8 @@ public static class NativeNotePresentation
             var hasExistingNotes = noteCount > 0;
             return new(
                 NativeNoteLibraryState.Loading,
-                "正在读取本机笔记…",
-                "笔记与原始材料只保存在这台电脑上。",
+                "正在读取笔记…",
+                string.Empty,
                 ShowProgress: true,
                 ShowCreateAction: false,
                 ShowClearSearchAction: false,
@@ -91,7 +91,7 @@ public static class NativeNotePresentation
         return new(
             NativeNoteLibraryState.EmptyLibrary,
             "还没有笔记",
-            "新建一篇笔记，正文和录音都会先保存在本机。",
+            string.Empty,
             ShowProgress: false,
             ShowCreateAction: true,
             ShowClearSearchAction: false,
