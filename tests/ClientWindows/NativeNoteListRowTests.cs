@@ -63,6 +63,23 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
     }
 
     [Fact]
+    public void RowExposesTheExistingConciseBodyPreview()
+    {
+        wpf.Run(() =>
+        {
+            var row = new NativeNoteListRow(
+                Summary() with { Preview = "正文摘要片段" },
+                binding: null,
+                isAuthenticated: false,
+                bindingDataAvailable: true,
+                isRecording: false,
+                recordingElapsed: default);
+
+            Assert.Equal("正文摘要片段", row.PreviewText);
+        });
+    }
+
+    [Fact]
     public void ActiveRecordingAndDurationStayBoundToTheirOwnRow()
     {
         wpf.Run(() =>
