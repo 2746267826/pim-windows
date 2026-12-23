@@ -120,6 +120,64 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
         }
     }
 
+    [Fact]
+    public async Task FloatingRecordingControlMovesAndCollapsesToWaveformEntry()
+    {
+        await WithNoteEntryWindowAsync(async (window, store, recording, capture) =>
+        {
+            var note = await store.CreateAsync("悬浮录音控件");
+            window.Width = 1280;
+            Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+
+            var expanded = Assert.IsType<Border>(window.FindName("RecordingControlExpanded"));
+            var collapsed = Assert.IsType<Button>(window.FindName("RecordingControlExpandButton"));
+            var waveform = Assert.IsType<StackPanel>(
+                window.FindName("RecordingControlCompactWaveformBars"));
+            Assert.Equal(12, waveform.Children.Count);
+            Assert.Equal("悬浮录音控件", Assert.IsType<TextBlock>(
+                window.FindName("RecordingControlNoteText")).Text);
+
+            try
+            {
+                await recording.StartAsync(note.NoteId);
+                capture.Last.Emit(PcmSamples(1_600));
+                var expandedWaveform = Assert.IsType<StackPanel>(
+                    window.FindName("RecordingControlWaveformBars"));
+                Assert.Contains(expandedWaveform.Children.OfType<Border>(), bar => bar.Height > 2);
+
+                Click(window, "RecordingControlExpandButton");
+                Assert.Equal(Visibility.Visible, expanded.Visibility);
+                Assert.Equal(Visibility.Collapsed, collapsed.Visibility);
+                Assert.Equal(HorizontalAlignment.Right, expanded.HorizontalAlignment);
+                Assert.Equal(VerticalAlignment.Top, expanded.VerticalAlignment);
+                Assert.True(Assert.IsType<Button>(window.FindName("RecordButton")).IsVisible);
+
+                window.Width = 720;
+                await window.Dispatcher.InvokeAsync(
+                    window.UpdateLayout,
+                    DispatcherPriority.Render);
+                Assert.Equal(HorizontalAlignment.Left, expanded.HorizontalAlignment);
+                Assert.Equal(VerticalAlignment.Bottom, expanded.VerticalAlignment);
+
+                Click(window, "RecordingControlCollapseButton");
+                Assert.Equal(Visibility.Collapsed, expanded.Visibility);
+                Assert.Equal(Visibility.Visible, collapsed.Visibility);
+                Click(window, "RecordingControlExpandButton");
+                Assert.Equal(Visibility.Visible, expanded.Visibility);
+                await Task.Delay(TimeSpan.FromMilliseconds(5_200));
+                Assert.Equal(Visibility.Collapsed, expanded.Visibility);
+                Assert.Equal(Visibility.Visible, collapsed.Visibility);
+            }
+            finally
+            {
+                if (recording.IsRecording)
+                {
+                    await recording.StopAsync();
+                }
+            }
+        });
+    }
+
     /// <summary>
     /// A02-03：列表行必须按真实交付的 PCM 样本跨秒更新。0.6 秒样本显示
     /// 00:00；暂停后等待一秒以上仍冻结；继续并交付到累计 1.0 秒后显示 00:01。
@@ -314,6 +372,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 Assert.Same(window, Assert.Single(WpfApplication.Current.Windows.OfType<NativeNotesWindow>()));
                 Assert.Equal(secondNoteId, state.NoteId);
 
+                Click(window, "RecordingControlExpandButton");
                 var returnButton = Assert.IsType<Button>(window.FindName("ReturnToRecordingButton"));
                 Assert.True(returnButton.IsVisible);
                 Assert.Equal("返回录音：会议记录已补字", returnButton.Content);

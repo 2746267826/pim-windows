@@ -3076,6 +3076,88 @@ public sealed class WindowsRecordingServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task WaveformPeaksUseCurrentPcmAndClearAcrossPauseResumeAndStop()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("录音波形");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+
+            captures.Last.Emit(SinePcmSamples(1_600, 440, amplitude: 12_000));
+            var firstPeaks = service.CurrentState.WaveformPeaks;
+            var firstPeak = Assert.Single(firstPeaks);
+            Assert.InRange(firstPeak, 0.35, 0.37);
+
+            Assert.True(service.Pause());
+            Assert.Empty(service.CurrentState.WaveformPeaks);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+
+            Assert.True(service.TryContinue());
+            captures.Last.Emit(SinePcmSamples(1_600, 440, amplitude: 3_000));
+            var resumedPeak = Assert.Single(service.CurrentState.WaveformPeaks);
+            Assert.True(resumedPeak < firstPeak);
+            Assert.Equal(recordingId, service.CurrentState.RecordingId);
+
+            await service.StopAsync();
+            Assert.Empty(service.CurrentState.WaveformPeaks);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task RecordingActionsRejectAStaleSessionId()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("录音会话绑定");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var staleRecordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(staleRecordingId);
+            captures.Last.Emit(PcmSamples(1_600));
+            Assert.NotNull(await service.StopAsync());
+
+            await service.StartAsync(note.NoteId);
+            var currentRecordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(currentRecordingId);
+            Assert.NotEqual(staleRecordingId, currentRecordingId);
+
+            Assert.False(service.Pause(staleRecordingId));
+            Assert.Null(await service.StopSessionAsync(staleRecordingId.Value));
+            Assert.Equal(currentRecordingId, service.CurrentState.RecordingId);
+            Assert.True(service.IsRecording);
+
+            Assert.True(service.Pause(currentRecordingId));
+            Assert.False(service.TryContinue(staleRecordingId));
+            Assert.Equal(WindowsRecordingPhase.Suspended, service.CurrentState.Phase);
+            Assert.True(service.TryContinue(currentRecordingId));
+            Assert.Equal(currentRecordingId, service.CurrentState.RecordingId);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task ElapsedTracksCapturedPcmSamplesAcrossPauseAndResume()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));

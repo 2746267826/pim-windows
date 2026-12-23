@@ -30,6 +30,8 @@ public sealed record WindowsRecordingState(
     string? Notice = null)
 {
     public bool NeedsMicrophonePrivacySettings { get; init; }
+
+    public IReadOnlyList<double> WaveformPeaks { get; init; } = Array.Empty<double>();
 }
 
 public sealed record WindowsMicrophonePreflightResult(
@@ -83,6 +85,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private const int SampleRate = 16_000;
     private const short Channels = 1;
     private const short BitsPerSample = 16;
+    private const int WaveformPeakCount = 12;
     private const int MaxRecoveryManifests = 64;
     private const long MaxRecoveryAudioBytes = 1L * 1024 * 1024 * 1024;
     private readonly LocalNoteStore _store;
@@ -94,6 +97,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private readonly SemaphoreSlim _recoveryGate = new(1, 1);
     private readonly Timer _statusTimer;
     private readonly List<PendingRecordingSegment> _pendingSegments = [];
+    private readonly Queue<double> _waveformPeaks = new();
     private readonly Dictionary<string, long> _recoveryFailures =
         new(StringComparer.Ordinal);
     private long _recoveryFailureSequence;
@@ -586,6 +590,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     _restoredNextSegment = 0;
                     _pendingSegments.Clear();
                     _pendingRollover = null;
+                    _waveformPeaks.Clear();
                     _statusTimer.Change(1_000, 1_000);
                 }
 
@@ -615,13 +620,25 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     /// persisting the same PCM a second time.
     /// </summary>
     public Task<WindowsRecordingResult?> StopAsync(CancellationToken cancellationToken = default)
+        => StopSessionAsyncCore(expectedRecordingId: null, cancellationToken);
+
+    public Task<WindowsRecordingResult?> StopSessionAsync(
+        Guid expectedRecordingId,
+        CancellationToken cancellationToken = default)
+        => StopSessionAsyncCore(expectedRecordingId, cancellationToken);
+
+    private Task<WindowsRecordingResult?> StopSessionAsyncCore(
+        Guid? expectedRecordingId,
+        CancellationToken cancellationToken)
     {
         TaskCompletionSource<WindowsRecordingResult?> completion;
         Task<WindowsRecordingResult?>? inFlight;
         bool retryStoppedSession;
         lock (_sync)
         {
-            if (_recordingId is null || _noteId is null)
+            if (_recordingId is null
+                || _noteId is null
+                || expectedRecordingId is { } expected && _recordingId != expected)
             {
                 return Task.FromResult<WindowsRecordingResult?>(null);
             }
@@ -641,6 +658,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             // wake or continue cannot move the session out from under the stop.
             _stopping = true;
             _phase = WindowsRecordingPhase.Stopping;
+            _waveformPeaks.Clear();
             _notice = null;
             _lastError = null;
             _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
@@ -1135,16 +1153,18 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     public bool Suspend() => SuspendCore(systemSleep: true);
 
     /// <summary>用户在录音中途暂停；时长冻结，继续后仍属于同一条录音。</summary>
-    public bool Pause() => SuspendCore(systemSleep: false);
+    public bool Pause(Guid? expectedRecordingId = null)
+        => SuspendCore(systemSleep: false, expectedRecordingId);
 
-    private bool SuspendCore(bool systemSleep)
+    private bool SuspendCore(bool systemSleep, Guid? expectedRecordingId = null)
     {
         // A stop or wake continuation may already own the transition. Report
         // "cannot pause" without waiting for that owner; the UI calls Pause()
         // synchronously and must never block behind a device Start().
         lock (_sync)
         {
-            if (_stopping)
+            if (_stopping
+                || expectedRecordingId is { } expected && _recordingId != expected)
             {
                 return false;
             }
@@ -1162,6 +1182,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     || _capture is null
                     || _writer is null
                     || _stopping
+                    || expectedRecordingId is { } expected && _recordingId != expected
                     || _phase is not (WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed))
                 {
                     return false;
@@ -1174,6 +1195,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _writer = null;
                 _suspendedForSleep = systemSleep;
                 _phase = WindowsRecordingPhase.Suspended;
+                _waveformPeaks.Clear();
                 _notice = systemSleep
                     ? "系统睡眠，录音已暂停；唤醒后自动续接。"
                     : "录音已暂停；继续后仍属于同一条录音。";
@@ -1331,11 +1353,12 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     }
 
     /// <summary>中断后由用户手动继续，仍在同一 recordingId 下追加新段。</summary>
-    public bool TryContinue()
+    public bool TryContinue(Guid? expectedRecordingId = null)
     {
         lock (_sync)
         {
-            if (_stopping)
+            if (_stopping
+                || expectedRecordingId is { } expected && _recordingId != expected)
             {
                 return false;
             }
@@ -1349,6 +1372,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         {
             continuable = _recordingId is not null
                 && _noteId is not null
+                && (expectedRecordingId is null || _recordingId == expectedRecordingId)
                 && _capture is null
                 && !_stopping
                 && _phase is WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted;
@@ -1384,7 +1408,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             if (TryBeginContinuationLocked(
                     WindowsRecordingPhase.Recording,
                     "已手动继续录音，新内容追加到同一录音。",
-                    out var writer))
+                    out var writer,
+                    expectedRecordingId))
             {
                 try
                 {
@@ -2700,7 +2725,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private bool TryBeginContinuationLocked(
         WindowsRecordingPhase nextPhase,
         string notice,
-        out IRecordingWriter writer)
+        out IRecordingWriter writer,
+        Guid? expectedRecordingId = null)
     {
         writer = null!;
         lock (_sync)
@@ -2709,6 +2735,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 || _noteId is null
                 || _capture is not null
                 || _stopping
+                || expectedRecordingId is { } expected && _recordingId != expected
                 || _phase is not (WindowsRecordingPhase.Suspended or WindowsRecordingPhase.Interrupted))
             {
                 return false;
@@ -2794,6 +2821,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     startSourceSample: startSourceSample);
                 _writer = nextWriter;
                 _recordingSegment = nextSegment;
+                _waveformPeaks.Clear();
                 _writerFailure = null;
                 _continuationPhase = nextPhase;
                 _continuationNotice = notice;
@@ -3372,6 +3400,29 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             ? _writer?.PeakLevel ?? 0
             : 0;
 
+    private void AppendWaveformPeakLocked(byte[] pcm)
+    {
+        var sampleCount = pcm.Length / sizeof(short);
+        if (sampleCount == 0)
+        {
+            return;
+        }
+
+        var peak = 0;
+        for (var index = 0; index < sampleCount; index++)
+        {
+            var sample = BinaryPrimitives.ReadInt16LittleEndian(
+                pcm.AsSpan(index * sizeof(short), sizeof(short)));
+            peak = Math.Max(peak, Math.Abs((int)sample));
+        }
+
+        _waveformPeaks.Enqueue(peak / 32768d);
+        while (_waveformPeaks.Count > WaveformPeakCount)
+        {
+            _waveformPeaks.Dequeue();
+        }
+    }
+
     private void ResetSession(
         WindowsRecordingPhase phase,
         int segmentNumber,
@@ -3390,6 +3441,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _segmentNumber = segmentNumber;
             _recordingSegment = 0;
             _pendingSegments.Clear();
+            _waveformPeaks.Clear();
             _stopping = false;
             _suspendedForSleep = false;
             _preserveInterruptedStateOnEmptyStop = false;
@@ -3469,6 +3521,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _notice)
         {
             NeedsMicrophonePrivacySettings = _needsMicrophonePrivacySettings,
+            WaveformPeaks = _phase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed
+                ? _waveformPeaks.ToArray()
+                : Array.Empty<double>(),
         };
 
     private static int CountExistingRecordingSessions(LocalNoteDocument note)
@@ -3626,6 +3681,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     try
                     {
                         writer.Append(data);
+                        AppendWaveformPeakLocked(data);
                         while (writer.NeedsRollover)
                         {
                             var overflow = writer.TakeOverflow().ToArray();
@@ -3646,6 +3702,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                             _writer = null;
                             if (_writerFailure is not null)
                             {
+                                _waveformPeaks.Clear();
                                 return;
                             }
 
@@ -3662,6 +3719,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                             catch (Exception ex)
                             {
                                 _writerFailure = ex;
+                                _waveformPeaks.Clear();
                                 return;
                             }
 
@@ -3689,6 +3747,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                                     _writer = null;
                                     _writerFailure = ex;
                                     _pendingRollover = null;
+                                    _waveformPeaks.Clear();
                                     return;
                                 }
                             }
@@ -3703,6 +3762,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     catch (Exception ex)
                     {
                         _writerFailure = ex;
+                        _waveformPeaks.Clear();
                     }
                 }
 
@@ -3768,6 +3828,7 @@ internal sealed class WaveInAudioCapture : IAudioCaptureBackend
     private const int MmSysErrNoError = 0;
     private const int WhdrDone = 0x00000001;
     private const int BufferCount = 4;
+    private const int BufferDurationMilliseconds = 100;
 
     private readonly object _sync = new();
     private readonly int _sampleRate;
@@ -3852,7 +3913,12 @@ internal sealed class WaveInAudioCapture : IAudioCaptureBackend
 
         try
         {
-            var bytesPerBuffer = _sampleRate * _channels * _bitsPerSample / 8 / 4;
+            var bytesPerBuffer = _sampleRate
+                * _channels
+                * _bitsPerSample
+                / 8
+                * BufferDurationMilliseconds
+                / 1_000;
             for (var index = 0; index < BufferCount; index++)
             {
                 var data = Marshal.AllocHGlobal(bytesPerBuffer);
