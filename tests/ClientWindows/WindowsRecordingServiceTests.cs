@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -399,6 +400,136 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         {
             await service.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task OpusChunksKeepSampleMappingAndSha256AcrossUploadBundleAndNoteExport()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("Ogg 上传与导出");
+        var recordingId = Guid.NewGuid();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        Directory.CreateDirectory(recordingsRoot);
+        var sourceChunks = new List<(string Path, long StartSample, int Samples, string Sha256)>();
+        foreach (var (chunkIndex, startSample, sampleCount) in new[]
+                 { (1, 0L, 8_000), (2, 8_000L, 4_000) })
+        {
+            var path = Path.Combine(recordingsRoot, $"source-{chunkIndex:D6}.opus");
+            using (var writer = new OpusOggWriter(
+                       path,
+                       note.NoteId,
+                       recordingId,
+                       recordingNumber: 1,
+                       recordingSegment: 1,
+                       chunkIndex: chunkIndex,
+                       startSourceSample: startSample))
+            {
+                writer.Append(PcmSamples(sampleCount));
+                Assert.Equal(checked((long)sampleCount * sizeof(short)), writer.Complete().DataBytes);
+            }
+
+            Assert.True(RecordingRecoveryFiles.TryReadManifest(
+                path + RecordingRecoveryFiles.ManifestSuffix,
+                out var recordingManifest,
+                out var manifestError), manifestError);
+            Assert.NotNull(recordingManifest);
+            var bytes = await File.ReadAllBytesAsync(path);
+            var sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            var inspection = OpusOggInspector.Inspect(bytes);
+            Assert.True(inspection.HasEos);
+            Assert.Equal((long)sampleCount, inspection.ValidSamples);
+            Assert.Equal(startSample, recordingManifest.SourceStartSample);
+            Assert.Equal((long)sampleCount, recordingManifest.SourceSamples);
+            Assert.Equal(sha256, recordingManifest.Sha256);
+            sourceChunks.Add((path, startSample, sampleCount, sha256));
+        }
+
+        await using var firstStream = File.OpenRead(sourceChunks[0].Path);
+        await using var secondStream = File.OpenRead(sourceChunks[1].Path);
+        note = await store.AddMaterialsAsync(note.NoteId,
+        [
+            new LocalNoteMaterialInput(
+                firstStream,
+                "录音-001-c000001.opus",
+                LocalNoteMaterialKind.Recording,
+                "audio/ogg",
+                RecordingId: recordingId,
+                RecordingSegment: 1,
+                RecordingChunkIndex: 1,
+                RecordingSamples: sourceChunks[0].Samples),
+            new LocalNoteMaterialInput(
+                secondStream,
+                "录音-001-c000002.opus",
+                LocalNoteMaterialKind.RecordingSegment,
+                "audio/ogg",
+                RecordingId: recordingId,
+                RecordingSegment: 1,
+                RecordingChunkIndex: 2,
+                RecordingSamples: sourceChunks[1].Samples),
+        ]);
+
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        using var inputJson = JsonDocument.Parse(bundle.InputJson);
+        var recording = Assert.Single(
+            inputJson.RootElement.GetProperty("recordings").EnumerateArray());
+        var chunks = recording.GetProperty("chunks").EnumerateArray().ToArray();
+        Assert.Equal([8_000L, 4_000L], chunks.Select(chunk =>
+            chunk.GetProperty("samples").GetInt64()));
+        Assert.Equal([1, 1], chunks.Select(chunk => chunk.GetProperty("segment").GetInt32()));
+        Assert.Equal([1, 2], chunks.Select(chunk => chunk.GetProperty("index").GetInt32()));
+        Assert.All(chunks, chunk =>
+        {
+            Assert.Equal("opus", chunk.GetProperty("format").GetString());
+            Assert.Equal("audio/ogg", chunk.GetProperty("mimeType").GetString());
+        });
+
+        var audioFiles = bundle.Files
+            .Where(file => file.Kind == "AudioChunk")
+            .OrderBy(file => file.ChunkIndex)
+            .ToArray();
+        using var serverManifest = JsonDocument.Parse(bundle.ManifestJson);
+        var manifestAudioFiles = serverManifest.RootElement.GetProperty("files")
+            .EnumerateArray()
+            .Where(file => file.GetProperty("kind").GetString() == "AudioChunk")
+            .OrderBy(file => file.GetProperty("chunkIndex").GetInt32())
+            .ToArray();
+        Assert.Equal(2, audioFiles.Length);
+        Assert.Equal(2, manifestAudioFiles.Length);
+        Assert.Equal([8_000L, 4_000L], audioFiles.Select(file => file.Samples!.Value));
+        for (var index = 0; index < audioFiles.Length; index++)
+        {
+            var file = audioFiles[index];
+            Assert.EndsWith($"s0001-c{index + 1:D6}.opus", file.Path, StringComparison.Ordinal);
+            Assert.Equal(file.Path, manifestAudioFiles[index].GetProperty("path").GetString());
+            Assert.Equal(file.Sha256, manifestAudioFiles[index].GetProperty("sha256").GetString());
+            Assert.Equal(file.SizeBytes, manifestAudioFiles[index].GetProperty("sizeBytes").GetInt64());
+            Assert.Equal(sourceChunks[index].Sha256, file.Sha256);
+            Assert.Equal(new FileInfo(sourceChunks[index].Path).Length, file.SizeBytes);
+            using var content = file.OpenRead();
+            Assert.Equal(
+                sourceChunks[index].Sha256,
+                Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant());
+        }
+
+        var exportPath = Path.Combine(_root, "exports", "recording.zip");
+        await store.ExportAsync(note.NoteId, note.CurrentVersionId, exportPath);
+        using var archive = ZipFile.OpenRead(exportPath);
+        var exportedAudio = archive.Entries
+            .Where(entry => entry.FullName.EndsWith(".opus", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        Assert.Equal(2, exportedAudio.Length);
+        var exportedHashes = new List<string>();
+        foreach (var entry in exportedAudio)
+        {
+            await using var content = entry.Open();
+            exportedHashes.Add(
+                Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant());
+        }
+
+        Assert.Equal(
+            sourceChunks.Select(chunk => chunk.Sha256).OrderBy(sha256 => sha256, StringComparer.Ordinal),
+            exportedHashes.OrderBy(sha256 => sha256, StringComparer.Ordinal));
     }
 
     [Theory]
