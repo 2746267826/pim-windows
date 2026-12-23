@@ -125,6 +125,7 @@ jobs:
 
           dotnet publish Pim.Client.App/Pim.Client.App.csproj `
             -c Release `
+            -r win-x64 `
             -o publish/ `
             --self-contained false `
             -p:InformationalVersion=${{ steps.ver.outputs.version }} `
