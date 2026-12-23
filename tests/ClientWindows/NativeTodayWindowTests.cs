@@ -283,9 +283,10 @@ public sealed class NativeTodayWindowTests(WpfApplicationFixture wpf)
             tray,
             StringComparison.Ordinal);
         Assert.Contains("App.ShowTodayWindow()", tray, StringComparison.Ordinal);
-        Assert.Contains("Click=\"OnOpenToday\"", workbenchXaml, StringComparison.Ordinal);
+        Assert.Contains("Tag=\"Today\"", workbenchXaml, StringComparison.Ordinal);
+        Assert.Contains("Click=\"OnNavigateToPage\"", workbenchXaml, StringComparison.Ordinal);
         Assert.Contains("今日（Web 兼容）", workbenchXaml, StringComparison.Ordinal);
-        Assert.Contains("OnOpenToday", workbenchCode, StringComparison.Ordinal);
+        Assert.Contains("case \"Today\":", workbenchCode, StringComparison.Ordinal);
         Assert.Contains("App.ShowTodayWindow(this)", workbenchCode, StringComparison.Ordinal);
         Assert.Contains("App.ShowPlannerWindow(this)", workbenchCode, StringComparison.Ordinal);
         Assert.Contains(
