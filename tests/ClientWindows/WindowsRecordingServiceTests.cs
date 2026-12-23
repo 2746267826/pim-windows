@@ -191,12 +191,26 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         var note = await store.CreateAsync("重启恢复后继续录音");
         var recordingId = Guid.NewGuid();
+        var existingAudio = new byte[] { 0, 8, 0, 16, 0, 24, 0, 32 };
+        await store.AddMaterialsAsync(
+            note.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    new MemoryStream(existingAudio),
+                    "录音 4-1.wav",
+                    LocalNoteMaterialKind.Recording,
+                    "audio/wav",
+                    RecordingId: recordingId,
+                    RecordingSegment: 1,
+                    RecordingChunkIndex: 1,
+                    RecordingSamples: existingAudio.Length / sizeof(short)),
+            ]);
         await store.UpsertInterruptedRecordingAsync(
             note.NoteId,
             new LocalNoteInterruptedRecording(
                 recordingId,
                 RecordingNumber: 4,
-                NextRecordingSegment: 3,
+                NextRecordingSegment: 2,
                 InterruptedAt: DateTimeOffset.UtcNow,
                 Reason: "test restored interruption"));
         var captures = new SyntheticCaptureFactory();
@@ -228,9 +242,10 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Contains("麦克风隐私设置", blocked.Error, StringComparison.Ordinal);
             Assert.Contains(
                 states,
-                state => state.Notice?.Contains(
-                    "返回后请再次点击继续录音",
-                    StringComparison.Ordinal) == true);
+                state => state.NeedsMicrophonePrivacySettings
+                    && state.Notice?.Contains(
+                        "返回后请再次点击继续录音",
+                        StringComparison.Ordinal) == true);
             Assert.Equal(1, Volatile.Read(ref preflightChecks));
             Assert.Equal(0, captures.CreatedCount);
             Assert.False(Directory.Exists(recordingsRoot));
@@ -239,6 +254,15 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Contains(
                 persisted.EffectiveInterruptedRecordings,
                 interrupted => interrupted.RecordingId == recordingId);
+            var originalMaterial = Assert.Single(
+                persisted.Materials,
+                material => material.RecordingId == recordingId);
+            var originalFile = await store.ResolveMaterialFileAsync(
+                note.NoteId,
+                originalMaterial.MaterialId);
+            Assert.Equal(
+                existingAudio,
+                await File.ReadAllBytesAsync(originalFile.AbsolutePath));
 
             microphoneReady = true;
             Assert.True(service.TryContinue());
@@ -254,6 +278,16 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.DoesNotContain(
                 (await store.LoadAsync(note.NoteId)).EffectiveInterruptedRecordings,
                 interrupted => interrupted.RecordingId == recordingId);
+            var final = await store.LoadAsync(note.NoteId);
+            var retainedMaterial = Assert.Single(
+                final.Materials,
+                material => material.MaterialId == originalMaterial.MaterialId);
+            var retainedFile = await store.ResolveMaterialFileAsync(
+                note.NoteId,
+                retainedMaterial.MaterialId);
+            Assert.Equal(
+                existingAudio,
+                await File.ReadAllBytesAsync(retainedFile.AbsolutePath));
         }
         finally
         {
