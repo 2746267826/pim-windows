@@ -4,7 +4,9 @@ using System.Net.Http;
 using System.Reflection;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
@@ -33,12 +35,212 @@ public sealed class NativeWorkbenchBehaviorTests(WpfApplicationFixture wpf)
             "https://pim.example.test/quick-notes",
             WebCompatibilityLinks.BuildUrl("https://pim.example.test/api/v1/", "quick-notes"));
         Assert.Equal(
+            "https://pim.example.test/data-center",
+            WebCompatibilityLinks.BuildUrl("https://pim.example.test/api/v1", "/data-center"));
+        Assert.Equal(
             "https://pim.example.test/",
             WebCompatibilityLinks.BuildUrl("https://pim.example.test/api/v1", "/"));
         Assert.DoesNotContain(
             "token",
             WebCompatibilityLinks.BuildUrl("https://pim.example.test/api/v1", "/today"),
             StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SidebarPreferenceStorePersistsExpandedAndCollapsedState()
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(),
+            "pim-workbench-sidebar-" + Guid.NewGuid().ToString("N"));
+        var store = new WorkbenchSidebarPreferenceStore(
+            Path.Combine(root, "workspace", "sidebar.state"));
+        try
+        {
+            Assert.True(store.TryReadCollapsed(out var collapsed, out var error), error);
+            Assert.False(collapsed);
+
+            Assert.True(store.TrySaveCollapsed(true, out error), error);
+            var restoredStore = new WorkbenchSidebarPreferenceStore(
+                Path.Combine(root, "workspace", "sidebar.state"));
+            Assert.True(restoredStore.TryReadCollapsed(out collapsed, out error), error);
+            Assert.True(collapsed);
+
+            Assert.True(restoredStore.TrySaveCollapsed(false, out error), error);
+            Assert.True(store.TryReadCollapsed(out collapsed, out error), error);
+            Assert.False(collapsed);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task WorkbenchSidebarGroupsEntriesPersistsChoiceAndControlsNarrowDrawerFocus()
+    {
+        using var session = await PlannerSession.CreateAsync(
+            authenticated: false,
+            failBusinessRequests: false);
+        var root = Path.Combine(
+            Path.GetTempPath(),
+            "pim-workbench-sidebar-ui-" + Guid.NewGuid().ToString("N"));
+        var store = new WorkbenchSidebarPreferenceStore(
+            Path.Combine(root, "workspace", "sidebar.state"));
+
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                var workbench = new NativeWorkbenchWindow(
+                    session.Auth,
+                    session.Api,
+                    sidebarPreferenceStore: store);
+                try
+                {
+                    workbench.Show();
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
+                    var navigationColumn = Assert.IsType<ColumnDefinition>(
+                        workbench.FindName("NavigationColumn"));
+                    Assert.Equal(232, navigationColumn.Width.Value);
+                    var navigationItems = Assert.IsType<StackPanel>(
+                        workbench.FindName("NavigationItemsPanel"));
+                    var buttons = navigationItems.Children.OfType<WpfButton>().ToArray();
+                    Assert.Equal(16, buttons.Length);
+                    Assert.Equal(
+                        ["工作", "洞察", "收集", "治理", "系统"],
+                        navigationItems.Children
+                            .OfType<TextBlock>()
+                            .Where(header => header.Name.EndsWith(
+                                "GroupHeader",
+                                StringComparison.Ordinal))
+                            .Select(header => header.Text)
+                            .ToArray());
+                    Assert.Equal(
+                        "数据中心（Web 兼容）",
+                        AutomationProperties.GetName(
+                            Assert.IsType<WpfButton>(workbench.FindName("DataCenterButton"))));
+
+                    var toggle = Assert.IsType<WpfButton>(
+                        workbench.FindName("ToggleNavigationButton"));
+                    toggle.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                    Assert.Equal(64, navigationColumn.Width.Value);
+                    var workbenchButton = Assert.IsType<WpfButton>(
+                        workbench.FindName("WorkbenchButton"));
+                    Assert.Equal("⌂", Assert.IsType<string>(workbenchButton.Content));
+                    Assert.True(store.TryReadCollapsed(out var collapsed, out var error), error);
+                    Assert.True(collapsed);
+
+                    var restoredWorkbench = new NativeWorkbenchWindow(
+                        session.Auth,
+                        session.Api,
+                        sidebarPreferenceStore: store);
+                    try
+                    {
+                        restoredWorkbench.Show();
+                        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                        var restoredNavigationColumn = Assert.IsType<ColumnDefinition>(
+                            restoredWorkbench.FindName("NavigationColumn"));
+                        Assert.Equal(64, restoredNavigationColumn.Width.Value);
+                    }
+                    finally
+                    {
+                        restoredWorkbench.Close();
+                        workbench.Activate();
+                    }
+
+                    toggle.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                    Assert.Equal(232, navigationColumn.Width.Value);
+                    Assert.True(store.TryReadCollapsed(out collapsed, out error), error);
+                    Assert.False(collapsed);
+
+                    workbench.Width = 600;
+                    await WaitUntilAsync(
+                        () => workbench.ActualWidth is > 0 and < 640,
+                        "narrow workbench layout");
+                    Assert.Equal(0, navigationColumn.Width.Value);
+                    Assert.Equal(Visibility.Visible, workbench.OpenNavigationButton.Visibility);
+                    Assert.Equal(Visibility.Collapsed, workbench.NavigationPanel.Visibility);
+
+                    workbench.OpenNavigationButton.RaiseEvent(
+                        new RoutedEventArgs(WpfButton.ClickEvent));
+                    Assert.Equal(280, workbench.NavigationPanel.Width);
+                    Assert.Equal(Visibility.Visible, workbench.NavigationPanel.Visibility);
+                    Assert.Equal(Visibility.Visible, workbench.NavigationScrim.Visibility);
+                    Assert.Equal("工作台", Assert.IsType<string>(workbenchButton.Content));
+
+                    var lastNavigationItem = buttons[^1];
+                    Assert.True(lastNavigationItem.Focus());
+                    Assert.True(workbench.HandleNavigationKey(Key.Tab, ModifierKeys.None));
+                    Assert.True(toggle.IsKeyboardFocused);
+                    Assert.True(workbench.HandleNavigationKey(Key.Tab, ModifierKeys.Shift));
+                    Assert.True(lastNavigationItem.IsKeyboardFocused);
+
+                    Assert.True(workbench.HandleNavigationKey(Key.Escape, ModifierKeys.None));
+                    Assert.Equal(Visibility.Collapsed, workbench.NavigationPanel.Visibility);
+                    Assert.Equal(Visibility.Collapsed, workbench.NavigationScrim.Visibility);
+                    Assert.True(workbench.OpenNavigationButton.IsKeyboardFocused);
+
+                    workbench.OpenNavigationButton.RaiseEvent(
+                        new RoutedEventArgs(WpfButton.ClickEvent));
+                    var scrimArgs = new MouseButtonEventArgs(
+                        Mouse.PrimaryDevice,
+                        Environment.TickCount,
+                        MouseButton.Left)
+                    {
+                        RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+                    };
+                    workbench.NavigationScrim.RaiseEvent(scrimArgs);
+                    Assert.Equal(Visibility.Collapsed, workbench.NavigationPanel.Visibility);
+                    Assert.True(workbench.OpenNavigationButton.IsKeyboardFocused);
+
+                    workbench.OpenNavigationButton.RaiseEvent(
+                        new RoutedEventArgs(WpfButton.ClickEvent));
+                    workbenchButton.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
+                    Assert.Equal("工作台", workbench.SelectedPageText.Text);
+                    Assert.Equal(Visibility.Collapsed, workbench.NavigationPanel.Visibility);
+
+                    workbench.Width = 980;
+                    await WaitUntilAsync(
+                        () => workbench.ActualWidth >= 640,
+                        "wide workbench layout");
+                    Assert.Equal(232, navigationColumn.Width.Value);
+                    Assert.Equal(Visibility.Collapsed, workbench.OpenNavigationButton.Visibility);
+                    Assert.True(workbenchButton.IsKeyboardFocused);
+
+                    workbench.Width = 600;
+                    await WaitUntilAsync(
+                        () => workbench.ActualWidth is > 0 and < 640,
+                        "narrow layout focus restoration");
+                    Assert.True(workbench.OpenNavigationButton.IsKeyboardFocused);
+
+                    workbench.OpenNavigationButton.RaiseEvent(
+                        new RoutedEventArgs(WpfButton.ClickEvent));
+                    Assert.True(lastNavigationItem.Focus());
+                    workbench.Width = 980;
+                    await WaitUntilAsync(
+                        () => workbench.ActualWidth >= 640,
+                        "wide layout closes the open drawer");
+                    Assert.Equal(Visibility.Visible, workbench.NavigationPanel.Visibility);
+                    Assert.Equal(Visibility.Collapsed, workbench.NavigationScrim.Visibility);
+                    Assert.True(workbenchButton.IsKeyboardFocused);
+                }
+                finally
+                {
+                    workbench.Close();
+                }
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
     }
 
     [Fact]
