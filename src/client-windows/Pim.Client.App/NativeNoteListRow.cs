@@ -68,6 +68,8 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
 
     public string Title => Note.ListDisplayTitle;
 
+    public string PreviewText => Note.Preview;
+
     public string CreatedText => Presentation.CreatedText;
 
     public string UpdatedText => Presentation.UpdatedText;

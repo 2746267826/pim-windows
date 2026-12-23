@@ -252,6 +252,10 @@
                                                        FontWeight="SemiBold"
                                                        TextTrimming="CharacterEllipsis"
                                                        Foreground="{StaticResource PimTextBrush}" />
+                                            <TextBlock Text="{Binding PreviewText}" FontSize="11"
+                                                       Margin="0,2,0,0"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
                                             <TextBlock Text="{Binding CreatedText}" FontSize="11"
                                                        Margin="0,3,0,0"
                                                        Foreground="{StaticResource PimMutedTextBrush}" />

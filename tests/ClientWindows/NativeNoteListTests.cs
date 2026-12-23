@@ -629,6 +629,7 @@ public sealed class NativeNoteListTests : IDisposable
         Assert.Contains("NotesStatePanel", xaml, StringComparison.Ordinal);
         Assert.Contains("RetryNotesButton", xaml, StringComparison.Ordinal);
         Assert.Contains("{Binding Title}", notesList, StringComparison.Ordinal);
+        Assert.Contains("{Binding PreviewText}", notesList, StringComparison.Ordinal);
         Assert.Contains("{Binding CreatedText}", notesList, StringComparison.Ordinal);
         Assert.Contains("{Binding UpdatedText}", notesList, StringComparison.Ordinal);
         Assert.Contains("{Binding RecordingText}", notesList, StringComparison.Ordinal);
