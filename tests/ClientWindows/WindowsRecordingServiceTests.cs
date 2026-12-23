@@ -4781,7 +4781,8 @@ public sealed class WindowsRecordingServiceStorageUiTests(WpfApplicationFixture 
                 var continueMethod = typeof(TrayIcon).GetMethod(
                     "ContinueNoteRecording",
                     BindingFlags.Instance | BindingFlags.NonPublic)!;
-                continueMethod.Invoke(tray, null);
+                var recordingId = Assert.IsType<Guid>(recording.CurrentState.RecordingId);
+                continueMethod.Invoke(tray, new object?[] { recordingId });
 
                 var state = recording.CurrentState;
                 var text = $"{state.Notice} {state.Error}";

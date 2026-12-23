@@ -131,6 +131,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
 
             var expanded = Assert.IsType<Border>(window.FindName("RecordingControlExpanded"));
             var collapsed = Assert.IsType<Button>(window.FindName("RecordingControlExpandButton"));
+            var editorColumn = Assert.IsType<Grid>(window.FindName("EditorColumnGrid"));
             var waveform = Assert.IsType<StackPanel>(
                 window.FindName("RecordingControlCompactWaveformBars"));
             Assert.Equal(12, waveform.Children.Count);
@@ -156,29 +157,33 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
-                Assert.Equal(System.Windows.HorizontalAlignment.Left, expanded.HorizontalAlignment);
-                Assert.Equal(VerticalAlignment.Bottom, expanded.VerticalAlignment);
+                await WaitForAsync(() => editorColumn.ActualWidth < 760
+                    && expanded.HorizontalAlignment == System.Windows.HorizontalAlignment.Left
+                    && expanded.VerticalAlignment == VerticalAlignment.Bottom);
 
                 window.Width = 1090;
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
-                Assert.Equal(System.Windows.HorizontalAlignment.Right, expanded.HorizontalAlignment);
-                Assert.Equal(VerticalAlignment.Top, expanded.VerticalAlignment);
+                await WaitForAsync(() => editorColumn.ActualWidth >= 760
+                    && expanded.HorizontalAlignment == System.Windows.HorizontalAlignment.Right
+                    && expanded.VerticalAlignment == VerticalAlignment.Top);
 
                 Click(window, "LibraryToggleButton");
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
-                Assert.Equal(System.Windows.HorizontalAlignment.Left, expanded.HorizontalAlignment);
-                Assert.Equal(VerticalAlignment.Bottom, expanded.VerticalAlignment);
+                await WaitForAsync(() => editorColumn.ActualWidth < 760
+                    && expanded.HorizontalAlignment == System.Windows.HorizontalAlignment.Left
+                    && expanded.VerticalAlignment == VerticalAlignment.Bottom);
 
                 Click(window, "LibraryToggleButton");
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
-                Assert.Equal(System.Windows.HorizontalAlignment.Right, expanded.HorizontalAlignment);
-                Assert.Equal(VerticalAlignment.Top, expanded.VerticalAlignment);
+                await WaitForAsync(() => editorColumn.ActualWidth >= 760
+                    && expanded.HorizontalAlignment == System.Windows.HorizontalAlignment.Right
+                    && expanded.VerticalAlignment == VerticalAlignment.Top);
 
                 Click(window, "RecordingControlCollapseButton");
                 Assert.Equal(Visibility.Collapsed, expanded.Visibility);
@@ -407,6 +412,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                     list.Items.OfType<NativeNoteListRow>(), row => row.Note.NoteId == secondNoteId);
                 await WaitForAsync(() => state.NoteId == secondNoteId
                     && saveState.Text == "已加载固定版本");
+                menu.Show(0, 0);
                 returnToRecording.PerformClick();
                 await WaitForAsync(() => state.NoteId == recordingNoteId
                     && saveState.Text == "已加载固定版本");
@@ -779,6 +785,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             var openedIds = new List<Guid>();
             try
             {
+                menu.Show(0, 0);
                 returnToRecording.PerformClick();
                 pendingWindow = Assert.Single(WpfApplication.Current.Windows.OfType<NativeNotesWindow>());
                 state = Assert.IsType<NativeNoteWindowState>(pendingWindow.DataContext);
