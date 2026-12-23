@@ -159,6 +159,27 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 Assert.Equal(HorizontalAlignment.Left, expanded.HorizontalAlignment);
                 Assert.Equal(VerticalAlignment.Bottom, expanded.VerticalAlignment);
 
+                window.Width = 1090;
+                await window.Dispatcher.InvokeAsync(
+                    window.UpdateLayout,
+                    DispatcherPriority.Render);
+                Assert.Equal(HorizontalAlignment.Right, expanded.HorizontalAlignment);
+                Assert.Equal(VerticalAlignment.Top, expanded.VerticalAlignment);
+
+                Click(window, "LibraryToggleButton");
+                await window.Dispatcher.InvokeAsync(
+                    window.UpdateLayout,
+                    DispatcherPriority.Render);
+                Assert.Equal(HorizontalAlignment.Left, expanded.HorizontalAlignment);
+                Assert.Equal(VerticalAlignment.Bottom, expanded.VerticalAlignment);
+
+                Click(window, "LibraryToggleButton");
+                await window.Dispatcher.InvokeAsync(
+                    window.UpdateLayout,
+                    DispatcherPriority.Render);
+                Assert.Equal(HorizontalAlignment.Right, expanded.HorizontalAlignment);
+                Assert.Equal(VerticalAlignment.Top, expanded.VerticalAlignment);
+
                 Click(window, "RecordingControlCollapseButton");
                 Assert.Equal(Visibility.Collapsed, expanded.Visibility);
                 Assert.Equal(Visibility.Visible, collapsed.Visibility);

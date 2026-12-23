@@ -509,7 +509,8 @@
                         <ColumnDefinition x:Name="CloudColumn" Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <Grid x:Name="EditorColumnGrid" Grid.Column="0">
+                    <Grid x:Name="EditorColumnGrid" Grid.Column="0"
+                          SizeChanged="OnEditorColumnSizeChanged">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />

@@ -11757,24 +11757,35 @@ public partial class NativeNotesWindow : Window
         LibraryToggleButton.Content = layout.LibraryVisible ? "隐藏列表" : "笔记列表";
         CloudPanelToggleButton.Content = layout.CloudVisible ? "隐藏版本与云端" : "版本与云端";
 
-        var narrowEditor = EditorColumnGrid.ActualWidth > 0
-            ? EditorColumnGrid.ActualWidth < RecordingControlWideEditorWidth
-            : width < RecordingControlWideEditorWidth;
-        var controlHorizontalAlignment = narrowEditor
+        ApplyRecordingControlPlacement();
+    }
+
+    private void OnEditorColumnSizeChanged(object sender, SizeChangedEventArgs e)
+        => ApplyRecordingControlPlacement();
+
+    private void ApplyRecordingControlPlacement()
+    {
+        var width = EditorColumnGrid.ActualWidth > 0
+            ? EditorColumnGrid.ActualWidth
+            : RootLayoutGrid.ActualWidth > 0
+                ? RootLayoutGrid.ActualWidth
+                : Math.Max(0, Width - 36);
+        var narrowEditor = width < RecordingControlWideEditorWidth;
+        var horizontalAlignment = narrowEditor
             ? HorizontalAlignment.Left
             : HorizontalAlignment.Right;
-        var controlVerticalAlignment = narrowEditor
+        var verticalAlignment = narrowEditor
             ? VerticalAlignment.Bottom
             : VerticalAlignment.Top;
-        var controlMargin = narrowEditor
+        var margin = narrowEditor
             ? new Thickness(18, 0, 0, 18)
             : new Thickness(0, 14, 18, 0);
-        RecordingControlExpanded.HorizontalAlignment = controlHorizontalAlignment;
-        RecordingControlExpanded.VerticalAlignment = controlVerticalAlignment;
-        RecordingControlExpanded.Margin = controlMargin;
-        RecordingControlExpandButton.HorizontalAlignment = controlHorizontalAlignment;
-        RecordingControlExpandButton.VerticalAlignment = controlVerticalAlignment;
-        RecordingControlExpandButton.Margin = controlMargin;
+        RecordingControlExpanded.HorizontalAlignment = horizontalAlignment;
+        RecordingControlExpanded.VerticalAlignment = verticalAlignment;
+        RecordingControlExpanded.Margin = margin;
+        RecordingControlExpandButton.HorizontalAlignment = horizontalAlignment;
+        RecordingControlExpandButton.VerticalAlignment = verticalAlignment;
+        RecordingControlExpandButton.Margin = margin;
     }
 
     private void ShowEmptyEditor()
@@ -11965,6 +11976,7 @@ public partial class NativeNotesWindow : Window
         _recording.StateChanged -= OnRecordingStateChanged;
         _transcriptPlaybackTimer.Tick -= OnTranscriptPlaybackTimerTick;
         _recordingControlCollapseTimer.Tick -= OnRecordingControlCollapseTimerTick;
+        EditorColumnGrid.SizeChanged -= OnEditorColumnSizeChanged;
         CancelTranscriptRetries();
         StopTranscriptPlayback(deleteWave: true);
     }
