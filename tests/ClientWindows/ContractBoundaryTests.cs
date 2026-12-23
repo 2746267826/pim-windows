@@ -1633,6 +1633,12 @@ public class ContractBoundaryBehaviorTests
                 page: 2,
                 pageSize: 20),
             ExpectedQuery: "?q=%E6%A2%AF%E5%BA%A6%20%E5%AD%A6%E4%B9%A0%E7%8E%87&scope=note&match=any&sort=recent_edited&page=2&pageSize=20"),
+        new("GET", "/api/v1/search", null,
+            (api, _) => api.SearchAsync(
+                "优化方法",
+                scope: "note",
+                noteFields: "summary,tags"),
+            ExpectedQuery: "?q=%E4%BC%98%E5%8C%96%E6%96%B9%E6%B3%95&scope=note&page=1&pageSize=20&noteFields=summary%2Ctags"),
         new("GET", "/api/v1/native-notes/{noteId}/current", null,
             (api, _) => api.GetNativeNoteCurrentAsync(
                 Guid.Parse("11111111-1111-1111-1111-111111111111")),

@@ -151,13 +151,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
-    /// A04-01/02 预契约：六类内容范围必须是真实可独立勾选的窗口入口，默认
-    /// 全选。当前生成契约尚无 noteFields 时，默认全量仍可检索；部分范围必须
-    /// 明确阻断且不得发出会被误当成全量的请求；显式空范围也不得回退全量。
-    /// API #633 发布后由正式契约用例补“所选范围随请求发送”的绿证。
+    /// A04-01/02：六类内容范围必须是真实可独立勾选的窗口入口，默认全选。
+    /// 全选时按契约省略 noteFields；部分范围发送所选字段，空范围不回退全量。
     /// </summary>
     [Fact]
-    public async Task SixNoteFieldControlsDefaultToAllAndBlockPartialScopeUntilTheContractPublishes()
+    public async Task SixNoteFieldControlsDefaultToAllAndSendSelectedScope()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         await store.EnsureInitializedAsync();
@@ -165,11 +163,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         var handler = new SearchHandler();
         handler.EnqueuePage(Page(
             query: "六类",
-            items: [Hit(note.NoteId, note.Title, "……六类……", ("body", "正文", 1))],
+            items: [Hit(note.NoteId, note.Title, "……六类……", ("summary", "总结", 1))],
             totalCount: 1));
         handler.EnqueuePage(Page(
             query: "六类",
-            items: [Hit(note.NoteId, note.Title, "……六类……", ("body", "正文", 1))],
+            items: [Hit(note.NoteId, note.Title, "……六类……", ("summary", "总结", 1))],
             totalCount: 1));
 
         await using var provider = Services(store, handler, () => Scope(AccountA));
@@ -215,17 +213,19 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Equal("六类", handler.SearchRequests[0].Query);
 
                     body.IsChecked = false;
-                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await PumpAsync(window, 100);
-                    Assert.Single(handler.SearchRequests);
+                    Assert.Empty(window.SearchItemsForTest);
                     Assert.Contains(
-                        "API #633",
+                        "内容范围已变化",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
-                    Assert.Contains(
-                        "未发出",
-                        window.SearchStatusForTest,
-                        StringComparison.Ordinal);
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 2);
+                    Assert.Equal(2, handler.SearchRequests.Count);
+                    Assert.Equal(
+                        "title,transcript,summary,overview,tags",
+                        handler.SearchNoteFields[1]);
+                    Assert.Single(window.SearchItemsForTest);
 
                     foreach (var control in new[]
                              {
@@ -237,7 +237,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
                     searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await PumpAsync(window, 100);
-                    Assert.Single(handler.SearchRequests);
+                    Assert.Equal(2, handler.SearchRequests.Count);
                     Assert.Contains(
                         "至少选择一类",
                         window.SearchStatusForTest,
@@ -451,12 +451,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
-    /// A04-01/02：范围变化必须立即作废已执行的全量条件。部分范围下不得从
-    /// 真实续页或重试入口重发旧全量；范围变化前已在途的旧页回执也不得覆盖
-    /// 当前范围限制提示，旧结果不得继续冒充当前范围结果。
+    /// A04-01/02：范围变化必须作废已执行的旧条件。重试不能重发旧范围，
+    /// 部分范围按所选字段发送，范围变化前的在途回执不能覆盖新条件。
     /// </summary>
     [Fact]
-    public async Task PartialScopeChangeInvalidatesLoadMoreRetryAndLateFullResponse()
+    public async Task SearchScopeChangeInvalidatesRetriesAndDiscardsLateResponses()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         await store.EnsureInitializedAsync();
@@ -472,16 +471,24 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             totalPages: 3);
         handler.EnqueuePage(firstPage);
         handler.EnqueueFailure(HttpStatusCode.ServiceUnavailable, "partial-scope-retry");
-        handler.EnqueuePage(firstPage);
+        handler.EnqueuePage(Page(
+            query: "部分范围",
+            items:
+            [
+                Hit(note.NoteId, note.Title, "……部分范围……", ("summary", "总结", 1)),
+            ],
+            totalCount: 42,
+            totalPages: 3));
         var releaseLatePage = handler.EnqueueHeldPage(Page(
             query: "部分范围",
             page: 2,
             items:
             [
-                Hit(Guid.NewGuid(), "第二页", "……部分范围……", ("body", "正文", 1)),
+                Hit(Guid.NewGuid(), "第二页", "……部分范围……", ("summary", "总结", 1)),
             ],
             totalCount: 42,
             totalPages: 3));
+        handler.EnqueuePage(firstPage);
 
         await using var provider = Services(store, handler, () => Scope(AccountA));
         var previous = SwapServices(provider);
@@ -523,11 +530,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     body.IsChecked = false;
                     await PumpAsync(window, 100);
                     Assert.Contains(
-                        "API #633",
-                        window.SearchStatusForTest,
-                        StringComparison.Ordinal);
-                    Assert.Contains(
-                        "未发出",
+                        "内容范围已变化",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
                     Assert.Empty(window.SearchItemsForTest);
@@ -540,26 +543,26 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     initialRetry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     pageRetry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await PumpAsync(window, 120);
                     Assert.Equal(blockedAt, handler.SearchRequests.Count);
                     Assert.Contains(
-                        "API #633",
+                        "内容范围已变化",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
 
-                    body.IsChecked = true;
-                    await PumpAsync(window, 50);
                     searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSettledSearchRequestsAsync(window, 3);
+                    Assert.Equal(
+                        "title,transcript,summary,overview,tags",
+                        handler.SearchNoteFields[2]);
                     Assert.Single(window.SearchItemsForTest);
                     more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await handler.HeldResponseStarted!.Task.WaitAsync(
                         TimeSpan.FromSeconds(10));
-                    body.IsChecked = false;
+                    body.IsChecked = true;
                     await PumpAsync(window, 80);
                     Assert.Contains(
-                        "API #633",
+                        "内容范围已变化",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
                     releaseLatePage.TrySetResult();
@@ -570,7 +573,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.Empty(window.SearchResultRowIdsForTest);
                     Assert.Equal(0, results.Items.Count);
                     Assert.Contains(
-                        "API #633",
+                        "内容范围已变化",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
                     Assert.DoesNotContain(
@@ -582,9 +585,13 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     initialRetry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     pageRetry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await PumpAsync(window, 120);
                     Assert.Equal(lateBlockedAt, handler.SearchRequests.Count);
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 5);
+                    Assert.Equal(5, handler.SearchRequests.Count);
+                    Assert.Equal(string.Empty, handler.SearchNoteFields[4]);
+                    Assert.Single(window.SearchItemsForTest);
                 }
                 finally
                 {

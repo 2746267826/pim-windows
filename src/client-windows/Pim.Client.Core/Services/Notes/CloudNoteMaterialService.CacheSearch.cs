@@ -40,8 +40,10 @@ public sealed partial class CloudNoteMaterialService
         string sort = "relevance",
         int page = 1,
         int pageSize = 20,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? noteFields = null)
     {
+        ValidateSearchNoteFields(noteFields);
         using var operation = BeginOperation();
         var local = await _store.SearchCloudCacheAsync(
                 operation.Account.ServerUrl,
@@ -51,7 +53,8 @@ public sealed partial class CloudNoteMaterialService
                 sort,
                 page,
                 pageSize,
-                cancellationToken)
+                cancellationToken: cancellationToken,
+                noteFields: noteFields)
             .ConfigureAwait(false);
         RequireOperationCurrent(operation);
         var hits = local.Hits
@@ -74,8 +77,10 @@ public sealed partial class CloudNoteMaterialService
         string query,
         string match = "all",
         string sort = "relevance",
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? noteFields = null)
     {
+        ValidateSearchNoteFields(noteFields);
         using var operation = BeginOperation();
         var local = await _store.LoadCloudPendingSearchOverlayAsync(
                 operation.Account.ServerUrl,
@@ -83,7 +88,8 @@ public sealed partial class CloudNoteMaterialService
                 query,
                 match,
                 sort,
-                cancellationToken)
+                cancellationToken: cancellationToken,
+                noteFields: noteFields)
             .ConfigureAwait(false);
         RequireOperationCurrent(operation);
         return new CloudNoteSearchOverlay(
