@@ -242,11 +242,16 @@ public class ContractBoundaryBehaviorTests
         var contract = ContractBoundaryTests.ReadLockedContract();
         var cases = OperationCases();
 
-        // 清单里的 operation 全部覆盖：少一个就说明边界与清单脱节。
+        // 每个清单 operation 至少有一个用例，一个 operation 可以有多个查询组合用例。
         var declared = DeclaredOperations();
+        var covered = cases
+            .Select(c => $"{c.Method} {c.Path}")
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(x => x, StringComparer.Ordinal)
+            .ToList();
         Assert.Equal(
             declared.OrderBy(x => x, StringComparer.Ordinal).ToList(),
-            cases.Select(c => $"{c.Method} {c.Path}").OrderBy(x => x, StringComparer.Ordinal).ToList());
+            covered);
 
         foreach (var testCase in cases)
         {
