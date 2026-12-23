@@ -1448,13 +1448,15 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
 
     internal static async Task<Window> OpenFiles(NativeWorkbenchWindow workbench)
     {
-        var group = Control<System.Windows.Controls.GroupBox>(workbench, "CollectionGroup");
-        Assert.Equal("收集", group.Header);
+        var groupHeader = Control<TextBlock>(workbench, "CollectionGroupHeader");
+        Assert.Equal("收集", groupHeader.Text);
+        var navigationItems = Control<System.Windows.Controls.StackPanel>(workbench, "NavigationItemsPanel");
         var entry = Control<Button>(workbench, "FilesButton");
-        DependencyObject? ancestor = LogicalTreeHelper.GetParent(entry);
-        while (ancestor is not null && ancestor is not System.Windows.Controls.GroupBox)
-            ancestor = LogicalTreeHelper.GetParent(ancestor);
-        Assert.Same(group, ancestor);
+        Assert.Same(navigationItems, LogicalTreeHelper.GetParent(groupHeader));
+        Assert.Same(navigationItems, LogicalTreeHelper.GetParent(entry));
+        Assert.True(
+            navigationItems.Children.IndexOf(groupHeader)
+                < navigationItems.Children.IndexOf(entry));
         Assert.Equal("文件", entry.Content);
         await ClickAsync(workbench, "FilesButton");
         await WaitUntil(() => workbench.OwnedWindows.Count == 1, "工作台文件窗口");
