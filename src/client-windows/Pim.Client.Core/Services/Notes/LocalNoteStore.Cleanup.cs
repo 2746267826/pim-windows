@@ -494,6 +494,7 @@ public sealed partial class LocalNoteStore
         try
         {
             EnsureDirectoriesLocked();
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
             var version = await LoadVersionLockedAsync(
                 noteId,
                 versionId,
