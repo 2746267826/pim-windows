@@ -257,7 +257,10 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
             "versions",
             currentVersionId.ToString("N") + ".json");
 
-        await using var firstProvider = Services(store, handler);
+        await using var firstProvider = Services(
+            store,
+            handler,
+            automaticCleanupEnabled: false);
         var reopenedStore = new LocalNoteStore(storeRoot);
         var reopenedHandler = new UploadHandler(bundle);
         reopenedHandler.EnqueueBegin(() => Task.FromResult(
@@ -270,7 +273,8 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
             })));
         await using var reopenedProvider = Services(
             reopenedStore,
-            reopenedHandler);
+            reopenedHandler,
+            automaticCleanupEnabled: false);
 
         var noteJsonBefore = await File.ReadAllTextAsync(notePath);
         var fixedVersionJsonBefore = await File.ReadAllTextAsync(fixedVersionPath);
@@ -597,7 +601,10 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                 await Task.Delay(Timeout.Infinite, token);
             }
         };
-        await using var provider = Services(store, first);
+        await using var provider = Services(
+            store,
+            first,
+            automaticCleanupEnabled: false);
         var previous = SwapServices(provider);
         LocalNoteCloudBinding? paused = null;
         try
@@ -688,7 +695,10 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
             {
                 Code = 0, Data = partial, Message = "ok", Timestamp = DateTimeOffset.UtcNow,
             })));
-            await using var reopenedProvider = Services(reopenedStore, reopenedHandler);
+            await using var reopenedProvider = Services(
+                reopenedStore,
+                reopenedHandler,
+                automaticCleanupEnabled: false);
             SwapServices(reopenedProvider);
             await wpf.RunAsync(async () =>
             {
@@ -734,7 +744,10 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         }
     }
 
-    private ServiceProvider Services(LocalNoteStore store, UploadHandler handler)
+    private ServiceProvider Services(
+        LocalNoteStore store,
+        UploadHandler handler,
+        bool automaticCleanupEnabled = true)
     {
         var api = new ApiClient(() => handler);
         api.SetAccessToken("synthetic-test-token");
@@ -742,13 +755,30 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
             store,
             new NoopCaptureFactory(),
             Path.Combine(_root, "recordings"));
-        var cloud = new CloudNoteMaterialService(api, store, () => Scope());
+        var storageSettings = automaticCleanupEnabled
+            ? null
+            : CreateDisabledStorageSettings();
+        var cloud = new CloudNoteMaterialService(
+            api,
+            store,
+            () => Scope(),
+            storageSettings: storageSettings);
         return new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
             .AddSingleton(api)
             .BuildServiceProvider();
+    }
+
+    private LocalStorageCacheSettingsStore CreateDisabledStorageSettings()
+    {
+        var path = Path.Combine(_root, "storage-cache-settings.json");
+        File.WriteAllText(
+            path,
+            JsonSerializer.Serialize(
+                new LocalStorageCacheSettings(false, DateTimeOffset.UtcNow)));
+        return new LocalStorageCacheSettingsStore(path);
     }
 
     private static CloudNoteAccountScope Scope()

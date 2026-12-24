@@ -12743,7 +12743,30 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        _current = await _store.LoadAsync(_current.NoteId);
+        var noteId = _current.NoteId;
+        _saveTimer.Stop();
+        var wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            var reloaded = await _store.LoadAsync(noteId);
+            if (_current?.NoteId != noteId)
+            {
+                return;
+            }
+
+            _current = reloaded;
+            TitleBox.Text = reloaded.Title;
+            SetDocumentFlow(reloaded.Markdown);
+            RestoreSelectedNote(reloaded.NoteId);
+            UpdateMaterials(rebuildFlow: false);
+            ShowDocument();
+        }
+        finally
+        {
+            _loading = wasLoading;
+        }
+
         ApplyEditorInteractionState();
         SaveStateText.Text = cleanup.IndexRepairPending
             ? "本机材料副本已按实际结果清理；清理索引待修复，重开或重试核对可继续"

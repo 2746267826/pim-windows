@@ -319,6 +319,10 @@ public sealed class NotePayloadCleanupTests : IDisposable
         Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, partial.Outcome);
         Assert.False(File.Exists(Path.Combine(_root, uniqueMaterial.RelativePath)));
         Assert.True(File.Exists(Path.Combine(_root, sharedMaterial.RelativePath)));
+        Assert.Equal("正文", (await store.LoadAsync(note.NoteId)).Markdown);
+        Assert.Equal(
+            "正文",
+            (await store.LoadVersionAsync(note.NoteId, note.CurrentVersionId)).Markdown);
 
         var handler = new MaterialHandler(bundle)
         {
@@ -332,6 +336,7 @@ public sealed class NotePayloadCleanupTests : IDisposable
             note.CurrentVersionId);
         Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, stillShared.Outcome);
         Assert.True(File.Exists(Path.Combine(_root, sharedMaterial.RelativePath)));
+        Assert.Equal("正文", (await store.LoadAsync(note.NoteId)).Markdown);
 
         Directory.Delete(NoteDirectory(other.NoteId), recursive: true);
         var released = await service.ReconfirmResolvedVersionAsync(
@@ -533,6 +538,7 @@ public sealed class NotePayloadCleanupTests : IDisposable
             Assert.Single(committedVersion.LastCleanup!.Materials).Outcome);
         var staleNote = await reopened.LoadAsync(note.NoteId);
         Assert.Equal(LocalNotePayloadState.Cleaned, staleNote.PayloadState);
+        Assert.Equal(note.Markdown, staleNote.Markdown);
         Assert.True(File.Exists(path));
 
         var resumed = await reopened.CleanupUploadedVersionAsync(authorization);
@@ -617,6 +623,8 @@ public sealed class NotePayloadCleanupTests : IDisposable
         var staleVersion = await store.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
         Assert.Equal(LocalNotePayloadState.Cleaned, staleNote.PayloadState);
         Assert.Equal(LocalNotePayloadState.Cleaned, staleVersion.PayloadState);
+        Assert.Equal(note.Markdown, staleNote.Markdown);
+        Assert.Equal(note.Markdown, staleVersion.Markdown);
 
         var reopened = new LocalNoteStore(_root);
         var deleteAttempts = new List<string>();
@@ -715,6 +723,8 @@ public sealed class NotePayloadCleanupTests : IDisposable
         var staleVersion = await store.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
         Assert.Equal(LocalNotePayloadState.Cleaned, staleNote.PayloadState);
         Assert.Equal(LocalNotePayloadState.PartlyCleaned, staleVersion.PayloadState);
+        Assert.Equal(note.Markdown, staleNote.Markdown);
+        Assert.Equal(note.Markdown, staleVersion.Markdown);
 
         var reopened = new LocalNoteStore(_root);
         var deleteAttempts = new List<string>();

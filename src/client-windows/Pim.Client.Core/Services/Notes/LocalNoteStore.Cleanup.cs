@@ -221,7 +221,10 @@ public sealed partial class LocalNoteStore
                 }
             }
 
-            var documentReceipt = CreateDocumentReceipt(version);
+            var documentReceipt = CreateDocumentReceipt(
+                version,
+                CanClearDocument(materialReceipts),
+                DocumentRetentionFailure(materialReceipts));
             var planned = SummarizeCleanup(
                 materialReceipts,
                 documentReceipt,
@@ -291,6 +294,10 @@ public sealed partial class LocalNoteStore
                 }
             }
 
+            var finalDocumentReceipt = CreateDocumentReceipt(
+                version,
+                CanClearDocument(materialReceipts),
+                DocumentRetentionFailure(materialReceipts));
             var final = planned;
             var finalReceipt = plannedReceipt;
             var indexRepairPending = false;
@@ -301,13 +308,13 @@ public sealed partial class LocalNoteStore
             {
                 final = SummarizeCleanup(
                     materialReceipts,
-                    documentReceipt,
+                    finalDocumentReceipt,
                     wasPartlyCleaned);
                 finalReceipt = CreateCleanupReceipt(
                     authorization,
                     materialReceipts,
-                    documentReceipt);
-                var finalVersion = documentReceipt.Outcome
+                    finalDocumentReceipt);
+                var finalVersion = finalDocumentReceipt.Outcome
                     == LocalNoteCleanupDocumentOutcome.Cleared
                     ? version with
                     {
@@ -316,7 +323,7 @@ public sealed partial class LocalNoteStore
                     }
                     : version with { };
                 var finalNote = note.CurrentVersionId == version.VersionId
-                    && documentReceipt.Outcome
+                    && finalDocumentReceipt.Outcome
                         == LocalNoteCleanupDocumentOutcome.Cleared
                     ? note with { Markdown = string.Empty }
                     : note;
@@ -1048,7 +1055,9 @@ public sealed partial class LocalNoteStore
         };
 
     private static LocalNoteCleanupDocumentReceipt CreateDocumentReceipt(
-        LocalNoteVersion version)
+        LocalNoteVersion version,
+        bool allowClear = true,
+        string? retainedFailure = null)
     {
         var originalSha = version.DocumentSha256 ?? string.Empty;
         var expectedSha = ComputeDocumentSha256(version.Title, version.Markdown ?? string.Empty);
@@ -1073,6 +1082,17 @@ public sealed partial class LocalNoteStore
             };
         }
 
+        if (!allowClear)
+        {
+            return new LocalNoteCleanupDocumentReceipt
+            {
+                Outcome = LocalNoteCleanupDocumentOutcome.OtherFailure,
+                OriginalDocumentSha256 = originalSha,
+                Failure = retainedFailure ?? "仍有材料没有安全清理，正文继续保留。",
+                Retryable = true,
+            };
+        }
+
         return new LocalNoteCleanupDocumentReceipt
         {
             Outcome = LocalNoteCleanupDocumentOutcome.Cleared,
@@ -1094,6 +1114,23 @@ public sealed partial class LocalNoteStore
             Failure = failure,
             Retryable = document.Outcome != LocalNoteCleanupDocumentOutcome.AlreadyCleared,
         };
+    }
+
+    private static bool CanClearDocument(
+        IReadOnlyList<LocalNoteCleanupMaterialReceipt> materials)
+        => materials.All(material =>
+            material.Outcome is LocalNoteCleanupMaterialOutcome.Deleted
+                or LocalNoteCleanupMaterialOutcome.AlreadyMissing);
+
+    private static string DocumentRetentionFailure(
+        IReadOnlyList<LocalNoteCleanupMaterialReceipt> materials)
+    {
+        var retained = materials.FirstOrDefault(material =>
+            material.Outcome is not LocalNoteCleanupMaterialOutcome.Deleted
+                and not LocalNoteCleanupMaterialOutcome.AlreadyMissing);
+        return retained?.Failure is { Length: > 0 } failure
+            ? "本机材料未全部安全清理，正文继续保留：" + failure
+            : "本机材料未全部安全清理，正文继续保留。";
     }
 
     private static void ValidateCleanupAuthorization(
