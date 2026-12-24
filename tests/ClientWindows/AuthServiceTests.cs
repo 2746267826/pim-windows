@@ -169,7 +169,8 @@ public class AuthServiceTests : IDisposable
         var sessionChanges = 0;
         authService.SessionChanged += () => Interlocked.Increment(ref sessionChanges);
 
-        var restore = authService.TryRestoreTokenDetailedAsync();
+        // The fake protector gates synchronously, so run the restore away from the test thread.
+        var restore = Task.Run(authService.TryRestoreTokenDetailedAsync);
         await protector.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         authService.Logout();
         Assert.Equal(1, Volatile.Read(ref sessionChanges));
@@ -199,7 +200,8 @@ public class AuthServiceTests : IDisposable
         var sessionChanges = 0;
         authService.SessionChanged += () => Interlocked.Increment(ref sessionChanges);
 
-        var restore = authService.TryRestoreTokenDetailedAsync();
+        // The fake protector gates synchronously, so run the restore away from the test thread.
+        var restore = Task.Run(authService.TryRestoreTokenDetailedAsync);
         await protector.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.True(await authService.LoginAsync(

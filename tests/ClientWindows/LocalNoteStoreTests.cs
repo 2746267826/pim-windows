@@ -59,6 +59,82 @@ public sealed class LocalNoteStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task CloudCacheSearchRestrictsMatchesToSelectedLocalFields()
+    {
+        const string serverUrl = "http://127.0.0.1:5858";
+        const string accountId = "11111111-1111-4111-8111-111111111111";
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("标题词");
+        note = await store.SaveAsync(note.NoteId, note.Title, "正文词");
+        await store.SaveCloudBindingAsync(new LocalNoteCloudBinding
+        {
+            NoteId = note.NoteId,
+            ServerUrl = serverUrl,
+            AccountId = accountId,
+            CurrentVersionId = note.CurrentVersionId,
+            LastVersionId = note.CurrentVersionId,
+            Phase = "Uploaded",
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        var titleMatch = await store.SearchCloudCacheAsync(
+            serverUrl,
+            accountId,
+            "标题词",
+            "all",
+            "relevance",
+            page: 1,
+            pageSize: 20,
+            noteFields: [NoteSearchFields.Title]);
+        var bodyMatch = await store.SearchCloudCacheAsync(
+            serverUrl,
+            accountId,
+            "正文词",
+            "all",
+            "relevance",
+            page: 1,
+            pageSize: 20,
+            noteFields: [NoteSearchFields.Body]);
+        var titleExcluded = await store.SearchCloudCacheAsync(
+            serverUrl,
+            accountId,
+            "标题词",
+            "all",
+            "relevance",
+            page: 1,
+            pageSize: 20,
+            noteFields: [NoteSearchFields.Body]);
+        var bodyExcluded = await store.SearchCloudCacheAsync(
+            serverUrl,
+            accountId,
+            "正文词",
+            "all",
+            "relevance",
+            page: 1,
+            pageSize: 20,
+            noteFields: [NoteSearchFields.Title]);
+        var serverOnlyField = await store.SearchCloudCacheAsync(
+            serverUrl,
+            accountId,
+            "标题词",
+            "all",
+            "relevance",
+            page: 1,
+            pageSize: 20,
+            noteFields: [NoteSearchFields.Summary]);
+
+        var titleHit = Assert.Single(titleMatch.Hits);
+        Assert.Equal(NoteSearchFields.Title, titleHit.MatchedFields[0]);
+        Assert.Empty(titleHit.Snippet);
+        var bodyHit = Assert.Single(bodyMatch.Hits);
+        Assert.Equal(NoteSearchFields.Body, bodyHit.MatchedFields[0]);
+        Assert.Contains("正文词", bodyHit.Snippet, StringComparison.Ordinal);
+        Assert.Empty(titleExcluded.Hits);
+        Assert.Empty(bodyExcluded.Hits);
+        Assert.Empty(serverOnlyField.Hits);
+    }
+
+    [Fact]
     public async Task FinalizeCreatesDurableCheckpointEvenWhenContentIsUnchanged()
     {
         var store = new LocalNoteStore(_root);

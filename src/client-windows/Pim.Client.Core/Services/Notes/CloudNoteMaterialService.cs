@@ -1051,20 +1051,10 @@ public sealed partial class CloudNoteMaterialService
         {
             throw new ArgumentOutOfRangeException(nameof(pageSize));
         }
-        if (noteFields is not null)
-        {
-            if (noteFields.Count == 0
-                || noteFields.Distinct(StringComparer.Ordinal).Count() != noteFields.Count
-                || noteFields.Any(field => !NoteSearchFields.All.Contains(field, StringComparer.Ordinal)))
-            {
-                throw new ArgumentException("内容范围必须是非空的六类已知字段。", nameof(noteFields));
-            }
-            if (!NoteSearchFields.IsAll(noteFields))
-            {
-                throw new NotSupportedException(
-                    "当前生成的搜索契约没有 noteFields；不能把部分内容范围静默当成全量发送。");
-            }
-        }
+        ValidateSearchNoteFields(noteFields);
+        var requestedNoteFields = noteFields is not null && !NoteSearchFields.IsAll(noteFields)
+            ? string.Join(",", noteFields)
+            : null;
 
         using var operation = BeginOperation();
         var response = await _api.SearchAsync(
@@ -1074,7 +1064,8 @@ public sealed partial class CloudNoteMaterialService
                 sort,
                 page,
                 pageSize,
-                cancellationToken)
+                ct: cancellationToken,
+                noteFields: requestedNoteFields)
             .ConfigureAwait(false)
             ?? throw new InvalidDataException("服务器没有返回笔记搜索响应。");
         RequireOperationCurrent(operation);
@@ -1161,6 +1152,17 @@ public sealed partial class CloudNoteMaterialService
             failure,
             operation.Account,
             operation.Generation);
+    }
+
+    private static void ValidateSearchNoteFields(IReadOnlyList<string>? noteFields)
+    {
+        if (noteFields is not null
+            && (noteFields.Count == 0
+                || noteFields.Distinct(StringComparer.Ordinal).Count() != noteFields.Count
+                || noteFields.Any(field => !NoteSearchFields.All.Contains(field, StringComparer.Ordinal))))
+        {
+            throw new ArgumentException("内容范围必须是非空的六类已知字段。", nameof(noteFields));
+        }
     }
 
     /// <summary>

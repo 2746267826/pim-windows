@@ -242,11 +242,16 @@ public class ContractBoundaryBehaviorTests
         var contract = ContractBoundaryTests.ReadLockedContract();
         var cases = OperationCases();
 
-        // 清单里的 operation 全部覆盖：少一个就说明边界与清单脱节。
+        // 每个清单 operation 至少有一个用例，一个 operation 可以有多个查询组合用例。
         var declared = DeclaredOperations();
+        var covered = cases
+            .Select(c => $"{c.Method} {c.Path}")
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(x => x, StringComparer.Ordinal)
+            .ToList();
         Assert.Equal(
             declared.OrderBy(x => x, StringComparer.Ordinal).ToList(),
-            cases.Select(c => $"{c.Method} {c.Path}").OrderBy(x => x, StringComparer.Ordinal).ToList());
+            covered);
 
         foreach (var testCase in cases)
         {
@@ -1633,6 +1638,12 @@ public class ContractBoundaryBehaviorTests
                 page: 2,
                 pageSize: 20),
             ExpectedQuery: "?q=%E6%A2%AF%E5%BA%A6%20%E5%AD%A6%E4%B9%A0%E7%8E%87&scope=note&match=any&sort=recent_edited&page=2&pageSize=20"),
+        new("GET", "/api/v1/search", null,
+            (api, _) => api.SearchAsync(
+                "优化方法",
+                scope: "note",
+                noteFields: "summary,tags"),
+            ExpectedQuery: "?q=%E4%BC%98%E5%8C%96%E6%96%B9%E6%B3%95&scope=note&page=1&pageSize=20&noteFields=summary%2Ctags"),
         new("GET", "/api/v1/native-notes/{noteId}/current", null,
             (api, _) => api.GetNativeNoteCurrentAsync(
                 Guid.Parse("11111111-1111-1111-1111-111111111111")),

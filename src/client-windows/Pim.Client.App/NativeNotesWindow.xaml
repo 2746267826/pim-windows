@@ -31,9 +31,8 @@
                         <TextBlock Text="我的笔记" FontSize="22" FontWeight="SemiBold"
                                    Foreground="{StaticResource PimTextBrush}" />
                     </DockPanel>
-                    <TextBlock Text="内容优先 · 离线保存 · 固定材料版本" Margin="0,4,0,12"
-                               FontSize="12" Foreground="{StaticResource PimMutedTextBrush}" />
                     <TextBox x:Name="SearchBox" Height="34" Padding="9,5"
+                             Margin="0,12,0,0"
                              VerticalContentAlignment="Center" TextChanged="OnSearchChanged"
                              ToolTip="筛选本机标题和正文" />
                     <Grid Margin="0,8,0,0">
@@ -355,12 +354,11 @@
                             <TextBlock x:Name="NotesStateIconText" Text="✎" FontSize="34"
                                        HorizontalAlignment="Center"
                                        Foreground="{StaticResource PimPrimaryBrush}" />
-                            <TextBlock x:Name="NotesStateTitleText" Text="正在读取本机笔记…"
+                            <TextBlock x:Name="NotesStateTitleText" Text="正在读取笔记…"
                                        Margin="0,8,0,0" FontSize="16" FontWeight="SemiBold"
                                        TextAlignment="Center" TextWrapping="Wrap"
                                        Foreground="{StaticResource PimTextBrush}" />
                             <TextBlock x:Name="NotesStateDetailText"
-                                       Text="笔记与原始材料只保存在这台电脑上。"
                                        Margin="0,6,0,0" FontSize="12" TextAlignment="Center"
                                        TextWrapping="Wrap"
                                        Foreground="{StaticResource PimMutedTextBrush}" />
@@ -764,7 +762,6 @@
                                        TextAlignment="Center" TextWrapping="Wrap"
                                        Foreground="{StaticResource PimTextBrush}" />
                             <TextBlock x:Name="EditorStateDetailText"
-                                       Text="正文、照片、手写和录音先保存在本机。"
                                        Margin="0,8,0,0" FontSize="13" TextAlignment="Center"
                                        TextWrapping="Wrap"
                                        Foreground="{StaticResource PimMutedTextBrush}" />

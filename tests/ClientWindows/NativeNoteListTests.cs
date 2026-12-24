@@ -317,6 +317,16 @@ public sealed class NativeNoteListTests : IDisposable
             statusFailureCount: 0);
         Assert.Equal("没有匹配的笔记。", noResults.Text);
         Assert.False(noResults.ShowRetry);
+
+        var emptyLibrary = NativeNoteListStateView.Build(
+            busy: false,
+            hasLoaded: true,
+            noteCount: 0,
+            query: null,
+            readError: null,
+            unreadableNotes: [],
+            statusFailureCount: 0);
+        Assert.Equal("还没有笔记。", emptyLibrary.Text);
     }
 
     [Fact]

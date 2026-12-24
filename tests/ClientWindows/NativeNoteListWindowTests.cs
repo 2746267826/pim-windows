@@ -74,6 +74,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     await WaitForLibraryAsync(window, () => progress.IsVisible, "首读的加载占位",
                         () => $"library={library.Visibility}, progress={progress.Visibility}, title={title.Text}");
                     Assert.Contains("正在读取", title.Text, StringComparison.Ordinal);
+                    Assert.Empty(detail.Text);
                     Assert.False(create.IsVisible);
                     Assert.False(retry.IsVisible);
                     Assert.Empty(list.Items);
@@ -101,6 +102,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     await WaitForLibraryAsync(window, () => create.IsVisible && !retry.IsVisible,
                         "重试后的空库入口");
                     Assert.Equal("还没有笔记", title.Text);
+                    Assert.Empty(detail.Text);
                     Assert.False(progress.IsVisible);
                     Assert.False(errorDetails.IsVisible);
                     Assert.Empty(list.Items);

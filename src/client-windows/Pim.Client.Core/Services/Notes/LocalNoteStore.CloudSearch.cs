@@ -35,7 +35,8 @@ public sealed partial class LocalNoteStore
         string sort,
         int page,
         int pageSize,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? noteFields = null)
     {
         if (string.IsNullOrWhiteSpace(serverUrl))
         {
@@ -75,6 +76,10 @@ public sealed partial class LocalNoteStore
         {
             throw new ArgumentException("搜索关键词不能为空。", nameof(query));
         }
+        var searchTitle = noteFields is null
+            || noteFields.Contains(NoteSearchFields.Title, StringComparer.Ordinal);
+        var searchBody = noteFields is null
+            || noteFields.Contains(NoteSearchFields.Body, StringComparer.Ordinal);
 
         await _gate.WaitAsync(cancellationToken);
         try
@@ -141,11 +146,11 @@ public sealed partial class LocalNoteStore
                     continue;
                 }
 
-                var titleMatches = MatchField(note.Title, terms, match);
-                var bodyMatches = MatchField(note.Markdown, terms, match);
+                var titleMatches = searchTitle && MatchField(note.Title, terms, match);
+                var bodyMatches = searchBody && MatchField(note.Markdown, terms, match);
                 var allTermsPresent = terms.All(term =>
-                    note.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
-                    || note.Markdown.Contains(term, StringComparison.OrdinalIgnoreCase));
+                    (searchTitle && note.Title.Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || (searchBody && note.Markdown.Contains(term, StringComparison.OrdinalIgnoreCase)));
                 if (match == "all" ? !allTermsPresent : !titleMatches && !bodyMatches)
                 {
                     continue;
@@ -171,7 +176,7 @@ public sealed partial class LocalNoteStore
                         note.NoteId,
                         serverNoteId,
                         note.Title,
-                        BuildPreview(note.Markdown),
+                        searchBody ? BuildPreview(note.Markdown) : string.Empty,
                         note.CreatedAt,
                         note.UpdatedAt,
                         isPending,
@@ -224,7 +229,8 @@ public sealed partial class LocalNoteStore
         string query,
         string match,
         string sort,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? noteFields = null)
     {
         if (string.IsNullOrWhiteSpace(serverUrl)
             || string.IsNullOrWhiteSpace(accountId))
@@ -248,6 +254,10 @@ public sealed partial class LocalNoteStore
         {
             throw new ArgumentOutOfRangeException(nameof(sort));
         }
+        var searchTitle = noteFields is null
+            || noteFields.Contains(NoteSearchFields.Title, StringComparer.Ordinal);
+        var searchBody = noteFields is null
+            || noteFields.Contains(NoteSearchFields.Body, StringComparer.Ordinal);
 
         await _gate.WaitAsync(cancellationToken);
         try
@@ -291,12 +301,15 @@ public sealed partial class LocalNoteStore
                     continue;
                 }
 
-                pendingIds.Add(serverNoteId);
-                var titleMatches = MatchField(note.Title, terms, match);
-                var bodyMatches = MatchField(note.Markdown, terms, match);
+                if (searchTitle || searchBody)
+                {
+                    pendingIds.Add(serverNoteId);
+                }
+                var titleMatches = searchTitle && MatchField(note.Title, terms, match);
+                var bodyMatches = searchBody && MatchField(note.Markdown, terms, match);
                 var allTermsPresent = terms.All(term =>
-                    note.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
-                    || note.Markdown.Contains(term, StringComparison.OrdinalIgnoreCase));
+                    (searchTitle && note.Title.Contains(term, StringComparison.OrdinalIgnoreCase))
+                    || (searchBody && note.Markdown.Contains(term, StringComparison.OrdinalIgnoreCase)));
                 if (match == "all" ? !allTermsPresent : !titleMatches && !bodyMatches)
                 {
                     continue;
@@ -316,7 +329,7 @@ public sealed partial class LocalNoteStore
                         note.NoteId,
                         serverNoteId,
                         note.Title,
-                        BuildPreview(note.Markdown),
+                        searchBody ? BuildPreview(note.Markdown) : string.Empty,
                         note.CreatedAt,
                         note.UpdatedAt,
                         true,

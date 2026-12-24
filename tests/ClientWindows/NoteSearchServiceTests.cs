@@ -357,7 +357,7 @@ public sealed class NoteSearchServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task SearchRejectsPartialNoteFieldsWithoutSendingARequest()
+    public async Task SearchWithPartialNoteFieldsSendsOnlySelectedFields()
     {
         var handler = new SearchHandler(() => Json(SearchEnvelope(
             page: 1,
@@ -369,10 +369,11 @@ public sealed class NoteSearchServiceTests : IDisposable
             new ApiClient(() => handler),
             () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountA));
 
-        await Assert.ThrowsAsync<NotSupportedException>(() =>
-            service.SearchNotesAsync("梯度", noteFields: ["title"]));
+        await service.SearchNotesAsync("梯度", noteFields: ["summary", "tags"]);
 
-        Assert.Empty(handler.Requests);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("/api/v1/search", request.AbsolutePath);
+        Assert.Contains("noteFields=summary,tags", Uri.UnescapeDataString(request.Query));
     }
 
     [Fact]
@@ -394,6 +395,7 @@ public sealed class NoteSearchServiceTests : IDisposable
 
         var request = Assert.Single(handler.Requests);
         Assert.Equal("/api/v1/search", request.AbsolutePath);
+        Assert.DoesNotContain("noteFields=", Uri.UnescapeDataString(request.Query));
         Assert.Equal("梯度", page.Query);
         Assert.Equal("all", page.Match);
         Assert.Equal("relevance", page.Sort);

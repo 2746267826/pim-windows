@@ -493,7 +493,7 @@ public partial class NativeNotesWindow : Window
         ApplyNotesPresentation();
         if (_current is null)
         {
-            ShowEditorLoading("正在准备笔记库…", "正文、照片、手写和录音先保存在本机。");
+            ShowEditorLoading("正在准备笔记库…", string.Empty);
         }
 
         try
@@ -1006,13 +1006,6 @@ public partial class NativeNotesWindow : Window
                 + "也不会按未传参数回退为全部六类。";
             return false;
         }
-        if (!NoteSearchFields.IsAll(noteFields))
-        {
-            message = "按所选内容范围检索需要搜索服务契约提供 noteFields（API #633）；"
-                + "当前部分范围未发出请求，不会把所选范围静默当成全量发送。";
-            return false;
-        }
-
         message = string.Empty;
         return true;
     }
@@ -1020,8 +1013,7 @@ public partial class NativeNotesWindow : Window
     /// <summary>
     /// A field-scope change is an execution-condition change, not just a hint.
     /// It must invalidate the criteria and request generation so a later
-    /// load-more, retry or in-flight response cannot use the previous full
-    /// condition and cannot overwrite the new scope restriction.
+    /// load-more, retry or in-flight response cannot use the previous scope.
     /// </summary>
     private void InvalidateSearchForFieldScopeChange(string message)
     {
@@ -1036,18 +1028,19 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        if (!TryGetSearchScope(out _, out var message))
+        if (!TryGetSearchScope(out var noteFields, out var message))
         {
             InvalidateSearchForFieldScopeChange(message);
             return;
         }
-        if (_noteSearch.Criteria is not null && !_noteSearch.IsLoading)
-        {
-            ServerSearchStatusText.Text = "内容范围已恢复为全部六类；重新搜索后按当前条件重判。";
-        }
-        else if (_noteSearch.Criteria is null)
+
+        if (_noteSearch.Criteria is not { } criteria)
         {
             ServerSearchStatusText.Text = DefaultServerSearchScopeText;
+        }
+        else if (!criteria.NoteFields.SequenceEqual(noteFields, StringComparer.Ordinal))
+        {
+            InvalidateSearchForFieldScopeChange("内容范围已变化；重新搜索后按当前条件重判。");
         }
     }
 
@@ -1265,7 +1258,8 @@ public partial class NativeNotesWindow : Window
             var overlay = await _cloud.GetPendingSearchOverlayAsync(
                 criteria.Query,
                 criteria.Match,
-                criteria.Sort);
+                criteria.Sort,
+                noteFields: criteria.NoteFields);
             if (!CanApplySearchRequest(request))
             {
                 return;
@@ -1422,7 +1416,8 @@ public partial class NativeNotesWindow : Window
                     criteria.Match,
                     criteria.Sort,
                     page,
-                    pageSize: 20);
+                    pageSize: 20,
+                    noteFields: criteria.NoteFields);
                 if (!CanApplySearchRequest(request))
                 {
                     return false;
@@ -1476,7 +1471,8 @@ public partial class NativeNotesWindow : Window
                 criteria.Match,
                 criteria.Sort,
                 page,
-                pageSize: 20);
+                pageSize: 20,
+                noteFields: criteria.NoteFields);
             if (!CanApplySearchRequest(request))
             {
                 return;
@@ -11318,7 +11314,7 @@ public partial class NativeNotesWindow : Window
         EditorStateTitleText.Text = "从一页空白开始";
         EditorStateTitleText.Foreground =
             (System.Windows.Media.Brush)FindResource("PimTextBrush");
-        EditorStateDetailText.Text = "新建一篇笔记，正文、照片、手写和录音都会先保存在本机。";
+        EditorStateDetailText.Text = string.Empty;
         EditorStateCreateButton.Visibility = Visibility.Visible;
         EditorStateRetryButton.Visibility = Visibility.Collapsed;
         ApplyEditorInteractionState();

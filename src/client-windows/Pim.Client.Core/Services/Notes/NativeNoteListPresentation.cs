@@ -73,7 +73,7 @@ public sealed record NativeNoteListStateView(
         {
             return new NativeNoteListStateView(
                 string.IsNullOrWhiteSpace(query)
-                    ? "还没有笔记。新建后可离线编辑、录音并保存固定版本。"
+                    ? "还没有笔记。"
                     : "没有匹配的笔记。",
                 Show: true,
                 ShowRetry: false);

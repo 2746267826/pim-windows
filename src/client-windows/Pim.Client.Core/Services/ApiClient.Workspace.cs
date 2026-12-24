@@ -11,7 +11,7 @@ namespace Pim.Client.Core.Services;
 public partial class ApiClient
 {
     /// <summary>
-    /// <c>GET /api/v1/search?q=&amp;scope=note&amp;match=&amp;sort=&amp;page=&amp;pageSize=</c>。
+    /// <c>GET /api/v1/search?q=&amp;scope=note&amp;match=&amp;sort=&amp;page=&amp;pageSize=&amp;noteFields=</c>。
     /// Matching, grouping, ordering and paging remain server-owned.
     /// </summary>
     public Task<GlobalSearchResultApiResponse?> SearchAsync(
@@ -21,7 +21,8 @@ public partial class ApiClient
         string? sort = null,
         int page = 1,
         int pageSize = 20,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? noteFields = null)
     {
         if (page < 1)
             throw new ArgumentOutOfRangeException(nameof(page));
@@ -41,6 +42,7 @@ public partial class ApiClient
                 ("sort", sort),
                 ("page", page.ToString(CultureInfo.InvariantCulture)),
                 ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)),
+                ("noteFields", noteFields),
             ]);
     }
 }
