@@ -696,6 +696,50 @@ public sealed partial class CloudNoteMaterialService
                     0);
             }
 
+            if (string.Equals(
+                    serverVersion.Upload.Phase,
+                    "Conflict",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                if (!serverVersion.Upload.HasConflict
+                    || serverVersion.Upload.IsCurrent
+                    || !Guid.TryParse(
+                        serverVersion.Upload.CurrentVersionId,
+                        out var currentVersionId)
+                    || currentVersionId == Guid.Empty)
+                {
+                    return new LocalNotePayloadCleanupResult(
+                        LocalNotePayloadCleanupOutcome.Retained,
+                        "冲突回执缺少可确认的云端当前版本；本机原件保留。",
+                        null,
+                        [],
+                        0);
+                }
+
+                var serverVersions = await LoadVersionsAsync(
+                        noteId,
+                        operation,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                var currentHead = serverVersions.FirstOrDefault(item =>
+                    string.Equals(
+                        item.VersionId,
+                        currentVersionId.ToString("D"),
+                        StringComparison.OrdinalIgnoreCase));
+                if (currentHead is null
+                    || !currentHead.IsCurrent
+                    || currentHead.HasConflict
+                    || !IsCompleteUploadPhase(currentHead.Phase))
+                {
+                    return new LocalNotePayloadCleanupResult(
+                        LocalNotePayloadCleanupOutcome.Retained,
+                        "冲突回执对应的云端当前版本尚未完成或无法确认；本机原件保留。",
+                        null,
+                        [],
+                        0);
+                }
+            }
+
             var parsed = ServerNoteMaterialRestoreParser.Parse(
                 serverVersion.InputJson,
                 serverVersion.ManifestJson);

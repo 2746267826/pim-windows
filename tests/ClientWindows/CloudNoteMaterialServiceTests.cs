@@ -234,10 +234,15 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         var handler = new NoteCloudHandler(bundle);
         var api = new ApiClient(() => handler);
         api.SetAccessToken("synthetic-test-token");
+        var storageSettings = new LocalStorageCacheSettingsStore(
+            Path.Combine(_root, "storage-cache-settings.json"));
+        await storageSettings.SaveAsync(
+            new LocalStorageCacheSettings(false, DateTimeOffset.MinValue));
         var service = new CloudNoteMaterialService(
             api,
             store,
-            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId),
+            storageSettings: storageSettings);
 
         var first = await service.UploadVersionAsync(
             note.NoteId,
@@ -313,10 +318,15 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         api.SetAccessToken("synthetic-test-token");
         // 更晚的 store 时钟模拟“同一天之后才点上传”。
         var uploadStore = new LocalNoteStore(_root, clock: () => uploadStartedAt);
+        var storageSettings = new LocalStorageCacheSettingsStore(
+            Path.Combine(_root, "storage-cache-settings.json"));
+        await storageSettings.SaveAsync(
+            new LocalStorageCacheSettings(false, DateTimeOffset.MinValue));
         var service = new CloudNoteMaterialService(
             api,
             uploadStore,
-            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId),
+            storageSettings: storageSettings);
 
         var before = DateTimeOffset.UtcNow;
         var result = await service.UploadVersionAsync(
@@ -700,10 +710,15 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         var handler = new NoteCloudHandler(firstBundle);
         var api = new ApiClient(() => handler);
         api.SetAccessToken("synthetic-test-token");
+        var storageSettings = new LocalStorageCacheSettingsStore(
+            Path.Combine(_root, "storage-cache-settings.json"));
+        await storageSettings.SaveAsync(
+            new LocalStorageCacheSettings(false, DateTimeOffset.MinValue));
         var service = new CloudNoteMaterialService(
             api,
             store,
-            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId));
+            () => new CloudNoteAccountScope("http://127.0.0.1:5858", AccountId),
+            storageSettings: storageSettings);
         var first = await service.UploadVersionAsync(
             note.NoteId,
             note.CurrentVersionId,

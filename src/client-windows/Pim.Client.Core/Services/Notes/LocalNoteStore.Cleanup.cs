@@ -62,8 +62,14 @@ public sealed partial class LocalNoteStore
             }
 
             var targetMaterials = ResolveVersionMaterials(note, version);
-            if (note.CurrentVersionId == version.VersionId
-                && !NoteMatchesVersionSnapshot(note, version))
+            var localDraftChanged = note.CurrentVersionId == version.VersionId
+                ? !NoteMatchesVersionSnapshot(note, version)
+                : await IsCurrentVersionDerivedFromLockedAsync(
+                    note.NoteId,
+                    note.CurrentVersionId,
+                    version.VersionId,
+                    cancellationToken);
+            if (localDraftChanged)
             {
                 return await RetainLockedAsync(
                     note,
@@ -943,6 +949,31 @@ public sealed partial class LocalNoteStore
         }
 
         return true;
+    }
+
+    private async Task<bool> IsCurrentVersionDerivedFromLockedAsync(
+        Guid noteId,
+        Guid currentVersionId,
+        Guid targetVersionId,
+        CancellationToken cancellationToken)
+    {
+        var visited = new HashSet<Guid>();
+        var versionId = currentVersionId;
+        while (versionId != Guid.Empty && visited.Add(versionId))
+        {
+            if (versionId == targetVersionId)
+            {
+                return true;
+            }
+
+            var version = await LoadVersionLockedAsync(
+                noteId,
+                versionId,
+                cancellationToken);
+            versionId = version.ParentVersionId ?? Guid.Empty;
+        }
+
+        return false;
     }
 
     private static bool DocumentSnapshotMatches(
