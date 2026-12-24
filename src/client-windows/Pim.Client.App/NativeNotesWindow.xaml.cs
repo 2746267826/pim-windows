@@ -11771,6 +11771,9 @@ public partial class NativeNotesWindow : Window
         CloudPanelToggleButton.Content = layout.CloudVisible ? "隐藏版本与云端" : "版本与云端";
 
         ApplyRecordingControlPlacement();
+        Dispatcher.BeginInvoke(
+            DispatcherPriority.Render,
+            new Action(ApplyRecordingControlPlacement));
     }
 
     private void OnEditorColumnSizeChanged(object sender, SizeChangedEventArgs e)

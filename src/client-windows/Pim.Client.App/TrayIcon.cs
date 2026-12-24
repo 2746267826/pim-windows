@@ -31,7 +31,6 @@ public partial class TrayIcon : IDisposable
     private System.Windows.Forms.ToolStripMenuItem? _storageManagementItem;
     private System.Windows.Forms.ToolStripMenuItem? _stopRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _recordingStatusItem;
-    private Guid? _recordingActionSessionId;
     private EndpointNotificationActionRequest? _pendingNotificationAction;
     private Func<EndpointNotificationActionRequest, CancellationToken, Task<NotificationActionRoute>>?
         _notificationRouteHandler;
@@ -208,7 +207,8 @@ public partial class TrayIcon : IDisposable
         _returnToRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "返回正在录音的笔记",
             null,
-            async (_, _) => await ReturnToRecordingNoteAsync(_recordingActionSessionId))
+            async (_, _) => await ReturnToRecordingNoteAsync(
+                _returnToRecordingItem?.Tag is Guid recordingId ? recordingId : null))
         {
             Enabled = false,
         };
@@ -221,7 +221,8 @@ public partial class TrayIcon : IDisposable
         _pauseRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "暂停笔记录音",
             null,
-            (_, _) => PauseNoteRecording(_recordingActionSessionId))
+            (_, _) => PauseNoteRecording(
+                _pauseRecordingItem?.Tag is Guid recordingId ? recordingId : null))
         {
             Enabled = false,
         };
@@ -229,7 +230,8 @@ public partial class TrayIcon : IDisposable
         _continueRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "继续笔记录音",
             null,
-            (_, _) => ContinueNoteRecording(_recordingActionSessionId))
+            (_, _) => ContinueNoteRecording(
+                _continueRecordingItem?.Tag is Guid recordingId ? recordingId : null))
         {
             Enabled = false,
         };
@@ -245,7 +247,8 @@ public partial class TrayIcon : IDisposable
         _stopRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "停止并保存本次录音",
             null,
-            async (_, _) => await StopNoteRecordingAsync(_recordingActionSessionId))
+            async (_, _) => await StopNoteRecordingAsync(
+                _stopRecordingItem?.Tag is Guid recordingId ? recordingId : null))
         {
             Enabled = false,
         };
@@ -255,9 +258,13 @@ public partial class TrayIcon : IDisposable
         menu.Opening += (_, _) =>
         {
             var recordingState = _recording?.CurrentState;
-            _recordingActionSessionId = recordingState is { IsRecording: true }
+            var recordingActionSessionId = recordingState is { IsRecording: true }
                 ? recordingState.RecordingId
                 : null;
+            _returnToRecordingItem.Tag = recordingActionSessionId;
+            _pauseRecordingItem.Tag = recordingActionSessionId;
+            _continueRecordingItem.Tag = recordingActionSessionId;
+            _stopRecordingItem.Tag = recordingActionSessionId;
 
             TrayHealthSnapshot snapshot;
             try
@@ -272,7 +279,6 @@ public partial class TrayIcon : IDisposable
 
             statusCenter.Text = $"打开状态中心（{snapshot.Label}）";
         };
-        menu.Closed += (_, _) => _recordingActionSessionId = null;
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("立即同步", null, async (_, _) => await TriggerSyncAsync());
         menu.Items.Add("Web 兼容：打开 Web 工作台", null, (_, _) => OpenWebWorkbench());

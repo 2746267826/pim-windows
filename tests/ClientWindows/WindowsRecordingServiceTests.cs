@@ -4925,14 +4925,18 @@ public sealed class WindowsRecordingServiceStorageUiTests(WpfApplicationFixture 
                 tray.ApplyRecordingState(state);
                 Assert.True(storageItem.Enabled);
 
+                storageItem.PerformClick();
+                Assert.NotNull(launched);
+                Assert.Equal("ms-settings:storagesense", launched!.FileName);
+                Assert.True(launched.UseShellExecute);
+
+                launched = null;
                 storageItem.Enabled = false;
                 continueMethod.Invoke(tray, new object?[] { Guid.NewGuid() });
                 Assert.False(storageItem.Enabled);
 
                 storageItem.PerformClick();
-                Assert.NotNull(launched);
-                Assert.Equal("ms-settings:storagesense", launched!.FileName);
-                Assert.True(launched.UseShellExecute);
+                Assert.Null(launched);
                 return Task.CompletedTask;
             });
         }
