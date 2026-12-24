@@ -565,13 +565,24 @@ public partial class TrayIcon : IDisposable
 
     private void ContinueNoteRecording(Guid? expectedRecordingId)
     {
-        if (expectedRecordingId is { } expected
-            && _recording?.TryContinue(expected) == true)
+        if (expectedRecordingId is not { } expected)
         {
             return;
         }
 
-        if (_recording?.CurrentState is { } state && IsStorageRefusal(state))
+        var recording = _recording;
+        if (recording is null || recording.CurrentState.RecordingId != expected)
+        {
+            return;
+        }
+
+        if (recording.TryContinue(expected))
+        {
+            return;
+        }
+
+        var state = recording.CurrentState;
+        if (state.RecordingId == expected && IsStorageRefusal(state))
         {
             SetRecordingMenuItemEnabled(_storageManagementItem, enabled: true);
 

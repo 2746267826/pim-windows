@@ -339,6 +339,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 using var tray = new TrayIcon();
                 using var menu = new Forms.ContextMenuStrip();
                 tray.BuildContextMenu(menu);
+                BindRecordingService(tray, recording);
                 var create = MenuItem(menu, "新建笔记");
                 var returnToRecording = MenuItem(menu, "返回正在录音的笔记");
                 Assert.False(returnToRecording.Enabled);
@@ -772,6 +773,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             using var tray = new TrayIcon();
             using var menu = new Forms.ContextMenuStrip();
             tray.BuildContextMenu(menu);
+            BindRecordingService(tray, recording);
             tray.ApplyRecordingState(paused);
             var returnToRecording = MenuItem(menu, "返回正在录音的笔记");
             var create = MenuItem(menu, "新建笔记");
@@ -1347,6 +1349,10 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
 
     private static Forms.ToolStripMenuItem MenuItem(Forms.ContextMenuStrip menu, string text)
         => Assert.Single(menu.Items.OfType<Forms.ToolStripMenuItem>(), item => item.Text == text);
+
+    private static void BindRecordingService(TrayIcon tray, WindowsRecordingService recording)
+        => typeof(TrayIcon).GetField("_recording", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(tray, recording);
 
     private static void Click(NativeNotesWindow window, string name)
         => Assert.IsType<Button>(window.FindName(name))
