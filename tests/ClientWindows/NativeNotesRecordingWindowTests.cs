@@ -132,6 +132,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             var expanded = Assert.IsType<Border>(window.FindName("RecordingControlExpanded"));
             var collapsed = Assert.IsType<Button>(window.FindName("RecordingControlExpandButton"));
             var editorColumn = Assert.IsType<Grid>(window.FindName("EditorColumnGrid"));
+            var noteLibrary = Assert.IsType<Border>(window.FindName("NoteLibraryPanel"));
             var waveform = Assert.IsType<StackPanel>(
                 window.FindName("RecordingControlCompactWaveformBars"));
             Assert.Equal(12, waveform.Children.Count);
@@ -173,14 +174,23 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
-                await WaitForAsync(() => editorColumn.ActualWidth < 760
-                    && expanded.HorizontalAlignment == System.Windows.HorizontalAlignment.Left
-                    && expanded.VerticalAlignment == VerticalAlignment.Bottom);
+                Assert.Equal(Visibility.Visible, noteLibrary.Visibility);
+                await WaitForAsync(() =>
+                {
+                    var narrowEditor = editorColumn.ActualWidth < 760;
+                    return expanded.HorizontalAlignment == (narrowEditor
+                            ? System.Windows.HorizontalAlignment.Left
+                            : System.Windows.HorizontalAlignment.Right)
+                        && expanded.VerticalAlignment == (narrowEditor
+                            ? VerticalAlignment.Bottom
+                            : VerticalAlignment.Top);
+                });
 
                 Click(window, "LibraryToggleButton");
                 await window.Dispatcher.InvokeAsync(
                     window.UpdateLayout,
                     DispatcherPriority.Render);
+                Assert.Equal(Visibility.Collapsed, noteLibrary.Visibility);
                 await WaitForAsync(() => editorColumn.ActualWidth >= 760
                     && expanded.HorizontalAlignment == System.Windows.HorizontalAlignment.Right
                     && expanded.VerticalAlignment == VerticalAlignment.Top);
