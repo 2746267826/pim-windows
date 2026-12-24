@@ -24,8 +24,14 @@ import {
 
 const REQUIRED_FILES = [
   'Pim.Client.App.exe',
+  'OpusSharp.Core.dll',
+  'opus.dll',
   'KeyStats.exe',
   'fix-keystats-session.ps1',
+  'ThirdPartyNotices/OpusSharp-1.6.8-LICENSE.txt',
+  'ThirdPartyNotices/OpusSharp.Core-1.6.1.4-LICENSE.txt',
+  'ThirdPartyNotices/OpusSharp.Natives-1.6.1.4-LICENSE.txt',
+  'ThirdPartyNotices/THIRD-PARTY-NOTICES.md',
   'VERSION',
   'browser-extension/manifest.json',
   'browser-extension-firefox/manifest.json',
@@ -68,6 +74,17 @@ for (const retired of [
 test('missing required files fail instead of producing a green partial payload', () => {
   const result = validateWindowsPayloadEntries(REQUIRED_FILES.filter((entry) => entry !== 'KeyStats.exe'))
   assert.ok(result.errors.some((error) => error.includes('KeyStats.exe')))
+  const missingCodec = validateWindowsPayloadEntries(
+    REQUIRED_FILES.filter((entry) => entry !== 'opus.dll'),
+  )
+  assert.ok(
+    missingCodec.errors.some((error) => error.includes('Windows Opus native library')),
+  )
+  const ridScopedCodec = validateWindowsPayloadEntries([
+    ...REQUIRED_FILES.filter((entry) => entry !== 'opus.dll'),
+    'runtimes/win-x64/native/opus.dll',
+  ])
+  assert.deepEqual(ridScopedCodec.errors, [])
 })
 
 test('staging directory and ZIP both reject a retired shell payload', () => {
@@ -150,7 +167,31 @@ test('unified Windows workflow starts from an empty daemon-only publish director
   const publishIndex = workflow.indexOf('dotnet publish Pim.Client.App/Pim.Client.App.csproj')
   assert.ok(resetIndex >= 0, 'publish directory reset is missing')
   assert.ok(publishIndex > resetIndex, 'daemon publish must start after the publish directory reset')
+  const publishEndIndex = workflow.indexOf('if ($LASTEXITCODE', publishIndex)
+  const publishCommand = workflow.slice(publishIndex, publishEndIndex)
+  assert.match(
+    publishCommand,
+    /-r win-x64\b/,
+    'daemon publish must select the Windows native codec asset',
+  )
   assert.match(workflow, /verify-windows-payload\.mjs/)
+})
+
+test('Windows app pins Opus packages and publishes their license notices', () => {
+  const project = readFileSync(
+    fileURLToPath(new URL('../../src/client-windows/Pim.Client.App/Pim.Client.App.csproj', import.meta.url)),
+    'utf8',
+  )
+
+  assert.ok(project.includes('<PackageReference Include="OpusSharp" Version="[1.6.8]" />'))
+  assert.ok(
+    project.includes('<PackageReference Include="OpusSharp.Core" Version="[1.6.1.4]" />'),
+  )
+  assert.ok(
+    project.includes('<PackageReference Include="OpusSharp.Natives" Version="[1.6.1.4]" />'),
+  )
+  assert.ok(project.includes('Include="ThirdPartyNotices\\*"'))
+  assert.ok(project.includes('CopyToPublishDirectory="PreserveNewest"'))
 })
 
 test('installer excludes and deletes retired shell and WebView2 payloads', () => {

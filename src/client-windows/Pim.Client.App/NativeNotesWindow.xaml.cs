@@ -394,6 +394,7 @@ public partial class NativeNotesWindow : Window
     {
         private readonly CancellationTokenSource _cts = new();
         public TaskCompletionSource Settled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsFinalizing { get; set; }
 
         public CancellationToken Token => _cts.Token;
 
@@ -787,10 +788,9 @@ public partial class NativeNotesWindow : Window
         }
         finally
         {
-            operation.Settled.TrySetResult();
-            _uploadOperations.Remove(noteId);
             try
             {
+                operation.IsFinalizing = true;
                 FindNoteRow(noteId)?.SetUploadActive(false);
                 if (!_closed)
                 {
@@ -800,6 +800,8 @@ public partial class NativeNotesWindow : Window
             }
             finally
             {
+                _uploadOperations.Remove(noteId);
+                operation.Settled.TrySetResult();
                 operation.Dispose();
             }
         }
@@ -3114,6 +3116,7 @@ public partial class NativeNotesWindow : Window
         Guid? previousNoteId,
         Func<bool>? applyGuard = null)
     {
+        await WaitForUploadSettlementAsync(summary.NoteId);
         var lease = _operations.TryBeginOperation();
         if (lease is null)
         {
@@ -4693,6 +4696,7 @@ public partial class NativeNotesWindow : Window
 
     internal async Task<bool> OpenNoteAsync(Guid noteId, bool reloadCurrent = false)
     {
+        await WaitForUploadSettlementAsync(noteId);
         var choice = ++_noteChoiceGeneration;
         var opened = false;
         try
@@ -4844,6 +4848,14 @@ public partial class NativeNotesWindow : Window
 
     private bool IsCurrentNoteChoice(long choice)
         => !_closed && !_closing && choice == _noteChoiceGeneration;
+
+    private async Task WaitForUploadSettlementAsync(Guid noteId)
+    {
+        if (_uploadOperations.TryGetValue(noteId, out var operation))
+        {
+            await operation.Settled.Task;
+        }
+    }
 
     private bool IsCurrentNoteOpen(long choice, long selectionGeneration, Func<bool>? applyGuard = null)
         => IsCurrentNoteChoice(choice)
@@ -6084,7 +6096,8 @@ public partial class NativeNotesWindow : Window
                 var isRecording = _activeRecordingNoteId == summary.NoteId
                     && _recording.IsRecording;
                 var isUploadActive = summary.NoteId != Guid.Empty
-                    && _uploadOperations.ContainsKey(summary.NoteId);
+                    && _uploadOperations.TryGetValue(summary.NoteId, out var uploadOperation)
+                    && !uploadOperation.IsFinalizing;
                 var row = new NativeNoteListRow(
                     summary,
                     binding,
