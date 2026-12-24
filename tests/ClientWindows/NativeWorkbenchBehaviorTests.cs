@@ -109,7 +109,7 @@ public sealed class NativeWorkbenchBehaviorTests(WpfApplicationFixture wpf)
                     var navigationItems = Assert.IsType<StackPanel>(
                         workbench.FindName("NavigationItemsPanel"));
                     var buttons = navigationItems.Children.OfType<WpfButton>().ToArray();
-                    Assert.Equal(16, buttons.Length);
+                    Assert.Equal(17, buttons.Length);
                     Assert.Equal(
                         ["工作", "洞察", "收集", "治理", "系统"],
                         navigationItems.Children

@@ -60,6 +60,7 @@ public partial class NativeWorkbenchWindow : Window
             (FilesButton, "文件", "▧"),
             (DataCenterButton, "数据中心（Web 兼容）", "▥"),
             (DeviceCenterButton, "设备中心", "▣"),
+            (StorageCacheButton, "存储与缓存", "▣"),
             (DiagnosticsButton, "导出诊断包", "⬇"),
             (StatusButton, "状态 / 账户 / 服务器", "●"),
             (WebTodayButton, "今日（Web 兼容）", "⌂"),
@@ -332,6 +333,11 @@ public partial class NativeWorkbenchWindow : Window
                 WindowSummoner.ShowOrActivate(
                     Application.Current.Windows.OfType<DiagnosticExportWindow>(),
                     () => new DiagnosticExportWindow(_auth, _api) { Owner = this });
+                break;
+            case "StorageCache":
+                WindowSummoner.ShowOrActivate(
+                    Application.Current.Windows.OfType<StorageCacheWindow>(),
+                    () => new StorageCacheWindow { Owner = this });
                 break;
             case "Devices":
                 WindowSummoner.ShowOrActivate(

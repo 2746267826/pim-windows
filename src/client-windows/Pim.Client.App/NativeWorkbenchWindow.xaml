@@ -191,6 +191,9 @@
                                 Style="{StaticResource WorkbenchNavButtonStyle}" Click="OnNavigateToPage" />
 
                         <TextBlock x:Name="SystemGroupHeader" Text="系统" Style="{StaticResource WorkbenchGroupHeaderStyle}" />
+                        <Button x:Name="StorageCacheButton" Content="存储与缓存" Tag="StorageCache"
+                                ToolTip="存储与缓存" AutomationProperties.Name="存储与缓存"
+                                Style="{StaticResource WorkbenchNavButtonStyle}" Click="OnNavigateToPage" />
                         <Button x:Name="DiagnosticsButton" Content="导出诊断包" Tag="Diagnostics"
                                 ToolTip="导出诊断包" AutomationProperties.Name="导出诊断包"
                                 Style="{StaticResource WorkbenchNavButtonStyle}" Click="OnNavigateToPage" />

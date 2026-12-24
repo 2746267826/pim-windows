@@ -392,6 +392,21 @@
                                   Checked="OnAutoStartToggled"
                                   Unchecked="OnAutoStartToggled"/>
 
+                        <TextBlock Text="存储与缓存"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}"
+                                   Margin="0,0,0,6"/>
+                        <TextBlock Text="查看本机占用、待上传和受保护材料，管理自动清理以及播放器、缩略图和页面恢复缓存。"
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                   FontSize="11"
+                                   Margin="0,0,0,8"/>
+                        <Button Content="打开存储与缓存 / Storage &amp; Cache"
+                                Style="{StaticResource PimSecondaryButton}"
+                                HorizontalAlignment="Left"
+                                Margin="0,0,0,16"
+                                Click="OnOpenStorageCache"/>
+
                         <StackPanel Orientation="Horizontal">
                             <Button Content="查看日志"
                                     Style="{StaticResource PimSecondaryButton}"

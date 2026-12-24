@@ -18,8 +18,20 @@ public static class Startup
         services.AddSingleton<ApiClient>();
         services.AddSingleton<AuthService>();
         services.AddSingleton(_ => FileTransferQueueStore.CreateDefault());
-        services.AddSingleton(_ => new LocalNoteStore(
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM", "Notes")));
+        services.AddSingleton<LocalNoteMaterialUsageRegistry>();
+        services.AddSingleton(sp => new LocalNoteStore(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM", "Notes"),
+            materialUsage: sp.GetRequiredService<LocalNoteMaterialUsageRegistry>()));
+        services.AddSingleton<LocalStorageCacheSettingsStore>();
+        services.AddSingleton(sp => new LocalStorageCacheService(
+            sp.GetRequiredService<LocalNoteStore>(),
+            sp.GetRequiredService<LocalStorageCacheSettingsStore>(),
+            () => sp.GetRequiredService<CloudNoteMaterialService>().CurrentAccountScope,
+            noteId =>
+            {
+                var recording = sp.GetRequiredService<WindowsRecordingService>();
+                return recording.IsRecording && recording.CurrentNoteId == noteId;
+            }));
         services.AddSingleton<ServerNoteMaterialBundleBuilder>();
         services.AddSingleton(sp => new CloudNoteMaterialService(
             sp.GetRequiredService<ApiClient>(),
@@ -29,7 +41,8 @@ public static class Startup
             {
                 var recording = sp.GetRequiredService<WindowsRecordingService>();
                 return recording.IsRecording && recording.CurrentNoteId == noteId;
-            }));
+            },
+            sp.GetRequiredService<LocalStorageCacheSettingsStore>()));
         services.AddSingleton<NoteTaskSuggestionService>(sp => new NoteTaskSuggestionService(
             sp.GetRequiredService<ApiClient>(),
             sp.GetRequiredService<LocalNoteStore>(),
