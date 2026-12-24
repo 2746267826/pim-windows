@@ -26,6 +26,7 @@ namespace Pim.Client.App;
 
 public partial class NativeNotesWindow : Window
 {
+    private const double RecordingControlWideEditorWidth = 760;
     private const string DefaultServerSearchScopeText =
         "检索服务器上的六类内容：标题、正文（Markdown 文本）、转写、总结、概览、标签。"
         + "默认全选。图片与手写识别文字不由当前搜索服务单独索引。";
@@ -52,6 +53,10 @@ public partial class NativeNotesWindow : Window
     private readonly DispatcherTimer _transcriptPlaybackTimer = new()
     {
         Interval = TimeSpan.FromMilliseconds(200),
+    };
+    private readonly DispatcherTimer _recordingControlCollapseTimer = new()
+    {
+        Interval = TimeSpan.FromSeconds(5),
     };
     private readonly Dictionary<NativeNoteStatusCacheKey, NoteProcessingStatusDto> _noteStatusCache = [];
     private readonly Dictionary<Guid, UploadOperation> _uploadOperations = [];
@@ -88,6 +93,9 @@ public partial class NativeNotesWindow : Window
     private long _noteChoiceGeneration;
     private CancellationTokenSource? _notesRefreshCancellation;
     private bool _savingEditorContents;
+    private bool _recordingControlCollapsed;
+    private Guid? _recordingControlNoteId;
+    private string? _recordingControlNoteTitle;
     private HashSet<Guid> _recordingBaselineMaterialIds = [];
     private PendingRecordingCommit? _pendingRecordingCommit;
     private Func<Task>? _noticeRetry;
@@ -457,6 +465,9 @@ public partial class NativeNotesWindow : Window
         _searchFailures = new NoteSearchFailureLog(
             Path.Combine(_store.Root, "search-failures.jsonl"));
         _transcriptPlaybackTimer.Tick += OnTranscriptPlaybackTimerTick;
+        AddRecordingWaveformBars(RecordingControlWaveformBars, width: 4);
+        AddRecordingWaveformBars(RecordingControlCompactWaveformBars, width: 2);
+        _recordingControlCollapseTimer.Tick += OnRecordingControlCollapseTimerTick;
         NotesList.ItemsSource = _notes;
         ServerSearchResultsList.ItemsSource = _serverSearchRows;
         _saveTimer.Tick += OnSaveTimer;
@@ -5428,11 +5439,7 @@ public partial class NativeNotesWindow : Window
             {
                 RecordingStatusText.Text = otherNote
                     ? $"另一篇笔记正在录音 · {DescribeRecordingState(state)} {clock}；停止会保存回开始时的笔记"
-                    : $"{DescribeRecordingState(state)} {clock}"
-                        + (state.Phase is WindowsRecordingPhase.Recording
-                            or WindowsRecordingPhase.Resumed
-                                ? $" · 实际输入峰值 {state.PeakLevel:P0}"
-                                : string.Empty);
+                    : $"{DescribeRecordingState(state)} {clock}";
             }
         }
         else
@@ -6771,6 +6778,7 @@ public partial class NativeNotesWindow : Window
                 ? $"返回录音：{recordingTitle}"
                 : "返回正在录音的笔记";
         }
+        UpdateFloatingRecordingControl(recordingState, hasCurrent);
         FinishButton.IsEnabled = canEdit && !readOnly;
         EditorSaveButton.IsEnabled = canEdit && !readOnly && !hasInlineDraft;
         CloudPanelToggleButton.IsEnabled = canEdit;
@@ -6782,6 +6790,230 @@ public partial class NativeNotesWindow : Window
         MaterialsList.IsEnabled = canInteract;
         CloudPanel.IsEnabled = canInteract && !PayloadReceiptInFlight;
         UpdateDeleteHandwritingButtonState();
+    }
+
+    private void UpdateFloatingRecordingControl(
+        WindowsRecordingState state,
+        bool hasCurrentNote)
+    {
+        var shouldShow = hasCurrentNote || state.IsRecording;
+        if (!shouldShow)
+        {
+            if (FloatingRecordingControlRoot.Visibility == Visibility.Visible)
+            {
+                _recordingControlCollapseTimer.Stop();
+                FloatingRecordingControlRoot.Visibility = Visibility.Collapsed;
+                SetRecordingControlExpanded(expanded: true);
+            }
+
+            return;
+        }
+
+        var wasHidden = FloatingRecordingControlRoot.Visibility != Visibility.Visible;
+        FloatingRecordingControlRoot.Visibility = Visibility.Visible;
+        if (wasHidden)
+        {
+            ResetRecordingControlCollapseTimer();
+        }
+
+        var noteTitle = _current?.Title;
+        if (state.IsRecording && state.NoteId is { } recordingNoteId)
+        {
+            if (_recordingControlNoteId != recordingNoteId)
+            {
+                _recordingControlNoteId = recordingNoteId;
+                _recordingControlNoteTitle = null;
+            }
+
+            var visibleTitle = FindNoteRow(recordingNoteId)?.Note.Title
+                ?? (_current?.NoteId == recordingNoteId ? _current.Title : null);
+            if (!string.IsNullOrWhiteSpace(visibleTitle))
+            {
+                _recordingControlNoteTitle = visibleTitle;
+            }
+
+            noteTitle = _recordingControlNoteTitle;
+        }
+        else
+        {
+            _recordingControlNoteId = null;
+            _recordingControlNoteTitle = null;
+        }
+        var displayTitle = string.IsNullOrWhiteSpace(noteTitle)
+            ? "未命名笔记"
+            : noteTitle;
+        RecordingControlNoteText.Text = displayTitle;
+
+        var status = state.IsRecording
+            ? DescribeRecordingState(state)
+            : state.Phase switch
+            {
+                WindowsRecordingPhase.Interrupted => "录音已中断，可继续",
+                WindowsRecordingPhase.StopFailed => "录音停止，等待重试保存",
+                _ when _current?.EffectiveInterruptedRecordings.Count > 0
+                    => "有中断录音可继续",
+                WindowsRecordingPhase.Completed => "录音已结束",
+                _ => "未录音",
+            };
+        if (state.IsRecording
+            && state.SegmentNumber > 0
+            && state.Phase is not WindowsRecordingPhase.Recording)
+        {
+            status += $" · 录音 {state.SegmentNumber}";
+        }
+
+        RecordingControlStatusText.Text = status;
+        var clock = NativeNotePresentation.RecordingClock(state.Elapsed);
+        RecordingControlElapsedText.Text = $"累计 {clock}";
+        RecordingControlExpandButton.ToolTip = $"{displayTitle} · {status} · 累计 {clock}";
+        System.Windows.Automation.AutomationProperties.SetName(
+            RecordingControlExpandButton,
+            $"显示录音控制，{displayTitle}，{status}，累计 {clock}");
+        SetRecordingWaveformBars(RecordingControlWaveformBars, state.WaveformPeaks);
+        SetRecordingWaveformBars(RecordingControlCompactWaveformBars, state.WaveformPeaks);
+    }
+
+    private void AddRecordingWaveformBars(Panel panel, double width)
+    {
+        for (var index = 0; index < 12; index++)
+        {
+            panel.Children.Add(new Border
+            {
+                Width = width,
+                Height = 2,
+                Margin = new Thickness(width / 2, 0, width / 2, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = (WpfBrush)FindResource("PimActivityBrush"),
+            });
+        }
+    }
+
+    private static void SetRecordingWaveformBars(
+        Panel panel,
+        IReadOnlyList<double> peaks)
+    {
+        var firstPeakIndex = peaks.Count - panel.Children.Count;
+        for (var index = 0; index < panel.Children.Count; index++)
+        {
+            var peakIndex = firstPeakIndex + index;
+            var peak = peakIndex >= 0 && peakIndex < peaks.Count
+                ? Math.Clamp(peaks[peakIndex], 0, 1)
+                : 0;
+            ((Border)panel.Children[index]).Height = 2 + Math.Sqrt(peak) * 24;
+        }
+    }
+
+    private void ResetRecordingControlCollapseTimer()
+    {
+        if (_closed || FloatingRecordingControlRoot.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        SetRecordingControlExpanded(expanded: true);
+        _recordingControlCollapseTimer.Stop();
+        _recordingControlCollapseTimer.Start();
+    }
+
+    private void SetRecordingControlExpanded(bool expanded)
+    {
+        _recordingControlCollapsed = !expanded;
+        RecordingControlExpanded.Visibility = expanded
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        RecordingControlExpandButton.Visibility = expanded
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private void OnRecordingControlCollapseTimerTick(object? sender, EventArgs e)
+    {
+        if (FloatingRecordingControlRoot.Visibility != Visibility.Visible)
+        {
+            _recordingControlCollapseTimer.Stop();
+            return;
+        }
+
+        var restoreKeyboardFocus = FloatingRecordingControlRoot.IsKeyboardFocusWithin;
+        _recordingControlCollapseTimer.Stop();
+        SetRecordingControlExpanded(expanded: false);
+        if (restoreKeyboardFocus)
+        {
+            RecordingControlExpandButton.Focus();
+        }
+    }
+
+    private void OnRecordingControlMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!_recordingControlCollapsed)
+        {
+            ResetRecordingControlCollapseTimer();
+        }
+    }
+
+    private void OnRecordingControlTouchDown(object sender, TouchEventArgs e)
+    {
+        if (!_recordingControlCollapsed)
+        {
+            ResetRecordingControlCollapseTimer();
+        }
+    }
+
+    private void OnRecordingControlKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            _recordingControlCollapseTimer.Stop();
+            SetRecordingControlExpanded(expanded: false);
+            RecordingControlExpandButton.Focus();
+            e.Handled = true;
+            return;
+        }
+
+        ResetRecordingControlCollapseTimer();
+    }
+
+    private void OnRecordingControlLostKeyboardFocus(
+        object sender,
+        KeyboardFocusChangedEventArgs e)
+    {
+        if (!FloatingRecordingControlRoot.IsKeyboardFocusWithin
+            && !_recordingControlCollapsed)
+        {
+            ResetRecordingControlCollapseTimer();
+        }
+    }
+
+    private void OnCollapseRecordingControl(object sender, RoutedEventArgs e)
+    {
+        _recordingControlCollapseTimer.Stop();
+        SetRecordingControlExpanded(expanded: false);
+        RecordingControlExpandButton.Focus();
+    }
+
+    private void OnExpandRecordingControl(object sender, RoutedEventArgs e)
+    {
+        ResetRecordingControlCollapseTimer();
+        var focusTarget = RecordButton.IsEnabled
+            ? RecordButton
+            : RecordingControlCollapseButton;
+        if (PauseRecordingButton.Visibility == Visibility.Visible
+            && PauseRecordingButton.IsEnabled)
+        {
+            focusTarget = PauseRecordingButton;
+        }
+        else if (ContinueRecordingButton.Visibility == Visibility.Visible
+            && ContinueRecordingButton.IsEnabled)
+        {
+            focusTarget = ContinueRecordingButton;
+        }
+        else if (ReturnToRecordingButton.Visibility == Visibility.Visible
+            && ReturnToRecordingButton.IsEnabled)
+        {
+            focusTarget = ReturnToRecordingButton;
+        }
+
+        focusTarget.Focus();
     }
 
     private void SetDocumentFlow(string markdown)
@@ -11533,6 +11765,39 @@ public partial class NativeNotesWindow : Window
 
         LibraryToggleButton.Content = layout.LibraryVisible ? "隐藏列表" : "笔记列表";
         CloudPanelToggleButton.Content = layout.CloudVisible ? "隐藏版本与云端" : "版本与云端";
+
+        ApplyRecordingControlPlacement();
+        Dispatcher.BeginInvoke(
+            DispatcherPriority.Render,
+            new Action(ApplyRecordingControlPlacement));
+    }
+
+    private void OnEditorColumnSizeChanged(object sender, SizeChangedEventArgs e)
+        => ApplyRecordingControlPlacement();
+
+    private void ApplyRecordingControlPlacement()
+    {
+        var width = EditorColumnGrid.ActualWidth > 0
+            ? EditorColumnGrid.ActualWidth
+            : RootLayoutGrid.ActualWidth > 0
+                ? RootLayoutGrid.ActualWidth
+                : Math.Max(0, Width - 36);
+        var narrowEditor = width < RecordingControlWideEditorWidth;
+        var horizontalAlignment = narrowEditor
+            ? HorizontalAlignment.Left
+            : HorizontalAlignment.Right;
+        var verticalAlignment = narrowEditor
+            ? VerticalAlignment.Bottom
+            : VerticalAlignment.Top;
+        var margin = narrowEditor
+            ? new Thickness(18, 0, 0, 18)
+            : new Thickness(0, 14, 18, 0);
+        RecordingControlExpanded.HorizontalAlignment = horizontalAlignment;
+        RecordingControlExpanded.VerticalAlignment = verticalAlignment;
+        RecordingControlExpanded.Margin = margin;
+        RecordingControlExpandButton.HorizontalAlignment = horizontalAlignment;
+        RecordingControlExpandButton.VerticalAlignment = verticalAlignment;
+        RecordingControlExpandButton.Margin = margin;
     }
 
     private void ShowEmptyEditor()
@@ -11713,6 +11978,7 @@ public partial class NativeNotesWindow : Window
         Interlocked.Increment(ref _processingStatusGeneration);
         Interlocked.Increment(ref _notesLoadGeneration);
         _saveTimer.Stop();
+        _recordingControlCollapseTimer.Stop();
         _notesRefreshCancellation?.Cancel();
         _noteStatusCache.Clear();
         CancelNoteStatusLoading();
@@ -11721,6 +11987,8 @@ public partial class NativeNotesWindow : Window
         _api.ExternalScopeChanged -= OnExternalScopeChanged;
         _recording.StateChanged -= OnRecordingStateChanged;
         _transcriptPlaybackTimer.Tick -= OnTranscriptPlaybackTimerTick;
+        _recordingControlCollapseTimer.Tick -= OnRecordingControlCollapseTimerTick;
+        EditorColumnGrid.SizeChanged -= OnEditorColumnSizeChanged;
         CancelTranscriptRetries();
         StopTranscriptPlayback(deleteWave: true);
     }

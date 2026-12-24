@@ -507,7 +507,8 @@
                         <ColumnDefinition x:Name="CloudColumn" Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <Grid x:Name="EditorColumnGrid" Grid.Column="0">
+                    <Grid x:Name="EditorColumnGrid" Grid.Column="0"
+                          SizeChanged="OnEditorColumnSizeChanged">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
@@ -524,36 +525,10 @@
                                          TextChanged="OnEditorChanged" />
 
                                 <WrapPanel Margin="0,0,0,18">
-                                    <Button x:Name="RecordButton" Content="● 开始录音"
-                                            Style="{StaticResource PimPrimaryButton}"
-                                            Margin="0,0,6,6" Click="OnToggleRecording" />
-                                    <Button x:Name="PauseRecordingButton" Content="暂停录音"
-                                            Style="{StaticResource PimSecondaryButton}"
-                                            Margin="0,0,6,6" Visibility="Collapsed"
-                                            Click="OnPauseRecording" />
                                     <Button x:Name="SearchReturnButton" Content="返回搜索"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Visibility="Collapsed"
                                             Click="OnReturnToSearch" />
-                                    <Button x:Name="ContinueRecordingButton" Content="继续本次录音"
-                                            Style="{StaticResource PimSecondaryButton}"
-                                            Margin="0,0,6,6" Visibility="Collapsed"
-                                            Click="OnContinueRecording" />
-                                    <ComboBox x:Name="InterruptedRecordingPicker" Width="150" Height="32"
-                                              Margin="0,0,6,6" Visibility="Collapsed"
-                                              DisplayMemberPath="DisplayLabel"
-                                              SelectionChanged="OnInterruptedRecordingSelectionChanged"
-                                              ToolTip="选择要继续的中断录音" />
-                                    <Button x:Name="ReturnToRecordingButton" Content="返回正在录音的笔记"
-                                            Style="{StaticResource PimSecondaryButton}"
-                                            Margin="0,0,6,6" MaxWidth="260" Visibility="Collapsed"
-                                            Click="OnReturnToRecordingNote">
-                                        <Button.ContentTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
-                                            </DataTemplate>
-                                        </Button.ContentTemplate>
-                                    </Button>
                                     <Button x:Name="AddPhotoButton" Content="添加照片"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Click="OnAddPhoto" />
@@ -774,6 +749,133 @@
                                     HorizontalAlignment="Center" Visibility="Collapsed"
                                     Click="OnRetryEditorState" />
                         </StackPanel>
+
+                        <Grid x:Name="FloatingRecordingControlRoot" Grid.Row="0"
+                              Panel.ZIndex="20" Visibility="Collapsed">
+                            <Border x:Name="RecordingControlExpanded"
+                                    Width="320" Padding="12"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                                    Margin="0,14,18,0"
+                                    Background="{StaticResource PimSurfaceBrush}"
+                                    BorderBrush="{StaticResource PimBorderBrush}"
+                                    BorderThickness="1" CornerRadius="12"
+                                    PreviewMouseDown="OnRecordingControlMouseDown"
+                                    PreviewTouchDown="OnRecordingControlTouchDown"
+                                    PreviewKeyDown="OnRecordingControlKeyDown"
+                                    LostKeyboardFocus="OnRecordingControlLostKeyboardFocus">
+                                <StackPanel>
+                                    <DockPanel LastChildFill="True">
+                                        <Button x:Name="RecordingControlCollapseButton"
+                                                DockPanel.Dock="Right" Content="收起"
+                                                Padding="7,3" Margin="8,0,0,0"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Click="OnCollapseRecordingControl" />
+                                        <TextBlock x:Name="RecordingControlNoteText"
+                                                   Text="当前笔记" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{StaticResource PimTextBrush}" />
+                                    </DockPanel>
+                                    <Grid Margin="0,5,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="RecordingControlStatusText"
+                                                   Text="未录音" FontSize="12"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{StaticResource PimActivityBrush}" />
+                                        <TextBlock x:Name="RecordingControlElapsedText"
+                                                   Grid.Column="1" Text="累计 00:00"
+                                                   Margin="10,0,0,0" FontSize="12"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{StaticResource PimMutedTextBrush}" />
+                                    </Grid>
+                                    <Grid Height="30" Margin="0,5,0,7"
+                                          ClipToBounds="True">
+                                        <StackPanel x:Name="RecordingControlWaveformBars"
+                                                    Orientation="Horizontal"
+                                                    HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center" />
+                                    </Grid>
+                                    <WrapPanel>
+                                        <Button x:Name="RecordButton" Content="● 开始录音"
+                                                Style="{StaticResource PimPrimaryButton}"
+                                                Margin="0,0,6,6" Click="OnToggleRecording" />
+                                        <Button x:Name="PauseRecordingButton" Content="暂停录音"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Margin="0,0,6,6" Visibility="Collapsed"
+                                                Click="OnPauseRecording" />
+                                        <ComboBox x:Name="InterruptedRecordingPicker" Width="150" Height="32"
+                                                  Margin="0,0,6,6" Visibility="Collapsed"
+                                                  DisplayMemberPath="DisplayLabel"
+                                                  SelectionChanged="OnInterruptedRecordingSelectionChanged"
+                                                  ToolTip="选择要继续的中断录音" />
+                                        <Button x:Name="ContinueRecordingButton" Content="继续本次录音"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Margin="0,0,6,6" Visibility="Collapsed"
+                                                Click="OnContinueRecording" />
+                                        <Button x:Name="ReturnToRecordingButton" Content="返回正在录音的笔记"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Margin="0,0,6,6" MaxWidth="270" Visibility="Collapsed"
+                                                Click="OnReturnToRecordingNote">
+                                            <Button.ContentTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                                                </DataTemplate>
+                                            </Button.ContentTemplate>
+                                        </Button>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Button x:Name="RecordingControlExpandButton"
+                                    Width="54" Height="54" Padding="2"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                                    Margin="0,14,18,0" Visibility="Collapsed"
+                                    Background="{StaticResource PimSurfaceBrush}"
+                                    BorderBrush="{StaticResource PimActivityBrush}"
+                                    BorderThickness="1"
+                                    ToolTip="显示录音控制"
+                                    AutomationProperties.Name="显示录音控制"
+                                    Click="OnExpandRecordingControl">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="RecordingControlCircle"
+                                                Background="{TemplateBinding Background}"
+                                                BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}"
+                                                CornerRadius="27">
+                                            <ContentPresenter HorizontalAlignment="Center"
+                                                              VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter Property="Background"
+                                                        Value="{StaticResource PimMutedSurfaceBrush}" />
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter Property="Opacity" Value="0.75" />
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter TargetName="RecordingControlCircle"
+                                                        Property="BorderThickness" Value="2" />
+                                                <Setter TargetName="RecordingControlCircle"
+                                                        Property="BorderBrush"
+                                                        Value="{StaticResource PimActivityBrush}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                                <Grid Width="50" Height="30" ClipToBounds="True">
+                                    <StackPanel x:Name="RecordingControlCompactWaveformBars"
+                                                Orientation="Horizontal"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center" />
+                                </Grid>
+                            </Button>
+                        </Grid>
 
                         <Border x:Name="EditorActionDock" Grid.Row="1" Padding="12,9"
                                 Background="{StaticResource PimSurfaceBrush}"

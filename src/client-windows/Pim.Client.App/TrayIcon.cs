@@ -170,16 +170,20 @@ public partial class TrayIcon : IDisposable
         BuildContextMenu(menu);
         ApplyContextMenuTheme(menu, _appearanceTheme?.EffectiveMode ?? AppearanceMode.Light);
         _recording = App.Services.GetService<WindowsRecordingService>();
-        if (_recording is not null)
+        WindowsRecordingState? recordingState = null;
+        if (_recording is { } recording)
         {
-            _recording.StateChanged += OnRecordingStateChanged;
-            ApplyRecordingState(_recording.CurrentState);
+            recording.StateChanged += OnRecordingStateChanged;
+            recordingState = recording.CurrentState;
+            ApplyRecordingState(recordingState);
         }
 
         _notifyIcon = new System.Windows.Forms.NotifyIcon
         {
             Icon = LoadIcon(),
-            Text = $"PIM 守护程序 - {GlobalHotKeyGesture.NativeNotes.DisplayName} 打开笔记",
+            Text = recordingState is { Phase: not WindowsRecordingPhase.Idle } state
+                ? $"PIM - {RecordTrayStatus(state)}"
+                : $"PIM 守护程序 - {GlobalHotKeyGesture.NativeNotes.DisplayName} 打开笔记",
             Visible = true,
             ContextMenuStrip = menu,
         };
@@ -203,7 +207,8 @@ public partial class TrayIcon : IDisposable
         _returnToRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "返回正在录音的笔记",
             null,
-            async (_, _) => await ReturnToRecordingNoteAsync())
+            async (_, _) => await ReturnToRecordingNoteAsync(
+                _returnToRecordingItem?.Tag is Guid recordingId ? recordingId : null))
         {
             Enabled = false,
         };
@@ -216,7 +221,8 @@ public partial class TrayIcon : IDisposable
         _pauseRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "暂停笔记录音",
             null,
-            (_, _) => PauseNoteRecording())
+            (_, _) => PauseNoteRecording(
+                _pauseRecordingItem?.Tag is Guid recordingId ? recordingId : null))
         {
             Enabled = false,
         };
@@ -224,7 +230,8 @@ public partial class TrayIcon : IDisposable
         _continueRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "继续笔记录音",
             null,
-            (_, _) => ContinueNoteRecording())
+            (_, _) => ContinueNoteRecording(
+                _continueRecordingItem?.Tag is Guid recordingId ? recordingId : null))
         {
             Enabled = false,
         };
@@ -240,7 +247,8 @@ public partial class TrayIcon : IDisposable
         _stopRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "停止并保存本次录音",
             null,
-            async (_, _) => await StopNoteRecordingAsync())
+            async (_, _) => await StopNoteRecordingAsync(
+                _stopRecordingItem?.Tag is Guid recordingId ? recordingId : null))
         {
             Enabled = false,
         };
@@ -249,6 +257,15 @@ public partial class TrayIcon : IDisposable
         readHealth ??= TrayHealthSnapshot.Read;
         menu.Opening += (_, _) =>
         {
+            var recordingState = _recording?.CurrentState;
+            var recordingActionSessionId = recordingState is { IsRecording: true }
+                ? recordingState.RecordingId
+                : null;
+            _returnToRecordingItem.Tag = recordingActionSessionId;
+            _pauseRecordingItem.Tag = recordingActionSessionId;
+            _continueRecordingItem.Tag = recordingActionSessionId;
+            _stopRecordingItem.Tag = recordingActionSessionId;
+
             TrayHealthSnapshot snapshot;
             try
             {
@@ -365,16 +382,21 @@ public partial class TrayIcon : IDisposable
         }
 
         var status = RecordTrayStatus(state);
-        if (_recordingStatusItem is not null)
+        if (_recordingStatusItem is not null
+            && !string.Equals(_recordingStatusItem.Text, status, StringComparison.Ordinal))
         {
             _recordingStatusItem.Text = status;
         }
 
         if (_notifyIcon is not null)
         {
-            _notifyIcon.Text = state.Phase != WindowsRecordingPhase.Idle
+            var text = state.Phase != WindowsRecordingPhase.Idle
                 ? $"PIM - {RecordTrayStatus(state)}"
                 : $"PIM 守护程序 - {GlobalHotKeyGesture.NativeNotes.DisplayName} 打开笔记";
+            if (!string.Equals(_notifyIcon.Text, text, StringComparison.Ordinal))
+            {
+                _notifyIcon.Text = text;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(state.Notice))
@@ -521,18 +543,21 @@ public partial class TrayIcon : IDisposable
         }
     }
 
-    private static async Task ReturnToRecordingNoteAsync()
+    private static async Task ReturnToRecordingNoteAsync(Guid? expectedRecordingId)
     {
         var recording = App.Services.GetService<WindowsRecordingService>();
-        if (recording?.CurrentState is { IsRecording: true, NoteId: { } noteId })
+        if (expectedRecordingId is { } expected
+            && recording?.CurrentState is { IsRecording: true, NoteId: { } noteId } state
+            && state.RecordingId == expected)
         {
             await App.OpenNoteAsync(noteId);
         }
     }
 
-    private void PauseNoteRecording()
+    private void PauseNoteRecording(Guid? expectedRecordingId)
     {
-        if (_recording?.Pause() == true)
+        if (expectedRecordingId is { } expected
+            && _recording?.Pause(expected) == true)
         {
             return;
         }
@@ -544,14 +569,26 @@ public partial class TrayIcon : IDisposable
             System.Windows.Forms.MessageBoxIcon.Information);
     }
 
-    private void ContinueNoteRecording()
+    private void ContinueNoteRecording(Guid? expectedRecordingId)
     {
-        if (_recording?.TryContinue() == true)
+        if (expectedRecordingId is not { } expected)
         {
             return;
         }
 
-        if (_recording?.CurrentState is { } state && IsStorageRefusal(state))
+        var recording = _recording;
+        if (recording is null || recording.CurrentState.RecordingId != expected)
+        {
+            return;
+        }
+
+        if (recording.TryContinue(expected))
+        {
+            return;
+        }
+
+        var state = recording.CurrentState;
+        if (state.RecordingId == expected && IsStorageRefusal(state))
         {
             SetRecordingMenuItemEnabled(_storageManagementItem, enabled: true);
 
@@ -572,15 +609,22 @@ public partial class TrayIcon : IDisposable
         => (state.Notice?.Contains("管理存储", StringComparison.Ordinal) ?? false)
             || (state.Error?.Contains("管理存储", StringComparison.Ordinal) ?? false);
 
-    private static async Task StopNoteRecordingAsync()
+    private async Task StopNoteRecordingAsync(Guid? expectedRecordingId)
     {
+        if (expectedRecordingId is not { } expected)
+        {
+            return;
+        }
+
         try
         {
             var recording = App.Services.GetRequiredService<WindowsRecordingService>();
-            var result = await recording.StopAsync();
+            var result = await recording.StopSessionAsync(expected);
             if (result is null)
             {
-                System.Windows.Forms.MessageBox.Show("当前没有正在进行的录音。", "PIM 笔记",
+                System.Windows.Forms.MessageBox.Show(
+                    "录音会话已结束或状态已变化；当前录音未受影响。",
+                    "PIM 笔记",
                     System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
                 return;
             }

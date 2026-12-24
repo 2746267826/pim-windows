@@ -120,6 +120,100 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
         }
     }
 
+    [Fact]
+    public async Task FloatingRecordingControlMovesAndCollapsesToWaveformEntry()
+    {
+        await WithNoteEntryWindowAsync(async (window, store, recording, capture) =>
+        {
+            var note = await store.CreateAsync("悬浮录音控件");
+            window.Width = 1280;
+            Assert.True(await window.OpenNoteForTestAsync(note.NoteId));
+
+            var expanded = Assert.IsType<Border>(window.FindName("RecordingControlExpanded"));
+            var collapsed = Assert.IsType<Button>(window.FindName("RecordingControlExpandButton"));
+            var editorColumn = Assert.IsType<Grid>(window.FindName("EditorColumnGrid"));
+            var noteLibrary = Assert.IsType<Border>(window.FindName("NoteLibraryPanel"));
+            var waveform = Assert.IsType<StackPanel>(
+                window.FindName("RecordingControlCompactWaveformBars"));
+            Assert.Equal(12, waveform.Children.Count);
+            Assert.Equal("悬浮录音控件", Assert.IsType<TextBlock>(
+                window.FindName("RecordingControlNoteText")).Text);
+
+            try
+            {
+                await recording.StartAsync(note.NoteId);
+                capture.Last.Emit(PcmSamples(1_600));
+                var expandedWaveform = Assert.IsType<StackPanel>(
+                    window.FindName("RecordingControlWaveformBars"));
+                Assert.Contains(expandedWaveform.Children.OfType<Border>(), bar => bar.Height > 2);
+
+                Click(window, "RecordingControlExpandButton");
+                Assert.Equal(Visibility.Visible, expanded.Visibility);
+                Assert.Equal(Visibility.Collapsed, collapsed.Visibility);
+                Assert.Equal(System.Windows.HorizontalAlignment.Right, expanded.HorizontalAlignment);
+                Assert.Equal(VerticalAlignment.Top, expanded.VerticalAlignment);
+                Assert.True(Assert.IsType<Button>(window.FindName("RecordButton")).IsVisible);
+
+                window.Width = 720;
+                await window.Dispatcher.InvokeAsync(
+                    window.UpdateLayout,
+                    DispatcherPriority.Render);
+                await WaitForAsync(() => editorColumn.ActualWidth < 760
+                    && expanded.HorizontalAlignment == System.Windows.HorizontalAlignment.Left
+                    && expanded.VerticalAlignment == VerticalAlignment.Bottom);
+
+                window.Width = 1090;
+                await window.Dispatcher.InvokeAsync(
+                    window.UpdateLayout,
+                    DispatcherPriority.Render);
+                await WaitForAsync(() => editorColumn.ActualWidth >= 760
+                    && expanded.HorizontalAlignment == System.Windows.HorizontalAlignment.Right
+                    && expanded.VerticalAlignment == VerticalAlignment.Top);
+
+                Click(window, "LibraryToggleButton");
+                await window.Dispatcher.InvokeAsync(
+                    window.UpdateLayout,
+                    DispatcherPriority.Render);
+                Assert.Equal(Visibility.Visible, noteLibrary.Visibility);
+                await WaitForAsync(() =>
+                {
+                    var narrowEditor = editorColumn.ActualWidth < 760;
+                    return expanded.HorizontalAlignment == (narrowEditor
+                            ? System.Windows.HorizontalAlignment.Left
+                            : System.Windows.HorizontalAlignment.Right)
+                        && expanded.VerticalAlignment == (narrowEditor
+                            ? VerticalAlignment.Bottom
+                            : VerticalAlignment.Top);
+                });
+
+                Click(window, "LibraryToggleButton");
+                await window.Dispatcher.InvokeAsync(
+                    window.UpdateLayout,
+                    DispatcherPriority.Render);
+                Assert.Equal(Visibility.Collapsed, noteLibrary.Visibility);
+                await WaitForAsync(() => editorColumn.ActualWidth >= 760
+                    && expanded.HorizontalAlignment == System.Windows.HorizontalAlignment.Right
+                    && expanded.VerticalAlignment == VerticalAlignment.Top);
+
+                Click(window, "RecordingControlCollapseButton");
+                Assert.Equal(Visibility.Collapsed, expanded.Visibility);
+                Assert.Equal(Visibility.Visible, collapsed.Visibility);
+                Click(window, "RecordingControlExpandButton");
+                Assert.Equal(Visibility.Visible, expanded.Visibility);
+                await Task.Delay(TimeSpan.FromMilliseconds(5_200));
+                Assert.Equal(Visibility.Collapsed, expanded.Visibility);
+                Assert.Equal(Visibility.Visible, collapsed.Visibility);
+            }
+            finally
+            {
+                if (recording.IsRecording)
+                {
+                    await recording.StopAsync();
+                }
+            }
+        });
+    }
+
     /// <summary>
     /// A02-03：列表行必须按真实交付的 PCM 样本跨秒更新。0.6 秒样本显示
     /// 00:00；暂停后等待一秒以上仍冻结；继续并交付到累计 1.0 秒后显示 00:01。
@@ -255,6 +349,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 using var tray = new TrayIcon();
                 using var menu = new Forms.ContextMenuStrip();
                 tray.BuildContextMenu(menu);
+                BindRecordingService(tray, recording);
                 var create = MenuItem(menu, "新建笔记");
                 var returnToRecording = MenuItem(menu, "返回正在录音的笔记");
                 Assert.False(returnToRecording.Enabled);
@@ -314,6 +409,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 Assert.Same(window, Assert.Single(WpfApplication.Current.Windows.OfType<NativeNotesWindow>()));
                 Assert.Equal(secondNoteId, state.NoteId);
 
+                Click(window, "RecordingControlExpandButton");
                 var returnButton = Assert.IsType<Button>(window.FindName("ReturnToRecordingButton"));
                 Assert.True(returnButton.IsVisible);
                 Assert.Equal("返回录音：会议记录已补字", returnButton.Content);
@@ -327,6 +423,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                     list.Items.OfType<NativeNoteListRow>(), row => row.Note.NoteId == secondNoteId);
                 await WaitForAsync(() => state.NoteId == secondNoteId
                     && saveState.Text == "已加载固定版本");
+                menu.Show(0, 0);
                 returnToRecording.PerformClick();
                 await WaitForAsync(() => state.NoteId == recordingNoteId
                     && saveState.Text == "已加载固定版本");
@@ -686,6 +783,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             using var tray = new TrayIcon();
             using var menu = new Forms.ContextMenuStrip();
             tray.BuildContextMenu(menu);
+            BindRecordingService(tray, recording);
             tray.ApplyRecordingState(paused);
             var returnToRecording = MenuItem(menu, "返回正在录音的笔记");
             var create = MenuItem(menu, "新建笔记");
@@ -699,6 +797,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             var openedIds = new List<Guid>();
             try
             {
+                menu.Show(0, 0);
                 returnToRecording.PerformClick();
                 pendingWindow = Assert.Single(WpfApplication.Current.Windows.OfType<NativeNotesWindow>());
                 state = Assert.IsType<NativeNoteWindowState>(pendingWindow.DataContext);
@@ -1260,6 +1359,10 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
 
     private static Forms.ToolStripMenuItem MenuItem(Forms.ContextMenuStrip menu, string text)
         => Assert.Single(menu.Items.OfType<Forms.ToolStripMenuItem>(), item => item.Text == text);
+
+    private static void BindRecordingService(TrayIcon tray, WindowsRecordingService recording)
+        => typeof(TrayIcon).GetField("_recording", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(tray, recording);
 
     private static void Click(NativeNotesWindow window, string name)
         => Assert.IsType<Button>(window.FindName(name))
