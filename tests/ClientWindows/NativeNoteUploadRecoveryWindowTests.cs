@@ -724,11 +724,9 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                         .Order()
                         .ToArray());
                     var uploadedVersion = await reopenedStore.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
-                    Assert.Equal(LocalNotePayloadState.Cleaned, uploadedVersion.PayloadState);
-                    var cleanup = Assert.IsType<LocalNotePayloadCleanupReceipt>(uploadedVersion.LastCleanup);
-                    var cleaned = Assert.Single(cleanup.Materials);
-                    Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)),
-                        cleaned.ContentSha256, ignoreCase: true);
+                    Assert.Equal(LocalNotePayloadState.Present, uploadedVersion.PayloadState);
+                    Assert.Null(uploadedVersion.LastCleanup);
+                    Assert.True(File.Exists(Path.Combine(_root, Assert.Single(note.Materials).RelativePath)));
                 }
                 finally { Close(reopened); }
             });
