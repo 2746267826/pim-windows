@@ -1,12 +1,12 @@
 {
-  "commit": "8ce53c50b22473e5a89210a3682748d5ed49e856",
+  "commit": "3d02c984063bbe91dc6d200ef29fa539d66c6f6f",
   "schemaVersion": 1,
-  "snapshotSha256": "7d430782ac2b5c2b4e0476c455f2b25996614be854cb3441d65dd8981294a192",
+  "snapshotSha256": "5e8d1cfd9816fc627377cff79ed1d5736bbc52b741ae199bd7b7e0ce600f1a0d",
   "source": {
-    "bytes": 356919,
-    "commit": "8ce53c50b22473e5a89210a3682748d5ed49e856",
-    "sha256": "3fc3b0c9dabe85dd9f0ff1cdb9c35af982ebaa71018c90f495c9f1faa0565cc8",
+    "bytes": 397129,
+    "commit": "3d02c984063bbe91dc6d200ef29fa539d66c6f6f",
+    "sha256": "36a2ed5691e872b9599cf0c3b40c009d691944370b0acdb56e418e2ed9988a99",
     "sourcePath": "contract/modules/native-notes.json",
-    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/8ce53c50b22473e5a89210a3682748d5ed49e856/contract/modules/native-notes.json"
+    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/3d02c984063bbe91dc6d200ef29fa539d66c6f6f/contract/modules/native-notes.json"
   }
 }
