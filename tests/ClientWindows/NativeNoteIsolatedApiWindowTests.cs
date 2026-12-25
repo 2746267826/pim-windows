@@ -956,7 +956,12 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         Assert.Equal(_isolated.Manifest.Accounts["jia"].Id, accountId);
 
         var capture = new NativeNoteMaterialSaveWindowTests.WindowCaptureFactory();
-        await using var provider = Services(store, api, accountId, capture);
+        await using var provider = Services(
+            store,
+            api,
+            accountId,
+            capture,
+            automaticCleanupEnabled: false);
         var previous = SwapServices(provider);
         var recordingMaterialId = Guid.Empty;
         try
@@ -1020,7 +1025,11 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
             var original = await new ServerNoteMaterialBundleBuilder(store).BuildAsync(note.NoteId, versionId);
 
             var reopened = new LocalNoteStore(storeRoot, clock: () => reopenedAt);
-            await using var reopenedProvider = Services(reopened, api, accountId);
+            await using var reopenedProvider = Services(
+                reopened,
+                api,
+                accountId,
+                automaticCleanupEnabled: false);
             SwapServices(reopenedProvider);
             await wpf.RunAsync(async () =>
             {
@@ -1378,21 +1387,44 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
     private ServiceProvider Services(
         LocalNoteStore store, ApiClient api, string accountId = "isolation",
         IAudioCaptureBackendFactory? captureFactory = null,
-        AuthService? auth = null)
+        AuthService? auth = null,
+        bool automaticCleanupEnabled = true)
     {
         var recording = new WindowsRecordingService(
             store,
             captureFactory ?? new NoopCaptureFactory(),
             Path.Combine(_root, "recordings"));
+        var storageSettings = automaticCleanupEnabled
+            ? null
+            : CreateDisabledStorageSettings();
         var cloud = auth is null
-            ? new CloudNoteMaterialService(api, store, () => new CloudNoteAccountScope(_isolated.ApiBaseUrl, accountId))
-            : new CloudNoteMaterialService(api, auth, store);
+            ? new CloudNoteMaterialService(
+                api,
+                store,
+                () => new CloudNoteAccountScope(_isolated.ApiBaseUrl, accountId),
+                storageSettings: storageSettings)
+            : new CloudNoteMaterialService(
+                api,
+                auth,
+                store,
+                isNoteRecording: null,
+                storageSettings: storageSettings);
         return new ServiceCollection()
             .AddSingleton(store)
             .AddSingleton(recording)
             .AddSingleton(cloud)
             .AddSingleton(api)
             .BuildServiceProvider();
+    }
+
+    private LocalStorageCacheSettingsStore CreateDisabledStorageSettings()
+    {
+        var path = Path.Combine(_root, "storage-cache-settings.json");
+        File.WriteAllText(
+            path,
+            JsonSerializer.Serialize(
+                new LocalStorageCacheSettings(false, DateTimeOffset.UtcNow)));
+        return new LocalStorageCacheSettingsStore(path);
     }
 
     private static IServiceProvider? SwapServices(IServiceProvider? provider)

@@ -567,6 +567,11 @@ public partial class StatusWindow : Window
 
     private void OnRefresh(object sender, RoutedEventArgs e) => RefreshAll();
 
+    private void OnOpenStorageCache(object sender, RoutedEventArgs e)
+        => WindowSummoner.ShowOrActivate(
+            Application.Current.Windows.OfType<StorageCacheWindow>(),
+            () => new StorageCacheWindow { Owner = this });
+
     private async void OnSaveServerUrl(object sender, RoutedEventArgs e)
     {
         var url = ServerUrlBox.Text.Trim();

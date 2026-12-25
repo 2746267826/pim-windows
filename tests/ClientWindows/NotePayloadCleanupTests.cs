@@ -81,7 +81,7 @@ public sealed class NotePayloadCleanupTests : IDisposable
     }
 
     [Fact]
-    public async Task ConflictCompleteRetainsOriginalUntilExactVersionIsUploaded()
+    public async Task ConflictCompleteCleansOriginalWithoutChangingVersionSelection()
     {
         var (store, note, material, bundle) = await CreatePhotoNoteAsync();
         var authoritativeHead = Guid.NewGuid().ToString("D");
@@ -102,40 +102,20 @@ public sealed class NotePayloadCleanupTests : IDisposable
         Assert.Equal("Conflict", upload.Upload.Phase);
         Assert.True(upload.Upload.HasConflict);
         Assert.Equal(
-            LocalNotePayloadCleanupOutcome.Retained,
+            LocalNotePayloadCleanupOutcome.Cleaned,
             (upload.Cleanup ?? throw new InvalidOperationException("上传结果未返回清理回执。")).Outcome);
         var path = Path.Combine(_root, material.RelativePath);
-        Assert.True(File.Exists(path));
-        var original = await File.ReadAllBytesAsync(path);
-        Assert.Equal(material.ContentSha256, Sha(original));
+        Assert.False(File.Exists(path));
 
         var reopened = new LocalNoteStore(_root);
         var loaded = await reopened.LoadAsync(note.NoteId);
-        Assert.Equal(LocalNotePayloadState.Present, loaded.PayloadState);
-        var reopenedFile = await reopened.ResolveMaterialFileAsync(
-            note.NoteId,
-            material.MaterialId);
-        Assert.Equal(original, await File.ReadAllBytesAsync(reopenedFile.AbsolutePath));
+        Assert.Equal(LocalNotePayloadState.Cleaned, loaded.PayloadState);
+        Assert.Equal(note.CurrentVersionId, loaded.CurrentVersionId);
         var binding = await reopened.LoadCloudBindingAsync(note.NoteId, ServerUrl, AccountId);
         Assert.NotNull(binding);
         Assert.True(binding!.HasConflict);
         Assert.Equal(note.CurrentVersionId, binding.LastVersionId);
-
-        handler.Phase = "Uploaded";
-        handler.Conflict = false;
-        handler.Current = true;
-        handler.CurrentVersionId = bundle.VersionId.ToString("D");
-        var cleanup = await service.ReconfirmResolvedVersionAsync(
-            note.NoteId,
-            note.CurrentVersionId);
-
-        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, cleanup.Outcome);
-        Assert.False(File.Exists(path));
-        loaded = await reopened.LoadAsync(note.NoteId);
-        Assert.Equal(note.CurrentVersionId, loaded.CurrentVersionId);
-        Assert.Equal(LocalNotePayloadState.Cleaned, loaded.PayloadState);
         Assert.Single(loaded.Materials);
-        Assert.Equal(1, handler.VersionGets);
     }
 
     [Fact]
@@ -190,6 +170,45 @@ public sealed class NotePayloadCleanupTests : IDisposable
             note.NoteId,
             note.CurrentVersionId);
         Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, cleaned.Outcome);
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public async Task DisabledAutomaticCleanupKeepsCompletedPayloadUntilManualRetry()
+    {
+        var (store, note, material, bundle) = await CreatePhotoNoteAsync();
+        var handler = new MaterialHandler(bundle)
+        {
+            Phase = "Uploaded",
+            Current = true,
+        };
+        var settings = new LocalStorageCacheSettingsStore(
+            Path.Combine(_root, "storage-cache-settings.json"));
+        await settings.SaveAsync(new LocalStorageCacheSettings(false, DateTimeOffset.MinValue));
+        var service = CreateService(store, handler, settings);
+
+        var upload = await service.UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+
+        Assert.Equal(
+            LocalNotePayloadCleanupOutcome.NotApplicable,
+            (upload.Cleanup ?? throw new InvalidOperationException("上传结果未返回清理状态。"))
+                .Outcome);
+        var path = Path.Combine(_root, material.RelativePath);
+        Assert.True(File.Exists(path));
+
+        var automaticRetry = await service.ReconcileResolvedCleanupAsync(note.NoteId);
+        Assert.NotNull(automaticRetry);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.NotApplicable, automaticRetry!.Outcome);
+        Assert.True(File.Exists(path));
+
+        var manual = await service.ReconcileResolvedCleanupAsync(
+            note.NoteId,
+            allowWhenAutomaticCleanupDisabled: true);
+        Assert.NotNull(manual);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, manual!.Outcome);
         Assert.False(File.Exists(path));
     }
 
@@ -300,6 +319,10 @@ public sealed class NotePayloadCleanupTests : IDisposable
         Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, partial.Outcome);
         Assert.False(File.Exists(Path.Combine(_root, uniqueMaterial.RelativePath)));
         Assert.True(File.Exists(Path.Combine(_root, sharedMaterial.RelativePath)));
+        Assert.Equal("正文", (await store.LoadAsync(note.NoteId)).Markdown);
+        Assert.Equal(
+            "正文",
+            (await store.LoadVersionAsync(note.NoteId, note.CurrentVersionId)).Markdown);
 
         var handler = new MaterialHandler(bundle)
         {
@@ -313,6 +336,7 @@ public sealed class NotePayloadCleanupTests : IDisposable
             note.CurrentVersionId);
         Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, stillShared.Outcome);
         Assert.True(File.Exists(Path.Combine(_root, sharedMaterial.RelativePath)));
+        Assert.Equal("正文", (await store.LoadAsync(note.NoteId)).Markdown);
 
         Directory.Delete(NoteDirectory(other.NoteId), recursive: true);
         var released = await service.ReconfirmResolvedVersionAsync(
@@ -514,6 +538,7 @@ public sealed class NotePayloadCleanupTests : IDisposable
             Assert.Single(committedVersion.LastCleanup!.Materials).Outcome);
         var staleNote = await reopened.LoadAsync(note.NoteId);
         Assert.Equal(LocalNotePayloadState.Cleaned, staleNote.PayloadState);
+        Assert.Equal(note.Markdown, staleNote.Markdown);
         Assert.True(File.Exists(path));
 
         var resumed = await reopened.CleanupUploadedVersionAsync(authorization);
@@ -598,6 +623,8 @@ public sealed class NotePayloadCleanupTests : IDisposable
         var staleVersion = await store.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
         Assert.Equal(LocalNotePayloadState.Cleaned, staleNote.PayloadState);
         Assert.Equal(LocalNotePayloadState.Cleaned, staleVersion.PayloadState);
+        Assert.Equal(note.Markdown, staleNote.Markdown);
+        Assert.Equal(note.Markdown, staleVersion.Markdown);
 
         var reopened = new LocalNoteStore(_root);
         var deleteAttempts = new List<string>();
@@ -696,6 +723,8 @@ public sealed class NotePayloadCleanupTests : IDisposable
         var staleVersion = await store.LoadVersionAsync(note.NoteId, note.CurrentVersionId);
         Assert.Equal(LocalNotePayloadState.Cleaned, staleNote.PayloadState);
         Assert.Equal(LocalNotePayloadState.PartlyCleaned, staleVersion.PayloadState);
+        Assert.Equal(note.Markdown, staleNote.Markdown);
+        Assert.Equal(note.Markdown, staleVersion.Markdown);
 
         var reopened = new LocalNoteStore(_root);
         var deleteAttempts = new List<string>();
@@ -831,14 +860,16 @@ public sealed class NotePayloadCleanupTests : IDisposable
 
     private static CloudNoteMaterialService CreateService(
         LocalNoteStore store,
-        MaterialHandler handler)
+        MaterialHandler handler,
+        LocalStorageCacheSettingsStore? storageSettings = null)
     {
         var api = new ApiClient(() => handler);
         api.SetAccessToken("synthetic-test-token");
         return new CloudNoteMaterialService(
             api,
             store,
-            () => new CloudNoteAccountScope(ServerUrl, AccountId));
+            () => new CloudNoteAccountScope(ServerUrl, AccountId),
+            storageSettings: storageSettings);
     }
 
     private static LocalNotePayloadCleanupAuthorization Authorization(

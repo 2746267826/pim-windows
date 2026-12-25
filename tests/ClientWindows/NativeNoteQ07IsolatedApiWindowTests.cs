@@ -26,7 +26,7 @@ namespace Pim.Client.App.Tests;
 ///
 /// <para>
 /// 一个用例覆盖普通 <c>Uploaded</c> 的精确版本清理、索引保留、按版本和文件指纹恢复，
-/// 以及独占文件保留后重试；另一个用例覆盖完整 <c>Conflict</c> 回执保留本机原件、
+/// 以及独占文件保留后重试；另一个用例覆盖完整 <c>Conflict</c> 回执清理本机原件、
 /// 同账号第二客户端会话按既有 <c>promote</c> 选边、原窗口从「核对并重试清理」入口
 /// 按精确版本回执清理，并验证云端两版在 head 再次变化后仍可按固定身份读回。
 /// </para>
@@ -267,7 +267,7 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
     }
 
     [Fact]
-    public async Task ConflictWindowReceiptKeepsOriginalsUntilSecondSessionPromotesTheExactCandidate()
+    public async Task ConflictWindowReceiptCleansOriginalsWithoutChangingSelection()
     {
         const string title = "Q07 Conflict 选边清理";
         var (note, material) = await CreateMaterialNoteAsync(
@@ -354,11 +354,9 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             conflict.Upload.CurrentVersionId);
         AssertUploadedPartsComplete(conflict.Upload);
         var conflictCleanup = conflict.Cleanup
-            ?? throw new XunitException("Conflict 回执没有返回本机保留结果。");
-        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, conflictCleanup.Outcome);
-        Assert.Contains("e377", conflictCleanup.Reason, StringComparison.Ordinal);
-        Assert.True(File.Exists(candidatePath));
-        Assert.Equal(candidateBytes, await File.ReadAllBytesAsync(candidatePath));
+            ?? throw new XunitException("Conflict 回执没有返回本机清理结果。");
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, conflictCleanup.Outcome);
+        Assert.False(File.Exists(candidatePath));
 
         var candidateConflict = await ReadServerVersionAsync(_mainApi, candidateVersionId);
         var currentConflict = await ReadServerVersionAsync(
@@ -423,13 +421,11 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
                         item => item.MaterialId == material.MaterialId);
                     var reopenedNote = await reopenedStore.LoadAsync(note.NoteId);
                     Assert.Equal(candidateVersionId, reopenedNote.CurrentVersionId);
-                    Assert.Equal(LocalNotePayloadState.Present, reopenedNote.PayloadState);
-                    var reopenedFiles = await reopenedStore.ResolveVersionMaterialsAsync(
-                        note.NoteId,
-                        candidateVersionId);
-                    var reopenedPhoto = reopenedFiles.Single(
-                        file => file.Material.MaterialId == material.MaterialId);
-                    Assert.Equal(candidateBytes, await File.ReadAllBytesAsync(reopenedPhoto.AbsolutePath));
+                    Assert.Equal(LocalNotePayloadState.Cleaned, reopenedNote.PayloadState);
+                    await Assert.ThrowsAsync<LocalNoteStoreException>(() =>
+                        reopenedStore.ResolveVersionMaterialsAsync(
+                            note.NoteId,
+                            candidateVersionId));
                 }
                 finally
                 {
@@ -449,12 +445,9 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
         });
         var unresolvedCleanup = unresolved
             ?? throw new XunitException("冲突未解决时的清理核对没有返回结果。");
-        Assert.Equal(LocalNotePayloadCleanupOutcome.Retained, unresolvedCleanup.Outcome);
-        Assert.Null(unresolvedCleanup.Receipt);
-        Assert.Contains("冲突", unresolvedCleanup.Reason, StringComparison.Ordinal);
-        Assert.Contains("保留", unresolvedCleanup.Reason, StringComparison.Ordinal);
-        Assert.True(File.Exists(candidatePath));
-        Assert.Equal(candidateBytes, await File.ReadAllBytesAsync(candidatePath));
+        Assert.Equal(LocalNotePayloadCleanupOutcome.AlreadyCleaned, unresolvedCleanup.Outcome);
+        Assert.NotNull(unresolvedCleanup.Receipt);
+        Assert.False(File.Exists(candidatePath));
 
         var promoted = await secondCloud.PromoteVersionAsync(
             note.NoteId,
@@ -508,20 +501,13 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
         });
         var cleanup = reconciled
             ?? throw new XunitException("「核对并重试清理」入口没有返回结果。");
-        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, cleanup.Outcome);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.AlreadyCleaned, cleanup.Outcome);
         var receipt = cleanup.Receipt
-            ?? throw new XunitException("Conflict 解决后的清理没有持久化整版回执。");
+            ?? throw new XunitException("已清理 Conflict 版本没有保留本机回执。");
         Assert.Equal(candidateVersionId, receipt.VersionId);
-        Assert.Equal("Uploaded", receipt.Phase);
+        Assert.Equal("Conflict", receipt.Phase);
         Assert.False(receipt.IsCurrent);
-        Assert.False(receipt.HasConflict);
-        Assert.Equal(
-            headChangeNote.CurrentVersionId.ToString("D"),
-            receipt.CurrentVersionId?.ToString("D"));
-        Assert.Equal(Sha256(candidateBundle.ManifestJson), receipt.ManifestSha256);
-        Assert.Equal(
-            MainAccountScopeHash,
-            receipt.AccountScopeHash);
+        Assert.True(receipt.HasConflict);
         Assert.False(File.Exists(candidatePath));
 
         var reopenedMain = new LocalNoteStore(_mainStore.Root);

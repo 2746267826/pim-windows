@@ -28,6 +28,7 @@
     <Compile Include="../ClientWindows/AuthTokenStorageTests.cs" />
     <Compile Include="../ClientWindows/ServerConnectionCoordinatorTests.cs" />
     <Compile Include="../ClientWindows/ServerUrlPolicyRootTests.cs" />
+    <Compile Include="../ClientWindows/ServerNoteMaterialBundleProcessingLeaseTests.cs" />
     <Compile Include="../ClientWindows/AwBucketSelectionTests.cs" />
     <Compile Include="../ClientWindows/BrowserBridgeServiceTests.cs" />
     <Compile Include="../ClientWindows/CloudNoteMaterialServiceTests.cs" />
@@ -73,6 +74,7 @@
     <Compile Include="../ClientWindows/LocalInkEditorTests.cs" />
     <Compile Include="../ClientWindows/LocalInkDocumentCodecTests.cs" />
     <Compile Include="../ClientWindows/LocalInkPreferenceStoreTests.cs" />
+    <Compile Include="../ClientWindows/LocalStorageCacheTests.cs" />
     <Compile Include="../ClientWindows/ModelInstallStoreTests.cs" />
     <Compile Include="../ClientWindows/RuntimeInstallStoreTests.cs" />
     <Compile Include="../ClientWindows/NativeTrackerTimelineTests.cs" />

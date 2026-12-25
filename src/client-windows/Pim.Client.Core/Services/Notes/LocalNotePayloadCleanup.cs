@@ -25,6 +25,19 @@ public enum LocalNoteCleanupMaterialOutcome
     LocalDraftChanged,
     RecordingActive,
     ReferencesUnreadable,
+    ExportActive,
+    PlaybackActive,
+    ProcessingActive,
+    OtherFailure,
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<LocalNoteCleanupDocumentOutcome>))]
+public enum LocalNoteCleanupDocumentOutcome
+{
+    Cleared,
+    AlreadyCleared,
+    Changed,
+    FingerprintMismatch,
     OtherFailure,
 }
 
@@ -46,7 +59,16 @@ public sealed record LocalNoteCleanupMaterialReceipt
     public required long Length { get; init; }
     public required LocalNoteCleanupMaterialOutcome Outcome { get; init; }
     public string? Failure { get; init; }
+    public bool Retryable { get; init; }
     public long ReleasedBytes { get; init; }
+}
+
+public sealed record LocalNoteCleanupDocumentReceipt
+{
+    public required LocalNoteCleanupDocumentOutcome Outcome { get; init; }
+    public required string OriginalDocumentSha256 { get; init; }
+    public string? Failure { get; init; }
+    public bool Retryable { get; init; }
 }
 
 public sealed record LocalNotePayloadCleanupReceipt
@@ -64,6 +86,7 @@ public sealed record LocalNotePayloadCleanupReceipt
     public required DateTimeOffset ConfirmedAt { get; init; }
     public required IReadOnlyList<LocalNotePayloadCleanupFile> Files { get; init; }
     public required IReadOnlyList<LocalNoteCleanupMaterialReceipt> Materials { get; init; }
+    public LocalNoteCleanupDocumentReceipt? Document { get; init; }
 }
 
 public sealed record LocalNotePayloadCleanupResult(
@@ -74,6 +97,10 @@ public sealed record LocalNotePayloadCleanupResult(
     long ReleasedBytes)
 {
     public bool Attempted => Outcome is not LocalNotePayloadCleanupOutcome.NotApplicable;
+
+    public bool Retryable
+        => Materials.Any(material => material.Retryable)
+            || Receipt?.Document?.Retryable == true;
 
     /// <summary>
     /// True when materials were already processed on disk but the final
@@ -224,5 +251,6 @@ public sealed record LocalNotePayloadCleanupLog
     public required string Reason { get; init; }
     public required long ReleasedBytes { get; init; }
     public required IReadOnlyList<LocalNoteCleanupMaterialReceipt> Materials { get; init; }
+    public LocalNoteCleanupDocumentReceipt? Document { get; init; }
     public bool IndexRepairPending { get; init; }
 }

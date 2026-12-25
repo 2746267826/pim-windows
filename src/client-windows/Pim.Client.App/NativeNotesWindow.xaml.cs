@@ -151,6 +151,9 @@ public partial class NativeNotesWindow : Window
     private readonly Dictionary<(long Generation, int ChunkIndex), Task<RecordingPlaybackWaveFile>> _transcriptPlaybackPreparing = [];
     private readonly Dictionary<(long Generation, int ChunkIndex), CancellationTokenSource> _transcriptPlaybackChunkCancellations = [];
     private readonly HashSet<string> _transcriptPlaybackWavePaths = new(StringComparer.Ordinal);
+    private readonly List<IDisposable> _transcriptPlaybackMaterialLeases = [];
+    private readonly Dictionary<string, IDisposable> _transcriptPlaybackCacheLeases =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Border> _transcriptPlaybackWaveformBars = [];
     private readonly Dictionary<int, IReadOnlyList<double>> _transcriptPlaybackWaveformPeaks = [];
     private EventHandler? _transcriptPlayerMediaOpenedHandler;
@@ -7270,6 +7273,7 @@ public partial class NativeNotesWindow : Window
                 throw new InvalidDataException("本机固定版本没有该录音的音频分片。");
             }
 
+            AcquireTranscriptPlaybackMaterialLeases(orderedMaterials);
             var chunks = new List<TranscriptPlaybackChunk>(orderedMaterials.Length);
             long baseSample = 0;
             for (var index = 0; index < orderedMaterials.Length; index++)
@@ -7326,6 +7330,7 @@ public partial class NativeNotesWindow : Window
                 || current.ServerSource is not null
                 || IsRecordingCaptureActive(_recording.CurrentState))
             {
+                ReleaseTranscriptPlaybackMaterialLeases();
                 return;
             }
 
@@ -7349,6 +7354,7 @@ public partial class NativeNotesWindow : Window
         }
         catch (OperationCanceledException)
         {
+            ReleaseTranscriptPlaybackMaterialLeases();
         }
         catch (Exception ex)
         {
@@ -8149,6 +8155,11 @@ public partial class NativeNotesWindow : Window
             try
             {
                 TranscriptStateText.Text = "正在读取录音固定版本…";
+                AcquireTranscriptPlaybackMaterialLeases(
+                    target.Materials.Where(material =>
+                        material.Material.RecordingId == target.RecordingId
+                        && material.Material.Kind is LocalNoteMaterialKind.Recording
+                            or LocalNoteMaterialKind.RecordingSegment));
                 source = await CreateTranscriptPlaybackSourceAsync(
                     target,
                     _transcriptPlaybackCancellation.Token);
@@ -8158,6 +8169,7 @@ public partial class NativeNotesWindow : Window
                     || Interlocked.Read(ref _transcriptLoadGeneration) != transcriptGeneration
                     || IsRecordingCaptureActive(_recording.CurrentState))
                 {
+                    ReleaseTranscriptPlaybackMaterialLeases();
                     return;
                 }
 
@@ -8168,6 +8180,7 @@ public partial class NativeNotesWindow : Window
             }
             catch (OperationCanceledException)
             {
+                ReleaseTranscriptPlaybackMaterialLeases();
                 return;
             }
             catch (Exception ex)
@@ -8178,6 +8191,10 @@ public partial class NativeNotesWindow : Window
                     TranscriptStateText.Text = "录音暂时无法播放；原始材料仍保留。";
                     Services.Logger.Warn(
                         $"Native note recording playback unavailable: {ex.GetType().Name}");
+                }
+                else
+                {
+                    ReleaseTranscriptPlaybackMaterialLeases();
                 }
                 return;
             }
@@ -8368,6 +8385,73 @@ public partial class NativeNotesWindow : Window
             },
             absolutePath);
 
+    private void AcquireTranscriptPlaybackMaterialLeases(
+        IEnumerable<LocalNoteMaterialFile> localFiles)
+    {
+        var acquired = new List<IDisposable>();
+        var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var localFile in localFiles)
+            {
+                var identity = localFile.AbsolutePath + "|" + localFile.Material.ContentSha256;
+                if (!identities.Add(identity))
+                {
+                    continue;
+                }
+
+                acquired.Add(_store.MaterialUsage.Acquire(
+                    localFile.AbsolutePath,
+                    localFile.Material.ContentSha256,
+                    LocalNoteMaterialUsageKind.Playback,
+                    "播放器占用"));
+            }
+
+            _transcriptPlaybackMaterialLeases.AddRange(acquired);
+        }
+        catch
+        {
+            foreach (var lease in acquired)
+            {
+                lease.Dispose();
+            }
+
+            throw;
+        }
+    }
+
+    private void ReleaseTranscriptPlaybackMaterialLeases()
+    {
+        for (var index = _transcriptPlaybackMaterialLeases.Count - 1; index >= 0; index--)
+        {
+            _transcriptPlaybackMaterialLeases[index].Dispose();
+        }
+
+        _transcriptPlaybackMaterialLeases.Clear();
+    }
+
+    private void AcquireTranscriptPlaybackCacheLease(string path)
+    {
+        if (_transcriptPlaybackCacheLeases.ContainsKey(path))
+        {
+            return;
+        }
+
+        _transcriptPlaybackCacheLeases[path] = _store.MaterialUsage.Acquire(
+            path,
+            "playback-cache:" + path,
+            LocalNoteMaterialUsageKind.Playback,
+            "播放器缓存占用");
+    }
+
+    private void ReleaseTranscriptPlaybackCacheLease(string path)
+    {
+        if (_transcriptPlaybackCacheLeases.Remove(path, out var lease))
+        {
+            lease.Dispose();
+        }
+    }
+
     private static (int ChunkIndex, long LocalSample) ResolveTranscriptPlaybackOffset(
         TranscriptPlaybackSource source,
         TranscriptPlaybackTarget target)
@@ -8551,9 +8635,18 @@ public partial class NativeNotesWindow : Window
                 throw new OperationCanceledException();
             }
 
-            _transcriptPlaybackPrepared[key] = wave;
-            _transcriptPlaybackWavePaths.Add(wave.Path);
-            return wave;
+            try
+            {
+                AcquireTranscriptPlaybackCacheLease(wave.Path);
+                _transcriptPlaybackPrepared[key] = wave;
+                _transcriptPlaybackWavePaths.Add(wave.Path);
+                return wave;
+            }
+            catch
+            {
+                DeletePlaybackWaveFile(wave.Path);
+                throw;
+            }
         }
         catch
         {
@@ -8593,6 +8686,7 @@ public partial class NativeNotesWindow : Window
         var path = Path.Combine(directory, "recording.bin");
         try
         {
+            AcquireTranscriptPlaybackCacheLease(path);
             var download = await _api.DownloadNoteMaterialFileAsync(
                 sourceVersionId,
                 chunk.SourceFileIndex,
@@ -8647,6 +8741,7 @@ public partial class NativeNotesWindow : Window
         }
         finally
         {
+            ReleaseTranscriptPlaybackCacheLease(path);
             try
             {
                 Directory.Delete(directory, recursive: true);
@@ -8781,6 +8876,10 @@ public partial class NativeNotesWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Services.Logger.Warn("Could not remove a temporary native note playback file.");
+        }
+        finally
+        {
+            ReleaseTranscriptPlaybackCacheLease(path);
         }
     }
 
@@ -9192,6 +9291,7 @@ public partial class NativeNotesWindow : Window
             chunkCancellation.Cancel();
         }
         CloseTranscriptPlaybackPlayer();
+        ReleaseTranscriptPlaybackMaterialLeases();
         _transcriptPlaybackSource = null;
         _transcriptPlaybackRecordingId = null;
         _transcriptPlaybackTotalSamples = 0;
@@ -12560,7 +12660,8 @@ public partial class NativeNotesWindow : Window
                     {
                         var cleanup = await _cloud.ReconfirmResolvedVersionAsync(
                             _current.NoteId,
-                            Guid.Parse(selected.Version.VersionId));
+                            Guid.Parse(selected.Version.VersionId),
+                            allowWhenAutomaticCleanupDisabled: true);
                         cleanupText = " " + DescribeCleanup(cleanup);
                         await ReloadCurrentAfterPayloadChangeAsync(cleanup);
                     }
@@ -12617,7 +12718,9 @@ public partial class NativeNotesWindow : Window
                 "当前笔记未能保存；本机清理核对未开始，本机原件保留。");
         }
 
-        var cleanup = await _cloud.ReconcileResolvedCleanupAsync(_current.NoteId);
+        var cleanup = await _cloud.ReconcileResolvedCleanupAsync(
+            _current.NoteId,
+            allowWhenAutomaticCleanupDisabled: true);
         CloudStatusText.Text = cleanup is null
             ? "没有待核对的本机清理项。"
             : "清理核对：" + DescribeCleanup(cleanup);
@@ -12640,7 +12743,30 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        _current = await _store.LoadAsync(_current.NoteId);
+        var noteId = _current.NoteId;
+        _saveTimer.Stop();
+        var wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            var reloaded = await _store.LoadAsync(noteId);
+            if (_current?.NoteId != noteId)
+            {
+                return;
+            }
+
+            _current = reloaded;
+            TitleBox.Text = reloaded.Title;
+            SetDocumentFlow(reloaded.Markdown);
+            RestoreSelectedNote(reloaded.NoteId);
+            UpdateMaterials(rebuildFlow: false);
+            ShowDocument();
+        }
+        finally
+        {
+            _loading = wasLoading;
+        }
+
         ApplyEditorInteractionState();
         SaveStateText.Text = cleanup.IndexRepairPending
             ? "本机材料副本已按实际结果清理；清理索引待修复，重开或重试核对可继续"

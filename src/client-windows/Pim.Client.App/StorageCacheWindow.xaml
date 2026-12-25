@@ -1,0 +1,120 @@
+<Window x:Class="Pim.Client.App.StorageCacheWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="存储与缓存 / Storage &amp; Cache"
+        Height="720" Width="980"
+        MinHeight="560" MinWidth="720"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource PimMutedSurfaceBrush}"
+        Loaded="OnLoaded">
+    <Window.Resources>
+        <Style x:Key="StorageSectionTitleStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource PimTextBrush}" />
+        </Style>
+        <Style x:Key="StorageActionButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Margin" Value="0,0,8,0" />
+            <Setter Property="Padding" Value="12,5" />
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel>
+            <TextBlock Text="存储与缓存 / Storage &amp; Cache"
+                       FontSize="26" FontWeight="SemiBold"
+                       Foreground="{StaticResource PimTextBrush}" />
+            <TextBlock Margin="0,6,0,0" TextWrapping="Wrap"
+                       Text="完整上传回执到达后，自动清理对应版本的本机正文和固定材料。待上传、回执未知、录音活动、共享引用和导出／播放占用都会保留原件。自动清理只删除本机副本，服务器副本继续保留。 / Automatic cleanup removes only local copies after a complete Uploaded or Conflict receipt. Pending, unknown, recording, shared and in-use material stays protected."
+                       Foreground="{StaticResource PimMutedTextBrush}" />
+        </StackPanel>
+
+        <Border Grid.Row="1" Margin="0,18,0,0" Padding="16"
+                Background="{StaticResource PimSurfaceBrush}"
+                BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                CornerRadius="12">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <CheckBox x:Name="AutomaticCleanupCheck"
+                              Content="自动清理本机副本 / Automatic cleanup"
+                              VerticalAlignment="Center"
+                              Checked="OnAutomaticCleanupChanged"
+                              Unchecked="OnAutomaticCleanupChanged" />
+                    <Button x:Name="RefreshButton" Content="检查保留项 / Check retained items"
+                            Margin="16,0,0,0" Padding="12,5" Click="OnRefresh" />
+                </StackPanel>
+                <TextBlock x:Name="StatusText" Margin="0,10,0,0" TextWrapping="Wrap"
+                           Text="尚未检查 / Not checked yet"
+                           Foreground="{StaticResource PimTextBrush}" />
+                <WrapPanel Margin="0,10,0,0">
+                    <TextBlock x:Name="TotalSizeText" Margin="0,0,18,0" Text="当前占用 / Total: 0 B" />
+                    <TextBlock x:Name="UploadedSizeText" Margin="0,0,18,0" Text="已上传 / Uploaded: 0 B" />
+                    <TextBlock x:Name="PendingSizeText" Margin="0,0,18,0" Text="待上传 / Pending upload: 0 B" />
+                    <TextBlock x:Name="ProtectedSizeText" Margin="0,0,18,0" Text="受保护 / Protected: 0 B" />
+                    <TextBlock x:Name="TemporarySizeText" Text="临时缓存 / Temporary cache: 0 B" />
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" Margin="0,16,0,0" Padding="16"
+                Background="{StaticResource PimSurfaceBrush}"
+                BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                CornerRadius="12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Style="{StaticResource StorageSectionTitleStyle}"
+                           Text="当前保留项 / Retained items" />
+                <ListBox x:Name="RetainedItemsList" Grid.Row="1" Margin="0,10,0,0"
+                         BorderThickness="0"
+                         Background="Transparent"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+                <TextBlock x:Name="RetainedSummaryText" Grid.Row="2" Margin="0,10,0,0"
+                           TextWrapping="Wrap"
+                           Foreground="{StaticResource PimMutedTextBrush}"
+                           Text="未检查时不显示保留材料。点击“检查保留项”会重新读取本机固定版本、完整回执和材料占用。 / No retained items are shown until you check." />
+            </Grid>
+        </Border>
+
+        <Border Grid.Row="3" Margin="0,16,0,0" Padding="16"
+                Background="{StaticResource PimSurfaceBrush}"
+                BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                CornerRadius="12">
+            <StackPanel>
+                <TextBlock Style="{StaticResource StorageSectionTitleStyle}"
+                           Text="临时缓存 / Temporary caches" />
+                <TextBlock Margin="0,6,0,10" TextWrapping="Wrap"
+                           Text="这里只清理播放器、缩略图和页面恢复缓存，不删除笔记正文、固定材料、上传任务或版本选择状态。 / These actions clear only temporary caches and never remove note bodies, fixed materials, upload tasks or version choices."
+                           Foreground="{StaticResource PimMutedTextBrush}" />
+                <WrapPanel>
+                    <Button x:Name="ClearPlayerCacheButton"
+                            Style="{StaticResource StorageActionButtonStyle}"
+                            Content="清理播放器缓存 / Player cache"
+                            Click="OnClearPlayerCache" />
+                    <Button x:Name="ClearThumbnailCacheButton"
+                            Style="{StaticResource StorageActionButtonStyle}"
+                            Content="清理缩略图缓存 / Thumbnails"
+                            Click="OnClearThumbnailCache" />
+                    <Button x:Name="ClearPageRecoveryCacheButton"
+                            Style="{StaticResource StorageActionButtonStyle}"
+                            Content="清理页面恢复缓存 / Page recovery"
+                            Click="OnClearPageRecoveryCache" />
+                </WrapPanel>
+                <TextBlock x:Name="CacheResultText" Margin="0,10,0,0" TextWrapping="Wrap"
+                           Text="尚未清理临时缓存 / No temporary cache has been cleared yet."
+                           Foreground="{StaticResource PimMutedTextBrush}" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
