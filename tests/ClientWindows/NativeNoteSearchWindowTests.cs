@@ -391,6 +391,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     var status = Assert.IsType<TextBlock>(
                         window.FindName("ServerSearchStatusText"));
                     AssertBodyScopeCopy(status.Text, "初始状态");
+                    var body = Assert.IsType<CheckBox>(
+                        window.FindName("ServerSearchFieldBody"));
 
                     var searchBox = Assert.IsType<TextBox>(
                         window.FindName("ServerSearchBox"));
