@@ -28,8 +28,8 @@ public partial class NativeNotesWindow : Window
 {
     private const double RecordingControlWideEditorWidth = 760;
     private const string DefaultServerSearchScopeText =
-        "检索服务器上的六类内容：标题、正文（Markdown 文本）、转写、总结、概览、标签。"
-        + "默认全选。图片与手写识别文字不由当前搜索服务单独索引。";
+        "检索服务器上的六类内容：标题、正文（Markdown 文本、图片识别文字与手写识别文字）、转写、总结、概览、标签。"
+        + "默认全选。";
 
     private static readonly ConditionalWeakTable<LocalNoteStore, PendingNoteCreation> NoteCreations = new();
 

@@ -256,13 +256,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
-    /// QA 6152450820：正式窗口的范围说明与「正文」ToolTip 只能承诺已合入
-    /// API 的 NoteSearchProvider.ReadFields 实际覆盖的 Markdown 正文；独立
-    /// 图片/手写识别结果不属于该字段。清空范围再恢复默认也不得重新出现
-    /// 旧承诺。
+    /// A04：正式窗口说明图片及手写识别文字归入正文搜索范围，并在清空范围
+    /// 后恢复默认时继续准确表达。
     /// </summary>
     [Fact]
-    public async Task ScopeHelpDoesNotPromiseRecognitionTextInsideBody()
+    public async Task ScopeHelpIncludesRecognitionTextInBodyScope()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         await store.EnsureInitializedAsync();
@@ -301,9 +299,9 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         Assert.IsType<CheckBox>(window.FindName("ServerSearchFieldTags")),
                     };
 
-                    AssertMarkdownOnlyScopeCopy(status.Text, "初始状态");
+                    AssertBodyScopeCopy(status.Text, "初始状态");
                     Assert.NotNull(body.ToolTip);
-                    AssertMarkdownOnlyBodyToolTip(body.ToolTip.ToString() ?? string.Empty);
+                    AssertBodyScopeCopy(body.ToolTip.ToString() ?? string.Empty, "正文提示");
 
                     var searchBox = Assert.IsType<TextBox>(
                         window.FindName("ServerSearchBox"));
@@ -317,7 +315,6 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         "没有找到",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
-                    AssertNoRecognitionPromise(window.SearchStatusForTest);
 
                     foreach (var field in fields)
                     {
@@ -329,7 +326,6 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         "至少选择一类",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
-                    AssertNoRecognitionPromise(window.SearchStatusForTest);
 
                     foreach (var field in fields)
                     {
@@ -337,11 +333,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     }
 
                     await PumpAsync(window, 100);
-                    AssertMarkdownOnlyScopeCopy(
+                    AssertBodyScopeCopy(
                         window.SearchStatusForTest,
                         "恢复默认范围");
                     Assert.NotNull(body.ToolTip);
-                    AssertMarkdownOnlyBodyToolTip(body.ToolTip.ToString() ?? string.Empty);
+                    AssertBodyScopeCopy(body.ToolTip.ToString() ?? string.Empty, "正文提示");
                 }
                 finally
                 {
@@ -356,14 +352,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
     }
 
     /// <summary>
-    /// QA 6152450820：用一个只存在于独立图片/手写识别结果、Markdown 正文
-    /// 不含的唯一词走真实窗口搜索，服务端按已合入 API 的
-    /// NoteSearchProvider.ReadFields 语义（仅标题、Markdown 正文、总结、概览、
-    /// 标签）不得产生伪命中；同一唯一词写入 Markdown 正文后必须作为 body
-    /// 命中。该夹具是最小宿主替身，不冒充正式 API 服务联验。
+    /// A04：图片及手写识别文字按 API 的正文范围参与搜索。取消正文范围后
+    /// 不再命中，重新选择后恢复命中。该夹具覆盖客户端字段范围传递。
     /// </summary>
     [Fact]
-    public async Task RecognitionOnlyWordDoesNotHitUntilWrittenIntoMarkdown()
+    public async Task RecognizedImageAndHandwritingTextFollowBodyScope()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         await store.EnsureInitializedAsync();
@@ -397,7 +390,9 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         DispatcherPriority.ApplicationIdle);
                     var status = Assert.IsType<TextBlock>(
                         window.FindName("ServerSearchStatusText"));
-                    AssertMarkdownOnlyScopeCopy(status.Text, "初始状态");
+                    AssertBodyScopeCopy(status.Text, "初始状态");
+                    var body = Assert.IsType<CheckBox>(
+                        window.FindName("ServerSearchFieldBody"));
 
                     var searchBox = Assert.IsType<TextBox>(
                         window.FindName("ServerSearchBox"));
@@ -406,37 +401,56 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     searchBox.Text = "图片识别独有词";
                     searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSettledSearchRequestsAsync(window, 1);
-                    Assert.Empty(window.SearchItemsForTest);
+                    var imageHit = Assert.Single(window.SearchItemsForTest);
+                    var imageLocation = Assert.Single(imageHit.FieldLocations!);
+                    Assert.Equal("image", imageLocation.Field);
+                    Assert.Equal("图片文字", imageLocation.Label);
                     Assert.Contains(
-                        "没有找到",
-                        window.SearchStatusForTest,
+                        "图片识别独有词",
+                        imageHit.Snippet,
                         StringComparison.Ordinal);
                     Assert.Equal(
                         new[] { "图片识别独有词" },
                         handler.Queries.ToArray());
-                    Assert.Contains(
-                        handler.RecognitionFields,
-                        field => field.Text.Contains(
-                            "图片识别独有词",
-                            StringComparison.Ordinal));
 
-                    handler.Markdown = "现在正文写入图片识别独有词";
-                    searchBox.Text = "图片识别独有词";
+                    body.IsChecked = false;
+                    await PumpAsync(window, 100);
+                    Assert.Empty(window.SearchItemsForTest);
                     searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSettledSearchRequestsAsync(window, 2);
-                    var item = Assert.Single(window.SearchItemsForTest);
-                    var location = Assert.Single(item.FieldLocations!);
-                    Assert.Equal("body", location.Field);
-                    Assert.Equal("正文", location.Label);
+                    Assert.Empty(window.SearchItemsForTest);
+
+                    body.IsChecked = true;
+                    await PumpAsync(window, 100);
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 3);
+                    var restoredImageHit = Assert.Single(window.SearchItemsForTest);
+                    Assert.Equal(
+                        "image",
+                        Assert.Single(restoredImageHit.FieldLocations!).Field);
+
+                    searchBox.Text = "手写识别独有词";
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 4);
+                    var handwritingHit = Assert.Single(window.SearchItemsForTest);
+                    var handwritingLocation = Assert.Single(handwritingHit.FieldLocations!);
+                    Assert.Equal("handwriting", handwritingLocation.Field);
+                    Assert.Equal("手写文字", handwritingLocation.Label);
                     Assert.Contains(
-                        "图片识别独有词",
-                        item.Snippet,
+                        "手写识别独有词",
+                        handwritingHit.Snippet,
                         StringComparison.Ordinal);
                     Assert.Contains(
                         "已加载 1 / 1 条",
                         window.SearchStatusForTest,
                         StringComparison.Ordinal);
-                    Assert.Equal(2, handler.Queries.Count);
+
+                    body.IsChecked = false;
+                    await PumpAsync(window, 100);
+                    searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitForSettledSearchRequestsAsync(window, 5);
+                    Assert.Empty(window.SearchItemsForTest);
+                    Assert.Equal(5, handler.Queries.Count);
                 }
                 finally
                 {
@@ -4201,32 +4215,13 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             Url = $"/native-notes?note={id:D}",
         };
 
-    private static void AssertMarkdownOnlyScopeCopy(string text, string state)
+    private static void AssertBodyScopeCopy(string text, string state)
     {
         Assert.False(
             string.IsNullOrWhiteSpace(text),
             $"{state}的内容范围说明不能为空。");
         Assert.Contains("Markdown", text, StringComparison.Ordinal);
-        AssertNoRecognitionPromise(text);
-    }
-
-    private static void AssertMarkdownOnlyBodyToolTip(string tooltip)
-    {
-        Assert.Contains("Markdown", tooltip, StringComparison.Ordinal);
-        Assert.Contains("图片", tooltip, StringComparison.Ordinal);
-        Assert.Contains("手写", tooltip, StringComparison.Ordinal);
-        AssertNoRecognitionPromise(tooltip);
-    }
-
-    private static void AssertNoRecognitionPromise(string text)
-    {
-        Assert.DoesNotContain("含图片", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("含手写", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("正文（含图片", text, StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "含原始笔记中的图片",
-            text,
-            StringComparison.Ordinal);
+        Assert.Contains("图片识别文字与手写识别文字", text, StringComparison.Ordinal);
     }
 
     private static GlobalSearchResultApiResponse Page(
@@ -4786,10 +4781,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
         => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
 
     /// <summary>
-    /// 按 API master <c>eeadd334</c> 的 <c>NoteSearchProvider.ReadFields</c> 最小化
-    /// 实现的搜索宿主替身：只索引标题、Markdown 正文、总结、概览和标签。
-    /// <see cref="RecognitionFields"/> 仅用于证明独立图片/手写识别结果不参与
-    /// 这些字段，不会被本夹具检索。它不是正式 API 服务联验。
+    /// 最小化模拟 API 搜索范围。图片和手写识别字段随正文范围选择，与
+    /// <c>NoteSearchProvider.IsSelectedField</c> 的映射保持一致。
     /// </summary>
     private sealed class RecognitionAwareSearchHandler(
         Guid noteId,
@@ -4836,6 +4829,13 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
             var keyword = query.GetValueOrDefault("q", string.Empty);
             var match = query.GetValueOrDefault("match", "all");
             var sort = query.GetValueOrDefault("sort", "relevance");
+            var selectedFields = query.TryGetValue("noteFields", out var noteFields)
+                ? noteFields.Split(
+                    ',',
+                    StringSplitOptions.RemoveEmptyEntries
+                    | StringSplitOptions.TrimEntries)
+                    .ToHashSet(StringComparer.Ordinal)
+                : null;
             var page = int.TryParse(
                 query.GetValueOrDefault("page"),
                 out var requestedPage)
@@ -4866,6 +4866,13 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 ("overview", "概览", Overview),
                 ("tags", "标签", string.Join(' ', Tags)),
             };
+            fields.AddRange(RecognitionFields.Select(field =>
+                (field.Field, field.Field == "image" ? "图片文字" : "手写文字", field.Text)));
+            fields = fields.Where(field => selectedFields is null
+                    || (field.Name is "image" or "handwriting"
+                        ? selectedFields.Contains("body")
+                        : selectedFields.Contains(field.Name)))
+                .ToList();
             var matched = fields
                 .Select(field => (
                     Name: field.Name,
