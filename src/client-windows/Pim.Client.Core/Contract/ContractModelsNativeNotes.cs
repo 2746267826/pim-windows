@@ -173,6 +173,9 @@ public sealed class NoteAsrAckRequest
 /// <summary>OpenAPI schema NoteAsrAttemptDto (response).</summary>
 public sealed class NoteAsrAttemptDto
 {
+    /// <summary>契约字段 <c>decoderVersion</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("decoderVersion")]
+    public string? DecoderVersion { get; set; }
     /// <summary>契约字段 <c>errorMessage</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("errorMessage")]
     public string? ErrorMessage { get; set; }
@@ -182,6 +185,12 @@ public sealed class NoteAsrAttemptDto
     /// <summary>契约字段 <c>logId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("logId")]
     public string? LogId { get; set; }
+    /// <summary>契约字段 <c>providerAudioFormat</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("providerAudioFormat")]
+    public string? ProviderAudioFormat { get; set; }
+    /// <summary>契约字段 <c>providerAudioSha256</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("providerAudioSha256")]
+    public string? ProviderAudioSha256 { get; set; }
     /// <summary>契约字段 <c>providerHandle</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("providerHandle")]
     public string? ProviderHandle { get; set; }
@@ -521,12 +530,21 @@ public sealed class NoteAsrSegmentDto
     /// <summary>契约字段 <c>coverageJson</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("coverageJson")]
     public string? CoverageJson { get; set; }
+    /// <summary>契约字段 <c>decoderVersion</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("decoderVersion")]
+    public string? DecoderVersion { get; set; }
     /// <summary>契约字段 <c>evidenceId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("evidenceId")]
     public string? EvidenceId { get; set; }
     /// <summary>契约字段 <c>index</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("index")]
     public required int Index { get; set; }
+    /// <summary>契约字段 <c>providerAudioFormat</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("providerAudioFormat")]
+    public string? ProviderAudioFormat { get; set; }
+    /// <summary>契约字段 <c>providerAudioSha256</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("providerAudioSha256")]
+    public string? ProviderAudioSha256 { get; set; }
     /// <summary>契约字段 <c>providerHandle</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("providerHandle")]
     public string? ProviderHandle { get; set; }
@@ -557,6 +575,9 @@ public sealed class NoteAsrSegmentDto
     /// <summary>契约字段 <c>sourceSha256</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sourceSha256")]
     public required string SourceSha256 { get; set; }
+    /// <summary>契约字段 <c>sourceSpans</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceSpans")]
+    public System.Collections.Generic.List<NoteAsrSourceSpanDto>? SourceSpans { get; set; }
     /// <summary>契约字段 <c>status</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("status")]
     public required string Status { get; set; }
@@ -577,9 +598,18 @@ public sealed class NoteAsrSegmentInputDto
     /// <summary>契约字段 <c>contentEndpoint</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("contentEndpoint")]
     public required string ContentEndpoint { get; set; }
+    /// <summary>契约字段 <c>decoderVersion</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("decoderVersion")]
+    public string? DecoderVersion { get; set; }
     /// <summary>契约字段 <c>index</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("index")]
     public required int Index { get; set; }
+    /// <summary>契约字段 <c>providerAudioFormat</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("providerAudioFormat")]
+    public string? ProviderAudioFormat { get; set; }
+    /// <summary>契约字段 <c>providerAudioSha256</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("providerAudioSha256")]
+    public string? ProviderAudioSha256 { get; set; }
     /// <summary>契约字段 <c>recordingId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("recordingId")]
     public required string RecordingId { get; set; }
@@ -598,6 +628,9 @@ public sealed class NoteAsrSegmentInputDto
     /// <summary>契约字段 <c>sourceSha256</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sourceSha256")]
     public required string SourceSha256 { get; set; }
+    /// <summary>契约字段 <c>sourceSpans</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceSpans")]
+    public System.Collections.Generic.List<NoteAsrSourceSpanDto>? SourceSpans { get; set; }
 }
 
 /// <summary>OpenAPI schema NoteAsrSegmentsDto (response).</summary>
@@ -670,6 +703,71 @@ public sealed class NoteAsrSourceDto
     /// <summary>契约字段 <c>versionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("versionId")]
     public required string VersionId { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrSourceSpanDto (response).</summary>
+public sealed class NoteAsrSourceSpanDto
+{
+    /// <summary>契约字段 <c>bitrateBps</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("bitrateBps")]
+    public int? BitrateBps { get; set; }
+    /// <summary>契约字段 <c>channels</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("channels")]
+    public int? Channels { get; set; }
+    /// <summary>契约字段 <c>chunkIndex</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("chunkIndex")]
+    public required int ChunkIndex { get; set; }
+    /// <summary>契约字段 <c>codec</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("codec")]
+    public string? Codec { get; set; }
+    /// <summary>契约字段 <c>container</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("container")]
+    public string? Container { get; set; }
+    /// <summary>契约字段 <c>encoderVersion</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("encoderVersion")]
+    public string? EncoderVersion { get; set; }
+    /// <summary>契约字段 <c>granulePosition48kSamples</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("granulePosition48kSamples")]
+    public long? GranulePosition48kSamples { get; set; }
+    /// <summary>契约字段 <c>preSkip48kSamples</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("preSkip48kSamples")]
+    public int? PreSkip48kSamples { get; set; }
+    /// <summary>契约字段 <c>recordingOffsetSamples</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recordingOffsetSamples")]
+    public required long RecordingOffsetSamples { get; set; }
+    /// <summary>契约字段 <c>recordingSegment</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recordingSegment")]
+    public required int RecordingSegment { get; set; }
+    /// <summary>契约字段 <c>sampleRateHz</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sampleRateHz")]
+    public int? SampleRateHz { get; set; }
+    /// <summary>契约字段 <c>samples</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("samples")]
+    public required long Samples { get; set; }
+    /// <summary>契约字段 <c>sourceFileIndex</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceFileIndex")]
+    public required int SourceFileIndex { get; set; }
+    /// <summary>契约字段 <c>sourceFormat</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceFormat")]
+    public required string SourceFormat { get; set; }
+    /// <summary>契约字段 <c>sourceOffsetSamples</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceOffsetSamples")]
+    public required long SourceOffsetSamples { get; set; }
+    /// <summary>契约字段 <c>sourcePath</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourcePath")]
+    public required string SourcePath { get; set; }
+    /// <summary>契约字段 <c>sourceSha256</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceSha256")]
+    public required string SourceSha256 { get; set; }
+    /// <summary>契约字段 <c>stepOffsetSamples</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("stepOffsetSamples")]
+    public required long StepOffsetSamples { get; set; }
+    /// <summary>契约字段 <c>tailPadding48kSamples</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tailPadding48kSamples")]
+    public int? TailPadding48kSamples { get; set; }
+    /// <summary>契约字段 <c>timelineOffsetSamples</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timelineOffsetSamples")]
+    public required long TimelineOffsetSamples { get; set; }
 }
 
 /// <summary>OpenAPI schema NoteAsrSourcesDto (response).</summary>
