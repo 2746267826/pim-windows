@@ -163,3 +163,40 @@ public sealed class LocalNoteMaterialUsageRegistry
         }
     }
 }
+
+public sealed class LocalNoteMaterialProcessingScope : IDisposable
+{
+    private readonly IReadOnlyList<IDisposable> _leases;
+    private int _disposed;
+
+    internal LocalNoteMaterialProcessingScope(
+        LocalNoteDocument note,
+        LocalNoteVersion version,
+        IReadOnlyList<LocalNoteMaterialFile> materials,
+        IReadOnlyList<IDisposable> leases)
+    {
+        Note = note;
+        Version = version;
+        Materials = materials;
+        _leases = leases;
+    }
+
+    public LocalNoteDocument Note { get; }
+
+    public LocalNoteVersion Version { get; }
+
+    public IReadOnlyList<LocalNoteMaterialFile> Materials { get; }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        for (var index = _leases.Count - 1; index >= 0; index--)
+        {
+            _leases[index].Dispose();
+        }
+    }
+}

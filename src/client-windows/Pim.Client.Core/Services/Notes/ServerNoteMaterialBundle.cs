@@ -96,6 +96,8 @@ public sealed class ServerNoteMaterialBundleBuilder
 
     private readonly LocalNoteStore _store;
 
+    internal Func<Task>? BeforeMaterialProcessingForTest { get; set; }
+
     public ServerNoteMaterialBundleBuilder(LocalNoteStore store)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -106,10 +108,20 @@ public sealed class ServerNoteMaterialBundleBuilder
         Guid versionId,
         CancellationToken cancellationToken = default)
     {
-        var note = await _store.LoadAsync(noteId, cancellationToken);
-        var version = await _store.LoadVersionAsync(noteId, versionId, cancellationToken);
-        var files = await _store.ResolveVersionMaterialsAsync(noteId, versionId, cancellationToken);
-        return await BuildAsync(note, version, files, cancellationToken);
+        using var processing = await _store.AcquireVersionMaterialProcessingAsync(
+            noteId,
+            versionId,
+            cancellationToken);
+        if (BeforeMaterialProcessingForTest is { } hook)
+        {
+            await hook().ConfigureAwait(false);
+        }
+
+        return await BuildAsync(
+            processing.Note,
+            processing.Version,
+            processing.Materials,
+            cancellationToken);
     }
 
     internal async Task<ServerNoteMaterialBundle> BuildAsync(

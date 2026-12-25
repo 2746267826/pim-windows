@@ -28,6 +28,7 @@
     <Compile Include="../ClientWindows/AuthTokenStorageTests.cs" />
     <Compile Include="../ClientWindows/ServerConnectionCoordinatorTests.cs" />
     <Compile Include="../ClientWindows/ServerUrlPolicyRootTests.cs" />
+    <Compile Include="../ClientWindows/ServerNoteMaterialBundleProcessingLeaseTests.cs" />
     <Compile Include="../ClientWindows/AwBucketSelectionTests.cs" />
     <Compile Include="../ClientWindows/BrowserBridgeServiceTests.cs" />
     <Compile Include="../ClientWindows/CloudNoteMaterialServiceTests.cs" />

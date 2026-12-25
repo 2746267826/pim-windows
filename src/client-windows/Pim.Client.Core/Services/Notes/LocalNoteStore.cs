@@ -1341,47 +1341,100 @@ public sealed partial class LocalNoteStore
         {
             var note = await LoadNoteLockedAsync(noteId, cancellationToken);
             var version = await LoadVersionLockedAsync(noteId, versionId, cancellationToken);
-            if (version.PayloadState == LocalNotePayloadState.Cleaned
-                || note.PayloadState == LocalNotePayloadState.Cleaned
-                && note.CurrentVersionId == versionId)
-            {
-                throw new LocalNoteStoreException(
-                    "该固定版本的本机材料副本已清理；请先从服务器目录恢复后再读取材料。");
-            }
-            var versionMaterials = ResolveVersionMaterials(note, version);
-            if (version.ServerSource is { } serverSource)
-            {
-                if (note.CurrentVersionId == versionId)
-                {
-                    ServerNoteSourceIntegrity.RequireCurrentSnapshot(note, version);
-                }
-
-                ServerNoteSourceIntegrity.Validate(
-                    serverSource,
-                    version.Title,
-                    version.Markdown,
-                    versionMaterials);
-            }
-
-            var result = new List<LocalNoteMaterialFile>();
-            foreach (var material in versionMaterials)
-            {
-                var path = Path.GetFullPath(Path.Combine(_root, material.RelativePath));
-                EnsureUnderRootLocked(path);
-                if (!File.Exists(path))
-                {
-                    throw new LocalNoteStoreException($"固定版本材料文件缺失：{material.DisplayName}");
-                }
-
-                result.Add(new LocalNoteMaterialFile(material, path));
-            }
-
-            return result;
+            return await ResolveVersionMaterialsLockedAsync(note, version, cancellationToken);
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    public async Task<LocalNoteMaterialProcessingScope> AcquireVersionMaterialProcessingAsync(
+        Guid noteId,
+        Guid versionId,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var note = await LoadNoteLockedAsync(noteId, cancellationToken);
+            var version = await LoadVersionLockedAsync(noteId, versionId, cancellationToken);
+            var materials = await ResolveVersionMaterialsLockedAsync(
+                note,
+                version,
+                cancellationToken);
+            var leases = new List<IDisposable>(materials.Count);
+            try
+            {
+                foreach (var material in materials)
+                {
+                    leases.Add(AcquireMaterialUsage(
+                        material.Material,
+                        LocalNoteMaterialUsageKind.Processing,
+                        "固定版本材料处理占用"));
+                }
+
+                return new LocalNoteMaterialProcessingScope(note, version, materials, leases);
+            }
+            catch
+            {
+                for (var index = leases.Count - 1; index >= 0; index--)
+                {
+                    leases[index].Dispose();
+                }
+
+                throw;
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<IReadOnlyList<LocalNoteMaterialFile>> ResolveVersionMaterialsLockedAsync(
+        LocalNoteDocument note,
+        LocalNoteVersion version,
+        CancellationToken cancellationToken)
+    {
+        if (version.PayloadState == LocalNotePayloadState.Cleaned
+            || note.PayloadState == LocalNotePayloadState.Cleaned
+            && note.CurrentVersionId == version.VersionId)
+        {
+            throw new LocalNoteStoreException(
+                "该固定版本的本机材料副本已清理；请先从服务器目录恢复后再读取材料。");
+        }
+
+        var versionMaterials = ResolveVersionMaterials(note, version);
+        if (version.ServerSource is { } serverSource)
+        {
+            if (note.CurrentVersionId == version.VersionId)
+            {
+                ServerNoteSourceIntegrity.RequireCurrentSnapshot(note, version);
+            }
+
+            ServerNoteSourceIntegrity.Validate(
+                serverSource,
+                version.Title,
+                version.Markdown,
+                versionMaterials);
+        }
+
+        var result = new List<LocalNoteMaterialFile>();
+        foreach (var material in versionMaterials)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = Path.GetFullPath(Path.Combine(_root, material.RelativePath));
+            EnsureUnderRootLocked(path);
+            if (!File.Exists(path))
+            {
+                throw new LocalNoteStoreException($"固定版本材料文件缺失：{material.DisplayName}");
+            }
+
+            result.Add(new LocalNoteMaterialFile(material, path));
+        }
+
+        return result;
     }
 
     public async Task<LocalNoteCloudBinding?> LoadCloudBindingAsync(
