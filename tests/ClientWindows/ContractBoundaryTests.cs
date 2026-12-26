@@ -1018,6 +1018,7 @@ public class ContractBoundaryBehaviorTests
                 Assert.Equal(4096L, snapshot.UsedBytes);
                 Assert.Equal(8192L, snapshot.AllocatableBytes);
             },
+            ExpectedPath: $"/api/v1/files/providers/{AlphaProviderId}/storage",
             ResponseBody: FileResponse(new
             {
                 providerId = AlphaProviderId,
