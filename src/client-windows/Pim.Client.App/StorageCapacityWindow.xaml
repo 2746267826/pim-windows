@@ -62,7 +62,7 @@
                         <TextBlock x:Name="ObjectCountText" Margin="0,4,0,0" TextWrapping="Wrap" />
                         <TextBlock x:Name="RefreshedText" Margin="0,4,0,0" TextWrapping="Wrap" />
                         <TextBlock x:Name="OverLimitText" Margin="0,8,0,0" FontWeight="SemiBold"
-                                   Foreground="{StaticResource PimDangerTextBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                                   Foreground="{StaticResource PimDangerBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
                         <TextBlock x:Name="WarningText" Margin="0,8,0,0" TextWrapping="Wrap"
                                    Foreground="{StaticResource PimMutedTextBrush}" Visibility="Collapsed" />
                         <GroupBox x:Name="BreakdownGroup" Header="互斥对象分类" Margin="0,12,0,0"
