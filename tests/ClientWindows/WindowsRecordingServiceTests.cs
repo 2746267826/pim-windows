@@ -427,6 +427,16 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             new FakeCaptureFactory(() => capture),
             Path.Combine(_root, "recordings"));
         service.RecordingNotificationAvailability = () => false;
+        var interruptionPublished = new TaskCompletionSource<WindowsRecordingState>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        service.StateChanged += (_, state) =>
+        {
+            if (state.Phase == WindowsRecordingPhase.Interrupted
+                && state.Notice is not null)
+            {
+                interruptionPublished.TrySetResult(state);
+            }
+        };
 
         try
         {
@@ -437,11 +447,8 @@ public sealed class WindowsRecordingServiceTests : IDisposable
                 new IOException("injected recoverable capture failure"),
                 recoverable: true);
 
-            Assert.True(SpinWait.SpinUntil(
-                () => service.CurrentState.Phase == WindowsRecordingPhase.Interrupted,
-                TimeSpan.FromSeconds(10)));
-
-            var interrupted = service.CurrentState;
+            var interrupted = await interruptionPublished.Task.WaitAsync(
+                TimeSpan.FromSeconds(10));
             Assert.Equal(recordingId, interrupted.RecordingId);
             Assert.Equal(WindowsRecordingPhase.Interrupted, interrupted.Phase);
             Assert.Equal(1, capture.StartCount);
