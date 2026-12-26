@@ -1571,7 +1571,7 @@ public class ContractBoundaryBehaviorTests
                 limit: 25,
                 sort: "updated",
                 cursor: "next page"),
-            ExpectedQuery: "?folderId=33333333-3333-3333-3333-333333333333&includeDescendants=false&offset=2&limit=25&sort=updated&cursor=next%20page"),
+            ExpectedQuery: "?folderId=33333333-3333-3333-3333-333333333333&includeDescendants=False&offset=2&limit=25&sort=updated&cursor=next%20page"),
         new("GET", "/api/v1/native-notes/folders", null,
             (api, _) => api.GetNativeNoteFoldersAsync()),
         new("POST", "/api/v1/native-notes/folders",
