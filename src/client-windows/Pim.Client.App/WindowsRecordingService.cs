@@ -4062,20 +4062,23 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         IAudioCaptureBackend capture,
         long generation,
         Exception failure,
-        bool recoverable)
+        bool recoverable,
+        bool retryPendingRollover = true)
     {
         _ = Task.Run(() => HandleCaptureFailure(
             capture,
             generation,
             failure,
-            recoverable));
+            recoverable,
+            retryPendingRollover));
     }
 
     private void HandleCaptureFailure(
         IAudioCaptureBackend capture,
         long generation,
         Exception failure,
-        bool recoverable)
+        bool recoverable,
+        bool retryPendingRollover)
     {
         IRecordingWriter? writer;
         IAudioCaptureBackend? detachedCapture;
@@ -4122,7 +4125,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 hasPendingRollover = _pendingRollover is not null;
             }
 
-            if (sealFailure is null
+            if (retryPendingRollover
+                && sealFailure is null
                 && !hasRetainedWriter
                 && hasPendingRollover)
             {
@@ -4219,7 +4223,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         capture,
                         generation,
                         writerFailure,
-                        recoverable: false);
+                        recoverable: false,
+                        retryPendingRollover: false);
                     return;
                 }
 
