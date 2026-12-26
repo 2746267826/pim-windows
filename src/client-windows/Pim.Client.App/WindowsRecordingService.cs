@@ -884,7 +884,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     hasPendingRollover = _pendingRollover is not null;
                 }
 
-                if (hasPendingRollover && writerFailure is null)
+                if (hasPendingRollover
+                    && (writerFailure is null || pendingSeal is null))
                 {
                     writerFailure = SealPendingRolloverForStop();
                 }
@@ -2499,6 +2500,16 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
                 lock (_sync)
                 {
+                    if (_disposed
+                        || _stopping
+                        || _recordingId != interrupted.RecordingId
+                        || !ReferenceEquals(_capture, capture)
+                        || !ReferenceEquals(_writer, writer))
+                    {
+                        throw new InvalidOperationException(
+                            "重启续录已被停止或退出取消；原录音保持中断状态。");
+                    }
+
                     _phase = WindowsRecordingPhase.Recording;
                     _notice = "已从重启恢复继续录音，新内容追加到同一条录音。";
                     _lastError = null;
@@ -2514,21 +2525,30 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             var canceled = ex is OperationCanceledException;
             if (sessionRegistered)
             {
-                await PreserveFailedContinuationAsync(
-                    noteId,
-                    interrupted,
-                    writer,
-                    capture,
-                    path,
-                    recordingNumber,
-                    nextSegment,
-                    restoredDataBytes,
-                    canceled
-                        ? "重启续录被取消；已保留本次有效音频。"
-                        : $"重启续录启动失败；已保留本次有效音频：{ex.Message}",
-                    canceled
-                        ? CancellationToken.None
-                        : cancellationToken).ConfigureAwait(false);
+                bool stopOwnsSession;
+                lock (_sync)
+                {
+                    stopOwnsSession = _stopping || _disposed;
+                }
+
+                if (!stopOwnsSession)
+                {
+                    await PreserveFailedContinuationAsync(
+                        noteId,
+                        interrupted,
+                        writer,
+                        capture,
+                        path,
+                        recordingNumber,
+                        nextSegment,
+                        restoredDataBytes,
+                        canceled
+                            ? "重启续录被取消；已保留本次有效音频。"
+                            : $"重启续录启动失败；已保留本次有效音频：{ex.Message}",
+                        canceled
+                            ? CancellationToken.None
+                            : cancellationToken).ConfigureAwait(false);
+                }
             }
             else
             {
@@ -2988,6 +3008,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         var segmentNumber = 0;
         lock (_sync)
         {
+            if (_stopping || _disposed)
+            {
+                return;
+            }
+
             if (ReferenceEquals(_writer, writer))
             {
                 segmentNumber = Math.Max(_recordingSegment, 1);
