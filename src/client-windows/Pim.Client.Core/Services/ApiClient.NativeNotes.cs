@@ -760,7 +760,7 @@ public partial class ApiClient
         Guid folderId,
         MoveNativeNoteFolderRequest request,
         CancellationToken ct = default)
-        => SendJsonAsync<NativeNoteFolderDtoApiResponse>(
+        => SendAsync<NativeNoteFolderDtoApiResponse>(
             ContractOperation.MoveNativeNoteFolder,
             [("folderId", RequireGuid(folderId, nameof(folderId)).ToString("D"))],
             request ?? throw new ArgumentNullException(nameof(request)),
@@ -771,7 +771,7 @@ public partial class ApiClient
         Guid folderId,
         RestoreNativeNoteFolderRequest request,
         CancellationToken ct = default)
-        => SendJsonAsync<NativeNoteFolderRecycleDtoApiResponse>(
+        => SendAsync<NativeNoteFolderRecycleDtoApiResponse>(
             ContractOperation.RestoreNativeNoteFolder,
             [("folderId", RequireGuid(folderId, nameof(folderId)).ToString("D"))],
             request ?? throw new ArgumentNullException(nameof(request)),
@@ -886,7 +886,7 @@ public partial class ApiClient
         Guid noteId,
         MoveNativeNoteToFolderRequest request,
         CancellationToken ct = default)
-        => SendJsonAsync<NativeNoteFolderAssignmentDtoApiResponse>(
+        => SendAsync<NativeNoteFolderAssignmentDtoApiResponse>(
             ContractOperation.MoveNativeNoteToFolder,
             [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
             request ?? throw new ArgumentNullException(nameof(request)),
@@ -907,7 +907,7 @@ public partial class ApiClient
         Guid noteId,
         SetNativeNoteTagsRequest request,
         CancellationToken ct = default)
-        => SendJsonAsync<NativeNoteTagAssignmentDtoApiResponse>(
+        => SendAsync<NativeNoteTagAssignmentDtoApiResponse>(
             ContractOperation.SetNativeNoteTags,
             [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
             request ?? throw new ArgumentNullException(nameof(request)),
