@@ -59,6 +59,14 @@ public sealed partial class ContractOperation
             null,
             new string[] { "application/json" },
             new ContractHeader[] {  });
+    public static readonly ContractOperation GetFileProviderStorage =
+        new(ContractRequests.GetFileProviderStorage.Method, ContractRequests.GetFileProviderStorage.Path, "files/providers/{id}/storage",
+            new ContractHeader[] { new("id", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation SearchFiles =
         new(ContractRequests.SearchFiles.Method, ContractRequests.SearchFiles.Path, "files/search",
             new ContractHeader[] {  },

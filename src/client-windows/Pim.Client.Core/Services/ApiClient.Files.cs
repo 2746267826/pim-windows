@@ -12,6 +12,13 @@ public partial class ApiClient
         => SendAsync<FileProviderDtoIReadOnlyListApiResponse>(
             ContractOperation.GetFileProviders, null, null, ct, logRouteTemplate: true);
 
+    public Task<StorageSnapshotDtoApiResponse?> GetFileProviderStorageAsync(
+        Guid providerId, CancellationToken ct = default)
+        => SendAsync<StorageSnapshotDtoApiResponse>(
+            ContractOperation.GetFileProviderStorage,
+            [("id", RequireGuid(providerId, nameof(providerId)).ToString("D"))],
+            null, ct, logRouteTemplate: true);
+
     /// <summary>List a directory's immediate children. A missing provider uses the server's list scope.</summary>
     public Task<FileListResponseApiResponse?> GetFileItemsAsync(
         Guid? providerId = null,

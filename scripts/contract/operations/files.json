@@ -36,6 +36,11 @@
       "path": "/api/v1/files/providers"
     },
     {
+      "apiClient": "GetFileProviderStorageAsync",
+      "method": "GET",
+      "path": "/api/v1/files/providers/{id}/storage"
+    },
+    {
       "apiClient": "SearchFilesAsync",
       "method": "GET",
       "path": "/api/v1/files/search"

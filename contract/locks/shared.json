@@ -1,12 +1,12 @@
 {
-  "commit": "f10d70e1dd43b45956b6c26ee81df788d95e1967",
+  "commit": "e06347bf41b73b5565904869768e3ae08da48547",
   "schemaVersion": 1,
-  "snapshotSha256": "cc7b3409413a9efd9ba759251548aa06c60bce82a636b3c4ab17ef500a6ce0dc",
+  "snapshotSha256": "8cb5791359f5c6ef6de34c592fab78c1753566d72cc09b24abfd7644ce478c23",
   "source": {
-    "bytes": 14080,
-    "commit": "f10d70e1dd43b45956b6c26ee81df788d95e1967",
-    "sha256": "cc7b3409413a9efd9ba759251548aa06c60bce82a636b3c4ab17ef500a6ce0dc",
+    "bytes": 15264,
+    "commit": "e06347bf41b73b5565904869768e3ae08da48547",
+    "sha256": "8cb5791359f5c6ef6de34c592fab78c1753566d72cc09b24abfd7644ce478c23",
     "sourcePath": "contract/shared.json",
-    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/f10d70e1dd43b45956b6c26ee81df788d95e1967/contract/shared.json"
+    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/e06347bf41b73b5565904869768e3ae08da48547/contract/shared.json"
   }
 }

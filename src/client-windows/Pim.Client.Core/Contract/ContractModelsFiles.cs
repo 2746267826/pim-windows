@@ -355,6 +355,114 @@ public sealed class FileSearchResultDtoApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
+/// <summary>OpenAPI schema StorageSnapshotDto (response).</summary>
+public sealed class StorageSnapshotDto
+{
+    /// <summary>契约字段 <c>accountName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("accountName")]
+    public required string AccountName { get; set; }
+    /// <summary>契约字段 <c>allocatableBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("allocatableBytes")]
+    public long? AllocatableBytes { get; set; }
+    /// <summary>契约字段 <c>breakdown</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("breakdown")]
+    public StorageUsageBreakdown? Breakdown { get; set; }
+    /// <summary>契约字段 <c>driveBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("driveBytes")]
+    public long? DriveBytes { get; set; }
+    /// <summary>契约字段 <c>measurementScope</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("measurementScope")]
+    public required string MeasurementScope { get; set; }
+    /// <summary>契约字段 <c>objectCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("objectCount")]
+    public int? ObjectCount { get; set; }
+    /// <summary>契约字段 <c>objectQuota</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("objectQuota")]
+    public int? ObjectQuota { get; set; }
+    /// <summary>契约字段 <c>overLimitBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overLimitBytes")]
+    public long? OverLimitBytes { get; set; }
+    /// <summary>契约字段 <c>provider</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("provider")]
+    public required string Provider { get; set; }
+    /// <summary>契约字段 <c>providerId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("providerId")]
+    public required string ProviderId { get; set; }
+    /// <summary>契约字段 <c>quotaBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("quotaBytes")]
+    public long? QuotaBytes { get; set; }
+    /// <summary>契约字段 <c>quotaState</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("quotaState")]
+    public string? QuotaState { get; set; }
+    /// <summary>契约字段 <c>refreshedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("refreshedAt")]
+    public System.DateTimeOffset? RefreshedAt { get; set; }
+    /// <summary>契约字段 <c>remainingBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("remainingBytes")]
+    public long? RemainingBytes { get; set; }
+    /// <summary>契约字段 <c>reservedBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("reservedBytes")]
+    public long? ReservedBytes { get; set; }
+    /// <summary>契约字段 <c>state</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("state")]
+    public required string State { get; set; }
+    /// <summary>契约字段 <c>trashBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("trashBytes")]
+    public long? TrashBytes { get; set; }
+    /// <summary>契约字段 <c>usedBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("usedBytes")]
+    public long? UsedBytes { get; set; }
+    /// <summary>契约字段 <c>verificationIssue</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("verificationIssue")]
+    public string? VerificationIssue { get; set; }
+}
+
+/// <summary>OpenAPI schema StorageSnapshotDtoApiResponse (response).</summary>
+public sealed class StorageSnapshotDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public StorageSnapshotDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema StorageUsageBreakdown (response).</summary>
+public sealed class StorageUsageBreakdown
+{
+    /// <summary>契约字段 <c>fileBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("fileBytes")]
+    public required long FileBytes { get; set; }
+    /// <summary>契约字段 <c>legacyNoteBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("legacyNoteBytes")]
+    public required long LegacyNoteBytes { get; set; }
+    /// <summary>契约字段 <c>noteBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteBytes")]
+    public required long NoteBytes { get; set; }
+    /// <summary>契约字段 <c>otherBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("otherBytes")]
+    public required long OtherBytes { get; set; }
+    /// <summary>契约字段 <c>recycledBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recycledBytes")]
+    public required long RecycledBytes { get; set; }
+    /// <summary>契约字段 <c>shareBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("shareBytes")]
+    public required long ShareBytes { get; set; }
+    /// <summary>契约字段 <c>sharedBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sharedBytes")]
+    public required long SharedBytes { get; set; }
+    /// <summary>契约字段 <c>transferBytes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("transferBytes")]
+    public required long TransferBytes { get; set; }
+}
+
 /// <summary>OpenAPI schema UploadSessionDto (response).</summary>
 public sealed class UploadSessionDto
 {
