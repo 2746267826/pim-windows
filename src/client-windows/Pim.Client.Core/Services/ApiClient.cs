@@ -269,6 +269,7 @@ public partial class ApiClient
                 ? client.PostAsync(relativePath, null, ct)
                 : client.PostAsJsonAsync(relativePath, body, ct),
             "PUT" => client.PutAsJsonAsync(relativePath, body, ct),
+            "PATCH" => client.PatchAsJsonAsync(relativePath, body, ct),
             "DELETE" => client.DeleteAsync(relativePath, ct),
             _ => throw new NotSupportedException(
                 $"{operation.HttpMethod} {operation.PathTemplate}：本仓的 HTTP 边界尚未支持该方法"),

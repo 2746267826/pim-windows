@@ -1563,6 +1563,132 @@ public class ContractBoundaryBehaviorTests
                 Guid.Parse("11111111-1111-1111-1111-111111111111"),
                 Guid.Parse("22222222-2222-2222-2222-222222222222")),
             ExpectedQuery: "?noteId=11111111-1111-1111-1111-111111111111&versionId=22222222-2222-2222-2222-222222222222"),
+        new("GET", "/api/v1/native-notes/directory", null,
+            (api, _) => api.GetNativeNoteDirectoryAsync(
+                Guid.Parse("33333333-3333-3333-3333-333333333333"),
+                includeDescendants: false,
+                offset: 2,
+                limit: 25,
+                sort: "updated",
+                cursor: "next page"),
+            ExpectedQuery: "?folderId=33333333-3333-3333-3333-333333333333&includeDescendants=false&offset=2&limit=25&sort=updated&cursor=next%20page"),
+        new("GET", "/api/v1/native-notes/folders", null,
+            (api, _) => api.GetNativeNoteFoldersAsync()),
+        new("POST", "/api/v1/native-notes/folders",
+            new CreateNativeNoteFolderRequest
+            {
+                FolderId = "33333333-3333-3333-3333-333333333333",
+                Name = "项目资料",
+                ParentFolderId = "11111111-1111-1111-1111-111111111111",
+            },
+            (api, req) => api.CreateNativeNoteFolderAsync((CreateNativeNoteFolderRequest)req!)),
+        new("DELETE", "/api/v1/native-notes/folders/{folderId}", null,
+            (api, _) => api.DeleteNativeNoteFolderAsync(
+                Guid.Parse("33333333-3333-3333-3333-333333333333"),
+                "preview-token-1"),
+            ExpectedPath: "/api/v1/native-notes/folders/33333333-3333-3333-3333-333333333333",
+            ExpectedQuery: "?expectedPreviewToken=preview-token-1"),
+        new("PATCH", "/api/v1/native-notes/folders/{folderId}",
+            new RenameNativeNoteFolderRequest { Name = "项目资料（更新）" },
+            (api, req) => api.RenameNativeNoteFolderAsync(
+                Guid.Parse("33333333-3333-3333-3333-333333333333"),
+                (RenameNativeNoteFolderRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/folders/33333333-3333-3333-3333-333333333333"),
+        new("GET", "/api/v1/native-notes/folders/{folderId}/delete-preview", null,
+            (api, _) => api.GetNativeNoteFolderDeletePreviewAsync(
+                Guid.Parse("33333333-3333-3333-3333-333333333333")),
+            ExpectedPath: "/api/v1/native-notes/folders/33333333-3333-3333-3333-333333333333/delete-preview"),
+        new("POST", "/api/v1/native-notes/folders/{folderId}/move",
+            new MoveNativeNoteFolderRequest
+            {
+                ParentFolderId = "22222222-2222-2222-2222-222222222222",
+            },
+            (api, req) => api.MoveNativeNoteFolderAsync(
+                Guid.Parse("33333333-3333-3333-3333-333333333333"),
+                (MoveNativeNoteFolderRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/folders/33333333-3333-3333-3333-333333333333/move"),
+        new("POST", "/api/v1/native-notes/folders/{folderId}/restore",
+            new RestoreNativeNoteFolderRequest
+            {
+                ConfirmRootFallback = true,
+                ExpectedDeletedAt = DateTimeOffset.Parse("2026-11-03T10:00:00Z"),
+                ExpectedRestoredName = "恢复目录",
+            },
+            (api, req) => api.RestoreNativeNoteFolderAsync(
+                Guid.Parse("33333333-3333-3333-3333-333333333333"),
+                (RestoreNativeNoteFolderRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/folders/33333333-3333-3333-3333-333333333333/restore"),
+        new("GET", "/api/v1/native-notes/folders/{folderId}/restore-preview", null,
+            (api, _) => api.GetNativeNoteFolderRestorePreviewAsync(
+                Guid.Parse("33333333-3333-3333-3333-333333333333"),
+                DateTimeOffset.Parse("2026-11-03T10:00:00Z")),
+            ExpectedPath: "/api/v1/native-notes/folders/33333333-3333-3333-3333-333333333333/restore-preview",
+            ExpectedQuery: "?expectedDeletedAt=2026-11-03T10%3A00%3A00.0000000%2B00%3A00"),
+        new("GET", "/api/v1/native-notes/tags", null,
+            (api, _) => api.GetNativeNoteTagsAsync()),
+        new("DELETE", "/api/v1/native-notes/tags/{tagId}", null,
+            (api, _) => api.DeleteNativeNoteTagAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444")),
+            ExpectedPath: "/api/v1/native-notes/tags/44444444-4444-4444-4444-444444444444"),
+        new("PATCH", "/api/v1/native-notes/tags/{tagId}",
+            new RenameNativeNoteTagRequest
+            {
+                ExpectedPreviewToken = "tag-preview-1",
+                ExpectedTargetTagId = "55555555-5555-5555-5555-555555555555",
+                MergeExisting = true,
+                Name = "会议标签",
+            },
+            (api, req) => api.RenameNativeNoteTagAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                (RenameNativeNoteTagRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/tags/44444444-4444-4444-4444-444444444444"),
+        new("GET", "/api/v1/native-notes/tags/{tagId}/directory", null,
+            (api, _) => api.GetNativeNoteTagDirectoryAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                offset: 3,
+                limit: 17,
+                sort: "title",
+                cursor: "tag cursor"),
+            ExpectedPath: "/api/v1/native-notes/tags/44444444-4444-4444-4444-444444444444/directory",
+            ExpectedQuery: "?offset=3&limit=17&sort=title&cursor=tag%20cursor"),
+        new("GET", "/api/v1/native-notes/tags/{tagId}/rename-preview", null,
+            (api, _) => api.GetNativeNoteTagRenamePreviewAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                "tag & new"),
+            ExpectedPath: "/api/v1/native-notes/tags/44444444-4444-4444-4444-444444444444/rename-preview",
+            ExpectedQuery: "?name=tag%20%26%20new"),
+        new("GET", "/api/v1/native-notes/tags/{tagId}/restore-preview", null,
+            (api, _) => api.GetNativeNoteTagRestorePreviewAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                DateTimeOffset.Parse("2026-11-03T10:00:00Z")),
+            ExpectedPath: "/api/v1/native-notes/tags/44444444-4444-4444-4444-444444444444/restore-preview",
+            ExpectedQuery: "?expectedDeletedAt=2026-11-03T10%3A00%3A00.0000000%2B00%3A00"),
+        new("DELETE", "/api/v1/native-notes/{noteId}", null,
+            (api, _) => api.DeleteNativeNoteAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111")),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111"),
+        new("PUT", "/api/v1/native-notes/{noteId}/folder",
+            new MoveNativeNoteToFolderRequest
+            {
+                FolderId = "33333333-3333-3333-3333-333333333333",
+            },
+            (api, req) => api.MoveNativeNoteToFolderAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                (MoveNativeNoteToFolderRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/folder"),
+        new("GET", "/api/v1/native-notes/{noteId}/tags", null,
+            (api, _) => api.GetNativeNoteTagsForNoteAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111")),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/tags"),
+        new("PUT", "/api/v1/native-notes/{noteId}/tags",
+            new SetNativeNoteTagsRequest
+            {
+                Names = ["会议", "项目"],
+            },
+            (api, req) => api.SetNativeNoteTagsAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                (SetNativeNoteTagsRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/tags"),
         new("GET", "/api/v1/native-notes/derived-artifacts", null,
             (api, _) => api.GetNoteDerivedArtifactsAsync(
                 Guid.Parse("11111111-1111-1111-1111-111111111111")),
@@ -1638,6 +1764,54 @@ public class ContractBoundaryBehaviorTests
                 page: 2,
                 pageSize: 20),
             ExpectedQuery: "?q=%E6%A2%AF%E5%BA%A6%20%E5%AD%A6%E4%B9%A0%E7%8E%87&scope=note&match=any&sort=recent_edited&page=2&pageSize=20"),
+        new("GET", "/api/v1/recycle-bin", null,
+            (api, _) => api.GetRecycleBinAsync(
+                domain: "notes",
+                search: "archive & old",
+                page: 2,
+                pageSize: 25),
+            ExpectedQuery: "?domain=notes&search=archive%20%26%20old&page=2&pageSize=25"),
+        new("POST", "/api/v1/recycle-bin/purge",
+            new RecycleBinPurgeRequest
+            {
+                Items =
+                [
+                    new RecycleBinItemRef
+                    {
+                        ConfirmRootFallback = true,
+                        ConfirmTagReuse = true,
+                        Domain = "notes",
+                        ExpectedDeletedAt = DateTimeOffset.Parse("2026-11-03T10:00:00Z"),
+                        ExpectedExistingTagId = "55555555-5555-5555-5555-555555555555",
+                        ExpectedRestoredName = "旧笔记",
+                        Id = "11111111-1111-1111-1111-111111111111",
+                    },
+                ],
+                OperationId = "66666666-6666-6666-6666-666666666666",
+            },
+            (api, req) => api.PurgeRecycleBinAsync((RecycleBinPurgeRequest)req!)),
+        new("POST", "/api/v1/recycle-bin/restore",
+            new UnifiedRecycleBinRestoreRequest
+            {
+                Items =
+                [
+                    new UnifiedRecycleBinRestoreItem
+                    {
+                        ConfirmRootFallback = true,
+                        ConfirmTagReuse = true,
+                        Domain = "notes",
+                        ExpectedDeletedAt = DateTimeOffset.Parse("2026-11-03T10:00:00Z"),
+                        ExpectedExistingTagId = "55555555-5555-5555-5555-555555555555",
+                        ExpectedRestoredName = "旧笔记",
+                        ExpectedRevision = "77777777-7777-7777-7777-777777777777",
+                        Id = "11111111-1111-1111-1111-111111111111",
+                        RequestId = "88888888-8888-8888-8888-888888888888",
+                        RestoreAsCopy = false,
+                        Type = "note",
+                    },
+                ],
+            },
+            (api, req) => api.RestoreRecycleBinAsync((UnifiedRecycleBinRestoreRequest)req!)),
         new("GET", "/api/v1/search", null,
             (api, _) => api.SearchAsync(
                 "优化方法",

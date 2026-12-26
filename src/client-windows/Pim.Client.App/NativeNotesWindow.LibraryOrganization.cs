@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Net.NetworkInformation;
 using System.Windows;
 using System.Windows.Controls;
@@ -362,6 +363,7 @@ public partial class NativeNotesWindow
                 response?.Code ?? -1,
                 response?.Message ?? "服务器没有返回笔记目录。",
                 response?.Data);
+            var pageItems = data.Items ?? [];
 
             if (path.Count == 0 || pageIndex == 0)
             {
@@ -377,7 +379,7 @@ public partial class NativeNotesWindow
                 }
             }
 
-            foreach (var item in data.Items ?? [])
+            foreach (var item in pageItems)
             {
                 if (Guid.TryParse(item.NoteId, out var noteId) && noteId != Guid.Empty)
                 {
@@ -386,16 +388,16 @@ public partial class NativeNotesWindow
             }
 
             var nextCursor = data.NextCursor;
-            if (data.Items.Count == 0
+            if (pageItems.Count == 0
                 || items.Count >= data.Total
                 || string.IsNullOrWhiteSpace(nextCursor)
-                    && data.Items.Count < pageSize
+                    && pageItems.Count < pageSize
                 || string.Equals(nextCursor, cursor, StringComparison.Ordinal))
             {
                 break;
             }
 
-            offset += data.Items.Count;
+            offset += pageItems.Count;
             cursor = nextCursor;
         }
 
@@ -431,8 +433,9 @@ public partial class NativeNotesWindow
                 response?.Code ?? -1,
                 response?.Message ?? "服务器没有返回标签笔记目录。",
                 response?.Data);
+            var pageItems = data.Items ?? [];
 
-            foreach (var item in data.Items ?? [])
+            foreach (var item in pageItems)
             {
                 if (Guid.TryParse(item.NoteId, out var noteId) && noteId != Guid.Empty)
                 {
@@ -441,16 +444,16 @@ public partial class NativeNotesWindow
             }
 
             var nextCursor = data.NextCursor;
-            if (data.Items.Count == 0
+            if (pageItems.Count == 0
                 || items.Count >= data.Total
                 || string.IsNullOrWhiteSpace(nextCursor)
-                    && data.Items.Count < pageSize
+                    && pageItems.Count < pageSize
                 || string.Equals(nextCursor, cursor, StringComparison.Ordinal))
             {
                 break;
             }
 
-            offset += data.Items.Count;
+            offset += pageItems.Count;
             cursor = nextCursor;
         }
 
@@ -1354,18 +1357,17 @@ public partial class NativeNotesWindow
         }
 
         var noteIds = _organizationFailedMessages.Keys.ToArray();
-        if (action == NativeNotesOrganizationBatchAction.Move
-            && !TryChooseOrganizationFolder(
-                "重试移动失败项",
-                currentFolderId: null,
-                excludedFolderId: null,
-                out var folderId))
-        {
-            return;
-        }
-
         if (action == NativeNotesOrganizationBatchAction.Move)
         {
+            if (!TryChooseOrganizationFolder(
+                    "重试移动失败项",
+                    currentFolderId: null,
+                    excludedFolderId: null,
+                    out var folderId))
+            {
+                return;
+            }
+
             await RunOrganizationBatchAsync(
                 action,
                 noteIds,
