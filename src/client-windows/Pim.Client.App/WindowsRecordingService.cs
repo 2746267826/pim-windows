@@ -250,6 +250,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private bool _needsMicrophonePrivacySettings;
     private long _recordingSegmentStartSample;
     private bool _automaticContinuationAttempted;
+    private bool _interruptionNoticePublished;
     private WindowsRecordingState? _lastPublishedState;
     private Task<WindowsRecordingResult?>? _stopOperation;
     private Guid? _stopOperationRecordingId;
@@ -647,6 +648,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                         _restoredNextSegment = 0;
                         _recordingSegmentStartSample = 0;
                         _automaticContinuationAttempted = false;
+                        _interruptionNoticePublished = false;
                         _pendingSegments.Clear();
                         _pendingRollover = null;
                         _waveformPeaks.Clear();
@@ -2960,6 +2962,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _phase = _continuationPhase;
                 _suspendedForSleep = false;
                 _notice = _continuationNotice;
+                _interruptionNoticePublished = false;
                 _lastError = null;
                 _statusTimer.Change(1_000, 1_000);
             }
@@ -3008,9 +3011,19 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             if (!_stopping)
             {
                 _phase = WindowsRecordingPhase.Interrupted;
-                _notice = continuationError is null
-                    ? "录音已中断；已采集音频已保留，可手动继续。"
-                    : "录音已中断，续接失败；已采集音频已保留，可手动继续或重试。";
+                if (_interruptionNoticePublished)
+                {
+                    _notice = null;
+                }
+                else if (continuationError is null)
+                {
+                    _notice = "录音已中断；已采集音频已保留，可手动继续。";
+                }
+                else
+                {
+                    _notice = "录音已中断，续接失败；已采集音频已保留，可手动继续或重试。";
+                }
+
                 _lastError = continuationError?.Message;
             }
             else
@@ -3570,6 +3583,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _restoredNextSegment = 0;
             _recordingSegmentStartSample = 0;
             _automaticContinuationAttempted = false;
+            _interruptionNoticePublished = false;
             _writerFailure = null;
             _pendingRollover = null;
             Interlocked.Increment(ref _captureGeneration);
@@ -3593,6 +3607,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private void PublishState()
     {
         WindowsRecordingState state;
+        EventHandler<WindowsRecordingState>? handlers;
         lock (_sync)
         {
             if (_disposed)
@@ -3601,6 +3616,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
 
             state = BuildStateLocked();
+            handlers = StateChanged;
             _notice = null;
         }
 
@@ -3610,10 +3626,22 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         }
 
         _lastPublishedState = state;
-        var handlers = StateChanged;
         if (handlers is null)
         {
             return;
+        }
+
+        if (state.Phase == WindowsRecordingPhase.Interrupted
+            && state.Notice is not null
+            && state.RecordingId is { } recordingId)
+        {
+            lock (_sync)
+            {
+                if (_recordingId == recordingId)
+                {
+                    _interruptionNoticePublished = true;
+                }
+            }
         }
 
         foreach (EventHandler<WindowsRecordingState> handler in handlers.GetInvocationList())
