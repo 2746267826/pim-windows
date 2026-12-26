@@ -1536,7 +1536,7 @@ public partial class NativeFilesWindow : Window
         catch (Exception error)
         {
             if (!IsCurrentStorageRequest(providerId, requestVersion, session)) return;
-            _storageSummaryErrors[providerId] = DescribeFailure(error);
+            _storageSummaryErrors[providerId] = StorageCapacityWindow.DescribeFailure(error);
         }
         finally
         {
@@ -1583,7 +1583,7 @@ public partial class NativeFilesWindow : Window
     }
 
     private static string FormatStorageSummary(StorageSnapshotDto snapshot) =>
-        FormatBytes(snapshot.UsedBytes) + " / " + FormatQuota(snapshot);
+        StorageCapacityWindow.FormatStorageSummary(snapshot);
 
     private Task BrowseAsync(FolderTarget? directory, SourceChoice? owner = null)
     {

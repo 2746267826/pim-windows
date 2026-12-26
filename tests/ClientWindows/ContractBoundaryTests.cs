@@ -1008,6 +1008,32 @@ public class ContractBoundaryBehaviorTests
                 FileProvider(AlphaProviderId, "local", true),
                 FileProvider(BetaProviderId, "onedrive", false),
             })),
+        new("GET", "/api/v1/files/providers/{id}/storage", null,
+            async (api, _) =>
+            {
+                var response = await api.GetFileProviderStorageAsync(Guid.Parse(AlphaProviderId));
+                var snapshot = response!.Data!;
+                Assert.Equal(AlphaProviderId, snapshot.ProviderId);
+                Assert.Equal("local", snapshot.Provider);
+                Assert.Equal(4096L, snapshot.UsedBytes);
+                Assert.Equal(8192L, snapshot.AllocatableBytes);
+            },
+            ResponseBody: FileResponse(new
+            {
+                providerId = AlphaProviderId,
+                provider = "local",
+                accountName = "内置存储（服务器）",
+                measurementScope = "pim-server-account",
+                usedBytes = 4096L,
+                quotaBytes = 16384L,
+                remainingBytes = 12288L,
+                reservedBytes = 2048L,
+                allocatableBytes = 8192L,
+                objectCount = 4,
+                objectQuota = 100000,
+                refreshedAt = FileTimestamp,
+                state = "connected",
+            })),
         new("POST", "/api/v1/files/items/upload",
             new FileUploadCase(Guid.Parse(AlphaProviderId), "/", "contract-upload.txt", "0123456789abcdef"),
             async (api, req) =>

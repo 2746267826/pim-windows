@@ -262,7 +262,7 @@ public partial class StorageCapacityWindow : Window
         }
     }
 
-    private static string DescribeFailure(Exception error) => error switch
+    internal static string DescribeFailure(Exception error) => error switch
     {
         HttpRequestException { StatusCode: { } status } => $"容量读取失败（HTTP {(int)status}）。",
         HttpRequestException => "容量读取失败，请检查网络后重试。",
@@ -300,6 +300,9 @@ public partial class StorageCapacityWindow : Window
 
     private static string FormatQuota(StorageSnapshotDto snapshot) =>
         snapshot.QuotaBytes is null && snapshot.Provider == "local" ? "不限制" : FormatBytes(snapshot.QuotaBytes);
+
+    internal static string FormatStorageSummary(StorageSnapshotDto snapshot) =>
+        FormatBytes(snapshot.UsedBytes) + " / " + FormatQuota(snapshot);
 
     private static string FormatBalance(StorageSnapshotDto snapshot, long? bytes)
     {
