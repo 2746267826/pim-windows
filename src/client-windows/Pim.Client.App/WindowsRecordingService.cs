@@ -2899,7 +2899,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _capture = null;
                 _suspendedForSleep = false;
                 _phase = WindowsRecordingPhase.Interrupted;
-                _notice = "录音续接失败；已采集音频已保留，可手动继续或重试。";
+                _notice = "录音已中断，续接失败；已采集音频已保留，可手动继续或重试。";
                 _lastError = ex.Message;
                 _writerFailure = ex;
                 _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
@@ -2948,6 +2948,15 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
             lock (_sync)
             {
+                if (_disposed
+                    || _stopping
+                    || _recordingId is null
+                    || !ReferenceEquals(_capture, capture)
+                    || !ReferenceEquals(_writer, writer))
+                {
+                    throw new InvalidOperationException("录音续接已被停止或退出取消。");
+                }
+
                 _phase = _continuationPhase;
                 _suspendedForSleep = false;
                 _notice = _continuationNotice;
@@ -3001,7 +3010,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _phase = WindowsRecordingPhase.Interrupted;
                 _notice = continuationError is null
                     ? "录音已中断；已采集音频已保留，可手动继续。"
-                    : "录音续接失败；已采集音频已保留，可手动继续或重试。";
+                    : "录音已中断，续接失败；已采集音频已保留，可手动继续或重试。";
                 _lastError = continuationError?.Message;
             }
             else
@@ -4135,6 +4144,13 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     catch (ObjectDisposedException)
                     {
                         return;
+                    }
+                    catch (OpusPageWriteException)
+                    {
+                        // OpusOggWriter has retained this callback in its
+                        // durable tail and rolled the failed page back. Keep
+                        // capture active so a later callback, pause, or stop
+                        // can retry without dropping subsequently received PCM.
                     }
                     catch (Exception ex)
                     {

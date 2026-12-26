@@ -128,8 +128,21 @@ public static class NoteRecordingMetrics
                 .Select(chunk => chunk.First())
                 .ToArray();
 
-            if (chunks.Length == 0
-                || chunks.Any(material => ResolveDurationMilliseconds(material) is null))
+            if (chunks.Length == 0)
+            {
+                return null;
+            }
+
+            if (chunks.All(material => material.RecordingSamples is { } samples && samples >= 0))
+            {
+                var samples = chunks.Sum(material => material.RecordingSamples!.Value);
+                total = checked(total + (long)Math.Round(
+                    samples * 1000d / ServerPcmSampleRate,
+                    MidpointRounding.AwayFromZero));
+                continue;
+            }
+
+            if (chunks.Any(material => ResolveDurationMilliseconds(material) is null))
             {
                 return null;
             }
