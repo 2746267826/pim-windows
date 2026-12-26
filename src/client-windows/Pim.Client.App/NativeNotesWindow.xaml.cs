@@ -3757,7 +3757,7 @@ public partial class NativeNotesWindow : Window
         var dialog = new OpenFileDialog
         {
             Title = "添加已有音频材料",
-            Filter = "WAV 音频|*.wav|所有音频/文件|*.*",
+            Filter = "录音音频|*.wav;*.opus;*.ogg|WAV 音频|*.wav|Opus/Ogg 音频|*.opus;*.ogg|所有音频/文件|*.*",
             Multiselect = true,
         };
         if (dialog.ShowDialog(this) != true)
@@ -5981,7 +5981,7 @@ public partial class NativeNotesWindow : Window
                     or RecordingRecoveryItemStatus.Failed))
                 {
                     RecordingStatusText.Text =
-                        "部分录音恢复失败；原始 WAV 与恢复清单已保留，可在原笔记中查看。";
+                        "部分录音恢复失败；录音原件与恢复清单已保留，可在原笔记中查看。";
                 }
             }
             catch (Exception ex)
@@ -12206,7 +12206,7 @@ public partial class NativeNotesWindow : Window
         if (MessageBox.Show(
                 this,
                 $"仅将当前固定版本 {_current.CurrentVersionId.ToString("N")[..8]} 上传到已登录服务器？\n\n"
-                + "包含当前正文、照片、手写预览与可编辑笔迹、WAV 录音；不会启动付费模型。",
+                + "包含当前正文、照片、手写预览与可编辑笔迹、录音原件；不会启动付费模型。",
                 "确认云端材料存储",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning) != MessageBoxResult.Yes)

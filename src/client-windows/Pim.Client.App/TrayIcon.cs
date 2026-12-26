@@ -156,6 +156,13 @@ public partial class TrayIcon : IDisposable
             return;
         }
 
+        if (_recording is { } previousRecording)
+        {
+            previousRecording.StateChanged -= OnRecordingStateChanged;
+            previousRecording.RecordingNotificationAvailability = () => false;
+            _recording = null;
+        }
+
         _notifyIcon?.Dispose();
         if (_appearanceTheme is not null)
         {
@@ -193,6 +200,11 @@ public partial class TrayIcon : IDisposable
         {
             if (!_exitInProgress) OpenNativeWorkbenchWindow();
         };
+
+        if (_recording is { } activeRecording)
+        {
+            activeRecording.RecordingNotificationAvailability = () => _notifyIcon is { Visible: true };
+        }
     }
 
     internal void BuildContextMenu(
@@ -800,6 +812,7 @@ public partial class TrayIcon : IDisposable
         if (_recording is not null)
         {
             _recording.StateChanged -= OnRecordingStateChanged;
+            _recording.RecordingNotificationAvailability = () => false;
             _recording = null;
         }
 

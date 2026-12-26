@@ -101,12 +101,12 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
 
             Assert.Contains("累计录音 02:10", recording.RecordingText, StringComparison.Ordinal);
             Assert.Contains("录音中 00:05", recording.RecordingText, StringComparison.Ordinal);
-            Assert.Contains("2 段", recording.RecordingText, StringComparison.Ordinal);
-            Assert.Equal("累计录音 00:30 · 1 段", other.RecordingText);
+            Assert.Contains("2 条录音", recording.RecordingText, StringComparison.Ordinal);
+            Assert.Equal("累计录音 00:30 · 1 条录音", other.RecordingText);
             Assert.DoesNotContain("录音中", other.RecordingText, StringComparison.Ordinal);
 
             recording.SetRecording(false, default);
-            Assert.Equal("累计录音 02:05 · 2 段", recording.RecordingText);
+            Assert.Equal("累计录音 02:05 · 2 条录音", recording.RecordingText);
             Assert.DoesNotContain("录音中", recording.RecordingText, StringComparison.Ordinal);
         });
     }
@@ -195,7 +195,7 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
                 isRecording: false,
                 recordingElapsed: default);
 
-            Assert.Equal("累计录音 02:05 · 2 段", row.RecordingText);
+            Assert.Equal("累计录音 02:05 · 2 条录音", row.RecordingText);
         });
     }
 

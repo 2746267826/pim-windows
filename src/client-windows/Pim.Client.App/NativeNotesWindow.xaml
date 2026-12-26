@@ -1,11 +1,15 @@
 <Window x:Class="Pim.Client.App.NativeNotesWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Pim.Client.App"
         Title="{Binding WindowTitle}" Height="840" Width="1480" MinHeight="640" MinWidth="720"
         WindowStartupLocation="CenterOwner" Background="{StaticResource PimMutedSurfaceBrush}"
         Loaded="OnLoaded" Closing="OnClosing" Closed="OnClosed"
         SizeChanged="OnWindowSizeChanged"
         LocationChanged="OnWindowLocationChanged">
+    <Window.Resources>
+        <local:RecordingMaterialDisplayConverter x:Key="RecordingMaterialDisplayConverter" />
+    </Window.Resources>
     <Grid x:Name="RootLayoutGrid" Margin="18">
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="LibraryColumn" Width="296" />
@@ -718,9 +722,22 @@
                                         <ListBox x:Name="MaterialsList" Grid.Row="1" Height="140"
                                                  Margin="0,8,0,0"
                                                  BorderBrush="{StaticResource PimBorderBrush}"
-                                                 DisplayMemberPath="DisplayName"
                                                  ToolTip="双击照片预览或音频回放"
-                                                 MouseDoubleClick="OnMaterialDoubleClick" />
+                                                 MouseDoubleClick="OnMaterialDoubleClick">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock TextWrapping="Wrap">
+                                                        <TextBlock.Text>
+                                                            <MultiBinding Converter="{StaticResource RecordingMaterialDisplayConverter}">
+                                                                <Binding />
+                                                                <Binding RelativeSource="{RelativeSource AncestorType={x:Type ListBox}}"
+                                                                         Path="ItemsSource" />
+                                                            </MultiBinding>
+                                                        </TextBlock.Text>
+                                                    </TextBlock>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
                                     </Grid>
                                 </Expander>
                             </StackPanel>
