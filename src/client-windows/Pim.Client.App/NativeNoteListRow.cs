@@ -33,7 +33,12 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     private bool _isRecordingPaused;
     private TimeSpan _recordingElapsed;
     private bool _isUploadActive;
+    private readonly bool _isOrganizationDirectoryOnly;
     private bool _isStatusExpanded;
+    private NativeNoteDirectoryItemDto? _organizationItem;
+    private bool _organizationSelectionVisible;
+    private bool _organizationSelected;
+    private bool _organizationActionsEnabled;
 
     public NativeNoteListRow(
         LocalNoteSummary note,
@@ -43,7 +48,8 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         bool isRecording,
         TimeSpan recordingElapsed,
         bool isUploadActive = false,
-        bool isRecordingPaused = false)
+        bool isRecordingPaused = false,
+        bool isOrganizationDirectoryOnly = false)
     {
         Note = note;
         _binding = binding;
@@ -53,6 +59,7 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         _isRecordingPaused = isRecordingPaused;
         _recordingElapsed = recordingElapsed;
         _isUploadActive = isUploadActive;
+        _isOrganizationDirectoryOnly = isOrganizationDirectoryOnly;
         Presentation = BuildPresentation();
     }
 
@@ -65,6 +72,8 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     public LocalNoteCloudBinding? Binding => _binding;
 
     public Guid? RetryUploadVersionId => Presentation.RetryUploadVersionId;
+
+    public bool IsOrganizationDirectoryOnly => _isOrganizationDirectoryOnly;
 
     public string Title => Note.ListDisplayTitle;
 
@@ -89,6 +98,34 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     public string UploadErrorText => Presentation.UploadErrorText;
 
     public string ReadErrorText => Presentation.ReadErrorText;
+
+    public string OrganizationPathText
+    {
+        get
+        {
+            if (_organizationItem is null)
+            {
+                return string.Empty;
+            }
+
+            var path = _organizationItem.FolderPath ?? [];
+            return path.Count == 0
+                ? "归档：根目录"
+                : $"归档：{string.Join(" / ", path.Select(segment => segment.Name))}";
+        }
+    }
+
+    public string OrganizationTagsText
+        => _organizationItem?.Tags is { Count: > 0 } tags
+            ? $"标签：{string.Join("、", tags.Select(tag => tag.Name))}"
+            : string.Empty;
+
+    public Visibility OrganizationSelectionVisibility
+        => _organizationSelectionVisible ? Visibility.Visible : Visibility.Collapsed;
+
+    public bool IsOrganizationSelected => _organizationSelected;
+
+    public bool OrganizationActionsEnabled => _organizationActionsEnabled;
 
     public Visibility UploadRetryVisibility
         => Presentation.CanRetryUpload ? Visibility.Visible : Visibility.Collapsed;
@@ -222,6 +259,30 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
 
         _isUploadActive = isUploadActive;
         RebuildPresentation();
+    }
+
+    public void SetOrganizationMetadata(
+        NativeNoteDirectoryItemDto? item,
+        bool selectionVisible,
+        bool selected,
+        bool actionsEnabled)
+    {
+        _organizationItem = item;
+        _organizationSelectionVisible = selectionVisible;
+        _organizationSelected = selected;
+        _organizationActionsEnabled = actionsEnabled;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+    }
+
+    public void SetOrganizationSelected(bool selected)
+    {
+        if (_organizationSelected == selected)
+        {
+            return;
+        }
+
+        _organizationSelected = selected;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsOrganizationSelected)));
     }
 
     public void SetStatusExpanded(bool expanded)

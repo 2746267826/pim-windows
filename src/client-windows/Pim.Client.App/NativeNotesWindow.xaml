@@ -175,6 +175,156 @@
                             </Expander>
                         </StackPanel>
                     </Expander>
+                    <Border x:Name="OrganizationPanel" Margin="0,0,0,8" Padding="8,7"
+                            Background="{StaticResource PimMutedSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
+                            CornerRadius="8">
+                        <StackPanel>
+                            <DockPanel>
+                                <Button x:Name="OrganizationParentButton" DockPanel.Dock="Right"
+                                        Content="↑ 上一级" Style="{StaticResource PimSecondaryButton}"
+                                        Padding="7,2" Visibility="Collapsed"
+                                        Click="OnOrganizationParentClick" />
+                                <TextBlock x:Name="OrganizationPathText" Text="根目录"
+                                           FontSize="12" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis"
+                                           Foreground="{StaticResource PimTextBrush}"
+                                           VerticalAlignment="Center" />
+                            </DockPanel>
+                            <WrapPanel Margin="0,6,0,0">
+                                <Button x:Name="OrganizationRootButton" Content="笔记库"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,5,4" Click="OnOrganizationRootClick" />
+                                <Button x:Name="OrganizationTagsButton" Content="标签"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,5,4" Click="OnOrganizationTagsClick" />
+                                <Button x:Name="OrganizationRecycleBinButton" Content="回收站"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,5,4" Click="OnOrganizationRecycleBinClick" />
+                                <Button x:Name="OrganizationMultiSelectButton" Content="多选"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,5,4" Click="OnOrganizationMultiSelectClick" />
+                                <Button x:Name="OrganizationCreateFolderButton" Content="新建文件夹"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,0,4" Click="OnOrganizationCreateFolderClick" />
+                            </WrapPanel>
+                            <WrapPanel x:Name="OrganizationFolderOptions" Margin="0,2,0,0">
+                                <CheckBox x:Name="OrganizationIncludeDescendants" Content="包含子文件夹笔记"
+                                          IsChecked="True" FontSize="11" Margin="0,0,8,4"
+                                          Checked="OnOrganizationIncludeDescendantsChanged"
+                                          Unchecked="OnOrganizationIncludeDescendantsChanged" />
+                                <Button x:Name="OrganizationRefreshButton" Content="刷新组织视图"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,0,4" Click="OnOrganizationRefreshClick" />
+                            </WrapPanel>
+                            <TextBlock x:Name="OrganizationStatusText" TextWrapping="Wrap"
+                                       FontSize="10" Foreground="{StaticResource PimMutedTextBrush}" />
+                            <WrapPanel x:Name="OrganizationSelectionActions" Margin="0,5,0,0"
+                                       Visibility="Collapsed">
+                                <TextBlock x:Name="OrganizationSelectionText" VerticalAlignment="Center"
+                                           FontSize="11" Foreground="{StaticResource PimTextBrush}"
+                                           Margin="0,0,7,4" />
+                                <Button x:Name="OrganizationMoveSelectedButton" Content="移动"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,4,4" Click="OnOrganizationMoveSelectedClick" />
+                                <Button x:Name="OrganizationDeleteSelectedButton" Content="回收"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,4,4" Click="OnOrganizationDeleteSelectedClick" />
+                                <Button x:Name="OrganizationRetryFailedButton" Content="重试失败项"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,4,4" Visibility="Collapsed"
+                                        Click="OnOrganizationRetryFailedClick" />
+                                <Button x:Name="OrganizationClearSelectionButton" Content="清空选择"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,0,4" Click="OnOrganizationClearSelectionClick" />
+                            </WrapPanel>
+                            <ListBox x:Name="OrganizationFoldersList" BorderThickness="0"
+                                     Background="Transparent" MaxHeight="170" Margin="0,4,0,0"
+                                     HorizontalContentAlignment="Stretch">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Padding="2,3" BorderBrush="{StaticResource PimBorderBrush}"
+                                                BorderThickness="0,0,0,1">
+                                            <DockPanel>
+                                                <WrapPanel DockPanel.Dock="Right">
+                                                    <Button Content="改名" Padding="4,1" FontSize="10"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="2,0,0,0" Click="OnOrganizationRenameFolderClick" />
+                                                    <Button Content="移动" Padding="4,1" FontSize="10"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="2,0,0,0" Click="OnOrganizationMoveFolderClick" />
+                                                    <Button Content="删除" Padding="4,1" FontSize="10"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="2,0,0,0" Click="OnOrganizationDeleteFolderClick" />
+                                                </WrapPanel>
+                                                <Button Content="{Binding Name}" Padding="0" BorderThickness="0"
+                                                        Background="Transparent" HorizontalContentAlignment="Left"
+                                                        Foreground="{StaticResource PimTextBrush}"
+                                                        Click="OnOrganizationFolderOpenClick" />
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <ListBox x:Name="OrganizationTagsList" BorderThickness="0"
+                                     Background="Transparent" MaxHeight="170" Margin="0,4,0,0"
+                                     HorizontalContentAlignment="Stretch" Visibility="Collapsed">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Padding="2,3" BorderBrush="{StaticResource PimBorderBrush}"
+                                                BorderThickness="0,0,0,1">
+                                            <DockPanel>
+                                                <WrapPanel DockPanel.Dock="Right">
+                                                    <Button Content="改名" Padding="4,1" FontSize="10"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="2,0,0,0" Click="OnOrganizationRenameTagClick" />
+                                                    <Button Content="删除" Padding="4,1" FontSize="10"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="2,0,0,0" Click="OnOrganizationDeleteTagClick" />
+                                                </WrapPanel>
+                                                <Button Content="{Binding Name}" Padding="0" BorderThickness="0"
+                                                        Background="Transparent" HorizontalContentAlignment="Left"
+                                                        Foreground="{StaticResource PimTextBrush}"
+                                                        Click="OnOrganizationTagOpenClick" />
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <ListBox x:Name="OrganizationRecycleBinList" BorderThickness="0"
+                                     Background="Transparent" MaxHeight="170" Margin="0,4,0,0"
+                                     HorizontalContentAlignment="Stretch" Visibility="Collapsed">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Padding="2,3" BorderBrush="{StaticResource PimBorderBrush}"
+                                                BorderThickness="0,0,0,1">
+                                            <DockPanel>
+                                                <WrapPanel DockPanel.Dock="Right">
+                                                    <Button Content="恢复" Padding="4,1" FontSize="10"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="2,0,0,0" Click="OnOrganizationRestoreRecycleClick" />
+                                                    <Button Content="彻底清理" Padding="4,1" FontSize="10"
+                                                            Style="{StaticResource PimSecondaryButton}"
+                                                            Margin="2,0,0,0" Click="OnOrganizationPurgeRecycleClick" />
+                                                </WrapPanel>
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding TypeText}" FontSize="10"
+                                                               Foreground="{StaticResource PimMutedTextBrush}" />
+                                                    <TextBlock Text="{Binding Title}" FontSize="11"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Foreground="{StaticResource PimTextBrush}" />
+                                                    <TextBlock Text="{Binding AffectedText}" FontSize="10"
+                                                               Foreground="{StaticResource PimMutedTextBrush}" />
+                                                    <TextBlock Text="{Binding RecycledAt, StringFormat=回收于 {0:g}}"
+                                                               FontSize="10" Foreground="{StaticResource PimMutedTextBrush}" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </StackPanel>
+                    </Border>
                     <Border x:Name="NotesListStatePanel" Margin="0,0,0,6" Padding="9,6"
                             Background="{StaticResource PimMutedSurfaceBrush}"
                             BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
@@ -261,6 +411,16 @@
                                             <TextBlock Text="{Binding UpdatedText}" FontSize="11"
                                                        Margin="0,1,0,0"
                                                        Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <CheckBox Visibility="{Binding OrganizationSelectionVisibility}"
+                                                      IsChecked="{Binding IsOrganizationSelected, Mode=OneWay}"
+                                                      ToolTip="加入多选" Margin="0,3,0,0"
+                                                      Click="OnOrganizationNoteCheckBoxClick" />
+                                            <TextBlock Text="{Binding OrganizationPathText}" FontSize="10"
+                                                       Margin="0,1,0,0" TextTrimming="CharacterEllipsis"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
+                                            <TextBlock Text="{Binding OrganizationTagsText}" FontSize="10"
+                                                       Margin="0,1,0,0" TextTrimming="CharacterEllipsis"
+                                                       Foreground="{StaticResource PimMutedTextBrush}" />
                                             <TextBlock Text="{Binding RecordingText}" FontSize="11"
                                                        Margin="0,2,0,0" TextWrapping="Wrap"
                                                        Foreground="{StaticResource PimMutedTextBrush}" />
@@ -339,6 +499,19 @@
                                                         Padding="8,2"
                                                         Click="OnCancelNoteUpload" />
                                             </StackPanel>
+                                            <WrapPanel HorizontalAlignment="Right" Margin="0,4,0,0">
+                                                <Button Content="移动" IsEnabled="{Binding OrganizationActionsEnabled}"
+                                                        Style="{StaticResource PimSecondaryButton}"
+                                                        Padding="5,2" Margin="0,0,3,0"
+                                                        Click="OnOrganizationMoveNoteClick" />
+                                                <Button Content="标签" IsEnabled="{Binding OrganizationActionsEnabled}"
+                                                        Style="{StaticResource PimSecondaryButton}"
+                                                        Padding="5,2" Margin="0,0,3,0"
+                                                        Click="OnOrganizationEditTagsClick" />
+                                                <Button Content="回收" IsEnabled="{Binding OrganizationActionsEnabled}"
+                                                        Style="{StaticResource PimSecondaryButton}"
+                                                        Padding="5,2" Click="OnOrganizationRecycleNoteClick" />
+                                            </WrapPanel>
                                         </StackPanel>
                                     </Grid>
                                 </Border>

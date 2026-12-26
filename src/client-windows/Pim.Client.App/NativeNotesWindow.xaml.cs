@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -473,6 +474,7 @@ public partial class NativeNotesWindow : Window
         _recordingControlCollapseTimer.Tick += OnRecordingControlCollapseTimerTick;
         NotesList.ItemsSource = _notes;
         ServerSearchResultsList.ItemsSource = _serverSearchRows;
+        InitializeOrganizationControls();
         _saveTimer.Tick += OnSaveTimer;
         _recording.StateChanged += OnRecordingStateChanged;
         _api.ExternalScopeChanged += OnExternalScopeChanged;
@@ -491,6 +493,7 @@ public partial class NativeNotesWindow : Window
         AttachTouchKeyboardEvents();
         ApplyResponsiveLayout();
         await EnsureInitialLibraryLoadAsync();
+        await InitializeOrganizationAsync();
         try { await _cloud.ResumePausedUploadsAsync(); }
         catch (Exception error)
         {
@@ -893,6 +896,7 @@ public partial class NativeNotesWindow : Window
         _pendingTranscriptRetries.Clear();
         _noteStatusCache.Clear();
         _expandedNoteStatusId = null;
+        ResetOrganizationStateForScopeChange();
         if (_noteSearch.Invalidate())
         {
             ClearSearchView("账号、服务器或登录凭据已切换；旧搜索结果已清空，请重新搜索。");
@@ -3022,12 +3026,19 @@ public partial class NativeNotesWindow : Window
         }
 
         await RefreshNotesAsync(SearchBox.Text);
+        await InitializeOrganizationAsync();
     }
 
     private async void OnNoteSelected(object sender, SelectionChangedEventArgs e)
     {
         if (NotesList.SelectedItem is not NativeNoteListRow row)
         {
+            return;
+        }
+
+        if (IsOrganizationMultiSelectMode)
+        {
+            RestoreSelectedNote(_current?.NoteId);
             return;
         }
 
@@ -3046,6 +3057,12 @@ public partial class NativeNotesWindow : Window
 
         if (_loading)
         {
+            return;
+        }
+
+        if (row.IsOrganizationDirectoryOnly)
+        {
+            await OpenOrganizationDirectoryRowAsync(row);
             return;
         }
 
@@ -6084,7 +6101,12 @@ public partial class NativeNotesWindow : Window
                 .ToDictionary(
                     group => group.Key,
                     group => group.OrderByDescending(binding => binding.UpdatedAt).First());
-            var rows = listResult.Notes.Select(summary =>
+            var notesForOrganization = MergeOrganizationDirectoryItems(
+                listResult.Notes,
+                bindingByNote,
+                querySnapshot,
+                SelectedNoteSort);
+            var rows = notesForOrganization.Select(summary =>
             {
                 LocalNoteCloudBinding? binding = null;
                 if (summary.NoteId != Guid.Empty)
@@ -6105,7 +6127,8 @@ public partial class NativeNotesWindow : Window
                     isRecording,
                     isRecording ? _activeRecordingElapsed : default,
                     isUploadActive,
-                    isRecording && _activeRecordingPaused);
+                    isRecording && _activeRecordingPaused,
+                    IsOrganizationDirectoryOnlySummary(summary));
                 row.SetStatusExpanded(summary.NoteId == _expandedNoteStatusId);
                 if (StatusCacheKeyFor(row, account, accountGeneration) is { } cacheKey
                     && _noteStatusCache.TryGetValue(cacheKey, out var cachedStatus))
@@ -6122,6 +6145,7 @@ public partial class NativeNotesWindow : Window
             {
                 _notes.Add(row);
             }
+            ApplyOrganizationRows(rows);
 
             RestoreSelectedNote(selectedAtApply);
 
@@ -6446,6 +6470,14 @@ public partial class NativeNotesWindow : Window
             NativeNoteLibraryState.Error => "!",
             _ => "✎",
         };
+
+        if (IsOrganizationRecycleBinView)
+        {
+            NotesList.Visibility = Visibility.Collapsed;
+            NotesStatePanel.Visibility = Visibility.Collapsed;
+            NotesRefreshBar.Visibility = Visibility.Collapsed;
+            NotesInlineErrorPanel.Visibility = Visibility.Collapsed;
+        }
     }
 
     private LocalNoteSort SelectedNoteSort
@@ -6469,6 +6501,12 @@ public partial class NativeNotesWindow : Window
 
     private void UpdateNotesState()
     {
+        if (IsOrganizationRecycleBinView)
+        {
+            NotesListStatePanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         if (_notesBusy || _library.Error is not null
             || (_hasLoadedNotes && _notes.Count == 0 && _notesReadError is null
                 && _notesReadFailures.Count == 0 && _notesStatusFailureCount == 0))
@@ -12080,10 +12118,12 @@ public partial class NativeNotesWindow : Window
         _saveTimer.Stop();
         _recordingControlCollapseTimer.Stop();
         _notesRefreshCancellation?.Cancel();
+        CancelOrganizationRequest();
         _noteStatusCache.Clear();
         CancelNoteStatusLoading();
         CancelAllUploads();
         _cloud.UploadStateChanged -= OnCloudUploadStateChanged;
+        NetworkChange.NetworkAvailabilityChanged -= OnOrganizationNetworkAvailabilityChanged;
         _api.ExternalScopeChanged -= OnExternalScopeChanged;
         _recording.StateChanged -= OnRecordingStateChanged;
         _transcriptPlaybackTimer.Tick -= OnTranscriptPlaybackTimerTick;

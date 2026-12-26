@@ -62,6 +62,118 @@ public sealed class GlobalSearchResultApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
+/// <summary>OpenAPI schema RecycleBinBatchReceiptDto (response).</summary>
+public sealed class RecycleBinBatchReceiptDto
+{
+    /// <summary>契约字段 <c>action</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("action")]
+    public required string Action { get; set; }
+    /// <summary>契约字段 <c>failed</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("failed")]
+    public required int Failed { get; set; }
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<RecycleBinItemResultDto> Items { get; set; }
+    /// <summary>契约字段 <c>operationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("operationId")]
+    public string? OperationId { get; set; }
+    /// <summary>契约字段 <c>receiptId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("receiptId")]
+    public required string ReceiptId { get; set; }
+    /// <summary>契约字段 <c>sourcePending</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourcePending")]
+    public required int SourcePending { get; set; }
+    /// <summary>契约字段 <c>succeeded</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("succeeded")]
+    public required int Succeeded { get; set; }
+}
+
+/// <summary>OpenAPI schema RecycleBinBatchReceiptDtoApiResponse (response).</summary>
+public sealed class RecycleBinBatchReceiptDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public RecycleBinBatchReceiptDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema RecycleBinItemRef (request).</summary>
+public sealed class RecycleBinItemRef
+{
+    /// <summary>契约字段 <c>confirmRootFallback</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("confirmRootFallback")]
+    public bool ConfirmRootFallback { get; set; }
+    /// <summary>契约字段 <c>confirmTagReuse</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("confirmTagReuse")]
+    public bool ConfirmTagReuse { get; set; }
+    /// <summary>契约字段 <c>domain</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("domain")]
+    public required string Domain { get; set; }
+    /// <summary>契约字段 <c>expectedDeletedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedDeletedAt")]
+    public required System.DateTimeOffset ExpectedDeletedAt { get; set; }
+    /// <summary>契约字段 <c>expectedExistingTagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedExistingTagId")]
+    public string? ExpectedExistingTagId { get; set; }
+    /// <summary>契约字段 <c>expectedRestoredName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedRestoredName")]
+    public string? ExpectedRestoredName { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+}
+
+/// <summary>OpenAPI schema RecycleBinItemResultDto (response).</summary>
+public sealed class RecycleBinItemResultDto
+{
+    /// <summary>契约字段 <c>action</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("action")]
+    public required string Action { get; set; }
+    /// <summary>契约字段 <c>domain</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("domain")]
+    public required string Domain { get; set; }
+    /// <summary>契约字段 <c>errorCode</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("errorCode")]
+    public int? ErrorCode { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>index</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("index")]
+    public required int Index { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public string? Message { get; set; }
+    /// <summary>契约字段 <c>source</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("source")]
+    public string? Source { get; set; }
+    /// <summary>契约字段 <c>status</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("status")]
+    public required string Status { get; set; }
+    /// <summary>契约字段 <c>title</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("title")]
+    public required string Title { get; set; }
+}
+
+/// <summary>OpenAPI schema RecycleBinPurgeRequest (request).</summary>
+public sealed class RecycleBinPurgeRequest
+{
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<RecycleBinItemRef> Items { get; set; }
+    /// <summary>契约字段 <c>operationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("operationId")]
+    public required string OperationId { get; set; }
+}
+
 /// <summary>OpenAPI schema SearchEventOccurrence (response).</summary>
 public sealed class SearchEventOccurrence
 {
@@ -202,4 +314,179 @@ public sealed class SearchResult
     /// <summary>契约字段 <c>url</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("url")]
     public required string Url { get; set; }
+}
+
+/// <summary>OpenAPI schema UnifiedRecycleBinItemDto (response).</summary>
+public sealed class UnifiedRecycleBinItemDto
+{
+    /// <summary>契约字段 <c>affectedCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("affectedCount")]
+    public required int AffectedCount { get; set; }
+    /// <summary>契约字段 <c>domain</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("domain")]
+    public required string Domain { get; set; }
+    /// <summary>契约字段 <c>expectedDeletedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedDeletedAt")]
+    public System.DateTimeOffset? ExpectedDeletedAt { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>location</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("location")]
+    public string? Location { get; set; }
+    /// <summary>契约字段 <c>providerId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("providerId")]
+    public string? ProviderId { get; set; }
+    /// <summary>契约字段 <c>recycledAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recycledAt")]
+    public System.DateTimeOffset? RecycledAt { get; set; }
+    /// <summary>契约字段 <c>restoreScope</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("restoreScope")]
+    public string? RestoreScope { get; set; }
+    /// <summary>契约字段 <c>revision</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("revision")]
+    public string? Revision { get; set; }
+    /// <summary>契约字段 <c>source</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("source")]
+    public required string Source { get; set; }
+    /// <summary>契约字段 <c>sourceAccount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceAccount")]
+    public string? SourceAccount { get; set; }
+    /// <summary>契约字段 <c>title</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("title")]
+    public required string Title { get; set; }
+    /// <summary>契约字段 <c>type</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("type")]
+    public required string Type { get; set; }
+}
+
+/// <summary>OpenAPI schema UnifiedRecycleBinPageDto (response).</summary>
+public sealed class UnifiedRecycleBinPageDto
+{
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<UnifiedRecycleBinItemDto> Items { get; set; }
+    /// <summary>契约字段 <c>page</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("page")]
+    public required int Page { get; set; }
+    /// <summary>契约字段 <c>pageSize</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pageSize")]
+    public required int PageSize { get; set; }
+    /// <summary>契约字段 <c>totalCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("totalCount")]
+    public required int TotalCount { get; set; }
+}
+
+/// <summary>OpenAPI schema UnifiedRecycleBinPageDtoApiResponse (response).</summary>
+public sealed class UnifiedRecycleBinPageDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public UnifiedRecycleBinPageDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema UnifiedRecycleBinRestoreItem (request).</summary>
+public sealed class UnifiedRecycleBinRestoreItem
+{
+    /// <summary>契约字段 <c>confirmRootFallback</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("confirmRootFallback")]
+    public bool ConfirmRootFallback { get; set; }
+    /// <summary>契约字段 <c>confirmTagReuse</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("confirmTagReuse")]
+    public bool ConfirmTagReuse { get; set; }
+    /// <summary>契约字段 <c>domain</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("domain")]
+    public required string Domain { get; set; }
+    /// <summary>契约字段 <c>expectedDeletedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedDeletedAt")]
+    public System.DateTimeOffset? ExpectedDeletedAt { get; set; }
+    /// <summary>契约字段 <c>expectedExistingTagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedExistingTagId")]
+    public string? ExpectedExistingTagId { get; set; }
+    /// <summary>契约字段 <c>expectedRestoredName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedRestoredName")]
+    public string? ExpectedRestoredName { get; set; }
+    /// <summary>契约字段 <c>expectedRevision</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedRevision")]
+    public string? ExpectedRevision { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>requestId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("requestId")]
+    public string? RequestId { get; set; }
+    /// <summary>契约字段 <c>restoreAsCopy</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("restoreAsCopy")]
+    public bool RestoreAsCopy { get; set; }
+    /// <summary>契约字段 <c>type</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("type")]
+    public required string Type { get; set; }
+}
+
+/// <summary>OpenAPI schema UnifiedRecycleBinRestoreRequest (request).</summary>
+public sealed class UnifiedRecycleBinRestoreRequest
+{
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<UnifiedRecycleBinRestoreItem> Items { get; set; }
+}
+
+/// <summary>OpenAPI schema UnifiedRecycleBinRestoreResponse (response).</summary>
+public sealed class UnifiedRecycleBinRestoreResponse
+{
+    /// <summary>契约字段 <c>results</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("results")]
+    public required System.Collections.Generic.List<UnifiedRecycleBinRestoreResultDto> Results { get; set; }
+}
+
+/// <summary>OpenAPI schema UnifiedRecycleBinRestoreResponseApiResponse (response).</summary>
+public sealed class UnifiedRecycleBinRestoreResponseApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public UnifiedRecycleBinRestoreResponse? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema UnifiedRecycleBinRestoreResultDto (response).</summary>
+public sealed class UnifiedRecycleBinRestoreResultDto
+{
+    /// <summary>契约字段 <c>domain</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("domain")]
+    public required string Domain { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>replayed</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("replayed")]
+    public bool Replayed { get; set; }
+    /// <summary>契约字段 <c>restoreScope</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("restoreScope")]
+    public string? RestoreScope { get; set; }
+    /// <summary>契约字段 <c>status</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("status")]
+    public required string Status { get; set; }
+    /// <summary>契约字段 <c>type</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("type")]
+    public required string Type { get; set; }
 }
