@@ -90,12 +90,699 @@ public sealed class ConfirmNoteTaskSuggestionRequest
     public required string RequestId { get; set; }
 }
 
+/// <summary>OpenAPI schema CreateNativeNoteFolderRequest (request).</summary>
+public sealed class CreateNativeNoteFolderRequest
+{
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public string? FolderId { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>parentFolderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("parentFolderId")]
+    public string? ParentFolderId { get; set; }
+}
+
 /// <summary>OpenAPI schema DismissNoteTaskSuggestionRequest (request).</summary>
 public sealed class DismissNoteTaskSuggestionRequest
 {
     /// <summary>契约字段 <c>expectedRevision</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("expectedRevision")]
     public required string ExpectedRevision { get; set; }
+}
+
+/// <summary>OpenAPI schema MoveNativeNoteFolderRequest (request).</summary>
+public sealed class MoveNativeNoteFolderRequest
+{
+    /// <summary>契约字段 <c>parentFolderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("parentFolderId")]
+    public string? ParentFolderId { get; set; }
+}
+
+/// <summary>OpenAPI schema MoveNativeNoteToFolderRequest (request).</summary>
+public sealed class MoveNativeNoteToFolderRequest
+{
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public string? FolderId { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteDeletedItem (response).</summary>
+public sealed class NativeNoteDeletedItem
+{
+    /// <summary>契约字段 <c>currentVersionId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("currentVersionId")]
+    public required string CurrentVersionId { get; set; }
+    /// <summary>契约字段 <c>deletedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("deletedAt")]
+    public required System.DateTimeOffset DeletedAt { get; set; }
+    /// <summary>契约字段 <c>noteId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteId")]
+    public required string NoteId { get; set; }
+    /// <summary>契约字段 <c>title</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("title")]
+    public required string Title { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteDeletedItemApiResponse (response).</summary>
+public sealed class NativeNoteDeletedItemApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteDeletedItem? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteDirectoryItemDto (response).</summary>
+public sealed class NativeNoteDirectoryItemDto
+{
+    /// <summary>契约字段 <c>audio</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("audio")]
+    public required NativeNoteRecordingSummaryDto Audio { get; set; }
+    /// <summary>契约字段 <c>createdAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+    public required System.DateTimeOffset CreatedAt { get; set; }
+    /// <summary>契约字段 <c>currentVersionId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("currentVersionId")]
+    public required string CurrentVersionId { get; set; }
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public string? FolderId { get; set; }
+    /// <summary>契约字段 <c>folderPath</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderPath")]
+    public required System.Collections.Generic.List<NativeNoteFolderPathSegmentDto> FolderPath { get; set; }
+    /// <summary>契约字段 <c>hasConflict</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("hasConflict")]
+    public required bool HasConflict { get; set; }
+    /// <summary>契约字段 <c>lastModifiedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("lastModifiedAt")]
+    public System.DateTimeOffset? LastModifiedAt { get; set; }
+    /// <summary>契约字段 <c>noteId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteId")]
+    public required string NoteId { get; set; }
+    /// <summary>契约字段 <c>processing</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("processing")]
+    public required NativeNoteProcessingSummaryDto Processing { get; set; }
+    /// <summary>契约字段 <c>tags</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tags")]
+    public System.Collections.Generic.List<NativeNoteTagSummaryDto>? Tags { get; set; }
+    /// <summary>契约字段 <c>title</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("title")]
+    public required string Title { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteDirectoryPageDto (response).</summary>
+public sealed class NativeNoteDirectoryPageDto
+{
+    /// <summary>契约字段 <c>folder</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folder")]
+    public NativeNoteFolderDto? Folder { get; set; }
+    /// <summary>契约字段 <c>folders</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folders")]
+    public required System.Collections.Generic.List<NativeNoteFolderDto> Folders { get; set; }
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NativeNoteDirectoryItemDto> Items { get; set; }
+    /// <summary>契约字段 <c>nextCursor</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("nextCursor")]
+    public string? NextCursor { get; set; }
+    /// <summary>契约字段 <c>offset</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("offset")]
+    public required int Offset { get; set; }
+    /// <summary>契约字段 <c>path</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("path")]
+    public required System.Collections.Generic.List<NativeNoteFolderPathSegmentDto> Path { get; set; }
+    /// <summary>契约字段 <c>total</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("total")]
+    public required int Total { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteDirectoryPageDtoApiResponse (response).</summary>
+public sealed class NativeNoteDirectoryPageDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteDirectoryPageDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderAssignmentDto (response).</summary>
+public sealed class NativeNoteFolderAssignmentDto
+{
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public string? FolderId { get; set; }
+    /// <summary>契约字段 <c>folderPath</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderPath")]
+    public required System.Collections.Generic.List<NativeNoteFolderPathSegmentDto> FolderPath { get; set; }
+    /// <summary>契约字段 <c>noteId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteId")]
+    public required string NoteId { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderAssignmentDtoApiResponse (response).</summary>
+public sealed class NativeNoteFolderAssignmentDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteFolderAssignmentDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderDeletePreviewDto (response).</summary>
+public sealed class NativeNoteFolderDeletePreviewDto
+{
+    /// <summary>契约字段 <c>folderCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderCount")]
+    public required int FolderCount { get; set; }
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public required string FolderId { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>noteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteCount")]
+    public required int NoteCount { get; set; }
+    /// <summary>契约字段 <c>path</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("path")]
+    public required System.Collections.Generic.List<NativeNoteFolderPathSegmentDto> Path { get; set; }
+    /// <summary>契约字段 <c>previewToken</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("previewToken")]
+    public required string PreviewToken { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderDeletePreviewDtoApiResponse (response).</summary>
+public sealed class NativeNoteFolderDeletePreviewDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteFolderDeletePreviewDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderDto (response).</summary>
+public sealed class NativeNoteFolderDto
+{
+    /// <summary>契约字段 <c>createdAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+    public required System.DateTimeOffset CreatedAt { get; set; }
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public required string FolderId { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>parentFolderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("parentFolderId")]
+    public string? ParentFolderId { get; set; }
+    /// <summary>契约字段 <c>updatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("updatedAt")]
+    public required System.DateTimeOffset UpdatedAt { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderDtoApiResponse (response).</summary>
+public sealed class NativeNoteFolderDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteFolderDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderDtoIReadOnlyListApiResponse (response).</summary>
+public sealed class NativeNoteFolderDtoIReadOnlyListApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public System.Collections.Generic.List<NativeNoteFolderDto>? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderPathSegmentDto (response).</summary>
+public sealed class NativeNoteFolderPathSegmentDto
+{
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public required string FolderId { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderRecycleDto (response).</summary>
+public sealed class NativeNoteFolderRecycleDto
+{
+    /// <summary>契约字段 <c>changed</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("changed")]
+    public required bool Changed { get; set; }
+    /// <summary>契约字段 <c>deletedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("deletedAt")]
+    public required System.DateTimeOffset DeletedAt { get; set; }
+    /// <summary>契约字段 <c>folderCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderCount")]
+    public required int FolderCount { get; set; }
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public required string FolderId { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>noteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteCount")]
+    public required int NoteCount { get; set; }
+    /// <summary>契约字段 <c>pending</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pending")]
+    public bool Pending { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderRecycleDtoApiResponse (response).</summary>
+public sealed class NativeNoteFolderRecycleDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteFolderRecycleDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderRestorePreviewDto (response).</summary>
+public sealed class NativeNoteFolderRestorePreviewDto
+{
+    /// <summary>契约字段 <c>folderCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderCount")]
+    public required int FolderCount { get; set; }
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public required string FolderId { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>nameWillChange</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("nameWillChange")]
+    public required bool NameWillChange { get; set; }
+    /// <summary>契约字段 <c>noteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteCount")]
+    public required int NoteCount { get; set; }
+    /// <summary>契约字段 <c>parentMissing</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("parentMissing")]
+    public required bool ParentMissing { get; set; }
+    /// <summary>契约字段 <c>proposedName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("proposedName")]
+    public string? ProposedName { get; set; }
+    /// <summary>契约字段 <c>targetParentFolderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetParentFolderId")]
+    public string? TargetParentFolderId { get; set; }
+    /// <summary>契约字段 <c>targetPath</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetPath")]
+    public required System.Collections.Generic.List<NativeNoteFolderPathSegmentDto> TargetPath { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteFolderRestorePreviewDtoApiResponse (response).</summary>
+public sealed class NativeNoteFolderRestorePreviewDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteFolderRestorePreviewDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteProcessingSummaryDto (response).</summary>
+public sealed class NativeNoteProcessingSummaryDto
+{
+    /// <summary>契约字段 <c>organizationState</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("organizationState")]
+    public required NoteProcessingChainState OrganizationState { get; set; }
+    /// <summary>契约字段 <c>organizationUpdatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("organizationUpdatedAt")]
+    public System.DateTimeOffset? OrganizationUpdatedAt { get; set; }
+    /// <summary>契约字段 <c>state</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("state")]
+    public required NoteProcessingState State { get; set; }
+    /// <summary>契约字段 <c>transcriptionState</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("transcriptionState")]
+    public required NoteProcessingChainState TranscriptionState { get; set; }
+    /// <summary>契约字段 <c>transcriptionUpdatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("transcriptionUpdatedAt")]
+    public System.DateTimeOffset? TranscriptionUpdatedAt { get; set; }
+    /// <summary>契约字段 <c>uploadCreatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("uploadCreatedAt")]
+    public required System.DateTimeOffset UploadCreatedAt { get; set; }
+    /// <summary>契约字段 <c>uploadPhase</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("uploadPhase")]
+    public required string UploadPhase { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteRecordingSummaryDto (response).</summary>
+public sealed class NativeNoteRecordingSummaryDto
+{
+    /// <summary>契约字段 <c>recordingCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recordingCount")]
+    public required int RecordingCount { get; set; }
+    /// <summary>契约字段 <c>sampleRate</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sampleRate")]
+    public required int SampleRate { get; set; }
+    /// <summary>契约字段 <c>totalDurationMilliseconds</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("totalDurationMilliseconds")]
+    public required long TotalDurationMilliseconds { get; set; }
+    /// <summary>契约字段 <c>totalSamples</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("totalSamples")]
+    public required long TotalSamples { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagAssignmentDto (response).</summary>
+public sealed class NativeNoteTagAssignmentDto
+{
+    /// <summary>契约字段 <c>noteId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteId")]
+    public required string NoteId { get; set; }
+    /// <summary>契约字段 <c>tags</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tags")]
+    public required System.Collections.Generic.List<NativeNoteTagSummaryDto> Tags { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagAssignmentDtoApiResponse (response).</summary>
+public sealed class NativeNoteTagAssignmentDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteTagAssignmentDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagBrowsePageDto (response).</summary>
+public sealed class NativeNoteTagBrowsePageDto
+{
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NativeNoteDirectoryItemDto> Items { get; set; }
+    /// <summary>契约字段 <c>nextCursor</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("nextCursor")]
+    public string? NextCursor { get; set; }
+    /// <summary>契约字段 <c>offset</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("offset")]
+    public required int Offset { get; set; }
+    /// <summary>契约字段 <c>tag</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tag")]
+    public required NativeNoteTagDto Tag { get; set; }
+    /// <summary>契约字段 <c>total</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("total")]
+    public required int Total { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagBrowsePageDtoApiResponse (response).</summary>
+public sealed class NativeNoteTagBrowsePageDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteTagBrowsePageDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagDto (response).</summary>
+public sealed class NativeNoteTagDto
+{
+    /// <summary>契约字段 <c>createdAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+    public required System.DateTimeOffset CreatedAt { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>noteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteCount")]
+    public required int NoteCount { get; set; }
+    /// <summary>契约字段 <c>recycledNoteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recycledNoteCount")]
+    public int RecycledNoteCount { get; set; }
+    /// <summary>契约字段 <c>tagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tagId")]
+    public required string TagId { get; set; }
+    /// <summary>契约字段 <c>updatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("updatedAt")]
+    public required System.DateTimeOffset UpdatedAt { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagDtoApiResponse (response).</summary>
+public sealed class NativeNoteTagDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteTagDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagDtoIReadOnlyListApiResponse (response).</summary>
+public sealed class NativeNoteTagDtoIReadOnlyListApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public System.Collections.Generic.List<NativeNoteTagDto>? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagRecycleDto (response).</summary>
+public sealed class NativeNoteTagRecycleDto
+{
+    /// <summary>契约字段 <c>associatedNoteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("associatedNoteCount")]
+    public required int AssociatedNoteCount { get; set; }
+    /// <summary>契约字段 <c>changed</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("changed")]
+    public required bool Changed { get; set; }
+    /// <summary>契约字段 <c>deletedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("deletedAt")]
+    public required System.DateTimeOffset DeletedAt { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>tagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tagId")]
+    public required string TagId { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagRecycleDtoApiResponse (response).</summary>
+public sealed class NativeNoteTagRecycleDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteTagRecycleDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagRenamePreviewDto (response).</summary>
+public sealed class NativeNoteTagRenamePreviewDto
+{
+    /// <summary>契约字段 <c>previewToken</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("previewToken")]
+    public required string PreviewToken { get; set; }
+    /// <summary>契约字段 <c>requiresMergeConfirmation</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("requiresMergeConfirmation")]
+    public required bool RequiresMergeConfirmation { get; set; }
+    /// <summary>契约字段 <c>sourceName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceName")]
+    public required string SourceName { get; set; }
+    /// <summary>契约字段 <c>sourceNoteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceNoteCount")]
+    public required int SourceNoteCount { get; set; }
+    /// <summary>契约字段 <c>sourceRecycledNoteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceRecycledNoteCount")]
+    public required int SourceRecycledNoteCount { get; set; }
+    /// <summary>契约字段 <c>sourceTagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceTagId")]
+    public required string SourceTagId { get; set; }
+    /// <summary>契约字段 <c>targetName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetName")]
+    public string? TargetName { get; set; }
+    /// <summary>契约字段 <c>targetNoteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetNoteCount")]
+    public required int TargetNoteCount { get; set; }
+    /// <summary>契约字段 <c>targetRecycledNoteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetRecycledNoteCount")]
+    public required int TargetRecycledNoteCount { get; set; }
+    /// <summary>契约字段 <c>targetTagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetTagId")]
+    public string? TargetTagId { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagRenamePreviewDtoApiResponse (response).</summary>
+public sealed class NativeNoteTagRenamePreviewDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteTagRenamePreviewDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagRestorePreviewDto (response).</summary>
+public sealed class NativeNoteTagRestorePreviewDto
+{
+    /// <summary>契约字段 <c>additionalAssociationCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("additionalAssociationCount")]
+    public required int AdditionalAssociationCount { get; set; }
+    /// <summary>契约字段 <c>associatedNoteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("associatedNoteCount")]
+    public required int AssociatedNoteCount { get; set; }
+    /// <summary>契约字段 <c>existingTagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("existingTagId")]
+    public string? ExistingTagId { get; set; }
+    /// <summary>契约字段 <c>existingTagName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("existingTagName")]
+    public string? ExistingTagName { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>recycledNoteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recycledNoteCount")]
+    public required int RecycledNoteCount { get; set; }
+    /// <summary>契约字段 <c>remainingNoteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("remainingNoteCount")]
+    public required int RemainingNoteCount { get; set; }
+    /// <summary>契约字段 <c>requiresReuseConfirmation</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("requiresReuseConfirmation")]
+    public required bool RequiresReuseConfirmation { get; set; }
+    /// <summary>契约字段 <c>tagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tagId")]
+    public required string TagId { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagRestorePreviewDtoApiResponse (response).</summary>
+public sealed class NativeNoteTagRestorePreviewDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteTagRestorePreviewDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteTagSummaryDto (response).</summary>
+public sealed class NativeNoteTagSummaryDto
+{
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>tagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tagId")]
+    public required string TagId { get; set; }
 }
 
 /// <summary>OpenAPI schema NoteAsrAckDto (response).</summary>
@@ -2302,6 +2989,45 @@ public sealed class RegisterNoteAsrNodeRequest
     public System.DateTimeOffset? SampledAt { get; set; }
 }
 
+/// <summary>OpenAPI schema RenameNativeNoteFolderRequest (request).</summary>
+public sealed class RenameNativeNoteFolderRequest
+{
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+}
+
+/// <summary>OpenAPI schema RenameNativeNoteTagRequest (request).</summary>
+public sealed class RenameNativeNoteTagRequest
+{
+    /// <summary>契约字段 <c>expectedPreviewToken</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedPreviewToken")]
+    public string? ExpectedPreviewToken { get; set; }
+    /// <summary>契约字段 <c>expectedTargetTagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedTargetTagId")]
+    public string? ExpectedTargetTagId { get; set; }
+    /// <summary>契约字段 <c>mergeExisting</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("mergeExisting")]
+    public bool MergeExisting { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+}
+
+/// <summary>OpenAPI schema RestoreNativeNoteFolderRequest (request).</summary>
+public sealed class RestoreNativeNoteFolderRequest
+{
+    /// <summary>契约字段 <c>confirmRootFallback</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("confirmRootFallback")]
+    public bool ConfirmRootFallback { get; set; }
+    /// <summary>契约字段 <c>expectedDeletedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedDeletedAt")]
+    public required System.DateTimeOffset ExpectedDeletedAt { get; set; }
+    /// <summary>契约字段 <c>expectedRestoredName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedRestoredName")]
+    public string? ExpectedRestoredName { get; set; }
+}
+
 /// <summary>OpenAPI schema RetryNoteAsrRequest (request).</summary>
 public sealed class RetryNoteAsrRequest
 {
@@ -2374,6 +3100,14 @@ public sealed class SelectNoteDerivedVersionRequest
     /// <summary>契约字段 <c>versionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("versionId")]
     public required string VersionId { get; set; }
+}
+
+/// <summary>OpenAPI schema SetNativeNoteTagsRequest (request).</summary>
+public sealed class SetNativeNoteTagsRequest
+{
+    /// <summary>契约字段 <c>names</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("names")]
+    public required System.Collections.Generic.List<string> Names { get; set; }
 }
 
 /// <summary>OpenAPI schema StartNoteAsrRequest (request).</summary>

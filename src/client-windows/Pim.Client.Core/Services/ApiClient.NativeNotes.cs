@@ -670,4 +670,246 @@ public partial class ApiClient
             [("id", RequireGuid(id, nameof(id)).ToString("D"))],
             request ?? throw new ArgumentNullException(nameof(request)),
             ct);
+
+    /// <summary><c>GET /api/v1/native-notes/directory</c>。</summary>
+    public Task<NativeNoteDirectoryPageDtoApiResponse?> GetNativeNoteDirectoryAsync(
+        Guid? folderId = null,
+        bool includeDescendants = true,
+        int offset = 0,
+        int limit = 100,
+        string? sort = null,
+        string? cursor = null,
+        CancellationToken ct = default)
+    {
+        if (offset < 0)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        if (limit is < 1 or > 500)
+            throw new ArgumentOutOfRangeException(nameof(limit));
+
+        return SendAsync<NativeNoteDirectoryPageDtoApiResponse>(
+            ContractOperation.GetNativeNoteDirectory,
+            null,
+            null,
+            ct,
+            queryValues:
+            [
+                ("folderId", folderId is { } value
+                    ? RequireGuid(value, nameof(folderId)).ToString("D")
+                    : null),
+                ("includeDescendants", includeDescendants.ToString(CultureInfo.InvariantCulture)),
+                ("offset", offset.ToString(CultureInfo.InvariantCulture)),
+                ("limit", limit.ToString(CultureInfo.InvariantCulture)),
+                ("sort", sort),
+                ("cursor", cursor),
+            ]);
+    }
+
+    /// <summary><c>GET /api/v1/native-notes/folders</c>。</summary>
+    public Task<NativeNoteFolderDtoIReadOnlyListApiResponse?> GetNativeNoteFoldersAsync(
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteFolderDtoIReadOnlyListApiResponse>(
+            ContractOperation.GetNativeNoteFolders,
+            null,
+            null,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/folders</c>。</summary>
+    public Task<NativeNoteFolderDtoApiResponse?> CreateNativeNoteFolderAsync(
+        CreateNativeNoteFolderRequest request,
+        CancellationToken ct = default)
+        => SendJsonAsync<NativeNoteFolderDtoApiResponse>(
+            ContractOperation.CreateNativeNoteFolder,
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>DELETE /api/v1/native-notes/folders/{folderId}</c>。</summary>
+    public Task<NativeNoteFolderRecycleDtoApiResponse?> DeleteNativeNoteFolderAsync(
+        Guid folderId,
+        string expectedPreviewToken,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteFolderRecycleDtoApiResponse>(
+            ContractOperation.DeleteNativeNoteFolder,
+            [("folderId", RequireGuid(folderId, nameof(folderId)).ToString("D"))],
+            null,
+            ct,
+            queryValues: [("expectedPreviewToken", expectedPreviewToken)]);
+
+    /// <summary><c>PATCH /api/v1/native-notes/folders/{folderId}</c>。</summary>
+    public Task<NativeNoteFolderDtoApiResponse?> RenameNativeNoteFolderAsync(
+        Guid folderId,
+        RenameNativeNoteFolderRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteFolderDtoApiResponse>(
+            ContractOperation.RenameNativeNoteFolder,
+            [("folderId", RequireGuid(folderId, nameof(folderId)).ToString("D"))],
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>GET /api/v1/native-notes/folders/{folderId}/delete-preview</c>。</summary>
+    public Task<NativeNoteFolderDeletePreviewDtoApiResponse?> GetNativeNoteFolderDeletePreviewAsync(
+        Guid folderId,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteFolderDeletePreviewDtoApiResponse>(
+            ContractOperation.GetNativeNoteFolderDeletePreview,
+            [("folderId", RequireGuid(folderId, nameof(folderId)).ToString("D"))],
+            null,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/folders/{folderId}/move</c>。</summary>
+    public Task<NativeNoteFolderDtoApiResponse?> MoveNativeNoteFolderAsync(
+        Guid folderId,
+        MoveNativeNoteFolderRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteFolderDtoApiResponse>(
+            ContractOperation.MoveNativeNoteFolder,
+            [("folderId", RequireGuid(folderId, nameof(folderId)).ToString("D"))],
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/folders/{folderId}/restore</c>。</summary>
+    public Task<NativeNoteFolderRecycleDtoApiResponse?> RestoreNativeNoteFolderAsync(
+        Guid folderId,
+        RestoreNativeNoteFolderRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteFolderRecycleDtoApiResponse>(
+            ContractOperation.RestoreNativeNoteFolder,
+            [("folderId", RequireGuid(folderId, nameof(folderId)).ToString("D"))],
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>GET /api/v1/native-notes/folders/{folderId}/restore-preview</c>。</summary>
+    public Task<NativeNoteFolderRestorePreviewDtoApiResponse?> GetNativeNoteFolderRestorePreviewAsync(
+        Guid folderId,
+        DateTimeOffset expectedDeletedAt,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteFolderRestorePreviewDtoApiResponse>(
+            ContractOperation.GetNativeNoteFolderRestorePreview,
+            [("folderId", RequireGuid(folderId, nameof(folderId)).ToString("D"))],
+            null,
+            ct,
+            queryValues: [("expectedDeletedAt", expectedDeletedAt.ToString("O", CultureInfo.InvariantCulture))]);
+
+    /// <summary><c>GET /api/v1/native-notes/tags</c>。</summary>
+    public Task<NativeNoteTagDtoIReadOnlyListApiResponse?> GetNativeNoteTagsAsync(
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteTagDtoIReadOnlyListApiResponse>(
+            ContractOperation.GetNativeNoteTags,
+            null,
+            null,
+            ct);
+
+    /// <summary><c>DELETE /api/v1/native-notes/tags/{tagId}</c>。</summary>
+    public Task<NativeNoteTagRecycleDtoApiResponse?> DeleteNativeNoteTagAsync(
+        Guid tagId,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteTagRecycleDtoApiResponse>(
+            ContractOperation.DeleteNativeNoteTag,
+            [("tagId", RequireGuid(tagId, nameof(tagId)).ToString("D"))],
+            null,
+            ct);
+
+    /// <summary><c>PATCH /api/v1/native-notes/tags/{tagId}</c>。</summary>
+    public Task<NativeNoteTagDtoApiResponse?> RenameNativeNoteTagAsync(
+        Guid tagId,
+        RenameNativeNoteTagRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteTagDtoApiResponse>(
+            ContractOperation.RenameNativeNoteTag,
+            [("tagId", RequireGuid(tagId, nameof(tagId)).ToString("D"))],
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>GET /api/v1/native-notes/tags/{tagId}/directory</c>。</summary>
+    public Task<NativeNoteTagBrowsePageDtoApiResponse?> GetNativeNoteTagDirectoryAsync(
+        Guid tagId,
+        int offset = 0,
+        int limit = 100,
+        string? sort = null,
+        string? cursor = null,
+        CancellationToken ct = default)
+    {
+        if (offset < 0)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        if (limit is < 1 or > 500)
+            throw new ArgumentOutOfRangeException(nameof(limit));
+
+        return SendAsync<NativeNoteTagBrowsePageDtoApiResponse>(
+            ContractOperation.GetNativeNoteTagDirectory,
+            [("tagId", RequireGuid(tagId, nameof(tagId)).ToString("D"))],
+            null,
+            ct,
+            queryValues:
+            [
+                ("offset", offset.ToString(CultureInfo.InvariantCulture)),
+                ("limit", limit.ToString(CultureInfo.InvariantCulture)),
+                ("sort", sort),
+                ("cursor", cursor),
+            ]);
+    }
+
+    /// <summary><c>GET /api/v1/native-notes/tags/{tagId}/rename-preview</c>。</summary>
+    public Task<NativeNoteTagRenamePreviewDtoApiResponse?> GetNativeNoteTagRenamePreviewAsync(
+        Guid tagId,
+        string name,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteTagRenamePreviewDtoApiResponse>(
+            ContractOperation.GetNativeNoteTagRenamePreview,
+            [("tagId", RequireGuid(tagId, nameof(tagId)).ToString("D"))],
+            null,
+            ct,
+            queryValues: [("name", name)]);
+
+    /// <summary><c>GET /api/v1/native-notes/tags/{tagId}/restore-preview</c>。</summary>
+    public Task<NativeNoteTagRestorePreviewDtoApiResponse?> GetNativeNoteTagRestorePreviewAsync(
+        Guid tagId,
+        DateTimeOffset expectedDeletedAt,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteTagRestorePreviewDtoApiResponse>(
+            ContractOperation.GetNativeNoteTagRestorePreview,
+            [("tagId", RequireGuid(tagId, nameof(tagId)).ToString("D"))],
+            null,
+            ct,
+            queryValues: [("expectedDeletedAt", expectedDeletedAt.ToString("O", CultureInfo.InvariantCulture))]);
+
+    /// <summary><c>DELETE /api/v1/native-notes/{noteId}</c>。</summary>
+    public Task<NativeNoteDeletedItemApiResponse?> DeleteNativeNoteAsync(
+        Guid noteId,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteDeletedItemApiResponse>(
+            ContractOperation.DeleteNativeNote,
+            [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
+            null,
+            ct);
+
+    /// <summary><c>PUT /api/v1/native-notes/{noteId}/folder</c>。</summary>
+    public Task<NativeNoteFolderAssignmentDtoApiResponse?> MoveNativeNoteToFolderAsync(
+        Guid noteId,
+        MoveNativeNoteToFolderRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteFolderAssignmentDtoApiResponse>(
+            ContractOperation.MoveNativeNoteToFolder,
+            [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>GET /api/v1/native-notes/{noteId}/tags</c>。</summary>
+    public Task<NativeNoteTagAssignmentDtoApiResponse?> GetNativeNoteTagsForNoteAsync(
+        Guid noteId,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteTagAssignmentDtoApiResponse>(
+            ContractOperation.GetNativeNoteTagsForNote,
+            [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
+            null,
+            ct);
+
+    /// <summary><c>PUT /api/v1/native-notes/{noteId}/tags</c>。</summary>
+    public Task<NativeNoteTagAssignmentDtoApiResponse?> SetNativeNoteTagsAsync(
+        Guid noteId,
+        SetNativeNoteTagsRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteTagAssignmentDtoApiResponse>(
+            ContractOperation.SetNativeNoteTags,
+            [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
 }

@@ -211,10 +211,130 @@ public sealed partial class ContractOperation
             null,
             new string[] { "application/json" },
             new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteDirectory =
+        new(ContractRequests.GetNativeNoteDirectory.Method, ContractRequests.GetNativeNoteDirectory.Path, "native-notes/directory",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] { new("folderId", "uuid", false), new("includeDescendants", "boolean", false), new("offset", "int32", false), new("limit", "int32", false), new("sort", "plain-string", false), new("cursor", "plain-string", false) },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteFolders =
+        new(ContractRequests.GetNativeNoteFolders.Method, ContractRequests.GetNativeNoteFolders.Path, "native-notes/folders",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation CreateNativeNoteFolder =
+        new(ContractRequests.CreateNativeNoteFolder.Method, ContractRequests.CreateNativeNoteFolder.Path, "native-notes/folders",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation DeleteNativeNoteFolder =
+        new(ContractRequests.DeleteNativeNoteFolder.Method, ContractRequests.DeleteNativeNoteFolder.Path, "native-notes/folders/{folderId}",
+            new ContractHeader[] { new("folderId", "uuid") },
+            new ContractQueryParameter[] { new("expectedPreviewToken", "plain-string", true) },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RenameNativeNoteFolder =
+        new(ContractRequests.RenameNativeNoteFolder.Method, ContractRequests.RenameNativeNoteFolder.Path, "native-notes/folders/{folderId}",
+            new ContractHeader[] { new("folderId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteFolderDeletePreview =
+        new(ContractRequests.GetNativeNoteFolderDeletePreview.Method, ContractRequests.GetNativeNoteFolderDeletePreview.Path, "native-notes/folders/{folderId}/delete-preview",
+            new ContractHeader[] { new("folderId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation MoveNativeNoteFolder =
+        new(ContractRequests.MoveNativeNoteFolder.Method, ContractRequests.MoveNativeNoteFolder.Path, "native-notes/folders/{folderId}/move",
+            new ContractHeader[] { new("folderId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RestoreNativeNoteFolder =
+        new(ContractRequests.RestoreNativeNoteFolder.Method, ContractRequests.RestoreNativeNoteFolder.Path, "native-notes/folders/{folderId}/restore",
+            new ContractHeader[] { new("folderId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteFolderRestorePreview =
+        new(ContractRequests.GetNativeNoteFolderRestorePreview.Method, ContractRequests.GetNativeNoteFolderRestorePreview.Path, "native-notes/folders/{folderId}/restore-preview",
+            new ContractHeader[] { new("folderId", "uuid") },
+            new ContractQueryParameter[] { new("expectedDeletedAt", "date-time", true) },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteProcessingStatus =
         new(ContractRequests.GetNoteProcessingStatus.Method, ContractRequests.GetNoteProcessingStatus.Path, "native-notes/processing",
             new ContractHeader[] {  },
             new ContractQueryParameter[] { new("noteId", "uuid", true), new("versionId", "uuid", true) },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteTags =
+        new(ContractRequests.GetNativeNoteTags.Method, ContractRequests.GetNativeNoteTags.Path, "native-notes/tags",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation DeleteNativeNoteTag =
+        new(ContractRequests.DeleteNativeNoteTag.Method, ContractRequests.DeleteNativeNoteTag.Path, "native-notes/tags/{tagId}",
+            new ContractHeader[] { new("tagId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RenameNativeNoteTag =
+        new(ContractRequests.RenameNativeNoteTag.Method, ContractRequests.RenameNativeNoteTag.Path, "native-notes/tags/{tagId}",
+            new ContractHeader[] { new("tagId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteTagDirectory =
+        new(ContractRequests.GetNativeNoteTagDirectory.Method, ContractRequests.GetNativeNoteTagDirectory.Path, "native-notes/tags/{tagId}/directory",
+            new ContractHeader[] { new("tagId", "uuid") },
+            new ContractQueryParameter[] { new("offset", "int32", false), new("limit", "int32", false), new("sort", "plain-string", false), new("cursor", "plain-string", false) },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteTagRenamePreview =
+        new(ContractRequests.GetNativeNoteTagRenamePreview.Method, ContractRequests.GetNativeNoteTagRenamePreview.Path, "native-notes/tags/{tagId}/rename-preview",
+            new ContractHeader[] { new("tagId", "uuid") },
+            new ContractQueryParameter[] { new("name", "plain-string", true) },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteTagRestorePreview =
+        new(ContractRequests.GetNativeNoteTagRestorePreview.Method, ContractRequests.GetNativeNoteTagRestorePreview.Path, "native-notes/tags/{tagId}/restore-preview",
+            new ContractHeader[] { new("tagId", "uuid") },
+            new ContractQueryParameter[] { new("expectedDeletedAt", "date-time", true) },
             new ContractHeader[] {  },
             null,
             new string[] { "application/json" },
@@ -331,12 +451,44 @@ public sealed partial class ContractOperation
             "application/json",
             new string[] { "application/json" },
             new ContractHeader[] {  });
+    public static readonly ContractOperation DeleteNativeNote =
+        new(ContractRequests.DeleteNativeNote.Method, ContractRequests.DeleteNativeNote.Path, "native-notes/{noteId}",
+            new ContractHeader[] { new("noteId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation GetNativeNoteCurrent =
         new(ContractRequests.GetNativeNoteCurrent.Method, ContractRequests.GetNativeNoteCurrent.Path, "native-notes/{noteId}/current",
             new ContractHeader[] { new("noteId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
             null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation MoveNativeNoteToFolder =
+        new(ContractRequests.MoveNativeNoteToFolder.Method, ContractRequests.MoveNativeNoteToFolder.Path, "native-notes/{noteId}/folder",
+            new ContractHeader[] { new("noteId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteTagsForNote =
+        new(ContractRequests.GetNativeNoteTagsForNote.Method, ContractRequests.GetNativeNoteTagsForNote.Path, "native-notes/{noteId}/tags",
+            new ContractHeader[] { new("noteId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation SetNativeNoteTags =
+        new(ContractRequests.SetNativeNoteTags.Method, ContractRequests.SetNativeNoteTags.Path, "native-notes/{noteId}/tags",
+            new ContractHeader[] { new("noteId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteMaterialVersions =

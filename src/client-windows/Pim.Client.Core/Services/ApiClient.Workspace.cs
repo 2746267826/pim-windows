@@ -45,4 +45,49 @@ public partial class ApiClient
                 ("noteFields", noteFields),
             ]);
     }
+
+    /// <summary><c>GET /api/v1/recycle-bin</c>。</summary>
+    public Task<UnifiedRecycleBinPageDtoApiResponse?> GetRecycleBinAsync(
+        string? domain = null,
+        string? search = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken ct = default)
+    {
+        if (page < 1)
+            throw new ArgumentOutOfRangeException(nameof(page));
+        if (pageSize is < 1 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(pageSize));
+
+        return SendAsync<UnifiedRecycleBinPageDtoApiResponse>(
+            ContractOperation.GetRecycleBin,
+            null,
+            null,
+            ct,
+            queryValues:
+            [
+                ("domain", domain),
+                ("search", search),
+                ("page", page.ToString(CultureInfo.InvariantCulture)),
+                ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)),
+            ]);
+    }
+
+    /// <summary><c>POST /api/v1/recycle-bin/purge</c>。</summary>
+    public Task<RecycleBinBatchReceiptDtoApiResponse?> PurgeRecycleBinAsync(
+        RecycleBinPurgeRequest request,
+        CancellationToken ct = default)
+        => SendJsonAsync<RecycleBinBatchReceiptDtoApiResponse>(
+            ContractOperation.PurgeRecycleBin,
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>POST /api/v1/recycle-bin/restore</c>。</summary>
+    public Task<UnifiedRecycleBinRestoreResponseApiResponse?> RestoreRecycleBinAsync(
+        UnifiedRecycleBinRestoreRequest request,
+        CancellationToken ct = default)
+        => SendJsonAsync<UnifiedRecycleBinRestoreResponseApiResponse>(
+            ContractOperation.RestoreRecycleBin,
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
 }

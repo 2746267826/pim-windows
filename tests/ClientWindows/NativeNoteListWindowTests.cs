@@ -664,10 +664,15 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
         Assert.NotEmpty(visible);
         Assert.True(expectedRows[0].NoteId == visible[0].NoteId,
             $"首个可见行从 {expectedRows[0]} 变为 {visible[0]}（滚动偏移 {scroll.VerticalOffset:F1}）。");
-        Assert.Equal(expectedRows.Select(row => row.NoteId), visible
-            .Where(row => expectedRows.Any(expected => expected.NoteId == row.NoteId))
+        // The inline error and history panels can shorten the list viewport without scrolling it.
+        var expectedRowsStillInViewport = expectedRows
+            .Where(row => row.Top < scroll.ViewportHeight)
+            .ToArray();
+        Assert.Equal(expectedRowsStillInViewport.Select(row => row.NoteId), visible
+            .Where(row => expectedRowsStillInViewport.Any(expected => expected.NoteId == row.NoteId))
             .Select(row => row.NoteId));
-        foreach (var expected in expectedRows)
+        Assert.Contains(visible, row => row.NoteId == selectedId);
+        foreach (var expected in expectedRowsStillInViewport)
         {
             var actualTop = visible.Single(row => row.NoteId == expected.NoteId).Top;
             Assert.True(Math.Abs(actualTop - expected.Top) <= layoutTolerance,

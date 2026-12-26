@@ -3,6 +3,30 @@ namespace Pim.Client.Core.Contract;
 
 public sealed partial class ContractOperation
 {
+    public static readonly ContractOperation GetRecycleBin =
+        new(ContractRequests.GetRecycleBin.Method, ContractRequests.GetRecycleBin.Path, "recycle-bin",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] { new("domain", "plain-string", false), new("search", "plain-string", false), new("page", "int32", false), new("pageSize", "int32", false) },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation PurgeRecycleBin =
+        new(ContractRequests.PurgeRecycleBin.Method, ContractRequests.PurgeRecycleBin.Path, "recycle-bin/purge",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RestoreRecycleBin =
+        new(ContractRequests.RestoreRecycleBin.Method, ContractRequests.RestoreRecycleBin.Path, "recycle-bin/restore",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation Search =
         new(ContractRequests.Search.Method, ContractRequests.Search.Path, "search",
             new ContractHeader[] {  },
