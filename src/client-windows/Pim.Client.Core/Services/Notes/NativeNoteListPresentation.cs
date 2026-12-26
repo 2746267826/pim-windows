@@ -98,7 +98,7 @@ public static class NoteRecordingMetrics
     public static int CountRecordings(IReadOnlyList<LocalNoteMaterial> materials)
     {
         ArgumentNullException.ThrowIfNull(materials);
-        return GroupRecordings(materials).Values.Sum(CountSegments);
+        return GroupRecordings(materials).Count;
     }
 
     public static long? GetTotalDurationMilliseconds(IReadOnlyList<LocalNoteMaterial> materials)
@@ -112,15 +112,21 @@ public static class NoteRecordingMetrics
         long total = 0;
         foreach (var group in groups)
         {
-            var chunks = group.Value
+            var segmentChunks = group.Value
                 .Where(material => material.Kind == LocalNoteMaterialKind.RecordingSegment)
                 .ToArray();
-            if (chunks.Length == 0)
-            {
-                chunks = group.Value
-                    .Where(material => material.Kind == LocalNoteMaterialKind.Recording)
-                    .ToArray();
-            }
+            var recordingHeads = group.Value
+                .Where(IsDataBearingRecordingHead)
+                .ToArray();
+            var chunks = (segmentChunks.Length > 0
+                    ? recordingHeads.Concat(segmentChunks)
+                    : group.Value.Where(material =>
+                        material.Kind == LocalNoteMaterialKind.Recording))
+                .GroupBy(material => (
+                    Segment: material.RecordingSegment ?? 1,
+                    Chunk: material.RecordingChunkIndex ?? 1))
+                .Select(chunk => chunk.First())
+                .ToArray();
 
             if (chunks.Length == 0
                 || chunks.Any(material => ResolveDurationMilliseconds(material) is null))
@@ -133,6 +139,13 @@ public static class NoteRecordingMetrics
 
         return total;
     }
+
+    private static bool IsDataBearingRecordingHead(LocalNoteMaterial material)
+        => material.Kind == LocalNoteMaterialKind.Recording
+            && (material.DurationMilliseconds is not null
+                || material.RecordingSamples is not null
+                || material.RecordingSegment is not null
+                || material.RecordingChunkIndex is not null);
 
     private static long? ResolveDurationMilliseconds(LocalNoteMaterial material)
     {
@@ -163,25 +176,6 @@ public static class NoteRecordingMetrics
                 group => (IReadOnlyList<LocalNoteMaterial>)group.ToArray());
     }
 
-    private static int CountSegments(IReadOnlyList<LocalNoteMaterial> recordingGroup)
-    {
-        var segments = recordingGroup
-            .Where(material => material.Kind == LocalNoteMaterialKind.RecordingSegment)
-            .ToArray();
-        if (segments.Length > 0)
-        {
-            // Chunks of one segment share RecordingSegment; legacy segment rows
-            // without an index are one segment, never one per chunk.
-            return segments
-                .Select(material => material.RecordingSegment ?? 1)
-                .Distinct()
-                .Count();
-        }
-
-        return recordingGroup.Any(material => material.Kind == LocalNoteMaterialKind.Recording)
-            ? 1
-            : 0;
-    }
 }
 
 /// <summary>
@@ -762,7 +756,7 @@ public sealed record NativeNoteListPresentation(
             total = checked(total + (long)elapsed.TotalMilliseconds);
         }
 
-        var countText = note.RecordingCount > 0 ? $" · {note.RecordingCount} 段" : string.Empty;
+        var countText = note.RecordingCount > 0 ? $" · {note.RecordingCount} 条录音" : string.Empty;
         return isRecording
             ? $"累计录音 {FormatDuration(total)} · {activity} {FormatDuration((long)elapsed.TotalMilliseconds)}{countText}"
             : $"累计录音 {FormatDuration(total)}{countText}";

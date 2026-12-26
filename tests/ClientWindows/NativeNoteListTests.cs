@@ -49,7 +49,7 @@ public sealed class NativeNoteListTests : IDisposable
             Material(LocalNoteMaterialKind.RecordingSegment, 400, first, segment: 1, chunk: 1),
             Material(LocalNoteMaterialKind.RecordingSegment, 600, first, segment: 2, chunk: 1),
         };
-        Assert.Equal(2, NoteRecordingMetrics.CountRecordings(twoSegmentsInOneRecording));
+        Assert.Equal(1, NoteRecordingMetrics.CountRecordings(twoSegmentsInOneRecording));
         Assert.Equal(
             1_000L,
             NoteRecordingMetrics.GetTotalDurationMilliseconds(twoSegmentsInOneRecording));
@@ -83,6 +83,13 @@ public sealed class NativeNoteListTests : IDisposable
 
         Assert.Equal(1, NoteRecordingMetrics.CountRecordings(serverRestored));
         Assert.Equal(1_500L, NoteRecordingMetrics.GetTotalDurationMilliseconds(serverRestored));
+
+        var recordingHeadAndSegments = new[]
+        {
+            Material(LocalNoteMaterialKind.Recording, 400, first, segment: 1, chunk: 1),
+            Material(LocalNoteMaterialKind.RecordingSegment, 600, first, segment: 2, chunk: 1),
+        };
+        Assert.Equal(1_000L, NoteRecordingMetrics.GetTotalDurationMilliseconds(recordingHeadAndSegments));
 
         var incompleteWithoutSamples = new[]
         {
@@ -588,7 +595,7 @@ public sealed class NativeNoteListTests : IDisposable
             isAuthenticated: false,
             isRecording: true,
             recordingElapsed: TimeSpan.FromSeconds(5));
-        Assert.Equal("累计录音 02:10 · 录音中 00:05 · 2 段", active.RecordingText);
+        Assert.Equal("累计录音 02:10 · 录音中 00:05 · 2 条录音", active.RecordingText);
         Assert.Equal("录音中 · 停止后保存为固定版本。", active.SyncStatusText);
     }
 

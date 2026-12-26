@@ -80,12 +80,18 @@ internal interface IAudioCapturePreflight
         short bitsPerSample);
 }
 
+internal interface IAudioCaptureFailureSource
+{
+    event Action<Exception, bool>? CaptureFailed;
+}
+
 public sealed class WindowsRecordingService : IAsyncDisposable
 {
     private const int SampleRate = 16_000;
     private const short Channels = 1;
     private const short BitsPerSample = 16;
     private const int WaveformPeakCount = 12;
+    private const long ThreeHourSegmentSampleLimit = 3L * 60 * 60 * SampleRate;
     private const int MaxRecoveryManifests = 64;
     private const long MaxRecoveryAudioBytes = 1L * 1024 * 1024 * 1024;
     private readonly LocalNoteStore _store;
@@ -137,6 +143,29 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private IRecordingWriter[] SnapshotSealFailedWritersLocked()
         => [.. _sealFailedWriters];
+
+    private void QueueWriterOverflowLocked(
+        IRecordingWriter writer,
+        int recordingSegment)
+    {
+        var overflow = writer.TakeOverflow();
+        if (overflow.Length == 0)
+        {
+            return;
+        }
+
+        var successor = new PendingRollover(
+            Math.Max(recordingSegment, 1),
+            writer.ChunkIndex + 1,
+            writer.StartSourceSample + writer.SourceSamples,
+            overflow.ToArray());
+        _pendingRollover = _pendingRollover is null
+            ? successor
+            : _pendingRollover with
+            {
+                Pcm = [.. _pendingRollover.Pcm, .. successor.Pcm],
+            };
+    }
 
     // A queued rollover can outlive every retained writer: successor
     // creation may fail before any writer object exists to retain, so the
@@ -219,6 +248,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private int _restoredNextSegment;
     private string? _lastError;
     private bool _needsMicrophonePrivacySettings;
+    private long _recordingSegmentStartSample;
+    private bool _automaticContinuationAttempted;
     private WindowsRecordingState? _lastPublishedState;
     private Task<WindowsRecordingResult?>? _stopOperation;
     private Guid? _stopOperationRecordingId;
@@ -270,6 +301,13 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     internal Action<System.Diagnostics.ProcessStartInfo>? MicrophonePrivacyLauncher { get; set; }
 
     internal Func<WindowsMicrophonePreflightResult>? MicrophonePreflight { get; set; }
+
+    // The tray owns the actual notification surface. Standalone callers keep
+    // the historical assumption that the surface is available until the app
+    // explicitly reports otherwise.
+    internal Func<bool>? RecordingNotificationAvailability { get; set; }
+
+    internal long RecordingSegmentSampleLimit { get; set; } = ThreeHourSegmentSampleLimit;
 
     public void OpenStorageManagement()
     {
@@ -336,6 +374,24 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         {
             Services.Logger.Warn($"C18 microphone preflight failed: {ex.Message}");
             return WindowsMicrophonePreflightResult.Failure();
+        }
+    }
+
+    private bool CanShowRecordingNotification()
+    {
+        var availability = RecordingNotificationAvailability;
+        if (availability is null)
+        {
+            return true;
+        }
+
+        try
+        {
+            return availability();
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -569,36 +625,78 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             IAudioCaptureBackend? capture = null;
             try
             {
-                capture = CreateCapture(writer);
-                lock (_sync)
+                lock (_transitionSync)
                 {
-                    _writer = writer;
-                    _capture = capture;
-                    _noteId = noteId;
-                    _recordingId = recordingId;
-                    _segmentNumber = segmentNumber;
-                    _recordingSegment = 1;
-                    _writerFailure = null;
-                    _stopping = false;
-                    _suspendedForSleep = false;
-                    _preserveInterruptedStateOnEmptyStop = false;
-                    _phase = WindowsRecordingPhase.Recording;
-                    _notice = null;
-                    _lastError = null;
-                    _completedElapsed = TimeSpan.Zero;
-                    _restoredDataBytes = 0;
-                    _restoredNextSegment = 0;
-                    _pendingSegments.Clear();
-                    _pendingRollover = null;
-                    _waveformPeaks.Clear();
-                    _statusTimer.Change(1_000, 1_000);
+                    lock (_sync)
+                    {
+                        _writer = writer;
+                        _capture = null;
+                        _noteId = noteId;
+                        _recordingId = recordingId;
+                        _segmentNumber = segmentNumber;
+                        _recordingSegment = 1;
+                        _writerFailure = null;
+                        _stopping = false;
+                        _suspendedForSleep = false;
+                        _preserveInterruptedStateOnEmptyStop = false;
+                        _phase = WindowsRecordingPhase.Recording;
+                        _notice = null;
+                        _lastError = null;
+                        _completedElapsed = TimeSpan.Zero;
+                        _restoredDataBytes = 0;
+                        _restoredNextSegment = 0;
+                        _recordingSegmentStartSample = 0;
+                        _automaticContinuationAttempted = false;
+                        _pendingSegments.Clear();
+                        _pendingRollover = null;
+                        _waveformPeaks.Clear();
+                    }
+
+                    capture = CreateCapture(writer);
+                    lock (_sync)
+                    {
+                        _capture = capture;
+                    }
+
+                    try
+                    {
+                        capture.Start();
+                    }
+                    catch
+                    {
+                        lock (_sync)
+                        {
+                            if (ReferenceEquals(_capture, capture))
+                            {
+                                _capture = null;
+                            }
+
+                            Interlocked.Increment(ref _captureGeneration);
+                        }
+
+                        throw;
+                    }
+
+                    lock (_sync)
+                    {
+                        _statusTimer.Change(1_000, 1_000);
+                    }
                 }
 
                 PublishState();
             }
             catch
             {
-                capture?.Dispose();
+                if (capture is not null)
+                {
+                    StopAndDisposeCapture(capture);
+                }
+
+                ResetSession(
+                    WindowsRecordingPhase.Idle,
+                    segmentNumber,
+                    TimeSpan.Zero,
+                    null);
                 writer.Dispose();
                 DeleteWriterArtifacts(writer);
 
@@ -768,92 +866,11 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 var pendingSeal = writer ?? sealFailedWriters.FirstOrDefault();
                 if (pendingSeal is not null)
                 {
-                    // Append accepts overflow before it encodes the chunk
-                    // boundary. If that in-callback EOS fails, the callback
-                    // never reaches TakeOverflow(); the stop path must move
-                    // those already accepted samples into the same
-                    // pending-rollover state before sealing the writer that
-                    // still holds them. The older pending piece, when one
-                    // exists, is consumed by the looping seal below first;
-                    // this piece then becomes the next pending piece instead
-                    // of being stranded inside the finishing writer.
-                    byte[]? sealOverflow = null;
-                    lock (_sync)
-                    {
-                        var overflow = pendingSeal.TakeOverflow();
-                        if (overflow.Length > 0)
-                        {
-                            sealOverflow = overflow.ToArray();
-                        }
-                    }
-
                     var sealFailure = SealWriter(pendingSeal, recordingSegment);
                     writerFailure = sealFailure;
-                    var sealedPendingSeal = sealFailure is null;
                     lock (_sync)
                     {
                         _writerFailure = sealFailure;
-                        if (sealedPendingSeal)
-                        {
-                            RemoveSealFailedWriterLocked(pendingSeal);
-                        }
-
-                        if (sealOverflow is not null)
-                        {
-                            if (sealFailure is not null)
-                            {
-                                // TakeOverflow() already removed the samples,
-                                // so the failed writer no longer retains them.
-                                // Put them back as its successor pending piece;
-                                // the stop failure below retains both pieces
-                                // for the same-process retry.
-                                if (_pendingRollover is null)
-                                {
-                                    _pendingRollover = new PendingRollover(
-                                        Math.Max(_recordingSegment, 1),
-                                        pendingSeal.ChunkIndex + 1,
-                                        pendingSeal.StartSourceSample
-                                            + pendingSeal.SourceSamples,
-                                        sealOverflow);
-                                }
-                                else
-                                {
-                                    // An older piece is already queued ahead
-                                    // of this one in receive order. Append this
-                                    // piece directly behind it; the looping
-                                    // seal then re-derives the chunk boundaries
-                                    // from the concatenated receive order. The
-                                    // failed writer stays retained so the
-                                    // retry can seal it before the queue runs.
-                                    _pendingRollover = _pendingRollover with
-                                    {
-                                        Pcm = [.. _pendingRollover.Pcm, .. sealOverflow],
-                                    };
-                                    RetainSealFailedWriterLocked(pendingSeal);
-                                }
-                            }
-                            else if (_pendingRollover is null)
-                            {
-                                _pendingRollover = new PendingRollover(
-                                    Math.Max(_recordingSegment, 1),
-                                    pendingSeal.ChunkIndex + 1,
-                                    pendingSeal.StartSourceSample
-                                        + pendingSeal.SourceSamples,
-                                    sealOverflow);
-                            }
-                            else
-                            {
-                                // The writer is already sealed and disposed, so
-                                // this piece can only continue as queued
-                                // successor PCM. Append it behind the queued
-                                // piece; the looping seal below re-derives the
-                                // chunk boundaries in receive order.
-                                _pendingRollover = _pendingRollover with
-                                {
-                                    Pcm = [.. _pendingRollover.Pcm, .. sealOverflow],
-                                };
-                            }
-                        }
                     }
                 }
 
@@ -863,8 +880,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     hasPendingRollover = _pendingRollover is not null;
                 }
 
-                if (hasPendingRollover
-                    && (writerFailure is null || pendingSeal is null))
+                if (hasPendingRollover && writerFailure is null)
                 {
                     writerFailure = SealPendingRolloverForStop();
                 }
@@ -1226,29 +1242,6 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             // EOS before the UI reports success, and the frozen duration is
             // the already durable sample range. Capture and sealing are
             // separate, so a device Stop() failure never skips the seal.
-            // A backlog from a failed in-callback EOS lives in the writer's
-            // overflow, not in _pendingRollover. Move it into service state
-            // before sealing so the pause cannot strand still-accepted
-            // samples inside the writer being completed.
-            if (writer is not null)
-            {
-                lock (_sync)
-                {
-                    if (_pendingRollover is null)
-                    {
-                        var overflow = writer.TakeOverflow();
-                        if (overflow.Length > 0)
-                        {
-                            _pendingRollover = new PendingRollover(
-                                segmentNumber,
-                                writer.ChunkIndex + 1,
-                                writer.StartSourceSample + writer.SourceSamples,
-                                overflow.ToArray());
-                        }
-                    }
-                }
-            }
-
             if (writer is not null)
             {
                 sealFailure = SealWriter(writer, segmentNumber);
@@ -1312,6 +1305,26 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 }
             }
 
+            if (!CanShowRecordingNotification())
+            {
+                lock (_sync)
+                {
+                    if (_suspendedForSleep
+                        && _phase == WindowsRecordingPhase.Suspended
+                        && !_stopping)
+                    {
+                        _suspendedForSleep = false;
+                        _phase = WindowsRecordingPhase.Interrupted;
+                        _notice = "录音通知不可用；已保留已采集音频，请在应用内手动继续。";
+                        _lastError = _notice;
+                        _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                    }
+                }
+
+                PublishState();
+                return;
+            }
+
             var microphone = CheckMicrophoneAvailability();
             if (!microphone.IsReady)
             {
@@ -1342,9 +1355,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 {
                     StartContinuationCaptureLocked(writer);
                 }
-                catch
+                catch (Exception ex)
                 {
-                    AbortContinuationLocked(writer);
+                    AbortContinuationLocked(writer, ex);
                 }
             }
         }
@@ -1354,6 +1367,13 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     /// <summary>中断后由用户手动继续，仍在同一 recordingId 下追加新段。</summary>
     public bool TryContinue(Guid? expectedRecordingId = null)
+        => TryContinueCore(
+            expectedRecordingId,
+            "已手动继续录音，新内容追加到同一录音。");
+
+    private bool TryContinueCore(
+        Guid? expectedRecordingId,
+        string continuationNotice)
     {
         lock (_sync)
         {
@@ -1407,7 +1427,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         {
             if (TryBeginContinuationLocked(
                     WindowsRecordingPhase.Recording,
-                    "已手动继续录音，新内容追加到同一录音。",
+                    continuationNotice,
                     out var writer,
                     expectedRecordingId))
             {
@@ -1416,9 +1436,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     StartContinuationCaptureLocked(writer);
                     started = true;
                 }
-                catch
+                catch (Exception ex)
                 {
-                    AbortContinuationLocked(writer);
+                    AbortContinuationLocked(writer, ex);
                 }
             }
         }
@@ -1622,7 +1642,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             {
                 throw;
             }
-            catch
+            catch (Exception ex)
             {
                 // Counts are presentation detail; the durable markers and
                 // originals were already handled per item.
@@ -2430,28 +2450,56 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _completedElapsed = TimeSpan.Zero;
                 _restoredDataBytes = restoredDataBytes;
                 _restoredNextSegment = nextSegment;
+                _recordingSegmentStartSample = restoredSamples;
+                _automaticContinuationAttempted = false;
                 _pendingSegments.Clear();
                 _pendingRollover = null;
                 _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
             }
 
             sessionRegistered = true;
-            capture = CreateCapture(writer);
-            lock (_sync)
+            lock (_transitionSync)
             {
-                if (_disposed
-                    || _stopping
-                    || !ReferenceEquals(_writer, writer))
+                capture = CreateCapture(writer);
+                lock (_sync)
                 {
-                    throw new InvalidOperationException(
-                        "录音会话在启动采集时已结束；已保留本次有效音频。");
+                    if (_disposed
+                        || _stopping
+                        || !ReferenceEquals(_writer, writer))
+                    {
+                        throw new InvalidOperationException(
+                            "录音会话在启动采集时已结束；已保留本次有效音频。");
+                    }
+
+                    _capture = capture;
                 }
 
-                _capture = capture;
-                _phase = WindowsRecordingPhase.Recording;
-                _notice = "已从重启恢复继续录音，新内容追加到同一条录音。";
-                _lastError = null;
-                _statusTimer.Change(1_000, 1_000);
+                try
+                {
+                    capture.Start();
+                }
+                catch
+                {
+                    lock (_sync)
+                    {
+                        if (ReferenceEquals(_capture, capture))
+                        {
+                            _capture = null;
+                        }
+
+                        Interlocked.Increment(ref _captureGeneration);
+                    }
+
+                    throw;
+                }
+
+                lock (_sync)
+                {
+                    _phase = WindowsRecordingPhase.Recording;
+                    _notice = "已从重启恢复继续录音，新内容追加到同一条录音。";
+                    _lastError = null;
+                    _statusTimer.Change(1_000, 1_000);
+                }
             }
 
             PublishState();
@@ -2523,6 +2571,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _lastError = message;
             _restoredDataBytes = restoredDataBytes;
             _restoredNextSegment = Math.Max(nextSegment, 2);
+            _recordingSegmentStartSample = restoredDataBytes / (Channels * (BitsPerSample / 8));
+            _automaticContinuationAttempted = false;
             _pendingSegments.Clear();
             _pendingRollover = null;
             _writerFailure = null;
@@ -2807,11 +2857,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
                 _writer = null;
                 var nextSegment = NextRecordingSegmentLocked();
-                var sealedSamples = _pendingSegments.Sum(segment =>
-                    segment.Wave.DataBytes / sizeof(short));
-                var startSourceSample = checked(
-                    _restoredDataBytes / (Channels * (BitsPerSample / 8))
-                    + sealedSamples);
+                var startSourceSample = GetAcceptedSourceSamplesLocked();
                 nextWriter = CreateRecordingWriter(
                     _noteId.Value,
                     _recordingId.Value,
@@ -2821,6 +2867,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     startSourceSample: startSourceSample);
                 _writer = nextWriter;
                 _recordingSegment = nextSegment;
+                _recordingSegmentStartSample = startSourceSample;
                 _waveformPeaks.Clear();
                 _writerFailure = null;
                 _continuationPhase = nextPhase;
@@ -2831,7 +2878,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 writer = nextWriter;
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
                 if (nextWriter is not null)
                 {
@@ -2850,8 +2897,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 _capture = null;
                 _suspendedForSleep = false;
                 _phase = WindowsRecordingPhase.Interrupted;
-                _notice = "录音已中断；已采集音频已保留，可手动继续。";
-                _lastError = null;
+                _notice = "录音续接失败；已采集音频已保留，可手动继续或重试。";
+                _lastError = ex.Message;
+                _writerFailure = ex;
                 _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
                 return false;
             }
@@ -2875,6 +2923,29 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 }
 
                 _capture = capture;
+            }
+
+            try
+            {
+                capture.Start();
+            }
+            catch
+            {
+                lock (_sync)
+                {
+                    if (ReferenceEquals(_capture, capture))
+                    {
+                        _capture = null;
+                    }
+
+                    Interlocked.Increment(ref _captureGeneration);
+                }
+
+                throw;
+            }
+
+            lock (_sync)
+            {
                 _phase = _continuationPhase;
                 _suspendedForSleep = false;
                 _notice = _continuationNotice;
@@ -2896,7 +2967,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         }
     }
 
-    private void AbortContinuationLocked(IRecordingWriter writer)
+    private void AbortContinuationLocked(
+        IRecordingWriter writer,
+        Exception? continuationFailure = null)
     {
         var segmentNumber = 0;
         lock (_sync)
@@ -2909,20 +2982,25 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
         }
 
+        Exception? sealFailure = null;
         if (segmentNumber > 0)
         {
-            SealWriter(writer, segmentNumber);
+            sealFailure = SealWriter(writer, segmentNumber);
         }
 
         lock (_sync)
         {
             _capture = null;
             _suspendedForSleep = false;
+            var continuationError = sealFailure ?? continuationFailure;
+            _writerFailure = continuationError;
             if (!_stopping)
             {
                 _phase = WindowsRecordingPhase.Interrupted;
-                _notice = "录音已中断；已采集音频已保留，可手动继续。";
-                _lastError = null;
+                _notice = continuationError is null
+                    ? "录音已中断；已采集音频已保留，可手动继续。"
+                    : "录音续接失败；已采集音频已保留，可手动继续或重试。";
+                _lastError = continuationError?.Message;
             }
             else
             {
@@ -3034,6 +3112,14 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
     private Exception? SealWriter(IRecordingWriter writer, int segmentNumber)
     {
+        lock (_sync)
+        {
+            // Complete() may fail after accepting a chunk boundary. Move that
+            // successor PCM into service ownership before the writer is
+            // retried, disposed, or retained for a later continuation.
+            QueueWriterOverflowLocked(writer, segmentNumber);
+        }
+
         WavePcmResult wave;
         try
         {
@@ -3162,11 +3248,32 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                // Append accepts the full input into the writer before encoding
-                // frames, so the retained writer is authoritative once it starts.
+                // Keep the prefix accepted by this writer with the retained
+                // writer and move its overflow plus the unaccepted suffix to
+                // the next chunk. The retained writer must not offer the same
+                // overflow a second time when Complete() is retried.
+                writer.TakeOverflow();
+                var acceptedSourceSamples = writer.SourceSamples;
+                var acceptedBytes = checked(
+                    (int)Math.Min(
+                        acceptedSourceSamples * (Channels * (BitsPerSample / 8)),
+                        (long)pending.Pcm.Length));
+                var remaining = pending.Pcm[acceptedBytes..].ToArray();
+                var nextChunkIndex = acceptedSourceSamples > 0
+                    ? writer.ChunkIndex + 1
+                    : writer.ChunkIndex;
+                var nextStartSourceSample =
+                    writer.StartSourceSample + acceptedSourceSamples;
+
                 lock (_sync)
                 {
-                    _pendingRollover = null;
+                    _pendingRollover = remaining.Length == 0
+                        ? null
+                        : new PendingRollover(
+                            pending.RecordingSegment,
+                            nextChunkIndex,
+                            nextStartSourceSample,
+                            remaining);
                     RetainSealFailedWriterLocked(writer);
                     _writerFailure = ex;
                 }
@@ -3400,7 +3507,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             ? _writer?.PeakLevel ?? 0
             : 0;
 
-    private void AppendWaveformPeakLocked(byte[] pcm)
+    private void AppendWaveformPeakLocked(ReadOnlySpan<byte> pcm)
     {
         var sampleCount = pcm.Length / sizeof(short);
         if (sampleCount == 0)
@@ -3450,6 +3557,8 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _completedElapsed = elapsed;
             _restoredDataBytes = 0;
             _restoredNextSegment = 0;
+            _recordingSegmentStartSample = 0;
+            _automaticContinuationAttempted = false;
             _writerFailure = null;
             _pendingRollover = null;
             Interlocked.Increment(ref _captureGeneration);
@@ -3575,7 +3684,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         if (recoveredName.StartsWith("录音", StringComparison.Ordinal))
         {
             var index = 2;
-            while (index < recoveredName.Length && char.IsWhiteSpace(recoveredName[index]))
+            while (index < recoveredName.Length
+                && (char.IsWhiteSpace(recoveredName[index])
+                    || recoveredName[index] is '-' or '－'))
             {
                 index++;
             }
@@ -3660,14 +3771,351 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         }
     }
 
-    private IAudioCaptureBackend CreateCapture(IRecordingWriter writer)
+    private long GetAcceptedSourceSamplesLocked()
+    {
+        var dataBytes = _restoredDataBytes
+            + _pendingSegments.Sum(segment => segment.Wave.DataBytes)
+            + _sealFailedWriters.Sum(writer => writer.DataBytes);
+        if (_writer is not null)
+        {
+            dataBytes += _writer.DataBytes;
+        }
+
+        if (_pendingRollover is { } pending)
+        {
+            dataBytes += pending.Pcm.Length;
+        }
+
+        return dataBytes / (Channels * (BitsPerSample / 8));
+    }
+
+    private long GetCurrentRecordingSegmentSamplesLocked()
+        => Math.Max(0, GetAcceptedSourceSamplesLocked() - _recordingSegmentStartSample);
+
+    private long GetRecordingSegmentSampleLimit()
+        => RecordingSegmentSampleLimit > 0
+            ? RecordingSegmentSampleLimit
+            : ThreeHourSegmentSampleLimit;
+
+    private void AppendCaptureDataLocked(
+        ref IRecordingWriter? writer,
+        byte[] data)
+    {
+        var blockAlign = Channels * (BitsPerSample / 8);
+        var alignedLength = data.Length - data.Length % blockAlign;
+        if (alignedLength <= 0)
+        {
+            return;
+        }
+
+        var offset = 0;
+        while (offset < alignedLength)
+        {
+            if (writer is null)
+            {
+                var startSourceSample = GetAcceptedSourceSamplesLocked();
+                writer = CreateRecordingWriter(
+                    _noteId!.Value,
+                    _recordingId!.Value,
+                    Math.Max(_segmentNumber, 1),
+                    Math.Max(_recordingSegment, 1),
+                    chunkIndex: 1,
+                    startSourceSample);
+                _writer = writer;
+                _recordingSegmentStartSample = startSourceSample;
+            }
+
+            var segmentRemaining = GetRecordingSegmentSampleLimit()
+                - GetCurrentRecordingSegmentSamplesLocked();
+            if (segmentRemaining <= 0)
+            {
+                CompleteInternalSegmentLocked(ref writer);
+                continue;
+            }
+
+            var remainingSamples = (alignedLength - offset) / blockAlign;
+            var appendSamples = Math.Min(segmentRemaining, remainingSamples);
+            var appendBytes = checked((int)(appendSamples * blockAlign));
+            writer.Append(data.AsSpan(offset, appendBytes));
+            AppendWaveformPeakLocked(data.AsSpan(offset, appendBytes));
+            offset += appendBytes;
+
+            if (writer.NeedsRollover)
+            {
+                AppendPhysicalRolloverLocked(ref writer);
+            }
+
+            if (GetCurrentRecordingSegmentSamplesLocked()
+                >= GetRecordingSegmentSampleLimit())
+            {
+                CompleteInternalSegmentLocked(ref writer);
+            }
+        }
+    }
+
+    private void AppendPhysicalRolloverLocked(ref IRecordingWriter writer)
+    {
+        while (writer.NeedsRollover)
+        {
+            var overflow = writer.TakeOverflow().ToArray();
+            var completedSegment = Math.Max(_recordingSegment, 1);
+            var nextChunk = writer.ChunkIndex + 1;
+            var nextStart = writer.StartSourceSample + writer.SourceSamples;
+            var rollover = new PendingRollover(
+                completedSegment,
+                nextChunk,
+                nextStart,
+                overflow);
+            _pendingRollover = rollover;
+            var sealFailure = SealWriter(writer, completedSegment);
+            _writerFailure = sealFailure;
+            _writer = null;
+            if (sealFailure is not null)
+            {
+                _waveformPeaks.Clear();
+                throw sealFailure;
+            }
+
+            IRecordingWriter nextWriter;
+            try
+            {
+                nextWriter = CreateRecordingWriter(
+                    _noteId!.Value,
+                    _recordingId!.Value,
+                    Math.Max(_segmentNumber, 1),
+                    completedSegment,
+                    nextChunk,
+                    nextStart);
+            }
+            catch (Exception ex)
+            {
+                _writerFailure = ex;
+                _waveformPeaks.Clear();
+                throw;
+            }
+
+            writer = nextWriter;
+            _writer = writer;
+            if (!ReferenceEquals(_pendingRollover, rollover))
+            {
+                continue;
+            }
+
+            if (overflow.Length > 0)
+            {
+                try
+                {
+                    writer.Append(overflow);
+                }
+                catch (Exception ex)
+                {
+                    // Preserve only the part that the successor has not
+                    // accepted. The writer retains the accepted prefix and
+                    // can be retried, while the pending queue retains the
+                    // unconsumed suffix in its original source order.
+                    writer.TakeOverflow();
+                    var acceptedSourceSamples = writer.SourceSamples;
+                    var acceptedBytes = checked(
+                        (int)Math.Min(
+                            acceptedSourceSamples
+                                * (Channels * (BitsPerSample / 8)),
+                            (long)overflow.Length));
+                    var remaining = overflow[acceptedBytes..].ToArray();
+                    var nextChunkIndex = acceptedSourceSamples > 0
+                        ? writer.ChunkIndex + 1
+                        : writer.ChunkIndex;
+                    var nextStartSourceSample =
+                        writer.StartSourceSample + acceptedSourceSamples;
+                    RetainSealFailedWriterLocked(writer);
+                    _writer = null;
+                    _writerFailure = ex;
+                    _pendingRollover = remaining.Length == 0
+                        ? null
+                        : new PendingRollover(
+                            rollover.RecordingSegment,
+                            nextChunkIndex,
+                            nextStartSourceSample,
+                            remaining);
+                    _waveformPeaks.Clear();
+                    throw;
+                }
+            }
+
+            _pendingRollover = null;
+        }
+    }
+
+    private void CompleteInternalSegmentLocked(ref IRecordingWriter? writer)
+    {
+        if (writer is null)
+        {
+            return;
+        }
+
+        var completedSegment = Math.Max(_recordingSegment, 1);
+        var sealFailure = SealWriter(writer, completedSegment);
+        _writerFailure = sealFailure;
+        _writer = null;
+        writer = null;
+        if (sealFailure is not null)
+        {
+            _waveformPeaks.Clear();
+            throw sealFailure;
+        }
+
+        _recordingSegment = checked(completedSegment + 1);
+        _recordingSegmentStartSample = GetAcceptedSourceSamplesLocked();
+        _waveformPeaks.Clear();
+    }
+
+    private IAudioCaptureBackend? DetachCaptureForFailureLocked(
+        Exception failure,
+        string notice,
+        out IRecordingWriter? writer)
+    {
+        writer = _writer;
+        if (writer is not null)
+        {
+            RetainSealFailedWriterLocked(writer);
+        }
+
+        var capture = _capture;
+        _capture = null;
+        _writer = null;
+        _suspendedForSleep = false;
+        _phase = WindowsRecordingPhase.Interrupted;
+        _notice = notice;
+        _lastError = failure.Message;
+        _writerFailure = failure;
+        _statusTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        Interlocked.Increment(ref _captureGeneration);
+        return capture;
+    }
+
+    private void QueueCaptureFailure(
+        IAudioCaptureBackend capture,
+        long generation,
+        Exception failure,
+        bool recoverable)
+    {
+        _ = Task.Run(() => HandleCaptureFailure(
+            capture,
+            generation,
+            failure,
+            recoverable));
+    }
+
+    private void HandleCaptureFailure(
+        IAudioCaptureBackend capture,
+        long generation,
+        Exception failure,
+        bool recoverable)
+    {
+        IRecordingWriter? writer;
+        IAudioCaptureBackend? detachedCapture;
+        Guid? recordingId;
+        bool tryAutomaticContinuation;
+        var notificationAvailable = recoverable && CanShowRecordingNotification();
+        lock (_transitionSync)
+        {
+            lock (_sync)
+            {
+                if (_disposed
+                    || _stopping
+                    || generation != Interlocked.Read(ref _captureGeneration)
+                    || !ReferenceEquals(_capture, capture))
+                {
+                    return;
+                }
+
+                recordingId = _recordingId;
+                tryAutomaticContinuation = notificationAvailable
+                    && !_automaticContinuationAttempted;
+                if (tryAutomaticContinuation)
+                {
+                    _automaticContinuationAttempted = true;
+                }
+
+                detachedCapture = DetachCaptureForFailureLocked(
+                    failure,
+                    tryAutomaticContinuation
+                        ? "录音输入已中断；正在保留已采集音频。"
+                        : "录音输入已中断；已保留已采集音频，可手动继续。",
+                    out writer);
+            }
+
+            StopAndDisposeCapture(detachedCapture ?? capture);
+            var sealFailure = writer is null
+                ? null
+                : SealWriter(writer, Math.Max(_recordingSegment, 1));
+            bool hasRetainedWriter;
+            bool hasPendingRollover;
+            lock (_sync)
+            {
+                hasRetainedWriter = _sealFailedWriters.Count > 0;
+                hasPendingRollover = _pendingRollover is not null;
+            }
+
+            if (sealFailure is null
+                && !hasRetainedWriter
+                && hasPendingRollover)
+            {
+                sealFailure = SealPendingRolloverForStop();
+            }
+
+            lock (_sync)
+            {
+                // The capture exception remains visible through _lastError,
+                // while _writerFailure only represents data that still needs
+                // sealing. A successful seal must clear the stale writer
+                // failure before a direct Stop() retries the interrupted
+                // session.
+                _writerFailure = sealFailure;
+                if (sealFailure is not null)
+                {
+                    _lastError = sealFailure.Message;
+                }
+            }
+        }
+
+        PublishState();
+        if (tryAutomaticContinuation && recordingId is { } expectedRecordingId)
+        {
+            TryContinueCore(
+                expectedRecordingId,
+                "已自动续接：录音输入短暂中断，新内容追加到同一录音。");
+        }
+    }
+
+    private static void StopAndDisposeCapture(IAudioCaptureBackend capture)
+    {
+        try
+        {
+            capture.Stop();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            capture.Dispose();
+        }
+        catch
+        {
+        }
+    }
+
+    private IAudioCaptureBackend CreateCapture(IRecordingWriter? initialWriter)
     {
         var capture = _captureFactory.Create(SampleRate, Channels, BitsPerSample);
         var generation = Interlocked.Increment(ref _captureGeneration);
+        IRecordingWriter? writer = initialWriter;
         try
         {
             capture.DataAvailable += data =>
             {
+                Exception? writerFailure = null;
                 lock (_sync)
                 {
                     if (_disposed
@@ -3680,80 +4128,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
 
                     try
                     {
-                        writer.Append(data);
-                        AppendWaveformPeakLocked(data);
-                        while (writer.NeedsRollover)
-                        {
-                            var overflow = writer.TakeOverflow().ToArray();
-                            var completedSegment = _recordingSegment;
-                            var nextChunk = writer.ChunkIndex + 1;
-                            var nextStart = writer.StartSourceSample + writer.SourceSamples;
-                            var rollover = new PendingRollover(
-                                completedSegment,
-                                nextChunk,
-                                nextStart,
-                                overflow);
-                            // TakeOverflow() removed the overflow from the
-                            // finished writer, so it must be durable in
-                            // service state before any seal or writer
-                            // creation can fail.
-                            _pendingRollover = rollover;
-                            _writerFailure = SealWriter(writer, completedSegment);
-                            _writer = null;
-                            if (_writerFailure is not null)
-                            {
-                                _waveformPeaks.Clear();
-                                return;
-                            }
-
-                            try
-                            {
-                                writer = CreateRecordingWriter(
-                                    _noteId!.Value,
-                                    _recordingId!.Value,
-                                    _segmentNumber,
-                                    completedSegment,
-                                    nextChunk,
-                                    nextStart);
-                            }
-                            catch (Exception ex)
-                            {
-                                _writerFailure = ex;
-                                _waveformPeaks.Clear();
-                                return;
-                            }
-
-                            _writer = writer;
-                            if (!ReferenceEquals(_pendingRollover, rollover))
-                            {
-                                // A concurrent stop already consumed this
-                                // exact overflow; never append it twice.
-                                continue;
-                            }
-
-                            if (overflow.Length > 0)
-                            {
-                                try
-                                {
-                                    writer.Append(overflow);
-                                }
-                                catch (Exception ex)
-                                {
-                                    // Opus writers accept the whole input
-                                    // into their PCM tail before encoding, so
-                                    // the new writer is authoritative once
-                                    // Append starts.
-                                    RetainSealFailedWriterLocked(writer);
-                                    _writer = null;
-                                    _writerFailure = ex;
-                                    _pendingRollover = null;
-                                    _waveformPeaks.Clear();
-                                    return;
-                                }
-                            }
-
-                            _pendingRollover = null;
-                        }
+                        AppendCaptureDataLocked(ref writer, data);
                     }
                     catch (ObjectDisposedException)
                     {
@@ -3761,14 +4136,28 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     }
                     catch (Exception ex)
                     {
-                        _writerFailure = ex;
-                        _waveformPeaks.Clear();
+                        writerFailure = ex;
                     }
+                }
+
+                if (writerFailure is not null)
+                {
+                    QueueCaptureFailure(
+                        capture,
+                        generation,
+                        writerFailure,
+                        recoverable: false);
+                    return;
                 }
 
                 PublishState();
             };
-            capture.Start();
+            if (capture is IAudioCaptureFailureSource failureSource)
+            {
+                failureSource.CaptureFailed += (failure, recoverable) =>
+                    QueueCaptureFailure(capture, generation, failure, recoverable);
+            }
+
             return capture;
         }
         catch
@@ -3820,7 +4209,7 @@ internal sealed class WinMmAudioCaptureFactory : IAudioCaptureBackendFactory, IA
         => WaveInAudioCapture.CheckMicrophoneAvailability(sampleRate, channels, bitsPerSample);
 }
 
-internal sealed class WaveInAudioCapture : IAudioCaptureBackend
+internal sealed class WaveInAudioCapture : IAudioCaptureBackend, IAudioCaptureFailureSource
 {
     private const int WaveMapper = -1;
     private const int WaveFormatPcm = 1;
@@ -3840,6 +4229,7 @@ internal sealed class WaveInAudioCapture : IAudioCaptureBackend
     private bool _started;
     private bool _stopping;
     private Exception? _callbackError;
+    private bool _failureReported;
 
     public WaveInAudioCapture(int sampleRate, short channels, short bitsPerSample)
     {
@@ -3850,6 +4240,8 @@ internal sealed class WaveInAudioCapture : IAudioCaptureBackend
     }
 
     public event Action<byte[]>? DataAvailable;
+
+    public event Action<Exception, bool>? CaptureFailed;
 
     internal static WindowsMicrophonePreflightResult CheckMicrophoneAvailability(
         int sampleRate,
@@ -4049,15 +4441,30 @@ internal sealed class WaveInAudioCapture : IAudioCaptureBackend
                     var addResult = waveInAddBuffer(_handle, parameter1, (uint)Marshal.SizeOf<WaveHeader>());
                     if (addResult != MmSysErrNoError)
                     {
-                        _callbackError = new InvalidOperationException($"重新投递录音缓冲区失败（WinMM {addResult}）。");
+                        ReportFailureLocked(
+                            new InvalidOperationException(
+                                $"重新投递录音缓冲区失败（WinMM {addResult}）。"),
+                            recoverable: true);
                     }
                 }
             }
             catch (Exception ex)
             {
-                _callbackError = ex;
+                ReportFailureLocked(ex, recoverable: false);
             }
         }
+    }
+
+    private void ReportFailureLocked(Exception failure, bool recoverable)
+    {
+        _callbackError ??= failure;
+        if (_failureReported)
+        {
+            return;
+        }
+
+        _failureReported = true;
+        CaptureFailed?.Invoke(failure, recoverable);
     }
 
     private sealed record BufferState(IntPtr DataPointer, IntPtr HeaderPointer, int Length);

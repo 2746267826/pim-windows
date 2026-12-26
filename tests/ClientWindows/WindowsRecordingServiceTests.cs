@@ -352,6 +352,159 @@ public sealed class WindowsRecordingServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SynchronousFirstPacketDuringStartIsPersisted()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("启动同步首包");
+        var captures = new SynchronousStartCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(4, result.Wave.DataBytes);
+            Assert.Single(result.Note.Materials);
+            Assert.Equal(2L, result.Note.Materials[0].RecordingSamples);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task CaptureFailureAfterSuccessfulSealCanBeStoppedAndSavedImmediately()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("采集故障后直接保存");
+        var capture = new CaptureFailureSource();
+        var service = new WindowsRecordingService(
+            store,
+            new FakeCaptureFactory(() => capture),
+            Path.Combine(_root, "recordings"));
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            capture.Emit(PcmSamples(4_000));
+            capture.Fail(new IOException("injected nonrecoverable capture failure"));
+
+            Assert.True(SpinWait.SpinUntil(
+                () => service.CurrentState.Phase == WindowsRecordingPhase.Interrupted,
+                TimeSpan.FromSeconds(10)));
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(8_000L, result.Wave.DataBytes);
+            Assert.Equal(WindowsRecordingPhase.Completed, service.CurrentState.Phase);
+            var material = Assert.Single(result.Note.Materials);
+            Assert.Equal(recordingId, material.RecordingId);
+            Assert.Equal(4_000L, material.RecordingSamples);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task RecoverableCaptureFailureDoesNotAutoContinueWhenTrayNotificationIsUnavailable()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("通知不可见时手动续接");
+        var capture = new CaptureFailureSource();
+        var service = new WindowsRecordingService(
+            store,
+            new FakeCaptureFactory(() => capture),
+            Path.Combine(_root, "recordings"));
+        service.RecordingNotificationAvailability = () => false;
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            capture.Emit(PcmSamples(4_000));
+            capture.Fail(
+                new IOException("injected recoverable capture failure"),
+                recoverable: true);
+
+            Assert.True(SpinWait.SpinUntil(
+                () => service.CurrentState.Phase == WindowsRecordingPhase.Interrupted,
+                TimeSpan.FromSeconds(10)));
+
+            var interrupted = service.CurrentState;
+            Assert.Equal(recordingId, interrupted.RecordingId);
+            Assert.Equal(WindowsRecordingPhase.Interrupted, interrupted.Phase);
+            Assert.Equal(1, capture.StartCount);
+            Assert.Contains("手动继续", interrupted.Notice, StringComparison.Ordinal);
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(8_000L, result.Wave.DataBytes);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ThreeHourBoundaryStartsNextInternalSegmentWithSameRecordingIdentity()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("三小时边界续段");
+        var captures = new SyntheticCaptureFactory();
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            Path.Combine(_root, "recordings"));
+        service.RecordingSegmentSampleLimit = 8;
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            captures.Last.Emit(PcmSamples(10));
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(recordingId, result.RecordingId);
+            var materials = result.Note.Materials
+                .Where(material => material.Kind is LocalNoteMaterialKind.Recording
+                    or LocalNoteMaterialKind.RecordingSegment)
+                .OrderBy(material => material.RecordingSegment)
+                .ToArray();
+            Assert.Equal(2, materials.Length);
+            Assert.Equal(
+                [LocalNoteMaterialKind.Recording, LocalNoteMaterialKind.RecordingSegment],
+                materials.Select(material => material.Kind));
+            Assert.Equal([1, 2], materials.Select(
+                material => material.RecordingSegment!.Value));
+            Assert.Equal([8L, 2L], materials.Select(
+                material => material.RecordingSamples!.Value));
+            Assert.All(materials, material => Assert.Equal(recordingId, material.RecordingId));
+            Assert.Equal(1, NoteRecordingMetrics.CountRecordings(materials));
+            Assert.Equal(1L, NoteRecordingMetrics.GetTotalDurationMilliseconds(materials));
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task OpusRecordingRollsAtSixtySecondsWithoutAddingAUserVisibleSegment()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
@@ -395,6 +548,81 @@ public sealed class WindowsRecordingServiceTests : IDisposable
             Assert.Empty(Directory.EnumerateFiles(recordingsRoot, "*.pcm"));
             Assert.Empty(Directory.EnumerateFiles(recordingsRoot, "*.json"));
             Assert.Equal(2, (await store.LoadAsync(note.NoteId)).Materials.Count);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OpusSuccessorAppendFailureResumesAtAcceptedPrefixSampleAndChunk()
+    {
+        var store = new LocalNoteStore(Path.Combine(_root, "notes"));
+        var note = await store.CreateAsync("后继片追加失败后续接样本位置");
+        var captures = new SyntheticCaptureFactory();
+        var recordingsRoot = Path.Combine(_root, "recordings");
+        var service = new WindowsRecordingService(
+            store,
+            captures,
+            recordingsRoot,
+            useOpus: true);
+        var createdWriters = new List<(int ChunkIndex, long StartSourceSample)>();
+        service.RecordingWriterDecorator = writer =>
+        {
+            createdWriters.Add((writer.ChunkIndex, writer.StartSourceSample));
+            return writer.ChunkIndex == 2
+                ? new AppendFaultWriter(writer)
+                : writer;
+        };
+
+        try
+        {
+            await service.StartAsync(note.NoteId);
+            var recordingId = service.CurrentState.RecordingId;
+            Assert.NotNull(recordingId);
+            captures.Last.Emit(PcmSamples(60 * 16_000 + 4_000));
+
+            Assert.True(SpinWait.SpinUntil(
+                () => service.CurrentState.Phase == WindowsRecordingPhase.Interrupted,
+                TimeSpan.FromSeconds(10)));
+
+            var result = await service.StopAsync();
+
+            Assert.NotNull(result);
+            Assert.Equal(recordingId, result.RecordingId);
+            Assert.Equal(964_000L * sizeof(short), result.Wave.DataBytes);
+            Assert.Equal(
+                [(1, 0L), (2, 960_000L), (3, 962_000L)],
+                createdWriters);
+            var materials = result.Note.Materials
+                .OrderBy(material => material.RecordingChunkIndex)
+                .ToArray();
+            Assert.Equal(3, materials.Length);
+            Assert.Equal(
+                [1, 2, 3],
+                materials.Select(material => material.RecordingChunkIndex!.Value));
+            Assert.Equal(
+                [960_000L, 2_000L, 2_000L],
+                materials.Select(material => material.RecordingSamples!.Value));
+            Assert.All(materials, material =>
+                Assert.Equal(recordingId, material.RecordingId));
+
+            var decodedSampleCounts = new List<int>();
+            foreach (var material in materials)
+            {
+                var file = await store.ResolveMaterialFileAsync(
+                    note.NoteId,
+                    material.MaterialId);
+                var decoded = OpusRecordingProbe.Decode(
+                    await File.ReadAllBytesAsync(file.AbsolutePath));
+                decodedSampleCounts.Add(decoded.Samples.Length);
+            }
+
+            Assert.Equal([960_000, 2_000, 2_000], decodedSampleCounts);
+            Assert.Equal(964_000, decodedSampleCounts.Sum());
+            Assert.Null(await service.StopAsync());
+            Assert.Empty(Directory.EnumerateFiles(recordingsRoot));
         }
         finally
         {
@@ -4476,6 +4704,74 @@ public sealed class WindowsRecordingServiceTests : IDisposable
         public void Dispose() => inner.Dispose();
     }
 
+    private sealed class AppendFaultWriter(IRecordingWriter inner) : IRecordingWriter
+    {
+        private int _failed;
+
+        public string Path => inner.Path;
+
+        public long DataBytes => inner.DataBytes;
+
+        public double PeakLevel => inner.PeakLevel;
+
+        public long SourceSamples => inner.SourceSamples;
+
+        public int RecordingSegment => inner.RecordingSegment;
+
+        public int ChunkIndex => inner.ChunkIndex;
+
+        public long StartSourceSample => inner.StartSourceSample;
+
+        public string MediaType => inner.MediaType;
+
+        public bool NeedsRollover => inner.NeedsRollover;
+
+        public void Append(ReadOnlySpan<byte> pcm)
+        {
+            if (Interlocked.Exchange(ref _failed, 1) == 0)
+            {
+                var acceptedBytes = pcm.Length / 2 / sizeof(short) * sizeof(short);
+                inner.Append(pcm[..acceptedBytes]);
+                throw new IOException("C12 injected partial successor Append failure.");
+            }
+
+            inner.Append(pcm);
+        }
+
+        public WavePcmResult Complete() => inner.Complete();
+
+        public ReadOnlyMemory<byte> TakeOverflow() => inner.TakeOverflow();
+
+        public void Dispose() => inner.Dispose();
+    }
+
+    private sealed class CaptureFailureSource : IAudioCaptureBackend, IAudioCaptureFailureSource
+    {
+        public int StartCount { get; private set; }
+
+        public event Action<byte[]>? DataAvailable;
+
+        public event Action<Exception, bool>? CaptureFailed;
+
+        public void Start()
+        {
+            StartCount++;
+        }
+
+        public void Emit(byte[] pcm) => DataAvailable?.Invoke(pcm);
+
+        public void Fail(Exception failure, bool recoverable = false)
+            => CaptureFailed?.Invoke(failure, recoverable);
+
+        public void Stop()
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
     private static byte[] PcmSamples(int sampleCount)
     {
         var pcm = new byte[sampleCount * 2];
@@ -4629,6 +4925,27 @@ public sealed class WindowsRecordingServiceTests : IDisposable
 
             Last = new SyntheticCapture();
             return Last;
+        }
+    }
+
+    private sealed class SynchronousStartCaptureFactory : IAudioCaptureBackendFactory
+    {
+        public IAudioCaptureBackend Create(int sampleRate, short channels, short bitsPerSample)
+            => new SynchronousStartCapture();
+    }
+
+    private sealed class SynchronousStartCapture : IAudioCaptureBackend
+    {
+        public event Action<byte[]>? DataAvailable;
+
+        public void Start() => DataAvailable?.Invoke([0, 0, 0, 32]);
+
+        public void Stop()
+        {
+        }
+
+        public void Dispose()
+        {
         }
     }
 
