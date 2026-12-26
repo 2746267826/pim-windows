@@ -2528,7 +2528,9 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 bool stopOwnsSession;
                 lock (_sync)
                 {
-                    stopOwnsSession = _stopping || _disposed;
+                    stopOwnsSession = _stopping
+                        || _disposed
+                        || _recordingId != interrupted.RecordingId;
                 }
 
                 if (!stopOwnsSession)
