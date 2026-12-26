@@ -201,9 +201,9 @@ public partial class TrayIcon : IDisposable
             if (!_exitInProgress) OpenNativeWorkbenchWindow();
         };
 
-        if (_recording is { } recording)
+        if (_recording is { } activeRecording)
         {
-            recording.RecordingNotificationAvailability = () => _notifyIcon is { Visible: true };
+            activeRecording.RecordingNotificationAvailability = () => _notifyIcon is { Visible: true };
         }
     }
 

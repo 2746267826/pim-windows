@@ -800,8 +800,10 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 {
                     capture = retryStoppedSession ? null : _capture;
                     writer = retryStoppedSession ? null : _writer;
-                    noteId = _noteId.Value;
-                    recordingId = _recordingId.Value;
+                    noteId = _noteId
+                        ?? throw new InvalidOperationException("录音笔记身份已丢失。");
+                    recordingId = _recordingId
+                        ?? throw new InvalidOperationException("录音会话身份已丢失。");
                     segmentNumber = Math.Max(_segmentNumber, 1);
                     recordingSegment = Math.Max(_recordingSegment, 1);
                     elapsed = BuildCapturedElapsedLocked();
@@ -1642,7 +1644,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 // Counts are presentation detail; the durable markers and
                 // originals were already handled per item.
@@ -3519,7 +3521,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
         for (var index = 0; index < sampleCount; index++)
         {
             var sample = BinaryPrimitives.ReadInt16LittleEndian(
-                pcm.AsSpan(index * sizeof(short), sizeof(short)));
+                pcm.Slice(index * sizeof(short), sizeof(short)));
             peak = Math.Max(peak, Math.Abs((int)sample));
         }
 
