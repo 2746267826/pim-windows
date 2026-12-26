@@ -18,12 +18,18 @@
         <DockPanel Margin="0,0,0,8">
             <Button x:Name="RefreshButton" Content="刷新" DockPanel.Dock="Right" Margin="8,0,0,0"
                     Style="{StaticResource PimSecondaryButton}" Click="OnRefresh" />
+            <Button x:Name="StorageButton" Content="存储空间" DockPanel.Dock="Right" Margin="8,0,0,0"
+                    Style="{StaticResource PimSecondaryButton}" Click="OnStorageSpace" />
             <Button x:Name="UploadButton" Content="上传文件" DockPanel.Dock="Right" Margin="8,0,0,0"
                     Style="{StaticResource PimSecondaryButton}" Click="OnUpload" />
             <Label Content="来源" Target="{Binding ElementName=SourceBox}" />
             <ComboBox x:Name="SourceBox" AutomationProperties.Name="文件来源"
                       DisplayMemberPath="Label" SelectedValuePath="Provider.Id"
                       SelectionChanged="OnSourceChanged" VerticalContentAlignment="Center" />
+            <TextBlock x:Name="StorageSummaryText" Margin="10,0,0,0" Width="170"
+                       Text="尚未读取容量" TextWrapping="Wrap" VerticalAlignment="Center"
+                       Foreground="{StaticResource PimMutedTextBrush}"
+                       AutomationProperties.LiveSetting="Polite" />
         </DockPanel>
         <DockPanel Grid.Row="1" Margin="0,0,0,8">
             <Button x:Name="ParentButton" Content="上一级" IsEnabled="False"

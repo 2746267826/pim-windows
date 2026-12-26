@@ -26,6 +26,10 @@ public partial class NativeFilesWindow : Window
     private readonly ApiClient _api;
     private readonly FileTransferQueueStore? _transferStore;
     private readonly ObservableCollection<FileRow> _rows = new();
+    private readonly Dictionary<Guid, StorageSnapshotDto> _storageSnapshots = new();
+    private readonly Dictionary<Guid, long> _storageSummaryRequests = new();
+    private readonly HashSet<Guid> _storageSummaryLoading = new();
+    private readonly Dictionary<Guid, string> _storageSummaryErrors = new();
     private readonly ObservableCollection<NativeFileTransfer> _transfers = new();
     private readonly Dictionary<Guid, NativeFileTransfer> _transferTasks = new();
     private readonly object _transferRetrySync = new();
@@ -41,6 +45,7 @@ public partial class NativeFilesWindow : Window
     private bool _readingPreview;
     private bool _changingControls = true;
     private bool _closed;
+    private StorageCapacityWindow? _storageWindow;
     private bool _transferQueueLoaded;
     private int _session;
     private int _displaySession;
@@ -102,6 +107,37 @@ public partial class NativeFilesWindow : Window
         await RefreshSourcesAsync();
     }
     private async void OnRefresh(object sender, RoutedEventArgs e) => await RefreshSourcesAsync();
+
+    private void OnStorageSpace(object sender, RoutedEventArgs e)
+    {
+        if (!_auth.IsAuthenticated)
+        {
+            StatusText.Text = "请先登录，再查看存储空间。";
+            return;
+        }
+
+        var providers = (SourceBox.ItemsSource as IEnumerable<SourceChoice>)
+            ?.Where(source => !source.Missing)
+            .Select(source => source.Provider)
+            .ToArray();
+        if (providers is not { Length: > 0 })
+        {
+            StatusText.Text = "请先刷新文件来源，再查看存储空间。";
+            return;
+        }
+
+        var window = new StorageCapacityWindow(_api, providers, _storageSnapshots) { Owner = this };
+        _storageWindow = window;
+        try
+        {
+            window.ShowDialog();
+        }
+        finally
+        {
+            if (ReferenceEquals(_storageWindow, window)) _storageWindow = null;
+            UpdateStorageSummaryText();
+        }
+    }
 
     private async void OnUpload(object sender, RoutedEventArgs e)
     {
@@ -1425,9 +1461,11 @@ public partial class NativeFilesWindow : Window
             if (selected is null)
             {
                 StatusText.Text = "没有可用的文件来源。";
+                UpdateStorageSummaryText();
                 return;
             }
             await ReadPageAsync(false, token);
+            await RefreshStorageSummaryAsync(selected.Provider, token);
         });
     }
 
@@ -1447,9 +1485,105 @@ public partial class NativeFilesWindow : Window
 
     private async void OnSourceChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_changingControls && IsLoaded)
+        if (!_changingControls && IsLoaded && SourceBox.SelectedItem is SourceChoice selected)
+        {
             await BrowseAsync(null);
+            await RefreshStorageSummaryAsync(selected.Provider);
+        }
     }
+
+    private async Task RefreshStorageSummaryAsync(FileProviderDto provider, CancellationToken cancellationToken = default)
+    {
+        if (!Guid.TryParse(provider.Id, out var providerId) || _closed) return;
+        var session = Volatile.Read(ref _session);
+        if (_displaySession != session) return;
+        if (!string.Equals(provider.Status, "connected", StringComparison.OrdinalIgnoreCase))
+        {
+            _storageSummaryErrors.Remove(providerId);
+            _storageSummaryLoading.Remove(providerId);
+            UpdateStorageSummaryText();
+            return;
+        }
+
+        var requestVersion = _storageSummaryRequests.GetValueOrDefault(providerId) + 1;
+        _storageSummaryRequests[providerId] = requestVersion;
+        _storageSummaryLoading.Add(providerId);
+        _storageSummaryErrors.Remove(providerId);
+        UpdateStorageSummaryText();
+        try
+        {
+            using var operation = _api.BeginOperationScope();
+            var response = await _api.GetFileProviderStorageAsync(providerId, cancellationToken);
+            if (!IsCurrentStorageRequest(providerId, requestVersion, session)) return;
+            if (response is null || response.Code != 0 || response.Data is null)
+                throw new InvalidOperationException(response?.Code is > 0
+                    ? $"文件服务返回错误码 {response.Code}。"
+                    : "文件服务没有返回容量数据。");
+            if (!Guid.TryParse(response.Data.ProviderId, out var returnedProviderId)
+                || returnedProviderId != providerId
+                || !string.Equals(response.Data.Provider, provider.Provider, StringComparison.Ordinal))
+                throw new InvalidOperationException("文件服务返回的容量来源与所选来源不一致。");
+            if (string.Equals(response.Data.State, "error", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(response.Data.VerificationIssue ?? "容量读取失败，保留上次成功数据。");
+
+            _storageSnapshots[providerId] = response.Data;
+            _storageSummaryErrors.Remove(providerId);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception error)
+        {
+            if (!IsCurrentStorageRequest(providerId, requestVersion, session)) return;
+            _storageSummaryErrors[providerId] = StorageCapacityWindow.DescribeFailure(error);
+        }
+        finally
+        {
+            if (IsCurrentStorageRequest(providerId, requestVersion, session))
+            {
+                _storageSummaryLoading.Remove(providerId);
+                UpdateStorageSummaryText();
+            }
+        }
+    }
+
+    private bool IsCurrentStorageRequest(Guid providerId, long requestVersion, int session) =>
+        !_closed && session == Volatile.Read(ref _session)
+        && _storageSummaryRequests.GetValueOrDefault(providerId) == requestVersion;
+
+    private void UpdateStorageSummaryText()
+    {
+        if (SourceBox.SelectedItem is not SourceChoice { Missing: false } selected)
+        {
+            StorageSummaryText.Text = "暂无可用存储来源";
+            StorageSummaryText.ToolTip = null;
+            return;
+        }
+
+        if (!string.Equals(selected.Provider.Status, "connected", StringComparison.OrdinalIgnoreCase))
+        {
+            StorageSummaryText.Text = "授权不可用";
+            StorageSummaryText.ToolTip = null;
+            return;
+        }
+
+        var providerId = Guid.Parse(selected.Provider.Id);
+        if (_storageSnapshots.TryGetValue(providerId, out var snapshot))
+        {
+            StorageSummaryText.Text = FormatStorageSummary(snapshot);
+            StorageSummaryText.ToolTip = _storageSummaryErrors.GetValueOrDefault(providerId);
+            return;
+        }
+
+        StorageSummaryText.Text = _storageSummaryLoading.Contains(providerId)
+            ? "正在读取…"
+            : "暂无已确认数据";
+        StorageSummaryText.ToolTip = _storageSummaryErrors.GetValueOrDefault(providerId);
+    }
+
+    private static string FormatStorageSummary(StorageSnapshotDto snapshot) =>
+        StorageCapacityWindow.FormatStorageSummary(snapshot);
 
     private Task BrowseAsync(FolderTarget? directory, SourceChoice? owner = null)
     {
@@ -1882,6 +2016,11 @@ public partial class NativeFilesWindow : Window
             CancelRead();
             _displaySession = Volatile.Read(ref _session);
             _activeIdentity = identity;
+            _storageWindow?.Close();
+            _storageSnapshots.Clear();
+            _storageSummaryRequests.Clear();
+            _storageSummaryLoading.Clear();
+            _storageSummaryErrors.Clear();
             _changingControls = true;
             SourceBox.ItemsSource = null;
             _directory = null;
@@ -1890,6 +2029,7 @@ public partial class NativeFilesWindow : Window
             SearchScope.SelectedIndex = 0;
             _changingControls = false;
             ClearRows();
+            UpdateStorageSummaryText();
             foreach (var task in _transferTasks.Values.ToArray())
             {
                 if (task.State is NativeFileTransferState.Uploading or NativeFileTransferState.Downloading)

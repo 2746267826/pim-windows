@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Collections.Specialized;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -21,8 +22,10 @@ using Pim.Client.Core.Services;
 using Xunit;
 using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
+using ListBox = System.Windows.Controls.ListBox;
 using ListView = System.Windows.Controls.ListView;
 using ListViewItem = System.Windows.Controls.ListViewItem;
+using ProgressBar = System.Windows.Controls.ProgressBar;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace Pim.Client.App.Tests;
@@ -65,6 +68,60 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     {
         Assert.Equal(0, FileTransferClient.ParseGoogleUploadOffset(null));
         Assert.Equal(0, FileTransferClient.ParseGoogleUploadOffset(""));
+    }
+
+    [Fact]
+    public async Task StorageCapacityWindow_ListsEverySourceAndRetainsConfirmedDataAfterRefreshFailure()
+    {
+        var serverSource = Guid.NewGuid();
+        var cloudSource = Guid.NewGuid();
+        var handler = new StorageCapacityHandler(serverSource, cloudSource);
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://storage.example.test");
+        api.SetAccessToken("synthetic-storage-access-token");
+        var providers = new[]
+        {
+            StorageProvider(serverSource, "local", "内置存储（服务器）"),
+            StorageProvider(cloudSource, "onedrive", "学习账号"),
+        };
+
+        await wpf.RunAsync(async () =>
+        {
+            var window = new StorageCapacityWindow(api, providers);
+            try
+            {
+                window.Show();
+                var sources = Control<ListBox>(window, "SourcesList");
+                await WaitUntil(
+                    () => VisibleCellText(sources).Contains("2.00 GiB / 10.00 GiB"),
+                    "所有来源显示已读取的容量");
+                Assert.Contains("内置存储（服务器）", VisibleCellText(sources));
+                Assert.Contains("OneDrive · 学习账号", VisibleCellText(sources));
+
+                var remaining = Control<TextBlock>(window, "RemainingText");
+                var allocatable = Control<TextBlock>(window, "AllocatableText");
+                Assert.Equal("剩余：待核对", remaining.Text);
+                Assert.Equal("可分配：待核对", allocatable.Text);
+                Assert.Equal(Visibility.Collapsed, Control<ProgressBar>(window, "UsageProgress").Visibility);
+
+                sources.SelectedIndex = 1;
+                await WaitUntil(
+                    () => Control<TextBlock>(window, "UsageText").Text.Contains("2.00 GiB"),
+                    "所选云盘显示其已确认容量");
+                await ClickAsync(window, "RefreshSelectedButton");
+                await WaitUntil(
+                    () => Control<TextBlock>(window, "WarningText").Text.Contains("HTTP 503"),
+                    "刷新失败原因显示在来源明细中");
+                Assert.Contains("2.00 GiB", Control<TextBlock>(window, "UsageText").Text);
+                Assert.Equal("最后成功刷新：" + handler.ConfirmedAt.ToLocalTime()
+                    .ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture),
+                    Control<TextBlock>(window, "RefreshedText").Text);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
     }
 
     [Fact]
@@ -1533,6 +1590,90 @@ public sealed class NativeFilesWindowTests(WpfApplicationFixture wpf)
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
             throw new InvalidOperationException("未登录时不应发送文件请求。");
+    }
+
+    private static FileProviderDto StorageProvider(Guid id, string provider, string accountName) => new()
+    {
+        Id = id.ToString("D"),
+        Provider = provider,
+        AccountName = accountName,
+        Status = "connected",
+        IsDefault = provider == "local",
+        CreatedAt = DateTimeOffset.UtcNow,
+        UpdatedAt = DateTimeOffset.UtcNow,
+    };
+
+    private sealed class StorageCapacityHandler(Guid serverSource, Guid cloudSource) : HttpMessageHandler
+    {
+        private int _cloudRequests;
+        public DateTimeOffset ConfirmedAt { get; } = DateTimeOffset.UtcNow.AddHours(-1);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var providerId = Guid.Parse(path.Split('/', StringSplitOptions.RemoveEmptyEntries)[^2]);
+            if (providerId == cloudSource && Interlocked.Increment(ref _cloudRequests) > 1)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                {
+                    RequestMessage = request,
+                });
+
+            var snapshot = providerId == serverSource
+                ? new StorageSnapshotDto
+                {
+                    ProviderId = providerId.ToString("D"),
+                    Provider = "local",
+                    AccountName = "内置存储（服务器）",
+                    MeasurementScope = "pim-server-account",
+                    UsedBytes = 10L * 1024 * 1024 * 1024,
+                    QuotaBytes = 20L * 1024 * 1024 * 1024,
+                    RemainingBytes = 10L * 1024 * 1024 * 1024,
+                    ReservedBytes = 1024,
+                    AllocatableBytes = 9L * 1024 * 1024 * 1024,
+                    ObjectCount = 3,
+                    ObjectQuota = 100_000,
+                    RefreshedAt = ConfirmedAt,
+                    State = "stale",
+                    VerificationIssue = null,
+                    Breakdown = new StorageUsageBreakdown
+                    {
+                        FileBytes = 0, NoteBytes = 0, RecycledBytes = 0, ShareBytes = 0,
+                        SharedBytes = 10L * 1024 * 1024 * 1024, TransferBytes = 0,
+                        LegacyNoteBytes = 0, OtherBytes = 0,
+                    },
+                }
+                : new StorageSnapshotDto
+                {
+                    ProviderId = providerId.ToString("D"),
+                    Provider = "onedrive",
+                    AccountName = "学习账号",
+                    MeasurementScope = "onedrive-drive-personal",
+                    UsedBytes = 2L * 1024 * 1024 * 1024,
+                    QuotaBytes = 10L * 1024 * 1024 * 1024,
+                    RemainingBytes = 8L * 1024 * 1024 * 1024,
+                    ReservedBytes = null,
+                    AllocatableBytes = 8L * 1024 * 1024 * 1024,
+                    ObjectCount = null,
+                    ObjectQuota = null,
+                    RefreshedAt = ConfirmedAt,
+                    State = "connected",
+                    VerificationIssue = null,
+                    Breakdown = null,
+                };
+
+            var response = new StorageSnapshotDtoApiResponse
+            {
+                Code = 0,
+                Data = snapshot,
+                Message = "ok",
+                Timestamp = DateTimeOffset.UtcNow,
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(response),
+                RequestMessage = request,
+            });
+        }
     }
 
     private sealed class FixtureFileHandler(Func<bool> failNextDirectory, Action<string> observedPreview)
