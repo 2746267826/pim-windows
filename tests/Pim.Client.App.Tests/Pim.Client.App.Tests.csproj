@@ -88,6 +88,7 @@
     <Compile Include="../ClientWindows/WindowsRecordingRecoveryTests.cs" />
     <Compile Include="../ClientWindows/WindowsRecordingRecoveryProcessTests.cs" />
     <Compile Include="../ClientWindows/OpusRecordingProbe.cs" />
+    <Compile Include="../ClientWindows/RecordingMaterialDisplayConverterTests.cs" />
     <Compile Include="../ClientWindows/RecordingRecoveryTestSupport.cs" />
     <Compile Include="../ClientWindows/WindowsResourceSnapshotProviderTests.cs" />
     <Compile Include="../ClientWindows/WindowsNotificationActionRouterTests.cs" />

@@ -65,7 +65,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                     var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
                     var row = Assert.Single(list.Items.OfType<NativeNoteListRow>(), item => item.Note.NoteId == note.NoteId);
                     var otherRow = Assert.Single(list.Items.OfType<NativeNoteListRow>(), item => item.Note.NoteId == other.NoteId);
-                    Assert.Equal("累计录音 1:05:00 · 2 段", row.RecordingText);
+                    Assert.Equal("累计录音 1:05:00 · 2 条录音", row.RecordingText);
                     Assert.Equal("无录音", otherRow.RecordingText);
                     var created = row.CreatedText;
                     var edited = row.UpdatedText;

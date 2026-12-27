@@ -13,6 +13,14 @@ internal enum OpusPageWriteStage
     AfterFlushBeforeStateCommit,
 }
 
+internal sealed class OpusPageWriteException : IOException
+{
+    public OpusPageWriteException(Exception innerException)
+        : base("Ogg 页面写入失败，已回滚到上一个有效页面。", innerException)
+    {
+    }
+}
+
 /// <summary>
 /// Streams 16 kHz mono PCM into one continuous Opus logical stream. Ogg pages
 /// are flushed every second; the sidecar PCM file contains only input not yet
@@ -688,7 +696,7 @@ public sealed class OpusOggWriter : IRecordingWriter
                     new AggregateException(failure, rollbackFailure));
             }
 
-            throw;
+            throw new OpusPageWriteException(failure);
         }
     }
 
