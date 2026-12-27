@@ -45,4 +45,23 @@ internal static partial class ContractRequests
     internal static readonly (string Method, string Path) PromoteNoteMaterialVersion = ("POST", "/api/v1/native-notes/versions/{versionId}/promote");
     internal static readonly (string Method, string Path) GetNativeNoteCurrent = ("GET", "/api/v1/native-notes/{noteId}/current");
     internal static readonly (string Method, string Path) GetNoteMaterialVersions = ("GET", "/api/v1/native-notes/{noteId}/versions");
+    internal static readonly (string Method, string Path) GetNativeNoteDirectory = ("GET", "/api/v1/native-notes/directory");
+    internal static readonly (string Method, string Path) GetNativeNoteFolders = ("GET", "/api/v1/native-notes/folders");
+    internal static readonly (string Method, string Path) CreateNativeNoteFolder = ("POST", "/api/v1/native-notes/folders");
+    internal static readonly (string Method, string Path) DeleteNativeNoteFolder = ("DELETE", "/api/v1/native-notes/folders/{folderId}");
+    internal static readonly (string Method, string Path) RenameNativeNoteFolder = ("PATCH", "/api/v1/native-notes/folders/{folderId}");
+    internal static readonly (string Method, string Path) GetNativeNoteFolderDeletePreview = ("GET", "/api/v1/native-notes/folders/{folderId}/delete-preview");
+    internal static readonly (string Method, string Path) MoveNativeNoteFolder = ("POST", "/api/v1/native-notes/folders/{folderId}/move");
+    internal static readonly (string Method, string Path) RestoreNativeNoteFolder = ("POST", "/api/v1/native-notes/folders/{folderId}/restore");
+    internal static readonly (string Method, string Path) GetNativeNoteFolderRestorePreview = ("GET", "/api/v1/native-notes/folders/{folderId}/restore-preview");
+    internal static readonly (string Method, string Path) GetNativeNoteTags = ("GET", "/api/v1/native-notes/tags");
+    internal static readonly (string Method, string Path) DeleteNativeNoteTag = ("DELETE", "/api/v1/native-notes/tags/{tagId}");
+    internal static readonly (string Method, string Path) RenameNativeNoteTag = ("PATCH", "/api/v1/native-notes/tags/{tagId}");
+    internal static readonly (string Method, string Path) GetNativeNoteTagDirectory = ("GET", "/api/v1/native-notes/tags/{tagId}/directory");
+    internal static readonly (string Method, string Path) GetNativeNoteTagRenamePreview = ("GET", "/api/v1/native-notes/tags/{tagId}/rename-preview");
+    internal static readonly (string Method, string Path) GetNativeNoteTagRestorePreview = ("GET", "/api/v1/native-notes/tags/{tagId}/restore-preview");
+    internal static readonly (string Method, string Path) DeleteNativeNote = ("DELETE", "/api/v1/native-notes/{noteId}");
+    internal static readonly (string Method, string Path) MoveNativeNoteToFolder = ("PUT", "/api/v1/native-notes/{noteId}/folder");
+    internal static readonly (string Method, string Path) GetNativeNoteTagsForNote = ("GET", "/api/v1/native-notes/{noteId}/tags");
+    internal static readonly (string Method, string Path) SetNativeNoteTags = ("PUT", "/api/v1/native-notes/{noteId}/tags");
 }

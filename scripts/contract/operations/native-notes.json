@@ -131,9 +131,84 @@
       "path": "/api/v1/native-notes/derived-tasks/{taskId}/stop"
     },
     {
+      "apiClient": "GetNativeNoteDirectoryAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/directory"
+    },
+    {
+      "apiClient": "GetNativeNoteFoldersAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/folders"
+    },
+    {
+      "apiClient": "CreateNativeNoteFolderAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/folders"
+    },
+    {
+      "apiClient": "DeleteNativeNoteFolderAsync",
+      "method": "DELETE",
+      "path": "/api/v1/native-notes/folders/{folderId}"
+    },
+    {
+      "apiClient": "RenameNativeNoteFolderAsync",
+      "method": "PATCH",
+      "path": "/api/v1/native-notes/folders/{folderId}"
+    },
+    {
+      "apiClient": "GetNativeNoteFolderDeletePreviewAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/folders/{folderId}/delete-preview"
+    },
+    {
+      "apiClient": "MoveNativeNoteFolderAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/folders/{folderId}/move"
+    },
+    {
+      "apiClient": "RestoreNativeNoteFolderAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/folders/{folderId}/restore"
+    },
+    {
+      "apiClient": "GetNativeNoteFolderRestorePreviewAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/folders/{folderId}/restore-preview"
+    },
+    {
       "apiClient": "GetNoteProcessingStatusAsync",
       "method": "GET",
       "path": "/api/v1/native-notes/processing"
+    },
+    {
+      "apiClient": "GetNativeNoteTagsAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/tags"
+    },
+    {
+      "apiClient": "DeleteNativeNoteTagAsync",
+      "method": "DELETE",
+      "path": "/api/v1/native-notes/tags/{tagId}"
+    },
+    {
+      "apiClient": "RenameNativeNoteTagAsync",
+      "method": "PATCH",
+      "path": "/api/v1/native-notes/tags/{tagId}"
+    },
+    {
+      "apiClient": "GetNativeNoteTagDirectoryAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/tags/{tagId}/directory"
+    },
+    {
+      "apiClient": "GetNativeNoteTagRenamePreviewAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/tags/{tagId}/rename-preview"
+    },
+    {
+      "apiClient": "GetNativeNoteTagRestorePreviewAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/tags/{tagId}/restore-preview"
     },
     {
       "apiClient": "GetNoteTaskSuggestionsAsync",
@@ -206,9 +281,29 @@
       "path": "/api/v1/native-notes/versions/{versionId}/promote"
     },
     {
+      "apiClient": "DeleteNativeNoteAsync",
+      "method": "DELETE",
+      "path": "/api/v1/native-notes/{noteId}"
+    },
+    {
       "apiClient": "GetNativeNoteCurrentAsync",
       "method": "GET",
       "path": "/api/v1/native-notes/{noteId}/current"
+    },
+    {
+      "apiClient": "MoveNativeNoteToFolderAsync",
+      "method": "PUT",
+      "path": "/api/v1/native-notes/{noteId}/folder"
+    },
+    {
+      "apiClient": "GetNativeNoteTagsForNoteAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/{noteId}/tags"
+    },
+    {
+      "apiClient": "SetNativeNoteTagsAsync",
+      "method": "PUT",
+      "path": "/api/v1/native-notes/{noteId}/tags"
     },
     {
       "apiClient": "GetNoteMaterialVersionsAsync",

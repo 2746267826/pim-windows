@@ -1,6 +1,21 @@
 {
   "operations": [
     {
+      "apiClient": "GetRecycleBinAsync",
+      "method": "GET",
+      "path": "/api/v1/recycle-bin"
+    },
+    {
+      "apiClient": "PurgeRecycleBinAsync",
+      "method": "POST",
+      "path": "/api/v1/recycle-bin/purge"
+    },
+    {
+      "apiClient": "RestoreRecycleBinAsync",
+      "method": "POST",
+      "path": "/api/v1/recycle-bin/restore"
+    },
+    {
       "apiClient": "SearchAsync",
       "method": "GET",
       "path": "/api/v1/search"

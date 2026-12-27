@@ -1,12 +1,12 @@
 {
-  "commit": "7af64a8b892b066cac7476c8a042ad3ad3b06ec4",
+  "commit": "fef0eba66f88ebe2c2a64f4dc28085bb92608127",
   "schemaVersion": 1,
-  "snapshotSha256": "8b2a7a8df323583f1d6eaab073b760cc9f924ae128384653508923eca12be1d9",
+  "snapshotSha256": "b54c09c929354f274572a391db0421a52bd877595bb2010783f24060f25bcf7a",
   "source": {
-    "bytes": 20355,
-    "commit": "7af64a8b892b066cac7476c8a042ad3ad3b06ec4",
-    "sha256": "607fea80664bbe633e08447a3e5315b628c5062ada4e3ac8607360aed4fa7189",
+    "bytes": 34735,
+    "commit": "fef0eba66f88ebe2c2a64f4dc28085bb92608127",
+    "sha256": "7b963d7d531d6f72cf2d56e356ce296aab19efc88b706a5569ae3de62ca48d53",
     "sourcePath": "contract/modules/workspace.json",
-    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/7af64a8b892b066cac7476c8a042ad3ad3b06ec4/contract/modules/workspace.json"
+    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/fef0eba66f88ebe2c2a64f4dc28085bb92608127/contract/modules/workspace.json"
   }
 }
