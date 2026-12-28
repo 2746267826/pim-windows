@@ -479,7 +479,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
     }
 
     [Fact]
-    public async Task RealSearchFailureKeepsItsCorrelationIdAfterWindowRetry()
+    public async Task OrdinaryUserSearchFailureKeepsCorrelationInJournalAfterWindowRetry()
     {
         var server = _isolated.Manifest;
         var query = server.Queries["shared"];
@@ -526,22 +526,24 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     input.Text = query;
                     sort.SelectedIndex = 1;
                     search.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    await WaitForSearchAsync(window, () => details.IsVisible, "搜索错误详情");
-                    Assert.True(retry.IsVisible && retry.IsEnabled);
+                    await WaitForSearchAsync(
+                        window,
+                        () => retry.IsVisible && retry.IsEnabled,
+                        "普通用户搜索失败后的重试入口");
                     var failureStatus = window.SearchStatusForTest;
+                    Assert.Contains("云端请求未完成", failureStatus, StringComparison.Ordinal);
+                    Assert.DoesNotContain("HTTP 400", failureStatus, StringComparison.Ordinal);
+                    Assert.DoesNotContain("40001", failureStatus, StringComparison.Ordinal);
                     Assert.False(details.IsExpanded);
+                    Assert.Equal(Visibility.Collapsed, details.Visibility);
                     var detailBox = Assert.IsType<TextBox>(details.Content);
                     Assert.False(detailBox.IsVisible);
-                    details.UpdateLayout();
-                    var expand = Assert.IsAssignableFrom<IExpandCollapseProvider>(
-                        new ExpanderAutomationPeer(details).GetPattern(PatternInterface.ExpandCollapse));
-                    expand.Expand();
-                    details.UpdateLayout();
-                    await WaitForSearchAsync(window, () => detailBox.IsVisible, "展开隔离服务的错误详情");
                     var failureDetails = detailBox.Text;
-                    Assert.Contains("HTTP 400", failureDetails, StringComparison.Ordinal);
-                    Assert.Contains("错误码 40001", failureDetails, StringComparison.Ordinal);
+                    Assert.Empty(failureDetails);
                     var failure = Assert.Single(await journal.ReadAsync());
+                    Assert.Equal(wire.CorrelationId, failure.CorrelationId);
+                    Assert.Equal("40001", failure.Code);
+                    Assert.Equal("HTTP 400", failure.HttpStatus);
 
                     retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSearchStatusAsync(window, "已加载 2 / 2 条");
@@ -568,7 +570,9 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
                     Assert.Equal("40001", failure.Code);
                     Assert.Equal("HTTP 400", failure.HttpStatus);
                     Assert.DoesNotContain(wire.CorrelationId!, failureStatus, StringComparison.Ordinal);
-                    Assert.Contains(wire.CorrelationId!, failureDetails, StringComparison.Ordinal);
+                    Assert.DoesNotContain(wire.CorrelationId!, failureDetails, StringComparison.Ordinal);
+                    Assert.DoesNotContain("40001", failureDetails, StringComparison.Ordinal);
+                    Assert.DoesNotContain("HTTP 400", failureDetails, StringComparison.Ordinal);
                 }
                 finally
                 {
@@ -908,8 +912,9 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
             });
             IsolatedApiEnvironment.Trace(result);
             Assert.True(persistedFailure.UploadCorrelationId == failure.CorrelationId, result);
-            Assert.Contains("HTTP 400", persistedFailure.UploadError ?? string.Empty, StringComparison.Ordinal);
-            Assert.Contains("40001", persistedFailure.UploadError ?? string.Empty, StringComparison.Ordinal);
+            Assert.Contains("云端请求未完成", persistedFailure.UploadError ?? string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain("HTTP 400", persistedFailure.UploadError ?? string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain("40001", persistedFailure.UploadError ?? string.Empty, StringComparison.Ordinal);
 
             await _isolated.RunProcessingClockProbeAsync(note.NoteId, version, query);
             var processing = Assert.IsType<NoteProcessingStatusDto>(
