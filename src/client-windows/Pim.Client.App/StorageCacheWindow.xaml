@@ -89,7 +89,8 @@
                                 <StackPanel>
                                     <TextBlock Text="{Binding UserText}" TextWrapping="Wrap"
                                                Foreground="{StaticResource PimTextBrush}" />
-                                    <Expander Header="查看诊断" Margin="0,6,0,0">
+                                    <Expander Header="查看诊断" Margin="0,6,0,0"
+                                              Visibility="{Binding DiagnosticVisibility}">
                                         <TextBox Text="{Binding DiagnosticText}" IsReadOnly="True"
                                                  TextWrapping="Wrap" AcceptsReturn="True"
                                                  FontFamily="Consolas, Microsoft YaHei UI"

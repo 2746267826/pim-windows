@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Extensions.DependencyInjection;
+using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
@@ -9,17 +10,33 @@ namespace Pim.Client.App;
 public partial class StorageCacheWindow : Window
 {
     private readonly LocalStorageCacheService _service;
+    private readonly AuthService? _auth;
     private bool _loadingSettings;
+    private bool _closed;
 
     public StorageCacheWindow()
-        : this(App.Services.GetRequiredService<LocalStorageCacheService>())
+        : this(
+            App.Services.GetRequiredService<LocalStorageCacheService>(),
+            App.Services.GetService<AuthService>())
     {
     }
 
     internal StorageCacheWindow(LocalStorageCacheService service)
+        : this(service, auth: null)
+    {
+    }
+
+    internal StorageCacheWindow(LocalStorageCacheService service, AuthService? auth)
     {
         InitializeComponent();
         _service = service;
+        _auth = auth;
+        if (_auth is not null)
+        {
+            _auth.SessionChanged += OnAuthSessionChanged;
+        }
+
+        Closed += OnClosed;
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -82,7 +99,9 @@ public partial class StorageCacheWindow : Window
             TemporarySizeText.Text = "临时缓存 / Temporary cache: " + FormatBytes(snapshot.TemporaryCacheBytes);
 
             RetainedItemsList.ItemsSource = snapshot.RetainedItems
-                .Select(DescribeRetainedItem)
+                .Select(item => DescribeRetainedItem(
+                    item,
+                    canViewDiagnostics: _auth?.IsAdministrator == true))
                 .ToArray();
             RetainedSummaryText.Text = snapshot.RetainedItems.Count == 0
                 ? "当前没有需要保留的本机正文或固定材料。问题项：异常 " + snapshot.Failures.Count + " 条。"
@@ -92,9 +111,13 @@ public partial class StorageCacheWindow : Window
                 : "已检查本机存储状态。清理只作用于已取得完整回执且没有安全引用的材料。 / Local storage has been inspected.";
             if (snapshot.Failures.Count > 0)
             {
-                StatusText.Text += Environment.NewLine + string.Join(
-                    Environment.NewLine,
-                    snapshot.Failures.Select(failure => failure.Scope + "：" + failure.Reason));
+                StatusText.Text += Environment.NewLine
+                    + (_auth?.IsAdministrator == true
+                        ? string.Join(
+                            Environment.NewLine,
+                            snapshot.Failures.Select(failure =>
+                                failure.Scope + "：" + failure.Path + "：" + failure.Reason))
+                        : $"有 {snapshot.Failures.Count} 项存储检查未完成，可稍后重试。");
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -127,7 +150,11 @@ public partial class StorageCacheWindow : Window
                 + "，删除 " + result.DeletedFiles + " 个文件。"
                 + (result.Failures.Count == 0
                     ? string.Empty
-                    : " 失败 " + result.Failures.Count + " 项，可稍后重试：" + string.Join("；", result.Failures.Select(failure => failure.Reason)));
+                    : _auth?.IsAdministrator == true
+                        ? " 失败 " + result.Failures.Count + " 项，可稍后重试："
+                            + string.Join("；", result.Failures.Select(failure =>
+                                failure.Scope + "：" + failure.Path + "：" + failure.Reason))
+                        : $" {result.Failures.Count} 项未能清理，可稍后重试。");
             await RefreshAsync();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -150,21 +177,71 @@ public partial class StorageCacheWindow : Window
     }
 
     internal static StorageRetentionRow DescribeRetainedItemForTest(LocalStorageRetentionItem item)
-        => DescribeRetainedItem(item);
+        => DescribeRetainedItem(item, canViewDiagnostics: false);
 
-    private static StorageRetentionRow DescribeRetainedItem(LocalStorageRetentionItem item)
+    internal static StorageRetentionRow DescribeRetainedItemForTest(
+        LocalStorageRetentionItem item,
+        bool canViewDiagnostics)
+        => DescribeRetainedItem(item, canViewDiagnostics);
+
+    private static StorageRetentionRow DescribeRetainedItem(
+        LocalStorageRetentionItem item,
+        bool canViewDiagnostics)
     {
         var retry = item.Retryable ? "可重试 / Retryable" : "当前不能自动重试";
-        var diagnostic = "VersionId: " + item.VersionId.ToString("D")
-            + Environment.NewLine + "RelativePath: " + (item.RelativePath ?? "<none>");
+        var diagnostic = canViewDiagnostics
+            ? "VersionId: " + item.VersionId.ToString("D")
+                + Environment.NewLine + "RelativePath: " + (item.RelativePath ?? "<none>")
+            : string.Empty;
         return new StorageRetentionRow(
             item.Name + " · " + item.Status + " · " + FormatBytes(item.SizeBytes)
                 + Environment.NewLine + retry
                 + Environment.NewLine + item.Reason,
-            diagnostic);
+            diagnostic,
+            canViewDiagnostics ? Visibility.Visible : Visibility.Collapsed);
     }
 
-    internal sealed record StorageRetentionRow(string UserText, string DiagnosticText);
+    internal sealed record StorageRetentionRow(
+        string UserText,
+        string DiagnosticText,
+        Visibility DiagnosticVisibility);
+
+    private void OnAuthSessionChanged()
+    {
+        if (_closed || Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            RefreshForCurrentRole();
+            return;
+        }
+
+        Dispatcher.BeginInvoke(new Action(RefreshForCurrentRole));
+    }
+
+    private void RefreshForCurrentRole()
+    {
+        if (_closed || Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        // Remove previously rendered administrator details before the new session is read.
+        RetainedItemsList.ItemsSource = Array.Empty<StorageRetentionRow>();
+        _ = RefreshAsync();
+    }
+
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        _closed = true;
+        if (_auth is not null)
+        {
+            _auth.SessionChanged -= OnAuthSessionChanged;
+        }
+    }
 
     private static string DescribeCacheKind(LocalStorageCacheKind kind)
         => kind switch

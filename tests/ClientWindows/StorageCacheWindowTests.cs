@@ -21,14 +21,21 @@ public sealed class StorageCacheWindowTests
             SizeBytes: 2048,
             RelativePath: "notes/relative/recording.wav");
 
-        var row = StorageCacheWindow.DescribeRetainedItemForTest(item);
+        var ordinaryRow = StorageCacheWindow.DescribeRetainedItemForTest(
+            item, canViewDiagnostics: false);
+        var administratorRow = StorageCacheWindow.DescribeRetainedItemForTest(
+            item, canViewDiagnostics: true);
 
-        Assert.Contains("课堂录音.wav", row.UserText, StringComparison.Ordinal);
-        Assert.Contains("录音正在播放", row.UserText, StringComparison.Ordinal);
-        Assert.Contains("可重试", row.UserText, StringComparison.Ordinal);
-        Assert.DoesNotContain(versionId.ToString("D"), row.UserText, StringComparison.Ordinal);
-        Assert.DoesNotContain("notes/relative/recording.wav", row.UserText, StringComparison.Ordinal);
-        Assert.Contains(versionId.ToString("D"), row.DiagnosticText, StringComparison.Ordinal);
-        Assert.Contains("notes/relative/recording.wav", row.DiagnosticText, StringComparison.Ordinal);
+        Assert.Contains("课堂录音.wav", ordinaryRow.UserText, StringComparison.Ordinal);
+        Assert.Contains("录音正在播放", ordinaryRow.UserText, StringComparison.Ordinal);
+        Assert.Contains("可重试", ordinaryRow.UserText, StringComparison.Ordinal);
+        Assert.DoesNotContain(versionId.ToString("D"), ordinaryRow.UserText, StringComparison.Ordinal);
+        Assert.DoesNotContain("notes/relative/recording.wav", ordinaryRow.UserText, StringComparison.Ordinal);
+        Assert.Empty(ordinaryRow.DiagnosticText);
+        Assert.Equal(System.Windows.Visibility.Collapsed, ordinaryRow.DiagnosticVisibility);
+
+        Assert.Contains(versionId.ToString("D"), administratorRow.DiagnosticText, StringComparison.Ordinal);
+        Assert.Contains("notes/relative/recording.wav", administratorRow.DiagnosticText, StringComparison.Ordinal);
+        Assert.Equal(System.Windows.Visibility.Visible, administratorRow.DiagnosticVisibility);
     }
 }
