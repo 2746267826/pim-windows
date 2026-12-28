@@ -248,7 +248,7 @@ public sealed class NoteProcessingStatusTests
         Assert.Equal(NoteId, resolved.NoteId);
         Assert.Equal(VersionId, resolved.VersionId);
         Assert.True(resolved.IsServerSource);
-        Assert.Equal("服务器恢复的只读版本", resolved.Label);
+        Assert.Equal("服务器当前内容", resolved.Label);
         Assert.DoesNotContain(NoteId.ToString("N")[..8], resolved.Label);
         Assert.DoesNotContain(VersionId.ToString("N")[..8], resolved.Label);
     }
