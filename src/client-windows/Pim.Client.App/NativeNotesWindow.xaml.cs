@@ -39,6 +39,7 @@ public partial class NativeNotesWindow : Window
     private readonly WindowsRecordingService _recording;
     private readonly CloudNoteMaterialService _cloud;
     private readonly ApiClient _api;
+    private readonly AuthService _auth;
     private Button? _storageManagementButton;
     private readonly ObservableCollection<NativeNoteListRow> _notes = [];
     private readonly ObservableCollection<ServerSearchResultRow> _serverSearchRows = [];
@@ -464,6 +465,7 @@ public partial class NativeNotesWindow : Window
         _recording = recording;
         _cloud = cloud;
         _api = api ?? App.Services.GetRequiredService<ApiClient>();
+        _auth = App.Services.GetRequiredService<AuthService>();
         _searchFailures = new NoteSearchFailureLog(
             Path.Combine(_store.Root, "search-failures.jsonl"));
         _transcriptPlaybackTimer.Tick += OnTranscriptPlaybackTimerTick;
@@ -477,12 +479,14 @@ public partial class NativeNotesWindow : Window
         _recording.StateChanged += OnRecordingStateChanged;
         _api.ExternalScopeChanged += OnExternalScopeChanged;
         _cloud.UploadStateChanged += OnCloudUploadStateChanged;
+        _auth.SessionChanged += OnAuthSessionChanged;
         Keyboard.AddGotKeyboardFocusHandler(this, OnKeyboardFocusChanged);
         DocumentFlowPanel.SizeChanged += (_, _) => ApplyInlineHandwritingPreviewSizes();
         DocumentFlowPanel.AddHandler(
             Mouse.PreviewMouseDownEvent,
             new MouseButtonEventHandler(OnDocumentFlowPreviewMouseLeftButtonDown),
             handledEventsToo: true);
+        UpdateRoleRestrictedVisibility();
         ApplyResponsiveLayout();
     }
 
@@ -11879,6 +11883,7 @@ public partial class NativeNotesWindow : Window
         ConflictChoicePanel.Visibility = Visibility.Collapsed;
         ConflictSummaryText.Text = string.Empty;
         CloudDiagnosticsText.Text = string.Empty;
+        UpdateRoleRestrictedVisibility();
         _selectedArtifact = null;
         _selectedDerivedVersion = null;
         _selectedDerivedVersionSummary = null;
@@ -12029,6 +12034,7 @@ public partial class NativeNotesWindow : Window
         CancelNoteStatusLoading();
         CancelAllUploads();
         _cloud.UploadStateChanged -= OnCloudUploadStateChanged;
+        _auth.SessionChanged -= OnAuthSessionChanged;
         NetworkChange.NetworkAvailabilityChanged -= OnOrganizationNetworkAvailabilityChanged;
         _api.ExternalScopeChanged -= OnExternalScopeChanged;
         _recording.StateChanged -= OnRecordingStateChanged;
@@ -12171,6 +12177,11 @@ public partial class NativeNotesWindow : Window
 
     private async void OnOpenCloudSources(object sender, RoutedEventArgs e)
     {
+        if (!_auth.IsAdministrator)
+        {
+            return;
+        }
+
         var dialog = new CloudNoteSourcesWindow(_operations) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.SelectedNoteId is not { } noteId)
         {
@@ -12202,6 +12213,8 @@ public partial class NativeNotesWindow : Window
         {
             _cloudVersions = [];
             ConflictChoicePanel.Visibility = Visibility.Collapsed;
+            CloudDiagnosticsText.Text = string.Empty;
+            UpdateRoleRestrictedVisibility();
             return;
         }
 
@@ -12232,6 +12245,7 @@ public partial class NativeNotesWindow : Window
                 ? string.Empty
                 : "发现服务器内容和此设备的改动。请选择要保留的内容，另一侧仍会保存在云端。";
             CloudDiagnosticsText.Text = BuildCloudDiagnostics(current, conflict);
+            UpdateRoleRestrictedVisibility();
             CloudStatusText.Text = !_cloud.IsAvailable
                 ? "当前未登录；本机笔记仍可离线编辑和录音。"
                 : conflict is not null
@@ -12268,8 +12282,29 @@ public partial class NativeNotesWindow : Window
                     CloudStatusText.Text += " " + DescribeCleanup(cleanup);
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                if (!IsCurrentCloudRequest(
+                        expectedSelectionGeneration,
+                        noteId,
+                        accountScope,
+                        accountGeneration))
+                {
+                    return;
+                }
+
+                CloudStatusText.Text += " 本机清理核对未完成；本机原件仍保留，可刷新后重试。";
+                if (showErrors)
+                {
+                    ShowFailure(
+                        "核对本机清理失败；本机原件仍保留",
+                        ex,
+                        () => RefreshCloudVersionsAsync(showErrors: true, expectedSelectionGeneration));
+                }
+                else
+                {
+                    Services.Logger.Error("刷新同步状态时核对本机清理失败", ex);
+                }
             }
         }
         catch (Exception ex)
@@ -12286,6 +12321,7 @@ public partial class NativeNotesWindow : Window
             _cloudVersions = [];
             ConflictChoicePanel.Visibility = Visibility.Collapsed;
             CloudDiagnosticsText.Text = string.Empty;
+            UpdateRoleRestrictedVisibility();
             CloudStatusText.Text = "同步状态暂不可用；本机内容不受影响。";
             if (showErrors)
             {
@@ -13259,11 +13295,67 @@ public partial class NativeNotesWindow : Window
         _noticeRetry = retry;
         EditorNoticeText.Text = message;
         RetryNoticeButton.Visibility = retry is null ? Visibility.Collapsed : Visibility.Visible;
-        NoticeDetailsText.Text = details ?? string.Empty;
-        NoticeDetailsExpander.Visibility = string.IsNullOrWhiteSpace(details)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        NoticeDetailsText.Text = _auth.IsAdministrator ? details ?? string.Empty : string.Empty;
+        NoticeDetailsExpander.Visibility = _auth.IsAdministrator && !string.IsNullOrWhiteSpace(details)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         NoticeDetailsExpander.IsExpanded = false;
         EditorNoticePanel.Visibility = Visibility.Visible;
+    }
+
+    private void OnAuthSessionChanged()
+    {
+        if (_closed || Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            UpdateRoleRestrictedVisibility();
+            if (NoteUploadHistoryPanel.Visibility == Visibility.Visible)
+            {
+                RefreshOpenUploadHistory();
+            }
+
+            return;
+        }
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_closed)
+            {
+                return;
+            }
+
+            UpdateRoleRestrictedVisibility();
+            if (NoteUploadHistoryPanel.Visibility == Visibility.Visible)
+            {
+                RefreshOpenUploadHistory();
+            }
+        }));
+    }
+
+    private void UpdateRoleRestrictedVisibility()
+    {
+        var isAdministrator = _auth.IsAdministrator;
+        ServerDirectoryButton.Visibility = isAdministrator
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        CloudDiagnosticsExpander.Visibility = isAdministrator
+            && !string.IsNullOrWhiteSpace(CloudDiagnosticsText.Text)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        NoticeDetailsExpander.Visibility = isAdministrator
+            && !string.IsNullOrWhiteSpace(NoticeDetailsText.Text)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (!isAdministrator)
+        {
+            CloudDiagnosticsExpander.IsExpanded = false;
+            NoticeDetailsExpander.IsExpanded = false;
+            CloudDiagnosticsText.Text = string.Empty;
+            NoticeDetailsText.Text = string.Empty;
+        }
     }
 }

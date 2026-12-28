@@ -587,6 +587,11 @@
                                             <TextBlock Text="{Binding Status}" FontSize="11" />
                                             <TextBlock Text="{Binding ErrorText}" FontSize="11" TextWrapping="Wrap"
                                                        Foreground="{StaticResource PimDangerBrush}" />
+                                            <Expander Header="查看诊断"
+                                                      Visibility="{Binding DiagnosticVisibility}">
+                                                <TextBlock Text="{Binding DiagnosticText}" FontSize="11"
+                                                           TextWrapping="Wrap" />
+                                            </Expander>
                                         </StackPanel>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
@@ -1120,9 +1125,10 @@
                                         <Button Content="刷新云端"
                                                 Style="{StaticResource PimSecondaryButton}"
                                                 Margin="0,0,6,6" Click="OnRefreshCloud" />
-                                        <Button Content="服务器目录"
+                                        <Button x:Name="ServerDirectoryButton" Content="服务器目录"
                                                 Style="{StaticResource PimSecondaryButton}"
-                                                Margin="0,0,6,6" Click="OnOpenCloudSources" />
+                                                Margin="0,0,6,6" Visibility="Collapsed"
+                                                Click="OnOpenCloudSources" />
                                     </WrapPanel>
                                     <Border x:Name="ConflictChoicePanel"
                                             Background="{StaticResource PimSurfaceBrush}"
@@ -1149,7 +1155,8 @@
                                         </StackPanel>
                                     </Border>
                                     <Expander x:Name="CloudDiagnosticsExpander"
-                                              Header="查看诊断" Margin="0,0,0,10">
+                                              Header="查看诊断" Margin="0,0,0,10"
+                                              Visibility="Collapsed">
                                         <TextBox x:Name="CloudDiagnosticsText"
                                                  IsReadOnly="True" TextWrapping="Wrap"
                                                  AcceptsReturn="True" MaxHeight="140"

@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.Core.Contract;
+using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
@@ -10,8 +11,10 @@ namespace Pim.Client.App;
 public partial class CloudNoteSourcesWindow : Window
 {
     private readonly CloudNoteMaterialService _cloud;
+    private readonly AuthService _auth;
     private readonly NativeNoteOperationCoordinator? _operations;
     private readonly CloudNoteSourceActionState _actions = new();
+    private readonly CancellationTokenSource _authorizationLost = new();
     private CloudNoteAccountScope? _loadedScope;
     private long? _loadedAccountGeneration;
     private long _refreshGeneration;
@@ -21,6 +24,8 @@ public partial class CloudNoteSourcesWindow : Window
     {
         InitializeComponent();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
+        _auth = App.Services.GetRequiredService<AuthService>();
+        _auth.SessionChanged += OnAuthSessionChanged;
     }
 
     internal CloudNoteSourcesWindow(NativeNoteOperationCoordinator operations)
@@ -32,13 +37,27 @@ public partial class CloudNoteSourcesWindow : Window
     public Guid? SelectedNoteId { get; private set; }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
-        => await RefreshThroughBarrierAsync();
+    {
+        if (!_auth.IsAdministrator)
+        {
+            Close();
+            return;
+        }
+
+        await RefreshThroughBarrierAsync();
+    }
 
     private async void OnRefresh(object sender, RoutedEventArgs e)
         => await RefreshThroughBarrierAsync();
 
     private async Task RefreshThroughBarrierAsync()
     {
+        if (!_auth.IsAdministrator)
+        {
+            Close();
+            return;
+        }
+
         if (!TryBeginAction(
                 CloudNoteSourceAction.Refresh,
                 "正在读取或恢复服务器笔记，请稍后再刷新目录。"))
@@ -68,6 +87,11 @@ public partial class CloudNoteSourcesWindow : Window
 
     private async Task RefreshAsync()
     {
+        if (!_auth.IsAdministrator)
+        {
+            return;
+        }
+
         var requestGeneration = ++_refreshGeneration;
         var accountScope = _cloud.CurrentAccountScope;
         var accountGeneration = _cloud.AccountGeneration;
@@ -141,6 +165,12 @@ public partial class CloudNoteSourcesWindow : Window
 
     private async void OnRestore(object sender, RoutedEventArgs e)
     {
+        if (!_auth.IsAdministrator)
+        {
+            Close();
+            return;
+        }
+
         if (_actions.IsBusy)
         {
             StatusText.Text = "正在处理服务器目录操作，请稍后再恢复。";
@@ -210,20 +240,36 @@ public partial class CloudNoteSourcesWindow : Window
 
     private async Task<bool> RestoreAsync(Guid versionId)
     {
+        if (!_auth.IsAdministrator)
+        {
+            return false;
+        }
+
         try
         {
             StatusText.Text = "正在下载并校验固定材料…";
             var result = await _cloud.RestoreVersionAsync(
                 versionId,
                 userConfirmedLocalCopy: true,
+                cancellationToken: _authorizationLost.Token,
                 expectedAccountScope: _loadedScope,
                 expectedAccountGeneration: _loadedAccountGeneration);
+            if (!_auth.IsAdministrator)
+            {
+                return false;
+            }
+
             SelectedNoteId = result.Import.NoteId;
             StatusText.Text = "恢复完成；本机副本已创建。";
             return true;
         }
         catch (Exception ex)
         {
+            if (!_auth.IsAdministrator)
+            {
+                return false;
+            }
+
             StatusText.Text = "恢复未完成；本机笔记库保持不变。";
             MessageBox.Show(
                 this,
@@ -237,6 +283,12 @@ public partial class CloudNoteSourcesWindow : Window
 
     private void SelectCurrent()
     {
+        if (!_auth.IsAdministrator)
+        {
+            Close();
+            return;
+        }
+
         if (_actions.IsBusy)
         {
             StatusText.Text = "正在处理服务器目录操作，请稍后再选择。";
@@ -303,7 +355,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private bool TryBeginAction(CloudNoteSourceAction action, string busyMessage)
     {
-        if (_closed || !_actions.TryBegin(action))
+        if (_closed || !_auth.IsAdministrator || !_actions.TryBegin(action))
         {
             if (!_closed)
             {
@@ -327,7 +379,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (!_actions.IsRestoring)
+        if (!_actions.IsRestoring || !_auth.IsAdministrator)
         {
             return;
         }
@@ -336,10 +388,48 @@ public partial class CloudNoteSourcesWindow : Window
         StatusText.Text = "正在恢复服务器笔记，完成前请保持窗口打开。";
     }
 
-    private void OnClosed(object? sender, EventArgs e) => _closed = true;
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        _closed = true;
+        _auth.SessionChanged -= OnAuthSessionChanged;
+    }
+
+    private void OnAuthSessionChanged()
+    {
+        if (_closed || _auth.IsAdministrator || Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        void CloseIfUnauthorized()
+        {
+            if (_closed || _auth.IsAdministrator)
+            {
+                return;
+            }
+
+            _refreshGeneration++;
+            _authorizationLost.Cancel();
+            _loadedScope = null;
+            _loadedAccountGeneration = null;
+            SourcesList.ItemsSource = null;
+            SelectedNoteId = null;
+            Close();
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            CloseIfUnauthorized();
+        }
+        else
+        {
+            Dispatcher.BeginInvoke(new Action(CloseIfUnauthorized));
+        }
+    }
 
     private bool IsLoadedScopeCurrent()
-        => _loadedScope is { } loadedScope
+        => _auth.IsAdministrator
+            && _loadedScope is { } loadedScope
             && _loadedAccountGeneration == _cloud.AccountGeneration
             && Equals(loadedScope, _cloud.CurrentAccountScope);
 

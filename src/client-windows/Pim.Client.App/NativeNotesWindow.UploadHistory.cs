@@ -49,6 +49,8 @@ public partial class NativeNotesWindow
         if (NoteUploadHistoryPanel.Visibility == Visibility.Visible)
         {
             var selected = NoteUploadHistoryList.SelectedItem as NoteUploadHistoryRow;
+            NoteUploadHistoryList.ItemsSource = null;
+            NoteUploadHistoryState.Text = "正在刷新上传记录…";
             _ = LoadUploadHistoryAsync(selected is null
                 ? _uploadHistoryTarget
                 : (selected.NoteId, selected.VersionId));
@@ -98,10 +100,13 @@ public partial class NativeNotesWindow
                     return new NoteUploadHistoryRow(
                         binding.NoteId,
                         binding.LastVersionId,
-                        titles.GetValueOrDefault(binding.NoteId, $"笔记 {binding.NoteId.ToString("N")[..8]}"),
+                        titles.GetValueOrDefault(binding.NoteId, "无标题笔记"),
                         $"最近同步 {binding.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm}",
                         NativeNoteListPresentation.DescribeUploadRecordStatus(binding, active),
-                        NativeNoteListPresentation.DescribeUploadError(binding, active));
+                        NativeNoteListPresentation.DescribeUploadError(binding, active),
+                        _auth.IsAdministrator
+                            ? NativeNoteListPresentation.DescribeUploadDiagnostics(binding)
+                            : string.Empty);
                 })
                 .ToArray();
             NoteUploadHistoryList.ItemsSource = rows;
@@ -161,5 +166,11 @@ public partial class NativeNotesWindow
         string Title,
         string VersionText,
         string Status,
-        string ErrorText);
+        string ErrorText,
+        string DiagnosticText)
+    {
+        public Visibility DiagnosticVisibility => string.IsNullOrWhiteSpace(DiagnosticText)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
 }

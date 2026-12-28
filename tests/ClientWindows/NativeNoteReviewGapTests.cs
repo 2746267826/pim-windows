@@ -188,19 +188,23 @@ public sealed class NativeNoteReviewGapTests
     }
 
     [Fact]
-    public void FailureNoticesKeepConcreteDetailsRetryAndLogging()
+    public void FailureNoticesKeepSafeSummariesAndAdministratorDiagnostics()
     {
         var code = Read(
             "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
         var xaml = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml");
         var showFailure = MethodBody(code, "ShowFailure");
+        var showNotice = MethodBody(code, "ShowNotice");
+        var roleVisibility = MethodBody(code, "UpdateRoleRestrictedVisibility");
 
         Assert.Contains("NativeNoteFailure.Describe", showFailure);
         Assert.Contains("NativeNoteFailure.Details", showFailure);
         Assert.Contains("Logger.Error", showFailure);
         Assert.Contains("retry", showFailure);
         Assert.Contains("NoticeDetailsExpander", xaml);
-        Assert.Contains("错误详情", xaml);
+        Assert.Contains("_auth.IsAdministrator", showNotice);
+        Assert.Contains("ServerDirectoryButton", roleVisibility);
+        Assert.Contains("CloudDiagnosticsExpander", roleVisibility);
         Assert.Contains("NotesStateCreateButton", xaml);
         Assert.Contains("NotesStateClearSearchButton", xaml);
         Assert.Contains("NotesStateRetryButton", xaml);
@@ -220,11 +224,43 @@ public sealed class NativeNoteReviewGapTests
             DateTimeOffset.Parse("2026-11-29T08:00:00+08:00"));
 
         Assert.Contains("结束记录", summary);
-        Assert.Contains(nameof(IOException), summary);
-        Assert.Contains(noteId.ToString("D"), summary);
-        Assert.Contains("固定版本写入失败", summary);
+        Assert.Contains("本机文件读写未完成", summary);
+        Assert.DoesNotContain(nameof(IOException), summary);
+        Assert.DoesNotContain(noteId.ToString("D"), summary);
+        Assert.DoesNotContain("固定版本写入失败", summary);
+        Assert.Contains(noteId.ToString("D"), details);
+        Assert.Contains(nameof(IOException), details);
+        Assert.Contains("固定版本写入失败", details);
         Assert.Contains("异常堆栈", details);
         Assert.Contains("2026-11-29 08:00:00 +08:00", details);
+    }
+
+    [Fact]
+    public void Z01HistoryAndTechnicalIdentityAreAdministratorScoped()
+    {
+        var notesCode = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var notesXaml = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml");
+        var cloudCode = Read("src", "client-windows", "Pim.Client.App", "CloudNoteSourcesWindow.xaml.cs");
+        var suggestionsCode = Read("src", "client-windows", "Pim.Client.App", "NoteTaskSuggestionsWindow.xaml.cs");
+        var suggestionsXaml = Read("src", "client-windows", "Pim.Client.App", "NoteTaskSuggestionsWindow.xaml");
+        var uploadHistory = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.UploadHistory.cs");
+        var presentation = Read("src", "client-windows", "Pim.Client.Core", "Services", "Notes", "NativeNoteListPresentation.cs");
+        var refresh = MethodBody(notesCode, "RefreshCloudVersionsAsync");
+
+        Assert.Contains("if (!_auth.IsAdministrator)", MethodBody(notesCode, "OnOpenCloudSources"));
+        Assert.Contains("ServerDirectoryButton", notesXaml);
+        Assert.Contains("Visibility", notesXaml);
+        Assert.Contains("if (!_auth.IsAdministrator)", MethodBody(cloudCode, "OnRestore"));
+        Assert.Contains("if (!_auth.IsAdministrator)", MethodBody(cloudCode, "SelectCurrent"));
+        Assert.Contains("cancellationToken: _authorizationLost.Token", MethodBody(cloudCode, "RestoreAsync"));
+        Assert.Contains("_authorizationLost.Cancel()", MethodBody(cloudCode, "OnAuthSessionChanged"));
+        Assert.Contains("SourceDiagnosticsExpander", suggestionsXaml);
+        Assert.Contains("_auth.IsAdministrator", suggestionsCode);
+        Assert.Contains("DescribeUploadDiagnostics", uploadHistory);
+        Assert.Contains("无标题笔记", uploadHistory);
+        Assert.Contains("NoteUploadHistoryList.ItemsSource = null", MethodBody(uploadHistory, "RefreshOpenUploadHistory"));
+        Assert.DoesNotContain("UploadCorrelationId", MethodBody(presentation, "DescribeUploadError"));
+        Assert.Contains("本机清理核对未完成", refresh);
     }
 
     private static string Read(params string[] parts)

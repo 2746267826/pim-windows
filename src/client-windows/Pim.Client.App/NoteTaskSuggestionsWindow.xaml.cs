@@ -21,6 +21,7 @@ public partial class NoteTaskSuggestionsWindow : Window
     private readonly NoteTaskSuggestionService _service;
     private readonly CloudNoteMaterialService _cloud;
     private readonly ApiClient _api;
+    private readonly AuthService _auth;
     private readonly NoteTaskSuggestionUiState _uiState = new();
     private readonly ObservableCollection<SuggestionRow> _suggestions = [];
     private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(2) };
@@ -59,7 +60,9 @@ public partial class NoteTaskSuggestionsWindow : Window
         _service = App.Services.GetRequiredService<NoteTaskSuggestionService>();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
         _api = App.Services.GetRequiredService<ApiClient>();
+        _auth = App.Services.GetRequiredService<AuthService>();
         _api.ExternalScopeChanged += OnExternalScopeChanged;
+        _auth.SessionChanged += OnAuthSessionChanged;
         SuggestionsList.ItemsSource = _suggestions;
         PriorityBox.ItemsSource = Enumerable.Range(1, 9).ToArray();
         _pollTimer.Tick += OnPollTick;
@@ -84,14 +87,13 @@ public partial class NoteTaskSuggestionsWindow : Window
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         SourceTextBox.Text = _version.ContentMarkdown;
-        SourceIdentityText.Text = $"笔记 {_noteId:D} · 固定版本 {_source.VersionId:D} · {_version.Kind}";
-        SourceHashText.Text = $"正文 SHA-256：{_source.ContentSha256}\n输入 SHA-256：{_source.InputSha256} · 清单 SHA-256：{_source.ManifestSha256}";
         if (!IsSessionCurrent())
         {
             InvalidateSession("打开窗口前账号或服务器已切换；请关闭后重新打开。");
             return;
         }
 
+        UpdateSourceDiagnosticsVisibility();
         StatusText.Text = "正在读取文本模型、任务本和日历目录…";
         try
         {
@@ -120,7 +122,7 @@ public partial class NoteTaskSuggestionsWindow : Window
                 .Where(item => Guid.TryParse(item.Id, out _))
                 .ToArray();
             ApplyCalendarChoices(NoteTaskSuggestionKindDto.Task, preferredId: null);
-            StatusText.Text = "目录已就绪；源正文为固定版本只读副本。";
+            StatusText.Text = "目录已就绪；笔记正文只读。";
             await RefreshSuggestionsAsync(selectId: null);
             UpdateActions();
         }
@@ -145,7 +147,7 @@ public partial class NoteTaskSuggestionsWindow : Window
 
         if (MessageBox.Show(
                 this,
-                $"将把所选固定版本正文发送给“{destination.DisplayName}”（{destination.Model}，修订 {destination.ModelRevision}）进行任务提取。\n\n模型服务可能产生费用；只有选择“是”才会开始外部调用。",
+                $"将把这篇笔记的正文发送给“{destination.DisplayName}”（{destination.Model}）进行任务提取。\n\n模型服务可能产生费用；只有选择“是”才会开始外部调用。",
                 "确认模型与费用",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning) != MessageBoxResult.Yes)
@@ -160,7 +162,7 @@ public partial class NoteTaskSuggestionsWindow : Window
         UpdateActions();
         try
         {
-            StatusText.Text = "正在提交固定来源提取请求…";
+            StatusText.Text = "正在提交提取请求…";
             var extraction = await _service.StartExtractionAsync(
                 _noteId,
                 _artifact,
@@ -188,7 +190,7 @@ public partial class NoteTaskSuggestionsWindow : Window
         catch (Exception)
         {
             StatusText.Text = IsSessionCurrent()
-                ? "提取请求失败；固定来源未修改。可刷新状态后核对服务器记录。"
+                ? "提取请求失败；笔记内容未修改。可刷新状态后核对服务器记录。"
                 : "账号或服务器已切换；提取回执未采用，本机笔记未修改。";
         }
         finally
@@ -581,7 +583,7 @@ public partial class NoteTaskSuggestionsWindow : Window
                 EditorStateText.Text = _eventTimeError;
                 return;
             }
-            EditorStateText.Text = "正在按服务器修订号保存；冲突时本机草稿保留。";
+            EditorStateText.Text = "正在保存修改；冲突时本机草稿保留。";
             var updated = await _service.SaveEditAsync(captured, draft, expectedFence: _operationFence);
             if (!IsCurrentSelection(captured) || _selectionFence != selectionTicket)
                 return;
@@ -589,8 +591,8 @@ public partial class NoteTaskSuggestionsWindow : Window
             _selectedSuggestion = updated;
             ApplySuggestionToEditor(updated, null);
             _uiState.ClearDraft();
-            EditorStateText.Text = "修改已按服务器修订号保存。";
-        }, "保存失败；本机草稿仍保留，可刷新后处理修订冲突。" );
+            EditorStateText.Text = "修改已保存。";
+        }, "保存失败；本机草稿仍保留，可刷新后重试。" );
     }
 
     private async void OnConfirm(object sender, RoutedEventArgs e)
@@ -609,8 +611,8 @@ public partial class NoteTaskSuggestionsWindow : Window
         if (MessageBox.Show(
                 this,
                 isEvent
-                    ? $"确认把“{draft.Title}”写入所选日历？此操作会创建实际日程，并使用当前建议修订。"
-                    : $"确认把“{draft.Title}”写入所选任务本？此操作会创建实际任务，并使用当前建议修订。",
+                    ? $"确认把“{draft.Title}”写入所选日历？此操作会创建实际日程。"
+                    : $"确认把“{draft.Title}”写入所选任务本？此操作会创建实际任务。",
                 isEvent ? "确认写入日程" : "确认写入任务",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning) != MessageBoxResult.Yes)
@@ -631,7 +633,7 @@ public partial class NoteTaskSuggestionsWindow : Window
                 _uiState.ClearDraft();
             }
 
-            EditorStateText.Text = "正在提交固定修订的幂等确认…";
+            EditorStateText.Text = "正在确认这条建议…";
             _confirmationUnresolved = true;
             UpdateActions();
             var confirmed = await _service.ConfirmAsync(current, current.Revision, expectedFence: _operationFence);
@@ -1307,7 +1309,7 @@ public partial class NoteTaskSuggestionsWindow : Window
     {
         if (DestinationBox.SelectedItem is NoteDerivedDestinationDto destination)
         {
-            DestinationDetailText.Text = $"{destination.Model} · 修订 {destination.ModelRevision} · 仅在明确确认后调用";
+            DestinationDetailText.Text = $"{destination.Model} · 仅在明确确认后调用";
         }
         else
         {
@@ -1397,6 +1399,39 @@ public partial class NoteTaskSuggestionsWindow : Window
         _pollTimer.Stop();
         _draftSaveTimer.Stop();
         _api.ExternalScopeChanged -= OnExternalScopeChanged;
+        _auth.SessionChanged -= OnAuthSessionChanged;
+    }
+
+    private void OnAuthSessionChanged()
+    {
+        if (_closed || Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            UpdateSourceDiagnosticsVisibility();
+            return;
+        }
+
+        Dispatcher.BeginInvoke(new Action(UpdateSourceDiagnosticsVisibility));
+    }
+
+    private void UpdateSourceDiagnosticsVisibility()
+    {
+        if (_auth.IsAdministrator)
+        {
+            SourceIdentityText.Text = $"笔记 ID：{_noteId:D} · 版本 ID：{_source.VersionId:D} · 类型：{_version.Kind}";
+            SourceHashText.Text = $"正文 SHA-256：{_source.ContentSha256}\n输入 SHA-256：{_source.InputSha256} · 清单 SHA-256：{_source.ManifestSha256}";
+            SourceDiagnosticsExpander.Visibility = Visibility.Visible;
+            return;
+        }
+
+        SourceDiagnosticsExpander.IsExpanded = false;
+        SourceDiagnosticsExpander.Visibility = Visibility.Collapsed;
+        SourceIdentityText.Text = string.Empty;
+        SourceHashText.Text = string.Empty;
     }
 
     private sealed record ChoiceRow(string? Id, string Label);

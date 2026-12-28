@@ -951,10 +951,13 @@ public sealed record NativeNoteListPresentation(
             "Uploading" => "上次上传在完成前中断，可重试续传。",
             _ => string.Empty,
         };
-        return binding is { Phase: "Failed", UploadCorrelationId: { Length: > 0 } id }
-            ? $"{text} · 关联编号 {id}"
-            : text;
+        return text;
     }
+
+    public static string DescribeUploadDiagnostics(LocalNoteCloudBinding? binding)
+        => binding is { UploadCorrelationId: { Length: > 0 } id }
+            ? $"上传关联编号：{id}"
+            : string.Empty;
 
     private static bool IsUnresolved(NoteProcessingChainState state)
         => state is NoteProcessingChainState.NeedsAttention
