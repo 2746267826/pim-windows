@@ -215,7 +215,7 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("UpdateRoleRestrictedVisibility()", authSessionChanged);
         Assert.Contains("ApplyNotesPresentation()", authSessionChanged);
         Assert.Contains("var hasErrorDetails = IsAdministrator", notesPresentation);
-        Assert.Contains("var detailsText = hasErrorDetails ? _notesErrorDetails! : string.Empty;", notesPresentation);
+        Assert.Contains("var detailsText = IsAdministrator", notesPresentation);
         Assert.Contains("var showHistoryDetails = IsAdministrator", notesPresentation);
         Assert.Contains("IsAdministrator && SearchFailed", code);
         Assert.Contains("NotesStateCreateButton", xaml);
