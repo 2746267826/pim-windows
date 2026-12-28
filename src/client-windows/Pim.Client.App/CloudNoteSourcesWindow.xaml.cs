@@ -11,7 +11,7 @@ namespace Pim.Client.App;
 public partial class CloudNoteSourcesWindow : Window
 {
     private readonly CloudNoteMaterialService _cloud;
-    private readonly AuthService _auth;
+    private readonly AuthService? _auth;
     private readonly NativeNoteOperationCoordinator? _operations;
     private readonly CloudNoteSourceActionState _actions = new();
     private readonly CancellationTokenSource _authorizationLost = new();
@@ -20,12 +20,17 @@ public partial class CloudNoteSourcesWindow : Window
     private long _refreshGeneration;
     private bool _closed;
 
+    private bool IsAdministrator => _auth?.IsAdministrator == true;
+
     public CloudNoteSourcesWindow()
     {
-        _auth = App.Services.GetRequiredService<AuthService>();
+        _auth = App.Services.GetService<AuthService>();
         InitializeComponent();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
-        _auth.SessionChanged += OnAuthSessionChanged;
+        if (_auth is not null)
+        {
+            _auth.SessionChanged += OnAuthSessionChanged;
+        }
     }
 
     internal CloudNoteSourcesWindow(NativeNoteOperationCoordinator operations)
@@ -38,7 +43,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        if (!_auth.IsAdministrator)
+        if (!IsAdministrator)
         {
             Close();
             return;
@@ -52,7 +57,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private async Task RefreshThroughBarrierAsync()
     {
-        if (!_auth.IsAdministrator)
+        if (!IsAdministrator)
         {
             Close();
             return;
@@ -87,7 +92,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private async Task RefreshAsync()
     {
-        if (!_auth.IsAdministrator)
+        if (!IsAdministrator)
         {
             return;
         }
@@ -165,7 +170,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private async void OnRestore(object sender, RoutedEventArgs e)
     {
-        if (!_auth.IsAdministrator)
+        if (!IsAdministrator)
         {
             Close();
             return;
@@ -240,7 +245,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private async Task<bool> RestoreAsync(Guid versionId)
     {
-        if (!_auth.IsAdministrator)
+        if (!IsAdministrator)
         {
             return false;
         }
@@ -254,7 +259,7 @@ public partial class CloudNoteSourcesWindow : Window
                 cancellationToken: _authorizationLost.Token,
                 expectedAccountScope: _loadedScope,
                 expectedAccountGeneration: _loadedAccountGeneration);
-            if (!_auth.IsAdministrator)
+            if (!IsAdministrator)
             {
                 return false;
             }
@@ -265,7 +270,7 @@ public partial class CloudNoteSourcesWindow : Window
         }
         catch (Exception ex)
         {
-            if (!_auth.IsAdministrator)
+            if (!IsAdministrator)
             {
                 return false;
             }
@@ -283,7 +288,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private void SelectCurrent()
     {
-        if (!_auth.IsAdministrator)
+        if (!IsAdministrator)
         {
             Close();
             return;
@@ -355,7 +360,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private bool TryBeginAction(CloudNoteSourceAction action, string busyMessage)
     {
-        if (_closed || !_auth.IsAdministrator || !_actions.TryBegin(action))
+        if (_closed || !IsAdministrator || !_actions.TryBegin(action))
         {
             if (!_closed)
             {
@@ -379,7 +384,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (!_actions.IsRestoring || !_auth.IsAdministrator)
+        if (!_actions.IsRestoring || !IsAdministrator)
         {
             return;
         }
@@ -391,19 +396,22 @@ public partial class CloudNoteSourcesWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _closed = true;
-        _auth.SessionChanged -= OnAuthSessionChanged;
+        if (_auth is not null)
+        {
+            _auth.SessionChanged -= OnAuthSessionChanged;
+        }
     }
 
     private void OnAuthSessionChanged()
     {
-        if (_closed || _auth.IsAdministrator || Dispatcher.HasShutdownStarted)
+        if (_closed || IsAdministrator || Dispatcher.HasShutdownStarted)
         {
             return;
         }
 
         void CloseIfUnauthorized()
         {
-            if (_closed || _auth.IsAdministrator)
+            if (_closed || IsAdministrator)
             {
                 return;
             }
@@ -428,7 +436,7 @@ public partial class CloudNoteSourcesWindow : Window
     }
 
     private bool IsLoadedScopeCurrent()
-        => _auth.IsAdministrator
+        => IsAdministrator
             && _loadedScope is { } loadedScope
             && _loadedAccountGeneration == _cloud.AccountGeneration
             && Equals(loadedScope, _cloud.CurrentAccountScope);

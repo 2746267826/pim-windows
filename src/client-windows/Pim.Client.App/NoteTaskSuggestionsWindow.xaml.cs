@@ -21,7 +21,7 @@ public partial class NoteTaskSuggestionsWindow : Window
     private readonly NoteTaskSuggestionService _service;
     private readonly CloudNoteMaterialService _cloud;
     private readonly ApiClient _api;
-    private readonly AuthService _auth;
+    private readonly AuthService? _auth;
     private readonly NoteTaskSuggestionUiState _uiState = new();
     private readonly ObservableCollection<SuggestionRow> _suggestions = [];
     private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(2) };
@@ -51,7 +51,7 @@ public partial class NoteTaskSuggestionsWindow : Window
         NoteDerivedVersionDto version,
         NoteTaskSuggestionOperationFence operationFence)
     {
-        _auth = App.Services.GetRequiredService<AuthService>();
+        _auth = App.Services.GetService<AuthService>();
         InitializeComponent();
         _noteId = noteId;
         _artifact = artifact ?? throw new ArgumentNullException(nameof(artifact));
@@ -62,7 +62,10 @@ public partial class NoteTaskSuggestionsWindow : Window
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
         _api = App.Services.GetRequiredService<ApiClient>();
         _api.ExternalScopeChanged += OnExternalScopeChanged;
-        _auth.SessionChanged += OnAuthSessionChanged;
+        if (_auth is not null)
+        {
+            _auth.SessionChanged += OnAuthSessionChanged;
+        }
         SuggestionsList.ItemsSource = _suggestions;
         PriorityBox.ItemsSource = Enumerable.Range(1, 9).ToArray();
         _pollTimer.Tick += OnPollTick;
@@ -1399,7 +1402,10 @@ public partial class NoteTaskSuggestionsWindow : Window
         _pollTimer.Stop();
         _draftSaveTimer.Stop();
         _api.ExternalScopeChanged -= OnExternalScopeChanged;
-        _auth.SessionChanged -= OnAuthSessionChanged;
+        if (_auth is not null)
+        {
+            _auth.SessionChanged -= OnAuthSessionChanged;
+        }
     }
 
     private void OnAuthSessionChanged()
@@ -1420,7 +1426,7 @@ public partial class NoteTaskSuggestionsWindow : Window
 
     private void UpdateSourceDiagnosticsVisibility()
     {
-        if (_auth.IsAdministrator)
+        if (_auth?.IsAdministrator == true)
         {
             SourceIdentityText.Text = $"笔记 ID：{_noteId:D} · 版本 ID：{_source.VersionId:D} · 类型：{_version.Kind}";
             SourceHashText.Text = $"正文 SHA-256：{_source.ContentSha256}\n输入 SHA-256：{_source.InputSha256} · 清单 SHA-256：{_source.ManifestSha256}";

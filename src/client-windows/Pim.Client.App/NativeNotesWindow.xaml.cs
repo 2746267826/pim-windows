@@ -39,7 +39,7 @@ public partial class NativeNotesWindow : Window
     private readonly WindowsRecordingService _recording;
     private readonly CloudNoteMaterialService _cloud;
     private readonly ApiClient _api;
-    private readonly AuthService _auth;
+    private readonly AuthService? _auth;
     private Button? _storageManagementButton;
     private readonly ObservableCollection<NativeNoteListRow> _notes = [];
     private readonly ObservableCollection<ServerSearchResultRow> _serverSearchRows = [];
@@ -454,7 +454,7 @@ public partial class NativeNotesWindow : Window
         Func<string, string, MessageBoxImage, bool>? confirm,
         ApiClient? api = null)
     {
-        _auth = App.Services.GetRequiredService<AuthService>();
+        _auth = App.Services.GetService<AuthService>();
         InitializeComponent();
         _confirm = confirm ?? ((text, title, image) =>
             MessageBox.Show(this, text, title, MessageBoxButton.YesNo, image) == MessageBoxResult.Yes);
@@ -479,7 +479,10 @@ public partial class NativeNotesWindow : Window
         _recording.StateChanged += OnRecordingStateChanged;
         _api.ExternalScopeChanged += OnExternalScopeChanged;
         _cloud.UploadStateChanged += OnCloudUploadStateChanged;
-        _auth.SessionChanged += OnAuthSessionChanged;
+        if (_auth is not null)
+        {
+            _auth.SessionChanged += OnAuthSessionChanged;
+        }
         Keyboard.AddGotKeyboardFocusHandler(this, OnKeyboardFocusChanged);
         DocumentFlowPanel.SizeChanged += (_, _) => ApplyInlineHandwritingPreviewSizes();
         DocumentFlowPanel.AddHandler(
@@ -6309,13 +6312,23 @@ public partial class NativeNotesWindow : Window
         return null;
     }
 
-    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject parent)
+    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject? parent)
         where T : DependencyObject
     {
+        if (parent is null)
+        {
+            yield break;
+        }
+
         var count = VisualTreeHelper.GetChildrenCount(parent);
         for (var index = 0; index < count; index++)
         {
             var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is null)
+            {
+                continue;
+            }
+
             if (child is T match)
             {
                 yield return match;
@@ -7843,9 +7856,10 @@ public partial class NativeNotesWindow : Window
                 return false;
             }
 
-            var auth = App.Services.GetRequiredService<AuthService>();
+            var auth = _auth;
             var accountScope = _cloud.CurrentAccountScope;
-            if (!auth.IsAuthenticated
+            if (auth is null
+                || !auth.IsAuthenticated
                 || !Guid.TryParse(auth.CurrentUserId, out var accountId)
                 || accountScope is null
                 || !string.Equals(accountScope.AccountId, accountId.ToString("D"), StringComparison.OrdinalIgnoreCase)
@@ -12034,7 +12048,10 @@ public partial class NativeNotesWindow : Window
         CancelNoteStatusLoading();
         CancelAllUploads();
         _cloud.UploadStateChanged -= OnCloudUploadStateChanged;
-        _auth.SessionChanged -= OnAuthSessionChanged;
+        if (_auth is not null)
+        {
+            _auth.SessionChanged -= OnAuthSessionChanged;
+        }
         NetworkChange.NetworkAvailabilityChanged -= OnOrganizationNetworkAvailabilityChanged;
         _api.ExternalScopeChanged -= OnExternalScopeChanged;
         _recording.StateChanged -= OnRecordingStateChanged;
@@ -12177,7 +12194,7 @@ public partial class NativeNotesWindow : Window
 
     private async void OnOpenCloudSources(object sender, RoutedEventArgs e)
     {
-        if (!_auth.IsAdministrator)
+        if (!IsAdministrator)
         {
             return;
         }
@@ -13295,8 +13312,8 @@ public partial class NativeNotesWindow : Window
         _noticeRetry = retry;
         EditorNoticeText.Text = message;
         RetryNoticeButton.Visibility = retry is null ? Visibility.Collapsed : Visibility.Visible;
-        NoticeDetailsText.Text = _auth.IsAdministrator ? details ?? string.Empty : string.Empty;
-        NoticeDetailsExpander.Visibility = _auth.IsAdministrator && !string.IsNullOrWhiteSpace(details)
+        NoticeDetailsText.Text = IsAdministrator ? details ?? string.Empty : string.Empty;
+        NoticeDetailsExpander.Visibility = IsAdministrator && !string.IsNullOrWhiteSpace(details)
             ? Visibility.Visible
             : Visibility.Collapsed;
         NoticeDetailsExpander.IsExpanded = false;
@@ -13338,7 +13355,7 @@ public partial class NativeNotesWindow : Window
 
     private void UpdateRoleRestrictedVisibility()
     {
-        var isAdministrator = _auth.IsAdministrator;
+        var isAdministrator = _auth?.IsAdministrator == true;
         ServerDirectoryButton.Visibility = isAdministrator
             ? Visibility.Visible
             : Visibility.Collapsed;
