@@ -231,6 +231,8 @@ public partial class StorageCacheWindow : Window
 
         // Remove previously rendered administrator details before the new session is read.
         RetainedItemsList.ItemsSource = Array.Empty<StorageRetentionRow>();
+        StatusText.Text = string.Empty;
+        CacheResultText.Text = string.Empty;
         _ = RefreshAsync();
     }
 

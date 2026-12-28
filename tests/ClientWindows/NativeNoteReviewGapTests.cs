@@ -248,6 +248,8 @@ public sealed class NativeNoteReviewGapTests
         var uploadHistory = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.UploadHistory.cs");
         var presentation = Read("src", "client-windows", "Pim.Client.Core", "Services", "Notes", "NativeNoteListPresentation.cs");
         var refresh = MethodBody(notesCode, "RefreshCloudVersionsAsync");
+        var storageCode = Read("src", "client-windows", "Pim.Client.App", "StorageCacheWindow.xaml.cs");
+        var storageRoleRefresh = MethodBody(storageCode, "RefreshForCurrentRole");
 
         Assert.Contains("GetService<AuthService>()", notesCode);
         Assert.Contains("private bool IsAdministrator => _auth?.IsAdministrator == true;", notesCode);
@@ -268,6 +270,9 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("NoteUploadHistoryList.ItemsSource = null", MethodBody(uploadHistory, "RefreshOpenUploadHistory"));
         Assert.DoesNotContain("UploadCorrelationId", MethodBody(presentation, "DescribeUploadError"));
         Assert.Contains("本机清理核对未完成", refresh);
+        Assert.Contains("RetainedItemsList.ItemsSource = Array.Empty<StorageRetentionRow>()", storageRoleRefresh);
+        Assert.Contains("StatusText.Text = string.Empty", storageRoleRefresh);
+        Assert.Contains("CacheResultText.Text = string.Empty", storageRoleRefresh);
     }
 
     private static string Read(params string[] parts)
