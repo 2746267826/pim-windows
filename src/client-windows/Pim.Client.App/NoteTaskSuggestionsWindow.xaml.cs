@@ -51,6 +51,7 @@ public partial class NoteTaskSuggestionsWindow : Window
         NoteDerivedVersionDto version,
         NoteTaskSuggestionOperationFence operationFence)
     {
+        _auth = App.Services.GetRequiredService<AuthService>();
         InitializeComponent();
         _noteId = noteId;
         _artifact = artifact ?? throw new ArgumentNullException(nameof(artifact));
@@ -60,7 +61,6 @@ public partial class NoteTaskSuggestionsWindow : Window
         _service = App.Services.GetRequiredService<NoteTaskSuggestionService>();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
         _api = App.Services.GetRequiredService<ApiClient>();
-        _auth = App.Services.GetRequiredService<AuthService>();
         _api.ExternalScopeChanged += OnExternalScopeChanged;
         _auth.SessionChanged += OnAuthSessionChanged;
         SuggestionsList.ItemsSource = _suggestions;

@@ -22,9 +22,9 @@ public partial class CloudNoteSourcesWindow : Window
 
     public CloudNoteSourcesWindow()
     {
+        _auth = App.Services.GetRequiredService<AuthService>();
         InitializeComponent();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
-        _auth = App.Services.GetRequiredService<AuthService>();
         _auth.SessionChanged += OnAuthSessionChanged;
     }
 

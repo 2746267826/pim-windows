@@ -454,6 +454,7 @@ public partial class NativeNotesWindow : Window
         Func<string, string, MessageBoxImage, bool>? confirm,
         ApiClient? api = null)
     {
+        _auth = App.Services.GetRequiredService<AuthService>();
         InitializeComponent();
         _confirm = confirm ?? ((text, title, image) =>
             MessageBox.Show(this, text, title, MessageBoxButton.YesNo, image) == MessageBoxResult.Yes);
@@ -465,7 +466,6 @@ public partial class NativeNotesWindow : Window
         _recording = recording;
         _cloud = cloud;
         _api = api ?? App.Services.GetRequiredService<ApiClient>();
-        _auth = App.Services.GetRequiredService<AuthService>();
         _searchFailures = new NoteSearchFailureLog(
             Path.Combine(_store.Root, "search-failures.jsonl"));
         _transcriptPlaybackTimer.Tick += OnTranscriptPlaybackTimerTick;
