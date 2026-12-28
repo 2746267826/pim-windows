@@ -122,13 +122,10 @@ def windows_operations(root):
             result.append({"apiClient": method[1], "method": verb, "path": route})
     if unused := catalog.keys() - used_names:
         raise ContractError(f"Unused Windows request declarations: {sorted(unused)}")
-    shell = root / "src/client-shell-windows/Pim.Shell.App/ShellWindow.xaml.cs"
-    entry = re.search(r'GetFromJsonAsync<\w+>\(\$"[^"\n]*(/api/client/shell/[^"\n]+)"', source_text(shell))
-    if not entry or not any(op["method"] == "GET" and op["path"] == entry[1] for op in result):
-        raise ContractError("The Windows shell update must use the declared GET endpoint")
-    entry = re.search(r'GetAsync\(new Uri\(\$"[^"\n]*(/health)"', source_text(shell.with_name("ServerHealthClient.cs")))
+    status = root / "src/client-windows/Pim.Client.App/StatusWindow.xaml.cs"
+    entry = re.search(r'["\'](/health)["\']', source_text(status))
     if not entry:
-        raise ContractError("Cannot find the Windows shell health request")
+        raise ContractError("Cannot find the native Windows health request")
     result.append({"method": "GET", "path": entry[1], "raw": True})
     return result
 

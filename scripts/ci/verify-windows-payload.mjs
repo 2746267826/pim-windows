@@ -2,11 +2,10 @@
 /**
  * Verify the daemon-only Windows payload before it is zipped or handed to Inno Setup.
  *
- * The unified installer used to publish Pim.Shell.App into the same directory as the
- * daemon. That made the retired shell, and its WebView2-only dependencies, part of both
- * pim-windows-v*.zip and PIM-Setup-*.exe even when the installer tried to exclude the
- * shell executable. This checker treats the staged directory and the produced ZIP as
- * two independently verified manifests.
+ * The staged Windows payload and produced ZIP must contain only the native client and
+ * its declared supporting components. This checker treats the staged directory and
+ * produced ZIP as two independently verified manifests and rejects retired shell or
+ * WebView2 payloads if they reappear.
  *
  * Usage:
  *   node scripts/ci/verify-windows-payload.mjs --dir src/client-windows/publish \

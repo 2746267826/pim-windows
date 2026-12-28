@@ -194,7 +194,7 @@ test('Windows app pins Opus packages and publishes their license notices', () =>
   assert.ok(project.includes('CopyToPublishDirectory="PreserveNewest"'))
 })
 
-test('installer excludes and deletes retired shell and WebView2 payloads', () => {
+test('installer excludes retired shell payload and removes upgrade leftovers', () => {
   const installer = readFileSync(
     fileURLToPath(new URL('../../installer/pim-setup.iss', import.meta.url)),
     'utf8',

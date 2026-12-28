@@ -62,17 +62,6 @@ jobs:
       extension_repo: ''
       extension_ref: ''
 
-  build-shell-windows:
-    needs: [resolve-version]
-    uses: ./.github/workflows/build-shell-windows.yml
-    with:
-      version: ${{ needs.resolve-version.outputs.version }}
-      display_version: ${{ needs.resolve-version.outputs.display_version }}
-      version_code: ${{ needs.resolve-version.outputs.version_code }}
-      artifact_slug: ${{ needs.resolve-version.outputs.artifact_slug }}
-      assembly_version: ${{ needs.resolve-version.outputs.assembly_version }}
-      git_sha_short: ${{ needs.resolve-version.outputs.git_sha_short }}
-
   build-browser-extension:
     needs: [resolve-version]
     uses: ./.github/workflows/build-browser-extension.yml
@@ -333,7 +322,7 @@ jobs:
 
   gate:
     name: CI Gate
-    needs: [resolve-version, build-windows, build-shell-windows, build-browser-extension, build-browser-extension-firefox, test-client-core, test-client-app, contract-freshness, contract-generated, release-assets, browser-extension-lint, pr-metadata, codeql]
+    needs: [resolve-version, build-windows, build-browser-extension, build-browser-extension-firefox, test-client-core, test-client-app, contract-freshness, contract-generated, release-assets, browser-extension-lint, pr-metadata, codeql]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -351,7 +340,6 @@ jobs:
         env:
           R_RESOLVE: ${{ needs.resolve-version.result }}
           R_WINDOWS: ${{ needs.build-windows.result }}
-          R_SHELL: ${{ needs.build-shell-windows.result }}
           R_EXT_CHROME: ${{ needs.build-browser-extension.result }}
           R_EXT_FIREFOX: ${{ needs.build-browser-extension-firefox.result }}
           R_TEST_CORE: ${{ needs.test-client-core.result }}
@@ -377,7 +365,6 @@ jobs:
           }
           check "resolve-version" "$R_RESOLVE"
           check "build-windows" "$R_WINDOWS"
-          check "build-shell-windows" "$R_SHELL"
           check "build-browser-extension" "$R_EXT_CHROME"
           check "build-browser-extension-firefox" "$R_EXT_FIREFOX"
           check "test-client-core" "$R_TEST_CORE"
@@ -397,7 +384,7 @@ jobs:
           echo ""
           echo "CI Gate 通过：所有必需 job 均成功。"
 
-  # 发版：打 tag 时发布客户端/壳/安装器 + version.json。
+  # 发版：发布 Windows 客户端、安装器与 version.json。
   # version.json 是客户端更新检查的数据源，读取用 release 的稳定直链：
   #   https://github.com/<owner>/<repo>/releases/latest/download/version.json
   release:
@@ -411,7 +398,7 @@ jobs:
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'skipped') &&
       !contains(needs.*.result, 'cancelled')
-    needs: [resolve-version, contract-freshness, build-windows, build-shell-windows, build-browser-extension, build-browser-extension-firefox, test-client-core, test-client-app, release-assets, browser-extension-lint, pr-metadata, codeql, gate]
+    needs: [resolve-version, contract-freshness, build-windows, build-browser-extension, build-browser-extension-firefox, test-client-core, test-client-app, release-assets, browser-extension-lint, pr-metadata, codeql, gate]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -461,7 +448,6 @@ jobs:
             echo "| 资产 | 说明 |"
             echo "| --- | --- |"
             echo "| pim-windows-v${{ needs.resolve-version.outputs.version }}.zip | Windows 守护程序 |"
-            echo "| pim-shell-windows-v${{ needs.resolve-version.outputs.version }}.zip | Windows 壳 |"
             echo "| PIM-Setup-v${{ needs.resolve-version.outputs.version }}.exe | 安装器（若有） |"
             echo "| version.json | 更新检查数据源 |"
             echo ""
