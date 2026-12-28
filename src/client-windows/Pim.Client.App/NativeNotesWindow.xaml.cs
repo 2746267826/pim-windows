@@ -786,15 +786,18 @@ public partial class NativeNotesWindow : Window
         catch (Exception ex)
         {
             var message = CloudNoteErrorMessage.Describe(ex);
+            CloudDiagnosticsText.Text = string.Empty;
             if (ex is NoteApiResponseException response)
             {
                 Services.Logger.Warn($"Native note upload failed: note={noteId:D} version={versionId:D} "
                     + $"http={(int)response.StatusCode!.Value} code={response.Code} correlationId={response.CorrelationId}");
-                if (response.CorrelationId is { } id)
+                if (response.CorrelationId is { Length: > 0 } id)
                 {
-                    message += $" · 关联编号 {id}";
+                    CloudDiagnosticsText.Text = $"上传关联编号：{id}";
                 }
             }
+
+            UpdateRoleRestrictedVisibility();
             CloudStatusText.Text = $"云端上传未完成；本机内容未修改。{message}";
         }
         finally
@@ -12649,7 +12652,7 @@ public partial class NativeNotesWindow : Window
                     catch (Exception ex)
                     {
                         cleanupWarning = true;
-                        CloudStatusText.Text = "已保留此设备的改动。本机原件仍保留，清理核对失败：" + ex.Message;
+                        CloudStatusText.Text = "已保留此设备的改动。本机原件仍保留，清理核对失败，请稍后重试。";
                     }
 
                     await RefreshCloudVersionsAsync(showErrors: false);
