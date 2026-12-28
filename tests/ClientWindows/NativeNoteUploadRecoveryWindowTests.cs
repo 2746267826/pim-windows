@@ -147,7 +147,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                         .Where(text => text.IsVisible).Select(text => text.Text).ToArray();
                     Assert.Contains(target.Title, displayed);
                     Assert.Contains(displayed, text => text.Contains("网络不可达", StringComparison.Ordinal));
-                    Assert.Contains(displayed, text => text.Contains(fixedVersion.ToString("N")[..8], StringComparison.Ordinal));
+                    Assert.DoesNotContain(displayed, text => text.Contains(fixedVersion.ToString("N")[..8], StringComparison.Ordinal));
                 }
                 finally
                 {
@@ -506,7 +506,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     await WaitForAsync(
                         reopened,
                         () => CloudStatus(reopened).Contains(
-                            $"已上传并完成固定版本 {fixedVersionId.ToString("D")[..8]}。",
+                            "内容已上传并同步。",
                             StringComparison.Ordinal),
                         "重开后的重试成功提示");
                     await WaitForAsync(
@@ -519,7 +519,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                               && row.UploadRetryVisibility == Visibility.Collapsed,
                         "重开后的重试成功");
                     Assert.Contains(
-                        $"已上传并完成固定版本 {fixedVersionId.ToString("D")[..8]}。",
+                        "内容已上传并同步。",
                         CloudStatus(reopened),
                         StringComparison.Ordinal);
                     var begin = Assert.Single(reopenedHandler.Begins);
@@ -833,7 +833,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         var status = CloudStatus(window);
         Assert.Contains("HTTP 503", status, StringComparison.Ordinal);
         Assert.True(
-            status.Contains("云端上传未完成；本机固定版本未修改。", StringComparison.Ordinal)
+            status.Contains("云端上传未完成；本机内容未修改。", StringComparison.Ordinal)
             || status.Contains("上次上传失败", StringComparison.Ordinal),
             $"失败状态没有给出可核对的文案：{status}");
     }

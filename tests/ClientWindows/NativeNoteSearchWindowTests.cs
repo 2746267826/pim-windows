@@ -2163,7 +2163,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 {
                     window.Show();
                     var saveState = Assert.IsType<TextBlock>(window.FindName("SaveStateText"));
-                    await WaitForAsync(window, () => saveState.Text == "已加载固定版本", "首次打开本机笔记");
+                    await WaitForAsync(window, () => saveState.Text == "已加载笔记内容", "首次打开本机笔记");
                     var searchPanel = Assert.IsType<Expander>(window.FindName("ServerSearchExpander"));
                     if (!searchPanel.IsVisible)
                     {

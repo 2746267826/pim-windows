@@ -1139,7 +1139,7 @@ public sealed class NativeNoteIsolatedApiWindowTests(WpfApplicationFixture wpf, 
         {
             await window.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ApplicationIdle);
             // Opening the first note finishes asynchronously and may collapse the narrow library.
-            if (!list.IsVisible && saveState.Text == "已加载固定版本")
+            if (!list.IsVisible && saveState.Text == "已加载笔记内容")
             {
                 libraryToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 window.UpdateLayout();
