@@ -13353,6 +13353,8 @@ public partial class NativeNotesWindow : Window
         }));
     }
 
+    private bool IsAdministrator => _auth?.IsAdministrator == true;
+
     private void UpdateRoleRestrictedVisibility()
     {
         var isAdministrator = _auth?.IsAdministrator == true;

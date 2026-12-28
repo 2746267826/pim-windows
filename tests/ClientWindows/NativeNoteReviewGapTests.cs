@@ -202,7 +202,9 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("Logger.Error", showFailure);
         Assert.Contains("retry", showFailure);
         Assert.Contains("NoticeDetailsExpander", xaml);
-        Assert.Contains("_auth.IsAdministrator", showNotice);
+        Assert.Contains("IsAdministrator ? details ?? string.Empty : string.Empty", showNotice);
+        Assert.Contains("NoticeDetailsExpander.Visibility = IsAdministrator &&", showNotice);
+        Assert.Contains("private bool IsAdministrator => _auth?.IsAdministrator == true;", code);
         Assert.Contains("ServerDirectoryButton", roleVisibility);
         Assert.Contains("CloudDiagnosticsExpander", roleVisibility);
         Assert.Contains("NotesStateCreateButton", xaml);
@@ -247,15 +249,20 @@ public sealed class NativeNoteReviewGapTests
         var presentation = Read("src", "client-windows", "Pim.Client.Core", "Services", "Notes", "NativeNoteListPresentation.cs");
         var refresh = MethodBody(notesCode, "RefreshCloudVersionsAsync");
 
-        Assert.Contains("if (!_auth.IsAdministrator)", MethodBody(notesCode, "OnOpenCloudSources"));
+        Assert.Contains("GetService<AuthService>()", notesCode);
+        Assert.Contains("private bool IsAdministrator => _auth?.IsAdministrator == true;", notesCode);
+        Assert.Contains("if (!IsAdministrator)", MethodBody(notesCode, "OnOpenCloudSources"));
         Assert.Contains("ServerDirectoryButton", notesXaml);
         Assert.Contains("Visibility", notesXaml);
-        Assert.Contains("if (!_auth.IsAdministrator)", MethodBody(cloudCode, "OnRestore"));
-        Assert.Contains("if (!_auth.IsAdministrator)", MethodBody(cloudCode, "SelectCurrent"));
+        Assert.Contains("GetService<AuthService>()", cloudCode);
+        Assert.Contains("private bool IsAdministrator => _auth?.IsAdministrator == true;", cloudCode);
+        Assert.Contains("if (!IsAdministrator)", MethodBody(cloudCode, "OnRestore"));
+        Assert.Contains("if (!IsAdministrator)", MethodBody(cloudCode, "SelectCurrent"));
         Assert.Contains("cancellationToken: _authorizationLost.Token", MethodBody(cloudCode, "RestoreAsync"));
         Assert.Contains("_authorizationLost.Cancel()", MethodBody(cloudCode, "OnAuthSessionChanged"));
         Assert.Contains("SourceDiagnosticsExpander", suggestionsXaml);
-        Assert.Contains("_auth.IsAdministrator", suggestionsCode);
+        Assert.Contains("GetService<AuthService>()", suggestionsCode);
+        Assert.Contains("if (_auth?.IsAdministrator == true)", suggestionsCode);
         Assert.Contains("DescribeUploadDiagnostics", uploadHistory);
         Assert.Contains("无标题笔记", uploadHistory);
         Assert.Contains("NoteUploadHistoryList.ItemsSource = null", MethodBody(uploadHistory, "RefreshOpenUploadHistory"));
