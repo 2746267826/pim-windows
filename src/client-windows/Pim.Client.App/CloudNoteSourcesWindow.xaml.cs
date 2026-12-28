@@ -24,7 +24,7 @@ public partial class CloudNoteSourcesWindow : Window
 
     public CloudNoteSourcesWindow()
     {
-        _auth = App.Services.GetService<AuthService>();
+        _auth = App.Services?.GetService<AuthService>();
         InitializeComponent();
         _cloud = App.Services.GetRequiredService<CloudNoteMaterialService>();
         if (_auth is not null)

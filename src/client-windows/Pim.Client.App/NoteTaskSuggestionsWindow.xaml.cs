@@ -51,7 +51,7 @@ public partial class NoteTaskSuggestionsWindow : Window
         NoteDerivedVersionDto version,
         NoteTaskSuggestionOperationFence operationFence)
     {
-        _auth = App.Services.GetService<AuthService>();
+        _auth = App.Services?.GetService<AuthService>();
         InitializeComponent();
         _noteId = noteId;
         _artifact = artifact ?? throw new ArgumentNullException(nameof(artifact));

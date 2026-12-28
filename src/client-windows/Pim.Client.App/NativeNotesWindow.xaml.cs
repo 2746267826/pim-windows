@@ -454,7 +454,7 @@ public partial class NativeNotesWindow : Window
         Func<string, string, MessageBoxImage, bool>? confirm,
         ApiClient? api = null)
     {
-        _auth = App.Services.GetService<AuthService>();
+        _auth = App.Services?.GetService<AuthService>();
         InitializeComponent();
         _confirm = confirm ?? ((text, title, image) =>
             MessageBox.Show(this, text, title, MessageBoxButton.YesNo, image) == MessageBoxResult.Yes);

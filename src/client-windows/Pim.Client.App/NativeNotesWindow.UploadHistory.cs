@@ -104,7 +104,7 @@ public partial class NativeNotesWindow
                         $"最近同步 {binding.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm}",
                         NativeNoteListPresentation.DescribeUploadRecordStatus(binding, active),
                         NativeNoteListPresentation.DescribeUploadError(binding, active),
-                        _auth.IsAdministrator
+                        _auth?.IsAdministrator == true
                             ? NativeNoteListPresentation.DescribeUploadDiagnostics(binding)
                             : string.Empty);
                 })

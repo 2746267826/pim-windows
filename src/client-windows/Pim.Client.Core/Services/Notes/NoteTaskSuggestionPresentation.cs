@@ -23,8 +23,8 @@ public static class NoteTaskSuggestionPresentation
             return StatusLabel(suggestion);
 
         return suggestion.Kind == NoteTaskSuggestionKindDto.Event
-            ? $"日程已创建并完成服务器核实 · 事件 {suggestion.EventId}"
-            : $"任务已创建并完成服务器核实 · 任务 {suggestion.TaskId}";
+            ? "日程已创建并完成服务器核实。"
+            : "任务已创建并完成服务器核实。";
     }
 
     public static string Detail(NoteTaskSuggestionDto suggestion)
@@ -41,19 +41,8 @@ public static class NoteTaskSuggestionPresentation
                 suggestion.Start,
                 suggestion.End,
                 suggestion.TimeZoneId));
-            if (suggestion.Status == NoteTaskSuggestionStatusDto.Confirmed
-                && !string.IsNullOrWhiteSpace(suggestion.EventId))
-            {
-                parts.Add($"事件 {suggestion.EventId}");
-            }
-        }
-        else if (suggestion.Status == NoteTaskSuggestionStatusDto.Confirmed
-                 && !string.IsNullOrWhiteSpace(suggestion.TaskId))
-        {
-            parts.Add($"任务 {suggestion.TaskId}");
         }
 
-        parts.Add($"修订 {suggestion.Revision[..Math.Min(8, suggestion.Revision.Length)]}");
         return string.Join(" · ", parts);
     }
 }

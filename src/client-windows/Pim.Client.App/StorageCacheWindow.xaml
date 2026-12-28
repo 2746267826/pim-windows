@@ -33,7 +33,7 @@
                        FontSize="26" FontWeight="SemiBold"
                        Foreground="{StaticResource PimTextBrush}" />
             <TextBlock Margin="0,6,0,0" TextWrapping="Wrap"
-                       Text="完整上传回执到达后，自动清理对应内容和材料的本机副本。待上传、回执未知、录音活动、共享引用和导出／播放占用都会保留原件。自动清理只删除本机副本，服务器副本继续保留。 / Automatic cleanup removes only local copies after a complete Uploaded or Conflict receipt. Pending, unknown, recording, shared and in-use material stays protected."
+                       Text="同步确认完成且本机材料不再被使用后，可自动清理本机副本。尚未完成同步、正在录音、被其他内容引用或仍在使用的材料会暂时保留。自动清理只删除本机副本，服务器副本继续保留。 / Automatic cleanup removes local copies after synchronization is confirmed and the material is no longer in use. Pending, recording, referenced, and active material stays on this device."
                        Foreground="{StaticResource PimMutedTextBrush}" />
         </StackPanel>
 

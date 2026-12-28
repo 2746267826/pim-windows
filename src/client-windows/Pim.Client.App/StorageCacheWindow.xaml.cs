@@ -17,7 +17,7 @@ public partial class StorageCacheWindow : Window
     public StorageCacheWindow()
         : this(
             App.Services.GetRequiredService<LocalStorageCacheService>(),
-            App.Services.GetService<AuthService>())
+            App.Services?.GetService<AuthService>())
     {
     }
 
@@ -54,7 +54,7 @@ public partial class StorageCacheWindow : Window
             await _service.SetAutomaticCleanupAsync(AutomaticCleanupCheck.IsChecked == true);
             StatusText.Text = AutomaticCleanupCheck.IsChecked == true
                 ? "自动清理已开启 / Automatic cleanup is on."
-                : "自动清理已关闭；完整回执到达后仍保留本机原件 / Automatic cleanup is off; originals are retained.";
+                : "自动清理已关闭；本机原件会继续保留 / Automatic cleanup is off; originals are retained.";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -108,7 +108,7 @@ public partial class StorageCacheWindow : Window
                 : "已检查 " + snapshot.RetainedItems.Count + " 项保留内容。问题项：异常 " + snapshot.Failures.Count + " 条。";
             StatusText.Text = settings.ResetToSafeDefaults
                 ? "存储设置不可读，已安全关闭自动清理。原件仍完整保留，请重新开启后再自动清理。 / Settings were unreadable, so automatic cleanup was safely turned off."
-                : "已检查本机存储状态。清理只作用于已取得完整回执且没有安全引用的材料。 / Local storage has been inspected.";
+                : "已检查本机存储状态。清理仅作用于同步已确认且不再被使用的材料。 / Local storage has been inspected.";
             if (snapshot.Failures.Count > 0)
             {
                 StatusText.Text += Environment.NewLine
@@ -192,14 +192,29 @@ public partial class StorageCacheWindow : Window
         var diagnostic = canViewDiagnostics
             ? "VersionId: " + item.VersionId.ToString("D")
                 + Environment.NewLine + "RelativePath: " + (item.RelativePath ?? "<none>")
+                + Environment.NewLine + "Reason: " + item.Reason
             : string.Empty;
         return new StorageRetentionRow(
             item.Name + " · " + item.Status + " · " + FormatBytes(item.SizeBytes)
                 + Environment.NewLine + retry
-                + Environment.NewLine + item.Reason,
+                + Environment.NewLine + DescribeUserReason(item.Reason),
             diagnostic,
             canViewDiagnostics ? Visibility.Visible : Visibility.Collapsed);
     }
+
+    private static string DescribeUserReason(string reason)
+        => reason switch
+        {
+            "录音仍在进行，原件保留。" => "录音仍在进行，原件暂时保留。",
+            "尚未收到 Uploaded 或 Conflict 完整回执，原件保留。" => "同步仍在核对，原件暂时保留。",
+            "完整回执已确认，但本机材料仍待清理。" => "同步确认已完成，本机原件暂时保留，可稍后重试。",
+            "本机材料受保护。" => "本机材料仍在使用或被引用，暂时保留。",
+            "录音仍在进行，正文和材料继续保留。" => "录音仍在进行，正文和材料暂时保留。",
+            "正文对应版本尚未收到完整回执，正文保留。" => "正文同步仍在核对，原稿暂时保留。",
+            "正文仍在本机索引中，清理状态待核对。" => "本机原稿状态正在核对，暂时保留。",
+            "正文清理受保护。" => "本机原稿仍在使用或被引用，暂时保留。",
+            _ => "本机材料暂时保留，可稍后重新检查。",
+        };
 
     internal sealed record StorageRetentionRow(
         string UserText,
