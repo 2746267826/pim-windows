@@ -10,13 +10,12 @@
 #
 # 产出：
 #   <out>/pim-windows-v<ver>.zip
-#   <out>/pim-shell-windows-v<ver>.zip
 #   <out>/PIM-Setup-v<ver>.exe          （存在安装器时）
 #   <out>/version.json                  （客户端更新检查的数据源）
 #
 # 退出码：0 = 成功；1 = 输入不合法 / 必需产物缺失 / 脚本内部错误；2 = 用法错误。
 #
-# 失败即失败：缺 windows / shell 产物时**不生成** version.json 并 exit 1，
+# 失败即失败：缺少 Windows 主程序产物时**不生成** version.json 并 exit 1，
 # 不允许“少一个资产也照样发版”。安装器缺失默认也失败，除非显式 --allow-missing-installer。
 set -euo pipefail
 
@@ -73,7 +72,6 @@ find_one() {
 }
 
 WINDOWS_SRC="$(find_one 'pim-windows-v*.zip' 'Windows 守护程序')"
-SHELL_SRC="$(find_one 'pim-shell-windows-v*.zip' 'Windows 壳')"
 SETUP_SRC=""
 SETUP_MATCHES="$(find "$DIST" -type f -name 'PIM-Setup-v*.exe' | sort)"
 if [[ -n "$SETUP_MATCHES" ]]; then
@@ -86,12 +84,10 @@ elif [[ "$ALLOW_MISSING_INSTALLER" != true ]]; then
 fi
 
 WINDOWS_ASSET="pim-windows-v${VERSION}.zip"
-SHELL_ASSET="pim-shell-windows-v${VERSION}.zip"
 SETUP_ASSET=""
 [[ -n "$SETUP_SRC" ]] && SETUP_ASSET="PIM-Setup-v${VERSION}.exe"
 
 cp "$WINDOWS_SRC" "$OUT/$WINDOWS_ASSET"
-cp "$SHELL_SRC" "$OUT/$SHELL_ASSET"
 [[ -n "$SETUP_SRC" ]] && cp "$SETUP_SRC" "$OUT/$SETUP_ASSET"
 
 BASE_URL="https://github.com/${REPOSITORY}/releases/download/${TAG}"
@@ -100,10 +96,9 @@ BASE_URL="https://github.com/${REPOSITORY}/releases/download/${TAG}"
 # 外面（前一行以 `}` 收尾）会报 `jq: error: syntax error, unexpected '+'`。
 jq -n \
   --arg v "$VERSION" --arg base "$BASE_URL" \
-  --arg w "$WINDOWS_ASSET" --arg s "$SHELL_ASSET" --arg setup "$SETUP_ASSET" \
+  --arg w "$WINDOWS_ASSET" --arg setup "$SETUP_ASSET" \
   '{version: $v, releasedAt: (now|todateiso8601),
-    assets: ({windows:      {version: $v, url: ($base + "/" + $w)},
-              shellWindows: {version: $v, url: ($base + "/" + $s)}}
+    assets: ({windows: {version: $v, url: ($base + "/" + $w)}}
              + (if $setup == "" then {} else {installer: {version: $v, url: ($base + "/" + $setup)}} end))}' \
   > "$OUT/version.json"
 
@@ -118,7 +113,6 @@ fi
   echo "tag:  $TAG"
   echo "资产:"
   echo "  $WINDOWS_ASSET"
-  echo "  $SHELL_ASSET"
   [[ -n "$SETUP_ASSET" ]] && echo "  $SETUP_ASSET"
   echo "  version.json"
 } >&2

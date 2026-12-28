@@ -34,7 +34,7 @@ OutputBaseFilename=PIM-Setup-v{#ArtifactSlug}
 Compression=lzma2/ultra64
 SolidCompression=yes
 CloseApplications=yes
-CloseApplicationsFilter=Pim.Client.App.exe,KeyStats.exe,Pim.Shell.App.exe
+CloseApplicationsFilter=Pim.Client.App.exe,KeyStats.exe
 UninstallDisplayIcon={app}\Pim.Client.App.exe
 SetupIconFile=..\src\client-windows\Pim.Client.App\app.ico
 UninstallDisplayName=PIM
@@ -53,19 +53,8 @@ Name: "chinese"; MessagesFile: "compiler:Default.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-; 统一安装包只承载守护程序；旧 Pim.Shell.App 及其 WebView2 专属载荷不得进入发布目录。
-; CloseApplications/KillPimProcesses 保留旧进程清理，确保覆盖安装能升级原位旧壳。
-Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "Pim.Shell.App.*,Microsoft.Web.WebView2.*,WebView2Loader.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
-
-[InstallDelete]
-; 覆盖安装时删除旧版开始菜单入口、旧壳文件和 WebView2 依赖；不触碰 Pim.Client.App 或 Web 兼容入口。
-Type: files; Name: "{group}\PIM Shell.lnk"
-Type: files; Name: "{app}\Pim.Shell.App.*"
-Type: files; Name: "{app}\Microsoft.Web.WebView2.*"
-Type: files; Name: "{app}\WebView2Loader.dll"
-Type: files; Name: "{app}\runtimes\win-x86\native\WebView2Loader.dll"
-Type: files; Name: "{app}\runtimes\win-x64\native\WebView2Loader.dll"
-Type: files; Name: "{app}\runtimes\win-arm64\native\WebView2Loader.dll"
+; 统一安装包承载主客户端及其内部辅助组件。
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
 ; 预创建 WER 崩溃转储目录，并赋予标准用户修改权限，避免非提权进程崩溃时 WER 无权限写入
@@ -225,11 +214,9 @@ begin
   // 先尝试优雅关闭 (不带 /F)，等待 3 秒后再强制
   Exec(ExpandConstant('{cmd}'), '/c taskkill /IM Pim.Client.App.exe /T 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{cmd}'), '/c taskkill /IM KeyStats.exe /T 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{cmd}'), '/c taskkill /IM Pim.Shell.App.exe /T 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(3000);
   Exec(ExpandConstant('{cmd}'), '/c taskkill /F /IM Pim.Client.App.exe /T 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{cmd}'), '/c taskkill /F /IM KeyStats.exe /T 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{cmd}'), '/c taskkill /F /IM Pim.Shell.App.exe /T 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(1000);
 end;
 
@@ -258,14 +245,6 @@ begin
       if Pos('KeyStats.exe', Lines[0]) > 0 then HasRunning := True;
     DeleteFile(CheckFile);
   end;
-  Exec(ExpandConstant('{cmd}'), '/c tasklist /FI "IMAGENAME eq Pim.Shell.App.exe" /FO CSV /NH > "' + CheckFile + '" 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if FileExists(CheckFile) then
-  begin
-    if LoadStringsFromFile(CheckFile, Lines) and (GetArrayLength(Lines) > 0) then
-      if Pos('Pim.Shell.App.exe', Lines[0]) > 0 then HasRunning := True;
-    DeleteFile(CheckFile);
-  end;
-
   if HasRunning then
   begin
     if MsgBox('检测到 PIM 相关程序正在运行，安装程序将先关闭它们以完成更新，是否继续？', mbConfirmation, MB_YESNO) = IDNO then

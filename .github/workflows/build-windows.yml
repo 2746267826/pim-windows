@@ -118,8 +118,7 @@ jobs:
       - name: Publish Daemon
         shell: pwsh
         run: |
-          # publish/ 是统一安装包的唯一来源，必须每次从空目录开始：
-          # 旧壳或上一次构建的 WebView2 载荷不能借复用目录混入 ZIP/安装器。
+          # publish/ 是统一安装包的唯一来源，必须每次从空目录开始。
           if (Test-Path publish) { Remove-Item -LiteralPath publish -Recurse -Force }
           New-Item -ItemType Directory -Force -Path publish | Out-Null
 

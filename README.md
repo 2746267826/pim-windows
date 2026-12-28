@@ -7,11 +7,10 @@ PIM 的 Windows 端：守护程序采集前台应用、窗口与键鼠活跃度�
 | 路径 | 内容 |
 | --- | --- |
 | `src/client-windows/` | 守护程序（WPF / .NET，解决方案 `Pim.Client.Windows.slnx`；产品工程，不含测试工程） |
-| `src/client-shell-windows/` | 旧 WPF 壳——**V2 的 Tauri 壳上线后退役** |
 | `browser-extension/` | 浏览器扩展（WebExtension；Chrome MV3 与 Firefox MV2 两份产物均随发版构建） |
 | `publish/`、`installer/`、`branding/` | 安装脚本、Inno Setup 打包、品牌资源 |
 | `build-daemon.ps1`、`openserver.bat`、`scripts/*.ps1` | 构建与运维脚本 |
-| `.github/workflows/` | `ci.yml`（CI 门禁 + 发版）、`build-windows.yml`、`build-shell-windows.yml`、`build-browser-extension.yml` |
+| `.github/workflows/` | `ci.yml`（CI 门禁 + 发版）、`build-windows.yml`、`build-browser-extension.yml` |
 
 ## CI 门禁（`ci.yml`）
 
@@ -94,7 +93,7 @@ dotnet build src/client-windows/Pim.Client.Windows.slnx
 | 仓库 | 角色 |
 | --- | --- |
 | [pim-api](https://github.com/2746267826/pim-api) | 后端 + MCP + 部署 + 契约出口 |
-| [pim-web](https://github.com/2746267826/pim-web) | Web 前端 + 双壳 |
+| [pim-web](https://github.com/2746267826/pim-web) | Web 前端 |
 | [pim-android](https://github.com/2746267826/pim-android) | 安卓采集端 |
 | [pim-docs](https://github.com/2746267826/pim-docs) | 文档与归档（private） |
 
