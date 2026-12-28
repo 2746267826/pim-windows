@@ -579,7 +579,7 @@ public partial class NativeNotesWindow : Window
                 "本机笔记库暂时打不开",
                 "原有笔记没有被改动。检查磁盘权限后可以重试。",
                 InitializeLibraryAsync,
-                ex.Message);
+                NativeNoteFailure.Describe("读取本机笔记库", ex));
         }
     }
 
@@ -865,18 +865,13 @@ public partial class NativeNotesWindow : Window
             return;
         }
 
-        var error = NoteProcessingStatusView.SanitizeUserVisibleText(binding.UploadError);
         if (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase))
         {
-            CloudStatusText.Text = string.IsNullOrWhiteSpace(error)
-                ? "上次上传失败；可在列表中的本篇重试。"
-                : $"上次上传失败：{error}";
+            CloudStatusText.Text = "上次上传失败；可在列表中的本篇重试。";
         }
         else if (string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase))
         {
-            CloudStatusText.Text = string.IsNullOrWhiteSpace(error)
-                ? "上次上传已取消；已上传分片仍保留，可在本篇重试。"
-                : $"上次上传已取消：{error}";
+            CloudStatusText.Text = "上次上传已取消；已上传分片仍保留，可在本篇重试。";
         }
         else if (string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase))
         {
@@ -1783,8 +1778,16 @@ public partial class NativeNotesWindow : Window
                 _noteSearch.Failure?.Retryable == false ? "当前错误不可直接重试" : null)
             : string.Empty;
         var continued = HasLoadedSearchResults;
-        SetSearchErrorDetails(ServerSearchErrorDetails, ServerSearchErrorDetailsText, text, SearchFailed && !continued);
-        SetSearchErrorDetails(ServerSearchMoreErrorDetails, ServerSearchMoreErrorDetailsText, text, SearchFailed && continued);
+        SetSearchErrorDetails(
+            ServerSearchErrorDetails,
+            ServerSearchErrorDetailsText,
+            text,
+            IsAdministrator && SearchFailed && !continued);
+        SetSearchErrorDetails(
+            ServerSearchMoreErrorDetails,
+            ServerSearchMoreErrorDetailsText,
+            text,
+            IsAdministrator && SearchFailed && continued);
     }
 
     private static void SetSearchErrorDetails(Expander details, TextBox body, string text, bool visible)
@@ -2881,11 +2884,7 @@ public partial class NativeNotesWindow : Window
         if (error is NoteApiResponseException response)
         {
             var status = $"HTTP {(int)response.StatusCode!.Value}";
-            var reason = NoteProcessingStatusView.SanitizeUserVisibleText(response.Reason);
-            var message = response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
-                ? CloudNoteErrorMessage.Describe(response)
-                : string.IsNullOrEmpty(reason) ? $"搜索服务请求失败（{status}）。" : reason;
-            return (message,
+            return (CloudNoteErrorMessage.Describe(response),
                 response.Code?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? status,
                 response.CorrelationId, "http", status, true);
         }
@@ -2893,9 +2892,7 @@ public partial class NativeNotesWindow : Window
         {
             var status = http.StatusCode is { } code ? $"HTTP {(int)code}" : null;
             return (
-                http.StatusCode is { } statusCode
-                    ? $"搜索服务请求失败（{(int)statusCode} {statusCode}）。"
-                    : "未收到服务器响应，请检查网络后重试。",
+                CloudNoteErrorMessage.Describe(http),
                 status,
                 null,
                 http.StatusCode is null ? "network" : "http",
@@ -2912,11 +2909,11 @@ public partial class NativeNotesWindow : Window
         }
         if (error is InvalidOperationException)
         {
-            return (error.Message, null, null, "invalid", null, true);
+            return ("搜索请求未能完成；请重试。", null, null, "invalid", null, true);
         }
 
         return (
-            string.IsNullOrWhiteSpace(error.Message) ? "搜索请求失败。" : error.Message,
+            CloudNoteErrorMessage.Describe(error),
             null,
             null,
             "unexpected",
@@ -3297,7 +3294,7 @@ public partial class NativeNotesWindow : Window
                         "无法打开这篇笔记",
                         "原笔记没有被改动。可以重试读取。",
                         retryOpen,
-                        ex.Message);
+                        NativeNoteFailure.Describe("打开笔记", ex));
                 }
                 else
                 {
@@ -4174,7 +4171,7 @@ public partial class NativeNotesWindow : Window
         {
             MessageBox.Show(
                 this,
-                $"所选手写预览没有唯一配对的笔迹源，已拒绝删除。\n\n{ex.Message}",
+                "所选手写预览没有唯一配对的笔迹源，已拒绝删除。请刷新材料列表后重试。",
                 "删除手写",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -6158,7 +6155,7 @@ public partial class NativeNotesWindow : Window
 
     private bool RecordNotesReadFailure(long generation, Exception exception)
     {
-        if (!_library.TryFail(generation, exception.Message))
+        if (!_library.TryFail(generation, FriendlyStatusError(exception)))
         {
             return false;
         }
@@ -10031,7 +10028,8 @@ public partial class NativeNotesWindow : Window
             var failure = new StackPanel();
             failure.Children.Add(new TextBlock
             {
-                Text = $"手写预览暂不可用：{ex.Message}。原稿与材料索引仍保留。",
+                Text = NativeNoteFailure.Describe("手写预览暂不可用", ex)
+                    + " 原稿与材料索引仍保留。",
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = (System.Windows.Media.Brush)FindResource("PimDangerBrush"),
             });
@@ -13379,5 +13377,7 @@ public partial class NativeNotesWindow : Window
             CloudDiagnosticsText.Text = string.Empty;
             NoticeDetailsText.Text = string.Empty;
         }
+
+        RenderSearchErrorDetails();
     }
 }

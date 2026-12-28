@@ -155,7 +155,7 @@ public partial class CloudNoteSourcesWindow : Window
             StatusText.Text = "服务器目录暂不可用；没有修改本机笔记。";
             MessageBox.Show(
                 this,
-                ex.Message,
+                CloudNoteErrorMessage.Describe(ex),
                 "读取服务器目录失败",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -278,7 +278,7 @@ public partial class CloudNoteSourcesWindow : Window
             StatusText.Text = "恢复未完成；本机笔记库保持不变。";
             MessageBox.Show(
                 this,
-                ex.Message,
+                CloudNoteErrorMessage.Describe(ex),
                 "恢复服务器笔记失败",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);

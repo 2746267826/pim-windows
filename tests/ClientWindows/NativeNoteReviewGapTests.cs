@@ -207,6 +207,10 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("private bool IsAdministrator => _auth?.IsAdministrator == true;", code);
         Assert.Contains("ServerDirectoryButton", roleVisibility);
         Assert.Contains("CloudDiagnosticsExpander", roleVisibility);
+        Assert.Contains("CloudDiagnosticsText.Text = string.Empty", roleVisibility);
+        Assert.Contains("NoticeDetailsText.Text = string.Empty", roleVisibility);
+        Assert.Contains("RenderSearchErrorDetails()", roleVisibility);
+        Assert.Contains("IsAdministrator && SearchFailed", code);
         Assert.Contains("NotesStateCreateButton", xaml);
         Assert.Contains("NotesStateClearSearchButton", xaml);
         Assert.Contains("NotesStateRetryButton", xaml);
@@ -251,6 +255,7 @@ public sealed class NativeNoteReviewGapTests
         var refresh = MethodBody(notesCode, "RefreshCloudVersionsAsync");
         var uploadNote = MethodBody(notesCode, "UploadNoteAsync");
         var keepChanges = MethodBody(notesCode, "OnKeepDeviceChanges");
+        var cloudRoleChange = MethodBody(cloudCode, "OnAuthSessionChanged");
         var storageCode = Read("src", "client-windows", "Pim.Client.App", "StorageCacheWindow.xaml.cs");
         var storageRoleRefresh = MethodBody(storageCode, "RefreshForCurrentRole");
 
@@ -265,6 +270,8 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("if (!IsAdministrator)", MethodBody(cloudCode, "SelectCurrent"));
         Assert.Contains("cancellationToken: _authorizationLost.Token", MethodBody(cloudCode, "RestoreAsync"));
         Assert.Contains("_authorizationLost.Cancel()", MethodBody(cloudCode, "OnAuthSessionChanged"));
+        Assert.Contains("SourcesList.ItemsSource = null", cloudRoleChange);
+        Assert.DoesNotContain("ex.Message", cloudCode, StringComparison.Ordinal);
         Assert.Contains("SourceDiagnosticsExpander", suggestionsXaml);
         Assert.Contains("GetService<AuthService>()", suggestionsCode);
         Assert.Contains("if (_auth?.IsAdministrator == true)", suggestionsCode);
@@ -272,6 +279,8 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("无标题笔记", uploadHistory);
         Assert.Contains("NoteUploadHistoryList.ItemsSource = null", MethodBody(uploadHistory, "RefreshOpenUploadHistory"));
         Assert.DoesNotContain("UploadCorrelationId", MethodBody(presentation, "DescribeUploadError"));
+        Assert.DoesNotContain("binding.UploadError", MethodBody(presentation, "DescribeUploadError"));
+        Assert.DoesNotContain("binding.UploadError", MethodBody(presentation, "BuildStatusSummary"));
         Assert.Contains("CloudDiagnosticsText.Text", uploadNote);
         Assert.DoesNotContain("message += $\" · 关联编号", uploadNote, StringComparison.Ordinal);
         Assert.DoesNotContain("CorrelationId", MethodBody(organizationCode, "DescribeOrganizationException"));

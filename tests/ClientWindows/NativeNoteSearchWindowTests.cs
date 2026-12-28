@@ -2178,17 +2178,14 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     search.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSettledSearchRequestsAsync(window, 1);
                     Assert.Empty(window.SearchItemsForTest);
-                    Assert.Contains("搜索服务请求失败（HTTP 503）", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("服务器暂时无法处理请求", window.SearchStatusForTest, StringComparison.Ordinal);
                     var details = Assert.IsType<Expander>(window.FindName("ServerSearchErrorDetails"));
                     Assert.DoesNotContain("关联编号", window.SearchStatusForTest, StringComparison.Ordinal);
-                    Assert.True(details.IsVisible);
+                    Assert.Equal(Visibility.Collapsed, details.Visibility);
                     Assert.False(details.IsExpanded);
                     var detailsText = Assert.IsType<TextBox>(details.Content);
                     Assert.False(detailsText.IsVisible);
-                    ExpandDetails(details);
-                    await WaitForAsync(window, () => detailsText.IsVisible, "展开首次搜索失败详情");
-                    Assert.Contains("HTTP 503", detailsText.Text, StringComparison.Ordinal);
-                    Assert.Contains("未收到可解析关联编号", detailsText.Text, StringComparison.Ordinal);
+                    Assert.Empty(detailsText.Text);
 
                     var after503 = Assert.Single(await journal.ReadAsync());
                     Assert.Equal("windows", after503.Surface);
@@ -2200,7 +2197,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.True(after503.Retryable);
                     Assert.Equal(2, after503.QueryLength);
                     Assert.Equal(NoteSearchFailureLog.HashQuery("梯度"), after503.QueryHash);
-                    Assert.Contains("503", after503.Message, StringComparison.Ordinal);
+                    Assert.Contains("服务器暂时无法处理请求", after503.Message, StringComparison.Ordinal);
+                    Assert.DoesNotContain("503", after503.Message, StringComparison.Ordinal);
 
                     // 2) 重试成功：原失败记录仍在，且只追加不重写。
                     var retry = Assert.IsType<Button>(window.FindName("ServerSearchRetryButton"));
@@ -2315,13 +2313,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     var initialDetails = Assert.IsType<Expander>(window.FindName("ServerSearchErrorDetails"));
                     var pageDetails = Assert.IsType<Expander>(window.FindName("ServerSearchMoreErrorDetails"));
                     Assert.Equal(Visibility.Collapsed, initialDetails.Visibility);
-                    Assert.True(pageDetails.IsVisible);
+                    Assert.Equal(Visibility.Collapsed, pageDetails.Visibility);
                     Assert.False(pageDetails.IsExpanded);
-                    ExpandDetails(pageDetails);
                     var pageDetailsText = Assert.IsType<TextBox>(pageDetails.Content);
-                    Assert.True(pageDetailsText.IsVisible);
-                    Assert.Contains("HTTP 503", pageDetailsText.Text, StringComparison.Ordinal);
-                    Assert.Contains(correlationId, pageDetailsText.Text, StringComparison.Ordinal);
+                    Assert.False(pageDetailsText.IsVisible);
+                    Assert.Empty(pageDetailsText.Text);
                     var failure = Assert.Single(await journal.ReadAsync());
                     Assert.Equal("load-more", failure.Stage);
                     Assert.Equal("HTTP 503", failure.HttpStatus);
