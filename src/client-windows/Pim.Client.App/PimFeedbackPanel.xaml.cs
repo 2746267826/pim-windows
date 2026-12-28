@@ -1,6 +1,6 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Media;
 
 namespace Pim.Client.App;
 
@@ -105,13 +105,13 @@ public partial class PimFeedbackPanel : UserControl
 
         var isError = State == PimFeedbackState.Error;
         PanelBorder.BorderBrush = isError
-            ? (Brush)FindResource("PimDangerBrush")
-            : (Brush)FindResource("PimBorderBrush");
+            ? (System.Windows.Media.Brush)FindResource("PimDangerBrush")
+            : (System.Windows.Media.Brush)FindResource("PimBorderBrush");
         MessageText.Foreground = isError
-            ? (Brush)FindResource("PimDangerBrush")
+            ? (System.Windows.Media.Brush)FindResource("PimDangerBrush")
             : State == PimFeedbackState.Empty
-                ? (Brush)FindResource("PimMutedTextBrush")
-                : (Brush)FindResource("PimTextBrush");
+                ? (System.Windows.Media.Brush)FindResource("PimMutedTextBrush")
+                : (System.Windows.Media.Brush)FindResource("PimTextBrush");
     }
 
     private void OnActionClick(object sender, RoutedEventArgs e)
