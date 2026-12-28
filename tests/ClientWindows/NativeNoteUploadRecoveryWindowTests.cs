@@ -417,10 +417,9 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                         "取消上传后的行状态");
                     Assert.Contains("上传已取消", CloudStatus(window), StringComparison.Ordinal);
                     var cancelStatus = CloudStatus(window);
-                    Assert.True(
-                        cancelStatus.Contains("可在同一固定版本上重试", StringComparison.Ordinal)
-                        || cancelStatus.Contains("可在本篇重试", StringComparison.Ordinal),
-                        $"取消状态没有指明可在原版本重试：{cancelStatus}");
+                    Assert.Contains("稍后重试", cancelStatus, StringComparison.Ordinal);
+                    Assert.DoesNotContain("HTTP", cancelStatus, StringComparison.Ordinal);
+                    Assert.DoesNotContain(target.NoteId.ToString("D"), cancelStatus, StringComparison.Ordinal);
 
                     var cancelledRow = RowFor(window, target.NoteId)!;
                     Assert.Equal("上传已取消", cancelledRow.StatusSummaryText);

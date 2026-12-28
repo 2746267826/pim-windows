@@ -27,7 +27,9 @@ public sealed class StorageCacheWindowTests
             item, canViewDiagnostics: true);
 
         Assert.Contains("课堂录音.wav", ordinaryRow.UserText, StringComparison.Ordinal);
-        Assert.Contains("录音正在播放", ordinaryRow.UserText, StringComparison.Ordinal);
+        Assert.Contains("本机材料暂时保留", ordinaryRow.UserText, StringComparison.Ordinal);
+        Assert.DoesNotContain("录音正在播放", ordinaryRow.UserText, StringComparison.Ordinal);
+        Assert.Contains("Reason: 录音正在播放", administratorRow.DiagnosticText, StringComparison.Ordinal);
         Assert.Contains("可重试", ordinaryRow.UserText, StringComparison.Ordinal);
         Assert.DoesNotContain(versionId.ToString("D"), ordinaryRow.UserText, StringComparison.Ordinal);
         Assert.DoesNotContain("notes/relative/recording.wav", ordinaryRow.UserText, StringComparison.Ordinal);
