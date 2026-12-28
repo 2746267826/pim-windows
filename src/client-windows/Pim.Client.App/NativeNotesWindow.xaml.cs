@@ -6376,9 +6376,13 @@ public partial class NativeNotesWindow : Window
         var reason = _notesReadError ?? _library.Error ?? presentation.Detail;
         NotesStateDetailText.Text = isError ? reason : presentation.Detail;
         NotesInlineErrorText.Text = presentation.ShowInlineError ? $"更新失败：{reason}" : string.Empty;
-        var hasErrorDetails = isError && !string.IsNullOrWhiteSpace(_notesErrorDetails);
+        var hasErrorDetails = IsAdministrator
+            && isError
+            && !string.IsNullOrWhiteSpace(_notesErrorDetails);
         var detailsVisibility = hasErrorDetails ? Visibility.Visible : Visibility.Collapsed;
-        var detailsText = _notesErrorDetails ?? string.Empty;
+        var detailsText = IsAdministrator
+            ? _notesErrorDetails ?? string.Empty
+            : string.Empty;
         NotesStateErrorDetails.Visibility = detailsVisibility;
         NotesInlineErrorDetails.Visibility = detailsVisibility;
         NotesStateErrorDetailsText.Text = detailsText;
@@ -6388,7 +6392,9 @@ public partial class NativeNotesWindow : Window
             NotesStateErrorDetails.IsExpanded = false;
             NotesInlineErrorDetails.IsExpanded = false;
         }
-        var showHistoryDetails = !isError && _notesReadFailureHistory.Count > 0;
+        var showHistoryDetails = IsAdministrator
+            && !isError
+            && _notesReadFailureHistory.Count > 0;
         NotesHistoryErrorPanel.Visibility = showHistoryDetails
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -13331,6 +13337,7 @@ public partial class NativeNotesWindow : Window
         if (Dispatcher.CheckAccess())
         {
             UpdateRoleRestrictedVisibility();
+            ApplyNotesPresentation();
             if (NoteUploadHistoryPanel.Visibility == Visibility.Visible)
             {
                 RefreshOpenUploadHistory();
@@ -13347,6 +13354,7 @@ public partial class NativeNotesWindow : Window
             }
 
             UpdateRoleRestrictedVisibility();
+            ApplyNotesPresentation();
             if (NoteUploadHistoryPanel.Visibility == Visibility.Visible)
             {
                 RefreshOpenUploadHistory();

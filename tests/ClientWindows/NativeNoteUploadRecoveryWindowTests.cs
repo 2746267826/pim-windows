@@ -350,7 +350,8 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     Assert.Equal(fixedVersionId, failedBinding.LastVersionId);
                     Assert.NotEqual(Guid.Empty, failedBinding.UploadAttemptId ?? Guid.Empty);
                     Assert.Equal(target.NoteId, failedBinding.NoteId);
-                    Assert.Contains("HTTP 503", failedBinding.UploadError, StringComparison.Ordinal);
+                    Assert.Contains("服务器暂时无法处理请求", failedBinding.UploadError, StringComparison.Ordinal);
+                    Assert.DoesNotContain("HTTP 503", failedBinding.UploadError, StringComparison.Ordinal);
                     var firstBegin = Assert.Single(handler.Begins);
                     Assert.Equal(target.NoteId.ToString("D"), firstBegin.NoteId);
                     Assert.Equal(fixedVersionId.ToString("D"), firstBegin.VersionId);

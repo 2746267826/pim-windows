@@ -197,6 +197,7 @@ public sealed class NativeNoteReviewGapTests
         var showNotice = MethodBody(code, "ShowNotice");
         var roleVisibility = MethodBody(code, "UpdateRoleRestrictedVisibility");
         var authSessionChanged = MethodBody(code, "OnAuthSessionChanged");
+        var notesPresentation = MethodBody(code, "ApplyNotesPresentation");
 
         Assert.Contains("NativeNoteFailure.Describe", showFailure);
         Assert.Contains("NativeNoteFailure.Details", showFailure);
@@ -212,6 +213,10 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("NoticeDetailsText.Text = string.Empty", roleVisibility);
         Assert.Contains("RenderSearchErrorDetails()", roleVisibility);
         Assert.Contains("UpdateRoleRestrictedVisibility()", authSessionChanged);
+        Assert.Contains("ApplyNotesPresentation()", authSessionChanged);
+        Assert.Contains("var hasErrorDetails = IsAdministrator", notesPresentation);
+        Assert.Contains("var detailsText = hasErrorDetails ? _notesErrorDetails! : string.Empty;", notesPresentation);
+        Assert.Contains("var showHistoryDetails = IsAdministrator", notesPresentation);
         Assert.Contains("IsAdministrator && SearchFailed", code);
         Assert.Contains("NotesStateCreateButton", xaml);
         Assert.Contains("NotesStateClearSearchButton", xaml);
