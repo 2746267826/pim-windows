@@ -54,11 +54,10 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                 try
                 {
                     window.Show();
-                    var progress = Assert.IsType<System.Windows.Controls.ProgressBar>(window.FindName("NotesLoadingBar"));
-                    var title = Assert.IsType<TextBlock>(window.FindName("NotesStateTitleText"));
-                    var detail = Assert.IsType<TextBlock>(window.FindName("NotesStateDetailText"));
+                    var feedback = Assert.IsType<PimFeedbackPanel>(window.FindName("NotesStateFeedback"));
+                    var progress = Assert.IsType<ProgressBar>(feedback.FindName("LoadingIndicator"));
+                    var retry = Assert.IsType<Button>(feedback.FindName("ActionButton"));
                     var create = Assert.IsType<Button>(window.FindName("NotesStateCreateButton"));
-                    var retry = Assert.IsType<Button>(window.FindName("NotesStateRetryButton"));
                     var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
                     var record = Assert.IsType<Button>(window.FindName("RecordButton"));
                     var filter = Assert.IsType<TextBox>(window.FindName("SearchBox"));
@@ -72,9 +71,9 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     }
 
                     await WaitForLibraryAsync(window, () => progress.IsVisible, "首读的加载占位",
-                        () => $"library={library.Visibility}, progress={progress.Visibility}, title={title.Text}");
-                    Assert.Contains("正在读取", title.Text, StringComparison.Ordinal);
-                    Assert.Empty(detail.Text);
+                        () => $"library={library.Visibility}, progress={progress.Visibility}, title={feedback.Message}");
+                    Assert.Contains("正在读取", feedback.Message, StringComparison.Ordinal);
+                    Assert.Empty(feedback.Details);
                     Assert.False(create.IsVisible);
                     Assert.False(retry.IsVisible);
                     Assert.Empty(list.Items);
@@ -85,7 +84,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     Assert.False(progress.IsVisible);
                     Assert.False(create.IsVisible);
                     Assert.True(retry.IsEnabled);
-                    Assert.Contains(CloudNoteErrorMessage.Describe(diskError), detail.Text, StringComparison.Ordinal);
+                    Assert.Contains(CloudNoteErrorMessage.Describe(diskError), feedback.Details, StringComparison.Ordinal);
                     Assert.Empty(list.Items);
                     var errorDetails = Assert.IsType<Expander>(window.FindName("NotesStateErrorDetails"));
                     var errorText = Assert.IsType<TextBox>(window.FindName("NotesStateErrorDetailsText"));
@@ -101,8 +100,8 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForLibraryAsync(window, () => create.IsVisible && !retry.IsVisible,
                         "重试后的空库入口");
-                    Assert.Equal("还没有笔记", title.Text);
-                    Assert.Empty(detail.Text);
+                    Assert.Equal("还没有笔记", feedback.Message);
+                    Assert.Empty(feedback.Details);
                     Assert.False(progress.IsVisible);
                     Assert.False(errorDetails.IsVisible);
                     Assert.Empty(list.Items);
@@ -133,7 +132,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     }
                     filter.Text = "不会与新建笔记重合";
                     await WaitForLibraryAsync(window, () => clear.IsVisible, "无匹配搜索状态");
-                    Assert.Equal("没有找到匹配的笔记", title.Text);
+                    Assert.Equal("没有找到匹配的笔记", feedback.Message);
                     Assert.Equal("不会与新建笔记重合", filter.Text);
                     clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForLibraryAsync(window, () => list.IsVisible && list.Items.Count == 1,
@@ -307,11 +306,9 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     Assert.True(failedRow.Presentation.IsReadFailure);
                     Assert.Contains("本机读取失败", failedRow.ReadErrorText, StringComparison.Ordinal);
                     Assert.Equal(Visibility.Visible, failedRow.ReadRetryVisibility);
-                    var statePanel = Assert.IsType<Border>(window.FindName("NotesListStatePanel"));
+                    var statePanel = Assert.IsType<PimFeedbackPanel>(window.FindName("NotesListStatePanel"));
                     Assert.Equal(Visibility.Visible, statePanel.Visibility);
-                    var stateText = Assert.IsType<TextBlock>(
-                        window.FindName("NotesListStateText"));
-                    Assert.Contains("读取失败", stateText.Text, StringComparison.Ordinal);
+                    Assert.Contains("读取失败", statePanel.Message, StringComparison.Ordinal);
                     Assert.Single(Rows(list), row => row.Note.NoteId == readable.NoteId);
                     var visibleAfterFailure = await WaitForVisibleRowsAsync(
                         window,
@@ -471,7 +468,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         File.WriteAllText(notesPath, "阻止本轮读取目录");
                         var storageFailure = await Assert.ThrowsAnyAsync<IOException>(async () =>
                             await store.ListWithFailuresAsync(query, LocalNoteSort.CreatedAtDescending));
-                        var stateText = Assert.IsType<TextBlock>(window.FindName("NotesListStateText"));
+                        var statePanel = Assert.IsType<PimFeedbackPanel>(window.FindName("NotesListStatePanel"));
                         Assert.Equal(0, sort.SelectedIndex);
                         var gate = GetStoreGate(store);
                         await gate.WaitAsync();
@@ -492,7 +489,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                                 && !string.IsNullOrWhiteSpace(error.Text),
                             "读取失败后就地提示",
                             () => $"sort={sort.SelectedIndex}, loaded={window.IsLoaded}, listVisible={list.IsVisible}, "
-                                + $"inline={failure.Visibility}/{retry.Visibility}, inlineText={error.Text}, listText={stateText.Text}, "
+                                + $"inline={failure.Visibility}/{retry.Visibility}, inlineText={error.Text}, listText={statePanel.Message}, "
                                 + $"storage={storageFailure.Message}");
                         Assert.Equal(Visibility.Visible, failure.Visibility);
                         Assert.Equal(Visibility.Visible, retry.Visibility);

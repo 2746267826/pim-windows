@@ -3069,8 +3069,11 @@ public partial class NativeNotesWindow : Window
         if (row.Presentation.IsReadFailure)
         {
             NotesListStatePanel.Visibility = Visibility.Visible;
-            NotesListStateText.Text = row.Presentation.ReadErrorText
+            NotesListStatePanel.State = PimFeedbackState.Error;
+            NotesListStatePanel.Message = row.Presentation.ReadErrorText
                 + " 当前版本没有切换；修复文件或重试读取后再打开。";
+            NotesListStatePanel.Details = "修复文件后可重新读取当前笔记。";
+            NotesListStatePanel.ActionText = string.Empty;
             RestoreSelectedNote(_current?.NoteId);
             return;
         }
@@ -6405,10 +6408,6 @@ public partial class NativeNotesWindow : Window
     {
         var presentation = _library.Presentation;
         var isError = presentation.State == NativeNoteLibraryState.Error;
-        var dangerBrush = (System.Windows.Media.Brush)FindResource("PimDangerBrush");
-        var primaryBrush = (System.Windows.Media.Brush)FindResource("PimPrimaryBrush");
-        var textBrush = (System.Windows.Media.Brush)FindResource("PimTextBrush");
-        var borderBrush = (System.Windows.Media.Brush)FindResource("PimBorderBrush");
         NotesList.Visibility = presentation.ShowList ? Visibility.Visible : Visibility.Collapsed;
         NotesStatePanel.Visibility = presentation.ShowOverlay
             ? Visibility.Visible
@@ -6422,19 +6421,21 @@ public partial class NativeNotesWindow : Window
         NotesInlineRetryButton.Visibility = presentation.ShowRetryAction
             ? Visibility.Visible
             : Visibility.Collapsed;
-        NotesStatePanel.BorderBrush = isError ? dangerBrush : borderBrush;
-        NotesStateTitleText.Foreground = isError ? dangerBrush : textBrush;
-        NotesStateIconText.Foreground = isError ? dangerBrush : primaryBrush;
-        NotesLoadingBar.Visibility = presentation.ShowProgress ? Visibility.Visible : Visibility.Collapsed;
+        NotesStateFeedback.State = presentation.State switch
+        {
+            NativeNoteLibraryState.Loading => PimFeedbackState.Loading,
+            NativeNoteLibraryState.EmptyLibrary or NativeNoteLibraryState.EmptySearch => PimFeedbackState.Empty,
+            NativeNoteLibraryState.Error => PimFeedbackState.Error,
+            _ => PimFeedbackState.Ready,
+        };
+        NotesStateFeedback.Message = presentation.Title;
+        var reason = _notesReadError ?? _library.Error ?? presentation.Detail;
+        NotesStateFeedback.Details = isError ? reason : presentation.Detail;
+        NotesStateFeedback.ActionText = presentation.ShowRetryAction ? "重试读取" : string.Empty;
         NotesStateCreateButton.Visibility =
             presentation.ShowCreateAction ? Visibility.Visible : Visibility.Collapsed;
         NotesStateClearSearchButton.Visibility =
             presentation.ShowClearSearchAction ? Visibility.Visible : Visibility.Collapsed;
-        NotesStateRetryButton.Visibility =
-            presentation.ShowRetryAction ? Visibility.Visible : Visibility.Collapsed;
-        NotesStateTitleText.Text = presentation.Title;
-        var reason = _notesReadError ?? _library.Error ?? presentation.Detail;
-        NotesStateDetailText.Text = isError ? reason : presentation.Detail;
         NotesInlineErrorText.Text = presentation.ShowInlineError ? $"更新失败：{reason}" : string.Empty;
         var hasErrorDetails = isError && !string.IsNullOrWhiteSpace(_notesErrorDetails);
         var detailsVisibility = hasErrorDetails ? Visibility.Visible : Visibility.Collapsed;
@@ -6460,17 +6461,6 @@ public partial class NativeNotesWindow : Window
         {
             NotesHistoryErrorDetails.IsExpanded = false;
         }
-        NotesStateIconText.Visibility = presentation.State == NativeNoteLibraryState.Loading
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-        NotesStateIconText.Text = presentation.State switch
-        {
-            NativeNoteLibraryState.Loading => "…",
-            NativeNoteLibraryState.EmptySearch => "⌕",
-            NativeNoteLibraryState.Error => "!",
-            _ => "✎",
-        };
-
         if (IsOrganizationRecycleBinView)
         {
             NotesList.Visibility = Visibility.Collapsed;
@@ -6523,10 +6513,19 @@ public partial class NativeNotesWindow : Window
             _notesReadError,
             _notesReadFailures,
             _notesStatusFailureCount);
+        var isEmptyState = state.Text is "还没有笔记。" or "没有匹配的笔记。";
         NotesListStatePanel.Visibility = state.Show ? Visibility.Visible : Visibility.Collapsed;
-        NotesListStateText.Text = state.Text;
-        RetryNotesButton.Visibility = state.ShowRetry ? Visibility.Visible : Visibility.Collapsed;
-        RetryNotesButton.IsEnabled = !_notesBusy;
+        NotesListStatePanel.State = state.ShowRetry
+            ? PimFeedbackState.Error
+            : isEmptyState
+                ? PimFeedbackState.Empty
+                : PimFeedbackState.Ready;
+        NotesListStatePanel.Message = state.Text;
+        NotesListStatePanel.Details = state.ShowRetry
+            ? "确认本机文件或账号状态后可以重试读取。"
+            : string.Empty;
+        NotesListStatePanel.ActionText = state.ShowRetry ? "重试" : string.Empty;
+        NotesListStatePanel.IsActionEnabled = !_notesBusy;
     }
 
     private static string FriendlyStatusError(Exception exception)

@@ -107,6 +107,12 @@ public partial class ComputerHistoryWindow : Window
     private async void OnRefresh(object sender, RoutedEventArgs e)
         => await RefreshAsync();
 
+    private async void OnRetryLocalHistory(object sender, RoutedEventArgs e)
+        => await RefreshAsync();
+
+    private async void OnRetryRemoteHistory(object sender, RoutedEventArgs e)
+        => await LoadRemoteDevicesAsync();
+
     private async void OnFilterChanged(object sender, SelectionChangedEventArgs e)
     {
         if (IsLoaded)
@@ -198,7 +204,10 @@ public partial class ComputerHistoryWindow : Window
                 RemoteHistoryList.ItemsSource = null;
                 RemoteDeviceBox.ItemsSource = new[] { new RemoteDeviceChoice("全部设备", null) };
                 RemoteDeviceBox.SelectedIndex = 0;
-                RemoteSummaryText.Text = "账号或服务器已切换；服务器历史已清空，请重新查询。";
+                RemoteHistoryFeedback.State = PimFeedbackState.Ready;
+                RemoteHistoryFeedback.Message = "账号或服务器已切换；服务器历史已清空，请重新查询。";
+                RemoteHistoryFeedback.Details = string.Empty;
+                RemoteHistoryFeedback.ActionText = string.Empty;
                 ShowSelectedHistoryDetail();
                 _remotePage = 1;
             }
@@ -217,6 +226,10 @@ public partial class ComputerHistoryWindow : Window
     private async Task LoadRemoteDevicesAsync()
     {
         var generation = Interlocked.Increment(ref _remoteQueryGeneration);
+        RemoteHistoryFeedback.State = PimFeedbackState.Loading;
+        RemoteHistoryFeedback.Message = "正在读取设备…";
+        RemoteHistoryFeedback.Details = string.Empty;
+        RemoteHistoryFeedback.ActionText = string.Empty;
         try
         {
             var devices = await _remoteHistory.GetDevicesAsync();
@@ -240,16 +253,23 @@ public partial class ComputerHistoryWindow : Window
                 _updatingRemoteSelectors = false;
             }
 
-            RemoteSummaryText.Text = devices.Count == 0
+            RemoteHistoryFeedback.State = devices.Count == 0
+                ? PimFeedbackState.Empty
+                : PimFeedbackState.Ready;
+            RemoteHistoryFeedback.Message = devices.Count == 0
                 ? "当前账号暂无已登记设备；服务器仍只返回当前账号授权范围内的数据。"
                 : $"已读取当前账号的 {devices.Count} 台设备。选择日期与类型后查询上传记录。";
+            RemoteHistoryFeedback.Details = string.Empty;
             await QueryRemoteAsync();
         }
         catch (Exception ex)
         {
             if (generation == Interlocked.Read(ref _remoteQueryGeneration))
             {
-                RemoteSummaryText.Text = $"读取设备失败：{ex.Message}";
+                RemoteHistoryFeedback.State = PimFeedbackState.Error;
+                RemoteHistoryFeedback.Message = $"读取设备失败：{ex.Message}";
+                RemoteHistoryFeedback.Details = "检查登录状态或网络后可以重试读取设备。";
+                RemoteHistoryFeedback.ActionText = "重试读取设备";
                 RemoteHistoryList.ItemsSource = null;
             }
         }
@@ -268,7 +288,10 @@ public partial class ComputerHistoryWindow : Window
             NextPageButton.IsEnabled = false;
             if (HistoryModeTabs.SelectedIndex == 1)
                 DetailText.Text = "选择左侧记录查看详情。";
-            RemoteSummaryText.Text = "请选择开始与结束日期。空结果不代表设备采集或上传完整。";
+            RemoteHistoryFeedback.State = PimFeedbackState.Ready;
+            RemoteHistoryFeedback.Message = "请选择开始与结束日期。空结果不代表设备采集或上传完整。";
+            RemoteHistoryFeedback.Details = string.Empty;
+            RemoteHistoryFeedback.ActionText = string.Empty;
             return;
         }
 
@@ -276,7 +299,10 @@ public partial class ComputerHistoryWindow : Window
         _remoteAvailablePage = 0;
         PreviousPageButton.IsEnabled = false;
         NextPageButton.IsEnabled = false;
-        RemoteSummaryText.Text = "正在查询服务器历史…";
+        RemoteHistoryFeedback.State = PimFeedbackState.Loading;
+        RemoteHistoryFeedback.Message = "正在查询服务器历史…";
+        RemoteHistoryFeedback.Details = string.Empty;
+        RemoteHistoryFeedback.ActionText = string.Empty;
         var deviceId = (RemoteDeviceBox.SelectedItem as RemoteDeviceChoice)?.DeviceId;
         var recordType = (RemoteTypeBox.SelectedItem as RemoteTypeChoice)?.RecordType;
         try
@@ -296,13 +322,17 @@ public partial class ComputerHistoryWindow : Window
             RemoteHistoryList.ItemsSource = rows;
             RemoteHistoryList.SelectedItem = rows.FirstOrDefault();
             var pages = result.TotalPages == 0 ? 1 : result.TotalPages;
-            RemoteSummaryText.Text = result.TotalCount == 0
+            RemoteHistoryFeedback.State = result.TotalCount == 0 || result.Records.Count == 0
+                ? PimFeedbackState.Empty
+                : PimFeedbackState.Ready;
+            RemoteHistoryFeedback.Message = result.TotalCount == 0
                 ? $"所选日期范围暂无服务器记录（{result.From:yyyy-MM-dd} 至 {result.To:yyyy-MM-dd}）。空结果不证明设备采集或上传完整。"
                 : result.Records.Count == 0
                     ? $"当前页暂无记录 · 共 {result.TotalCount} 条 · 第 {result.Page}/{pages} 页"
                       + (result.IsTruncated ? " · 结果超过客户端安全上限，已截断；缩小日期范围或选择设备继续查询。" : string.Empty)
                     : $"共 {result.TotalCount} 条 · 第 {result.Page}/{pages} 页 · {result.Records.Count} 条/页"
                       + (result.IsTruncated ? " · 结果超过客户端安全上限，已截断；缩小日期范围或选择设备继续查询。" : string.Empty);
+            RemoteHistoryFeedback.Details = string.Empty;
             PreviousPageButton.IsEnabled = result.Page > 1;
             _remoteAvailablePage = Math.Min(result.TotalPages, RemoteComputerHistoryService.MaximumPages);
             NextPageButton.IsEnabled = result.Page < _remoteAvailablePage;
@@ -319,9 +349,12 @@ public partial class ComputerHistoryWindow : Window
                 NextPageButton.IsEnabled = false;
                 if (HistoryModeTabs.SelectedIndex == 1)
                     DetailText.Text = "服务器查询失败；本机历史不受影响。";
-                RemoteSummaryText.Text = ex is ArgumentOutOfRangeException
+                RemoteHistoryFeedback.State = PimFeedbackState.Error;
+                RemoteHistoryFeedback.Message = ex is ArgumentOutOfRangeException
                     ? ex.Message
                     : $"查询失败：{ex.Message}";
+                RemoteHistoryFeedback.Details = "确认筛选条件和账号权限后可以重试查询。";
+                RemoteHistoryFeedback.ActionText = "重试查询";
             }
         }
         finally
@@ -387,6 +420,10 @@ public partial class ComputerHistoryWindow : Window
 
     private async Task RefreshAsync()
     {
+        LocalHistoryFeedback.State = PimFeedbackState.Loading;
+        LocalHistoryFeedback.Message = "正在读取本机记录…";
+        LocalHistoryFeedback.Details = string.Empty;
+        LocalHistoryFeedback.ActionText = string.Empty;
         RefreshBrowserConnectionStatus();
         var generation = Interlocked.Increment(ref _localQueryGeneration);
         var range = RangeBox.SelectedItem as RangeChoice ?? new RangeChoice("近 7 天", 7);
@@ -423,10 +460,14 @@ public partial class ComputerHistoryWindow : Window
                     .OrderByDescending(group => group.Sum(entry => entry.DurationSeconds))
                     .Select(group =>
                         $"{CategoryLabel(group.Key)} {FormatDuration(TimeSpan.FromSeconds(group.Sum(entry => entry.DurationSeconds)))}"));
-            SummaryText.Text = entries.Count == 0
+            LocalHistoryFeedback.State = entries.Count == 0
+                ? PimFeedbackState.Empty
+                : PimFeedbackState.Ready;
+            LocalHistoryFeedback.Message = entries.Count == 0
                 ? "所选范围暂无已结束的本机采集会话。正在进行的会话结束后会写入本机记录。"
                 : $"共 {entries.Count} 段，累计 {FormatDuration(TimeSpan.FromSeconds(totalSeconds))}。{summary}"
                   + (_store.LastError is null ? string.Empty : $" 上次读取错误：{_store.LastError}");
+            LocalHistoryFeedback.Details = string.Empty;
         }
         catch (Exception ex)
         {
@@ -438,7 +479,10 @@ public partial class ComputerHistoryWindow : Window
             HistoryList.ItemsSource = null;
             if (HistoryModeTabs.SelectedIndex == 0)
                 DetailText.Text = "读取失败；已有本机采集不受影响。";
-            SummaryText.Text = ex.Message;
+            LocalHistoryFeedback.State = PimFeedbackState.Error;
+            LocalHistoryFeedback.Message = $"读取本机记录失败：{ex.Message}";
+            LocalHistoryFeedback.Details = "检查本机存储权限后可以重试读取。";
+            LocalHistoryFeedback.ActionText = "重试读取";
         }
     }
 

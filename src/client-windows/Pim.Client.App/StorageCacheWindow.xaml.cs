@@ -35,9 +35,12 @@ public partial class StorageCacheWindow : Window
         try
         {
             await _service.SetAutomaticCleanupAsync(AutomaticCleanupCheck.IsChecked == true);
-            StatusText.Text = AutomaticCleanupCheck.IsChecked == true
+            StorageStatusPanel.State = PimFeedbackState.Ready;
+            StorageStatusPanel.Message = AutomaticCleanupCheck.IsChecked == true
                 ? "自动清理已开启 / Automatic cleanup is on."
                 : "自动清理已关闭；完整回执到达后仍保留本机原件 / Automatic cleanup is off; originals are retained.";
+            StorageStatusPanel.Details = string.Empty;
+            StorageStatusPanel.ActionText = string.Empty;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -51,7 +54,11 @@ public partial class StorageCacheWindow : Window
                 _loadingSettings = false;
             }
 
-            StatusText.Text = "自动清理设置未能保存，本机原件保持原状态。" + Environment.NewLine + DescribeFailure(ex);
+            StorageStatusPanel.State = PimFeedbackState.Error;
+            StorageStatusPanel.Message = "自动清理设置未能保存，本机原件保持原状态。";
+            StorageStatusPanel.Details = DescribeFailure(ex)
+                + " 修复文件访问问题后，再次切换自动清理设置。";
+            StorageStatusPanel.ActionText = string.Empty;
         }
     }
 
@@ -61,6 +68,10 @@ public partial class StorageCacheWindow : Window
     private async Task RefreshAsync()
     {
         SetBusy(true);
+        StorageStatusPanel.State = PimFeedbackState.Loading;
+        StorageStatusPanel.Message = "正在检查本机存储状态…";
+        StorageStatusPanel.Details = string.Empty;
+        StorageStatusPanel.ActionText = string.Empty;
         try
         {
             var settings = await _service.Settings.LoadAsync();
@@ -87,19 +98,28 @@ public partial class StorageCacheWindow : Window
             RetainedSummaryText.Text = snapshot.RetainedItems.Count == 0
                 ? "当前没有需要保留的本机正文或固定材料。问题项：异常 " + snapshot.Failures.Count + " 条。"
                 : "已检查 " + snapshot.RetainedItems.Count + " 项保留内容。问题项：异常 " + snapshot.Failures.Count + " 条。";
-            StatusText.Text = settings.ResetToSafeDefaults
+            StorageStatusPanel.State = settings.ResetToSafeDefaults || snapshot.Failures.Count > 0
+                ? PimFeedbackState.Error
+                : PimFeedbackState.Ready;
+            StorageStatusPanel.Message = settings.ResetToSafeDefaults
                 ? "存储设置不可读，已安全关闭自动清理。原件仍完整保留，请重新开启后再自动清理。 / Settings were unreadable, so automatic cleanup was safely turned off."
                 : "已检查本机存储状态。清理只作用于已取得完整回执且没有安全引用的材料。 / Local storage has been inspected.";
-            if (snapshot.Failures.Count > 0)
-            {
-                StatusText.Text += Environment.NewLine + string.Join(
-                    Environment.NewLine,
-                    snapshot.Failures.Select(failure => failure.Scope + "：" + failure.Reason));
-            }
+            StorageStatusPanel.Details = string.Join(
+                Environment.NewLine,
+                (settings.ResetToSafeDefaults
+                    ? new[] { "请确认设置文件权限后重新开启自动清理。" }
+                    : Array.Empty<string>())
+                    .Concat(snapshot.Failures.Select(failure => failure.Scope + "：" + failure.Reason)));
+            StorageStatusPanel.ActionText = settings.ResetToSafeDefaults || snapshot.Failures.Count > 0
+                ? "重新检查"
+                : string.Empty;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            StatusText.Text = "存储检查未能完成，本机原件保持不变。" + Environment.NewLine + DescribeFailure(ex);
+            StorageStatusPanel.State = PimFeedbackState.Error;
+            StorageStatusPanel.Message = "存储检查未能完成，本机原件保持不变。";
+            StorageStatusPanel.Details = DescribeFailure(ex);
+            StorageStatusPanel.ActionText = "重试检查";
         }
         finally
         {
@@ -142,6 +162,7 @@ public partial class StorageCacheWindow : Window
 
     private void SetBusy(bool busy)
     {
+        StorageStatusPanel.IsActionEnabled = !busy;
         RefreshButton.IsEnabled = !busy;
         AutomaticCleanupCheck.IsEnabled = !busy;
         ClearPlayerCacheButton.IsEnabled = !busy;

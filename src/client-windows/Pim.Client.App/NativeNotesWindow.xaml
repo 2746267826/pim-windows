@@ -329,20 +329,9 @@
                             </ListBox>
                         </StackPanel>
                     </Border>
-                    <Border x:Name="NotesListStatePanel" Margin="0,0,0,6" Padding="9,6"
-                            Background="{StaticResource PimMutedSurfaceBrush}"
-                            BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
-                            CornerRadius="8" Visibility="Collapsed">
-                        <DockPanel>
-                            <Button x:Name="RetryNotesButton" DockPanel.Dock="Right"
-                                    Content="重试" Style="{StaticResource PimSecondaryButton}"
-                                    Padding="9,3" Margin="8,0,0,0" Visibility="Collapsed"
-                                    Click="OnRetryNotes" />
-                            <TextBlock x:Name="NotesListStateText" TextWrapping="Wrap" FontSize="11"
-                                       VerticalAlignment="Center"
-                                       Foreground="{StaticResource PimMutedTextBrush}" />
-                        </DockPanel>
-                    </Border>
+                    <local:PimFeedbackPanel x:Name="NotesListStatePanel" Margin="0,0,0,6"
+                                            Visibility="Collapsed"
+                                            ActionRequested="OnRetryNotes" />
                 </StackPanel>
 
                 <Border x:Name="NotesInlineErrorPanel" DockPanel.Dock="Bottom"
@@ -528,19 +517,9 @@
                             BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1"
                             CornerRadius="9" Padding="18" Visibility="Visible">
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="NotesStateIconText" Text="✎" FontSize="34"
-                                       HorizontalAlignment="Center"
-                                       Foreground="{StaticResource PimPrimaryBrush}" />
-                            <TextBlock x:Name="NotesStateTitleText" Text="正在读取笔记…"
-                                       Margin="0,8,0,0" FontSize="16" FontWeight="SemiBold"
-                                       TextAlignment="Center" TextWrapping="Wrap"
-                                       Foreground="{StaticResource PimTextBrush}" />
-                            <TextBlock x:Name="NotesStateDetailText"
-                                       Margin="0,6,0,0" FontSize="12" TextAlignment="Center"
-                                       TextWrapping="Wrap"
-                                       Foreground="{StaticResource PimMutedTextBrush}" />
-                            <ProgressBar x:Name="NotesLoadingBar" IsIndeterminate="True"
-                                         Height="4" Margin="0,16,0,0" Visibility="Visible" />
+                            <local:PimFeedbackPanel x:Name="NotesStateFeedback"
+                                                    State="Loading" Message="正在读取笔记…"
+                                                    FontSize="16" ActionRequested="OnRetryNotes" />
                             <Expander x:Name="NotesStateErrorDetails" Header="错误详情" FontSize="11"
                                       Margin="0,8,0,0" Visibility="Collapsed">
                                 <TextBox x:Name="NotesStateErrorDetailsText" IsReadOnly="True" TextWrapping="Wrap"
@@ -554,10 +533,6 @@
                                     Style="{StaticResource PimSecondaryButton}" Margin="0,16,0,0"
                                     HorizontalAlignment="Center" Visibility="Collapsed"
                                     Click="OnClearSearch" />
-                            <Button x:Name="NotesStateRetryButton" Content="重试读取"
-                                    Style="{StaticResource PimSecondaryButton}" Margin="0,16,0,0"
-                                    HorizontalAlignment="Center" Visibility="Collapsed"
-                                    Click="OnRetryNotes" />
                         </StackPanel>
                     </Border>
                     <Border x:Name="NoteUploadHistoryPanel" Background="{StaticResource PimSurfaceBrush}"

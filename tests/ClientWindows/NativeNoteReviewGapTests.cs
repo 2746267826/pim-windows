@@ -186,7 +186,7 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("错误详情", xaml);
         Assert.Contains("NotesStateCreateButton", xaml);
         Assert.Contains("NotesStateClearSearchButton", xaml);
-        Assert.Contains("NotesStateRetryButton", xaml);
+        Assert.Contains("NotesStateFeedback", xaml);
     }
 
     [Fact]
