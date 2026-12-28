@@ -249,7 +249,7 @@ public sealed class NativeNoteReviewGapTests
         var uploadHistory = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.UploadHistory.cs");
         var presentation = Read("src", "client-windows", "Pim.Client.Core", "Services", "Notes", "NativeNoteListPresentation.cs");
         var refresh = MethodBody(notesCode, "RefreshCloudVersionsAsync");
-        var uploadHandler = MethodBody(notesCode, "OnUploadCloudVersion");
+        var uploadNote = MethodBody(notesCode, "UploadNoteAsync");
         var keepChanges = MethodBody(notesCode, "OnKeepDeviceChanges");
         var storageCode = Read("src", "client-windows", "Pim.Client.App", "StorageCacheWindow.xaml.cs");
         var storageRoleRefresh = MethodBody(storageCode, "RefreshForCurrentRole");
@@ -272,8 +272,8 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("无标题笔记", uploadHistory);
         Assert.Contains("NoteUploadHistoryList.ItemsSource = null", MethodBody(uploadHistory, "RefreshOpenUploadHistory"));
         Assert.DoesNotContain("UploadCorrelationId", MethodBody(presentation, "DescribeUploadError"));
-        Assert.Contains("CloudDiagnosticsText.Text", uploadHandler);
-        Assert.DoesNotContain("message += $\" · 关联编号", uploadHandler, StringComparison.Ordinal);
+        Assert.Contains("CloudDiagnosticsText.Text", uploadNote);
+        Assert.DoesNotContain("message += $\" · 关联编号", uploadNote, StringComparison.Ordinal);
         Assert.DoesNotContain("CorrelationId", MethodBody(organizationCode, "DescribeOrganizationException"));
         Assert.DoesNotContain("ex.Message", keepChanges, StringComparison.Ordinal);
         Assert.Contains("本机清理核对未完成", refresh);
