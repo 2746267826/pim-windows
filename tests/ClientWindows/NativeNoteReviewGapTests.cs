@@ -183,7 +183,7 @@ public sealed class NativeNoteReviewGapTests
         Assert.Contains("UploadVersionAsync", keep);
         Assert.Contains("uploaded.Upload.HasConflict", keep);
         Assert.Contains("cleanupWarning = true", keep);
-        Assert.Contains("cleanupWarning ?", keep);
+        Assert.Contains("CloudStatusText.Text = cleanupWarning", keep);
         Assert.DoesNotContain("USER 人工修订", code, StringComparison.Ordinal);
     }
 
