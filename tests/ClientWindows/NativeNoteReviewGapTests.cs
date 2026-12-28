@@ -149,25 +149,42 @@ public sealed class NativeNoteReviewGapTests
     }
 
     [Fact]
-    public void CloudResultSaveAndSelectionUseTheFinishBarrier()
+    public void CloudResultSaveUsesTheFinishBarrierAndVersionSelectionIsHidden()
     {
         var code = Read(
             "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var xaml = Read(
+            "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml");
         var save = MethodBody(code, "OnSaveCloudRevision");
-        var select = MethodBody(code, "OnSelectCloudResultVersion");
-
         Assert.Contains("TryRunNoteOperationAsync", save);
         Assert.Contains("SaveManualRevisionAsync", save);
-        Assert.Contains("TryRunNoteOperationAsync", select);
-        Assert.Contains("SelectDerivedVersionAsync", select);
+        Assert.DoesNotContain("SelectDerivedVersionAsync", code);
+        Assert.DoesNotContain("OnSelectCloudResultVersion", code);
+        Assert.DoesNotContain("x:Name=\"CloudArtifactsList\"", xaml);
+        Assert.DoesNotContain("设为结果当前版本", xaml);
+        Assert.DoesNotContain("x:Name=\"CloudVersionsList\"", xaml);
+        Assert.DoesNotContain("x:Name=\"VersionsBox\"", xaml);
+        Assert.Contains("UseServerContentButton", xaml);
+        Assert.Contains("KeepDeviceChangesButton", xaml);
         Assert.True(
             save.IndexOf("TryRunNoteOperationAsync", StringComparison.Ordinal)
                 < save.IndexOf("SaveManualRevisionAsync", StringComparison.Ordinal),
             "The save request must start inside the note operation barrier.");
-        Assert.True(
-            select.IndexOf("TryRunNoteOperationAsync", StringComparison.Ordinal)
-                < select.IndexOf("SelectDerivedVersionAsync", StringComparison.Ordinal),
-            "The select request must start inside the note operation barrier.");
+    }
+
+    [Fact]
+    public void KeepDeviceChangesUsesTheLatestLocalContentAndPreservesCleanupWarnings()
+    {
+        var code = Read(
+            "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var keep = MethodBody(code, "OnKeepDeviceChanges");
+
+        Assert.Contains("_current.CurrentVersionId != conflictVersionId", keep);
+        Assert.Contains("UploadVersionAsync", keep);
+        Assert.Contains("uploaded.Upload.HasConflict", keep);
+        Assert.Contains("cleanupWarning = true", keep);
+        Assert.Contains("cleanupWarning ?", keep);
+        Assert.DoesNotContain("USER 人工修订", code, StringComparison.Ordinal);
     }
 
     [Fact]

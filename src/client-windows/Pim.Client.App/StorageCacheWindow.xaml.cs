@@ -149,12 +149,22 @@ public partial class StorageCacheWindow : Window
         ClearPageRecoveryCacheButton.IsEnabled = !busy;
     }
 
-    private static string DescribeRetainedItem(LocalStorageRetentionItem item)
-        => item.Name + " · " + item.Status + " · " + FormatBytes(item.SizeBytes)
-            + Environment.NewLine + "版本 / Version: " + item.VersionId.ToString("D")
-            + (item.Retryable ? " · 可重试 / Retryable" : " · 不可自动重试")
-            + Environment.NewLine + item.Reason
-            + (item.RelativePath is null ? string.Empty : Environment.NewLine + item.RelativePath);
+    internal static StorageRetentionRow DescribeRetainedItemForTest(LocalStorageRetentionItem item)
+        => DescribeRetainedItem(item);
+
+    private static StorageRetentionRow DescribeRetainedItem(LocalStorageRetentionItem item)
+    {
+        var retry = item.Retryable ? "可重试 / Retryable" : "当前不能自动重试";
+        var diagnostic = "VersionId: " + item.VersionId.ToString("D")
+            + Environment.NewLine + "RelativePath: " + (item.RelativePath ?? "<none>");
+        return new StorageRetentionRow(
+            item.Name + " · " + item.Status + " · " + FormatBytes(item.SizeBytes)
+                + Environment.NewLine + retry
+                + Environment.NewLine + item.Reason,
+            diagnostic);
+    }
+
+    internal sealed record StorageRetentionRow(string UserText, string DiagnosticText);
 
     private static string DescribeCacheKind(LocalStorageCacheKind kind)
         => kind switch

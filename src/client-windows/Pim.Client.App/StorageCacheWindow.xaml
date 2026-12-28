@@ -33,7 +33,7 @@
                        FontSize="26" FontWeight="SemiBold"
                        Foreground="{StaticResource PimTextBrush}" />
             <TextBlock Margin="0,6,0,0" TextWrapping="Wrap"
-                       Text="完整上传回执到达后，自动清理对应版本的本机正文和固定材料。待上传、回执未知、录音活动、共享引用和导出／播放占用都会保留原件。自动清理只删除本机副本，服务器副本继续保留。 / Automatic cleanup removes only local copies after a complete Uploaded or Conflict receipt. Pending, unknown, recording, shared and in-use material stays protected."
+                       Text="完整上传回执到达后，自动清理对应内容和材料的本机副本。待上传、回执未知、录音活动、共享引用和导出／播放占用都会保留原件。自动清理只删除本机副本，服务器副本继续保留。 / Automatic cleanup removes only local copies after a complete Uploaded or Conflict receipt. Pending, unknown, recording, shared and in-use material stays protected."
                        Foreground="{StaticResource PimMutedTextBrush}" />
         </StackPanel>
 
@@ -79,11 +79,32 @@
                 <ListBox x:Name="RetainedItemsList" Grid.Row="1" Margin="0,10,0,0"
                          BorderThickness="0"
                          Background="Transparent"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border Margin="0,0,0,8" Padding="10"
+                                    Background="{StaticResource PimMutedSurfaceBrush}"
+                                    BorderBrush="{StaticResource PimBorderBrush}"
+                                    BorderThickness="1" CornerRadius="8">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding UserText}" TextWrapping="Wrap"
+                                               Foreground="{StaticResource PimTextBrush}" />
+                                    <Expander Header="查看诊断" Margin="0,6,0,0">
+                                        <TextBox Text="{Binding DiagnosticText}" IsReadOnly="True"
+                                                 TextWrapping="Wrap" AcceptsReturn="True"
+                                                 FontFamily="Consolas, Microsoft YaHei UI"
+                                                 FontSize="11" Padding="8"
+                                                 BorderBrush="{StaticResource PimBorderBrush}" />
+                                    </Expander>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
                 <TextBlock x:Name="RetainedSummaryText" Grid.Row="2" Margin="0,10,0,0"
                            TextWrapping="Wrap"
                            Foreground="{StaticResource PimMutedTextBrush}"
-                           Text="未检查时不显示保留材料。点击“检查保留项”会重新读取本机固定版本、完整回执和材料占用。 / No retained items are shown until you check." />
+                           Text="未检查时不显示保留材料。点击“检查保留项”会重新读取本机内容、完整回执和材料占用。 / No retained items are shown until you check." />
             </Grid>
         </Border>
 
@@ -95,7 +116,7 @@
                 <TextBlock Style="{StaticResource StorageSectionTitleStyle}"
                            Text="临时缓存 / Temporary caches" />
                 <TextBlock Margin="0,6,0,10" TextWrapping="Wrap"
-                           Text="这里只清理播放器、缩略图和页面恢复缓存，不删除笔记正文、固定材料、上传任务或版本选择状态。 / These actions clear only temporary caches and never remove note bodies, fixed materials, upload tasks or version choices."
+                           Text="这里只清理播放器、缩略图和页面恢复缓存，不删除笔记正文、材料、上传任务或同步状态。 / These actions clear only temporary caches and never remove note bodies, materials, upload tasks or sync state."
                            Foreground="{StaticResource PimMutedTextBrush}" />
                 <WrapPanel>
                     <Button x:Name="ClearPlayerCacheButton"

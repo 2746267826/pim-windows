@@ -61,11 +61,10 @@ public sealed class NativeNotePresentationTests
     [Fact]
     public void FinishedMessageStatesLocalOnlyAndNoAutomaticUpload()
     {
-        var message = NativeNotePresentation.SessionFinished(
-            Guid.Parse("d4e5f607-1829-4a3b-8c5d-6e7f8091a2b3"));
+        var message = NativeNotePresentation.SessionFinished();
 
-        Assert.Contains("d4e5f607", message);
-        Assert.Contains("本机固定版本", message);
+        Assert.DoesNotContain("版本", message);
+        Assert.Contains("本机内容", message);
         Assert.Contains("尚未自动上传", message);
     }
 

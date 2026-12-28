@@ -99,7 +99,7 @@ public partial class NativeNotesWindow
                         binding.NoteId,
                         binding.LastVersionId,
                         titles.GetValueOrDefault(binding.NoteId, $"笔记 {binding.NoteId.ToString("N")[..8]}"),
-                        $"固定版本 {binding.LastVersionId.ToString("N")[..8]} · {binding.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm}",
+                        $"最近同步 {binding.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm}",
                         NativeNoteListPresentation.DescribeUploadRecordStatus(binding, active),
                         NativeNoteListPresentation.DescribeUploadError(binding, active));
                 })
