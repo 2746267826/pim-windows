@@ -651,7 +651,14 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             Assert.Equal(keptVersionId.ToString("D"), keptVersion.Version.Upload.CurrentVersionId);
             Assert.True(keptVersion.Version.Upload.IsCurrent);
             Assert.False(keptVersion.Version.Upload.HasConflict);
-            Assert.Contains(latestDeviceBody, keptVersion.Version.InputJson, StringComparison.Ordinal);
+            using var input = JsonDocument.Parse(keptVersion.Version.InputJson);
+            var blocks = input.RootElement.GetProperty("note").GetProperty("blocks");
+            Assert.Contains(
+                blocks.EnumerateArray(),
+                block => string.Equals(
+                    block.GetProperty("text").GetString(),
+                    latestDeviceBody,
+                    StringComparison.Ordinal));
         }
         finally
         {
