@@ -214,6 +214,7 @@ public static class WindowsNotificationPolicy
 
     private static bool TryGetProperty(JsonElement root, string name, out JsonElement value)
     {
+        value = default;
         var found = false;
         foreach (var property in root.EnumerateObject())
         {
