@@ -603,14 +603,14 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
                 serverCurrentBody,
                 BodyEditor(serverScenario.Window).Text,
                 StringComparison.Ordinal);
+            Assert.Equal(
+                "已采用服务器当前内容。此设备的改动仍保留在云端。",
+                serverScenario.Window.CloudStatusForTest);
         });
 
         var loadedServerCopy = serverScenario.Window.CurrentNoteForTest
             ?? throw new XunitException("采用服务器内容后没有加载本机副本。");
         Assert.Contains(serverCurrentBody, loadedServerCopy.Markdown, StringComparison.Ordinal);
-        Assert.Equal(
-            "已采用服务器当前内容。此设备的改动仍保留在云端。",
-            serverScenario.Window.CloudStatusForTest);
         await wpf.RunAsync(() =>
         {
             CloseWindow(serverScenario.Window);
