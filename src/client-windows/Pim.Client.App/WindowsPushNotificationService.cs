@@ -8,6 +8,7 @@ using Microsoft.Toolkit.Uwp.Notifications;
 using Microsoft.Windows.PushNotifications;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
+using Pim.Client.App.Services;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
 
@@ -177,8 +178,9 @@ public sealed class WindowsPushNotificationService : IDisposable
                 }
 
                 var result = await PushNotificationManager.Default.CreateChannelAsync(_azureAppId.Value);
+                var channelUri = result.Channel?.Uri;
                 if (result.Status != PushNotificationChannelStatus.CompletedSuccess
-                    || string.IsNullOrWhiteSpace(result.Channel?.Uri))
+                    || channelUri is null)
                 {
                     Logger.Warn($"WNS channel request did not succeed: {result.Status}.");
                     return;
@@ -189,7 +191,7 @@ public sealed class WindowsPushNotificationService : IDisposable
                     {
                         Channel = "wns",
                         DeviceId = _deviceId,
-                        Endpoint = result.Channel.Uri,
+                        Endpoint = channelUri.ToString(),
                     }, ct).ConfigureAwait(false);
                 _channelReady = registered?.Data is not null;
                 if (_channelReady)
@@ -333,11 +335,11 @@ public sealed class WindowsPushNotificationService : IDisposable
         }
 
         var toast = CreateToast(detail, copy, tag);
-        toast.Dismissed += (_, eventArgs) =>
+        toast.Dismissed += async (_, eventArgs) =>
         {
             if (eventArgs.Reason == ToastDismissalReason.UserCanceled)
             {
-                _ = SendDismissReceiptAsync(notificationId);
+                await SendDismissReceiptAsync(notificationId).ConfigureAwait(false);
             }
         };
 
