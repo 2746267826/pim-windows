@@ -627,7 +627,15 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             using (File.Open(notePath, FileMode.Open, FileAccess.Read, FileShare.None))
             {
                 window.Close();
-                await WaitForAsync(() => saveState.Text == "保存失败，窗口保持打开以保护当前正文");
+                await WaitForAsync(() =>
+                    saveState.Text == "保存失败，窗口保持打开以保护当前正文"
+                    && window.IsVisible
+                    && title.IsVisible
+                    && title.IsEnabled
+                    && !title.IsReadOnly
+                    && editor.IsVisible
+                    && editor.IsEnabled
+                    && !editor.IsReadOnly);
                 Assert.True(window.IsVisible);
                 Assert.True(title.IsVisible && title.IsEnabled && !title.IsReadOnly);
                 Assert.True(editor.IsVisible && editor.IsEnabled && !editor.IsReadOnly);
