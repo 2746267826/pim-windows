@@ -170,6 +170,7 @@ public partial class NativeNotesWindow : Window
     private bool _searchReturnPending;
     private SearchReturnView? _searchReturnView;
     private bool _loadingCloudResult;
+    private Task _conflictChoiceTask = Task.CompletedTask;
     private int _payloadReceiptFreezeDepth;
     private bool _materialImportInFlight;
     private int _inlineHandwritingOpenInFlight;
@@ -4798,6 +4799,15 @@ public partial class NativeNotesWindow : Window
         {
             throw new InvalidOperationException("当前笔记操作尚未结束，云端刷新未开始。");
         }
+    }
+
+    internal Task ClickConflictChoiceForTestAsync(bool keepDeviceChanges)
+    {
+        var button = keepDeviceChanges
+            ? KeepDeviceChangesButton
+            : UseServerContentButton;
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        return _conflictChoiceTask;
     }
 
     private bool IsCurrentNoteChoice(long choice)
@@ -12231,7 +12241,10 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    private async Task RefreshCloudVersionsAsync(bool showErrors, long? expectedSelectionGeneration = null)
+    private async Task<bool> RefreshCloudVersionsAsync(
+        bool showErrors,
+        long? expectedSelectionGeneration = null,
+        bool reconcileCleanup = true)
     {
         if (_current is null)
         {
@@ -12239,7 +12252,7 @@ public partial class NativeNotesWindow : Window
             ConflictChoicePanel.Visibility = Visibility.Collapsed;
             CloudDiagnosticsText.Text = string.Empty;
             UpdateRoleRestrictedVisibility();
-            return;
+            return true;
         }
 
         var noteId = _current.NoteId;
@@ -12254,7 +12267,7 @@ public partial class NativeNotesWindow : Window
                     accountScope,
                     accountGeneration))
             {
-                return;
+                return false;
             }
 
             _cloudVersions = versions;
@@ -12277,6 +12290,11 @@ public partial class NativeNotesWindow : Window
                     : current is null
                         ? "尚未上传内容。上传后可以查看处理状态。"
                         : "内容已同步。上传不会自动启动模型。";
+            if (!reconcileCleanup)
+            {
+                return true;
+            }
+
             try
             {
                 LocalNotePayloadCleanupResult? cleanup = null;
@@ -12295,7 +12313,7 @@ public partial class NativeNotesWindow : Window
                         accountScope,
                         accountGeneration))
                 {
-                    return;
+                    return false;
                 }
 
                 if (cleanup is not null
@@ -12314,7 +12332,7 @@ public partial class NativeNotesWindow : Window
                         accountScope,
                         accountGeneration))
                 {
-                    return;
+                    return false;
                 }
 
                 CloudStatusText.Text += " 本机清理核对未完成；本机原件仍保留，可刷新后重试。";
@@ -12330,6 +12348,8 @@ public partial class NativeNotesWindow : Window
                     Services.Logger.Error("刷新同步状态时核对本机清理失败", ex);
                 }
             }
+
+            return true;
         }
         catch (Exception ex)
         {
@@ -12339,7 +12359,7 @@ public partial class NativeNotesWindow : Window
                     accountScope,
                     accountGeneration))
             {
-                return;
+                return false;
             }
 
             _cloudVersions = [];
@@ -12351,6 +12371,8 @@ public partial class NativeNotesWindow : Window
             {
                 ShowFailure("读取同步状态失败", ex);
             }
+
+            return false;
         }
     }
 
@@ -12532,21 +12554,21 @@ public partial class NativeNotesWindow : Window
     private void ShowProcessingStatusUnavailable(string message)
         => ResetProcessingStatus(message);
 
-    private async void OnUseServerContent(object sender, RoutedEventArgs e)
+    private void OnUseServerContent(object sender, RoutedEventArgs e)
+        => _conflictChoiceTask = UseServerContentAsync();
+
+    private async Task UseServerContentAsync()
     {
-        if (_current is null || _cloudVersions.FirstOrDefault(version => version.IsCurrent) is not { } current
-            || !Guid.TryParse(current.VersionId, out var versionId))
+        if (_current is null)
         {
             CloudStatusText.Text = "服务器当前内容暂不可用，请刷新同步状态后重试。";
             return;
         }
 
-        if (MessageBox.Show(
-                this,
+        if (!_confirm(
                 "采用服务器当前内容会在此设备生成一份本机副本。此设备当前的改动仍会保留在云端。",
                 "采用服务器当前内容",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question) != MessageBoxResult.Yes)
+                MessageBoxImage.Question))
         {
             return;
         }
@@ -12556,13 +12578,44 @@ public partial class NativeNotesWindow : Window
             await TryRunNoteOperationAsync(
                 async () =>
                 {
+                    if (!await SavePendingCoreAsync() || _current is null)
+                    {
+                        return;
+                    }
+
+                    if (!await RefreshCloudVersionsAsync(showErrors: true) || _current is null)
+                    {
+                        return;
+                    }
+
+                    var hasConflict = _cloudVersions.Any(version =>
+                        version.HasConflict
+                        || string.Equals(version.Phase, "Conflict", StringComparison.OrdinalIgnoreCase));
+                    var current = _cloudVersions.FirstOrDefault(version => version.IsCurrent);
+                    if (!hasConflict
+                        || current is null
+                        || !Guid.TryParse(current.VersionId, out var versionId))
+                    {
+                        CloudStatusText.Text = "冲突状态已变化；请刷新同步状态后重试。";
+                        return;
+                    }
+
                     var restored = await _cloud.RestoreVersionAsync(
                         versionId,
                         userConfirmedLocalCopy: true,
                         expectedAccountScope: _cloud.CurrentAccountScope,
                         expectedAccountGeneration: _cloud.AccountGeneration);
-                    await RefreshNotesAsync(SearchBox.Text);
-                    NotesList.SelectedItem = FindNoteRow(restored.Import.NoteId);
+                    var choice = ++_noteChoiceGeneration;
+                    if (!await OpenNoteFromEntryCoreAsync(
+                            restored.Import.NoteId,
+                            choice,
+                            () => OpenNoteAsync(restored.Import.NoteId, reloadCurrent: true)))
+                    {
+                        CloudStatusText.Text =
+                            "服务器内容已恢复为本机副本，但窗口尚未加载；请重新打开这篇笔记。";
+                        return;
+                    }
+
                     CloudStatusText.Text = "已采用服务器当前内容。此设备的改动仍保留在云端。";
                 },
                 "正在结束并保存当前笔记，服务器内容未采用。");
@@ -12573,24 +12626,21 @@ public partial class NativeNotesWindow : Window
         }
     }
 
-    private async void OnKeepDeviceChanges(object sender, RoutedEventArgs e)
+    private void OnKeepDeviceChanges(object sender, RoutedEventArgs e)
+        => _conflictChoiceTask = KeepDeviceChangesAsync();
+
+    private async Task KeepDeviceChangesAsync()
     {
-        if (_current is null
-            || _cloudVersions.FirstOrDefault(version =>
-                version.HasConflict
-                || string.Equals(version.Phase, "Conflict", StringComparison.OrdinalIgnoreCase)) is not { } conflict
-            || !Guid.TryParse(conflict.VersionId, out var conflictVersionId))
+        if (_current is null)
         {
             CloudStatusText.Text = "此设备的改动暂不可用，请刷新同步状态后重试。";
             return;
         }
 
-        if (MessageBox.Show(
-                this,
+        if (!_confirm(
                 "保留此设备的改动会将它作为服务器当前内容。服务器原来的内容仍会保留。",
                 "保留此设备的改动",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question) != MessageBoxResult.Yes)
+                MessageBoxImage.Question))
         {
             return;
         }
@@ -12605,12 +12655,32 @@ public partial class NativeNotesWindow : Window
                         return;
                     }
 
+                    if (!await RefreshCloudVersionsAsync(showErrors: true) || _current is null)
+                    {
+                        return;
+                    }
+
+                    var conflict = _cloudVersions.FirstOrDefault(version =>
+                        version.HasConflict
+                        || string.Equals(version.Phase, "Conflict", StringComparison.OrdinalIgnoreCase));
+                    if (conflict is null
+                        || !Guid.TryParse(conflict.VersionId, out var conflictVersionId))
+                    {
+                        CloudStatusText.Text = "冲突状态已变化；请刷新同步状态后重试。";
+                        return;
+                    }
+
                     var resolvedVersionId = conflictVersionId;
                     var current = _cloudVersions.FirstOrDefault(version => version.IsCurrent);
-                    var expectedCurrent = current is not null
-                        && Guid.TryParse(current.VersionId, out var currentVersionId)
-                        ? currentVersionId
-                        : (Guid?)null;
+                    if (current is null
+                        || !Guid.TryParse(current.VersionId, out var currentVersionId)
+                        || currentVersionId == Guid.Empty)
+                    {
+                        throw new InvalidDataException(
+                            "服务器当前版本暂不可用；请刷新同步状态后重试。");
+                    }
+
+                    var expectedCurrent = currentVersionId;
                     var cleanupWarning = false;
                     if (_current.CurrentVersionId != conflictVersionId)
                     {
@@ -12626,23 +12696,33 @@ public partial class NativeNotesWindow : Window
 
                         if (uploaded.Upload.HasConflict)
                         {
-                            expectedCurrent = Guid.TryParse(
+                            if (!Guid.TryParse(
                                     uploaded.Upload.CurrentVersionId,
                                     out var uploadedCurrentVersionId)
-                                ? uploadedCurrentVersionId
-                                : expectedCurrent;
-                            await _cloud.PromoteVersionAsync(
+                                || uploadedCurrentVersionId == Guid.Empty)
+                            {
+                                throw new InvalidDataException(
+                                    "服务器冲突回执缺少当前版本；请刷新同步状态后重试。");
+                            }
+
+                            var promoted = await _cloud.PromoteVersionAsync(
                                 _current.NoteId,
                                 resolvedVersionId,
-                                expectedCurrent);
+                                uploadedCurrentVersionId);
+                            EnsureResolvedVersionIsCurrent(promoted, resolvedVersionId);
+                        }
+                        else
+                        {
+                            EnsureResolvedVersionIsCurrent(uploaded.Upload, resolvedVersionId);
                         }
                     }
                     else
                     {
-                        await _cloud.PromoteVersionAsync(
+                        var promoted = await _cloud.PromoteVersionAsync(
                             _current.NoteId,
                             resolvedVersionId,
                             expectedCurrent);
+                        EnsureResolvedVersionIsCurrent(promoted, resolvedVersionId);
                     }
 
                     try
@@ -12651,18 +12731,40 @@ public partial class NativeNotesWindow : Window
                             _current.NoteId,
                             resolvedVersionId,
                             allowWhenAutomaticCleanupDisabled: true);
+                        cleanupWarning = cleanup.Outcome is LocalNotePayloadCleanupOutcome.Retained
+                            or LocalNotePayloadCleanupOutcome.PartlyCleaned;
                         await ReloadCurrentAfterPayloadChangeAsync(cleanup);
                     }
                     catch (Exception ex)
                     {
                         cleanupWarning = true;
+                        Services.Logger.Error("保留设备改动后的本机清理核对失败", ex);
                         CloudStatusText.Text = "已保留此设备的改动。本机原件仍保留，清理核对失败，请稍后重试。";
                     }
 
-                    await RefreshCloudVersionsAsync(showErrors: false);
+                    var cloudRefreshSucceeded = await RefreshCloudVersionsAsync(
+                        showErrors: false,
+                        reconcileCleanup: false);
                     await RefreshProcessingStatusAsync(showErrors: false);
+                    if (!cloudRefreshSucceeded)
+                    {
+                        CloudStatusText.Text =
+                            "设备改动已提交；当前同步状态暂不可用，请刷新后核对。";
+                        return;
+                    }
+
+                    var refreshedCurrent = _cloudVersions.FirstOrDefault(version => version.IsCurrent);
+                    if (refreshedCurrent is null
+                        || !IsResolvedVersionCurrent(refreshedCurrent, resolvedVersionId))
+                    {
+                        CloudStatusText.Text = cleanupWarning
+                            ? "设备改动已提交；服务器当前内容已变化，本机清理核对也未完成，请刷新后重新核对。"
+                            : "设备改动已提交；服务器当前内容已变化，请刷新后重新核对。";
+                        return;
+                    }
+
                     CloudStatusText.Text = cleanupWarning
-                        ? "已保留此设备的改动。本机原件仍保留，清理核对失败，请稍后重试。"
+                        ? "已保留此设备的改动。本机原件仍保留或未全部清理，请稍后重试清理。"
                         : "已保留此设备的改动，内容已同步。";
                 }),
                 "正在结束并保存当前笔记，此设备的改动未切换为服务器当前内容。");
@@ -12672,6 +12774,27 @@ public partial class NativeNotesWindow : Window
             ShowFailure("保留此设备的改动失败；服务器内容未切换", ex);
         }
     }
+
+    private static void EnsureResolvedVersionIsCurrent(
+        NoteMaterialUploadDto upload,
+        Guid expectedVersionId)
+    {
+        if (!IsResolvedVersionCurrent(upload, expectedVersionId))
+        {
+            throw new InvalidDataException(
+                "服务器尚未确认此设备的内容为当前版本；请刷新同步状态后重试。");
+        }
+    }
+
+    private static bool IsResolvedVersionCurrent(
+        NoteMaterialUploadDto upload,
+        Guid expectedVersionId)
+        => Guid.TryParse(upload.VersionId, out var versionId)
+            && versionId == expectedVersionId
+            && Guid.TryParse(upload.CurrentVersionId, out var currentVersionId)
+            && currentVersionId == expectedVersionId
+            && upload.IsCurrent
+            && !upload.HasConflict;
 
     private static string BuildCloudDiagnostics(
         NoteMaterialUploadDto? current,

@@ -29,6 +29,8 @@ namespace Pim.Client.App.Tests;
 /// 以及独占文件保留后重试；另一个用例覆盖完整 <c>Conflict</c> 回执清理本机原件、
 /// 同账号第二客户端会话按既有 <c>promote</c> 选边、原窗口从「核对并重试清理」入口
 /// 按精确版本回执清理，并验证云端两版在 head 再次变化后仍可按固定身份读回。
+/// 另一个用例点击真实窗口的两个冲突选边按钮，验证服务器内容自动加载、冲突后设备新编辑上传，
+/// 以及本机清理失败提示在云端状态刷新后仍保留。
 /// </para>
 ///
 /// <para>
@@ -579,6 +581,82 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
                 restoredCandidateSha256 = candidateRestoreMaterial.ContentSha256,
                 restoredCurrentSha256 = currentRestoreMaterial.ContentSha256,
             });
+    }
+
+    [Fact]
+    public async Task ConflictChoiceButtonsLoadServerContentAndKeepTheLatestDeviceEdit()
+    {
+        const string serverTitle = "Q07 真实冲突：采用服务器当前内容";
+        const string serverLocalBody = "Q07 服务器选边：本机原先保存的正文。";
+        const string serverCurrentBody = "Q07 服务器选边：另一客户端已保存的当前正文。";
+        var serverScenario = await CreateConflictInteractionScenarioAsync(
+            serverTitle,
+            serverLocalBody,
+            serverCurrentBody);
+
+        await wpf.RunAsync(async () =>
+        {
+            Assert.True(serverScenario.Window.ConflictChoiceVisibleForTest);
+            await serverScenario.Window.ClickConflictChoiceForTestAsync(
+                keepDeviceChanges: false);
+            Assert.Contains(
+                serverCurrentBody,
+                BodyEditor(serverScenario.Window).Text,
+                StringComparison.Ordinal);
+        });
+
+        var loadedServerCopy = serverScenario.Window.CurrentNoteForTest
+            ?? throw new XunitException("采用服务器内容后没有加载本机副本。");
+        Assert.Contains(serverCurrentBody, loadedServerCopy.Markdown, StringComparison.Ordinal);
+        Assert.Equal(
+            "已采用服务器当前内容。此设备的改动仍保留在云端。",
+            serverScenario.Window.CloudStatusForTest);
+        await wpf.RunAsync(() =>
+        {
+            CloseWindow(serverScenario.Window);
+            return Task.CompletedTask;
+        });
+
+        const string deviceTitle = "Q07 真实冲突：保留设备最新改动";
+        const string deviceInitialBody = "Q07 设备选边：冲突前的本机正文。";
+        const string deviceRemoteBody = "Q07 设备选边：另一客户端的服务器当前正文。";
+        const string latestDeviceBody = "Q07 设备选边：冲突后再次编辑的最新正文。";
+        var deviceScenario = await CreateConflictInteractionScenarioAsync(
+            deviceTitle,
+            deviceInitialBody,
+            deviceRemoteBody,
+            failLocalPayloadCleanup: true);
+
+        Guid keptVersionId = Guid.Empty;
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                Assert.True(deviceScenario.Window.ConflictChoiceVisibleForTest);
+                BodyEditor(deviceScenario.Window).Text = latestDeviceBody;
+                await deviceScenario.Window.ClickConflictChoiceForTestAsync(
+                    keepDeviceChanges: true);
+
+                var keptNote = deviceScenario.Window.CurrentNoteForTest
+                    ?? throw new XunitException("保留设备改动后没有当前本机笔记。");
+                keptVersionId = keptNote.CurrentVersionId;
+                Assert.NotEqual(deviceScenario.LocalConflictVersionId, keptVersionId);
+                Assert.Equal(
+                    "已保留此设备的改动。本机原件仍保留或未全部清理，请稍后重试清理。",
+                    deviceScenario.Window.CloudStatusForTest);
+            });
+
+            var keptVersion = await ReadServerVersionAsync(_mainApi, keptVersionId);
+            Assert.Equal(keptVersionId.ToString("D"), keptVersion.Version.Upload.VersionId);
+            Assert.Equal(keptVersionId.ToString("D"), keptVersion.Version.Upload.CurrentVersionId);
+            Assert.True(keptVersion.Version.Upload.IsCurrent);
+            Assert.False(keptVersion.Version.Upload.HasConflict);
+            Assert.Contains(latestDeviceBody, keptVersion.Version.InputJson, StringComparison.Ordinal);
+        }
+        finally
+        {
+            _mainStore.MaterialDeleteFaultForTest = null;
+        }
     }
 
     [Fact]
@@ -1404,9 +1482,13 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             });
     }
 
-    private async Task<NativeNotesWindow> OpenWindowAsync(Guid noteId)
+    private async Task<NativeNotesWindow> OpenWindowAsync(
+        Guid noteId,
+        bool autoConfirmConflictChoice = false)
     {
-        var (window, openTask) = await BeginOpenWindowAsync(noteId);
+        var (window, openTask) = await BeginOpenWindowAsync(
+            noteId,
+            autoConfirmConflictChoice);
         Assert.True(
             await openTask,
             $"真实笔记窗口无法打开本机笔记 {noteId:D}。");
@@ -1414,9 +1496,11 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
     }
 
     private async Task<(NativeNotesWindow Window, Task<bool> OpenTask)>
-        BeginOpenWindowAsync(Guid noteId)
+        BeginOpenWindowAsync(Guid noteId, bool autoConfirmConflictChoice = false)
     {
-        var window = new NativeNotesWindow();
+        var window = autoConfirmConflictChoice
+            ? new NativeNotesWindow(static (_, _, _) => true)
+            : new NativeNotesWindow();
         _windows.Add(window);
         window.Show();
         await window.Dispatcher.InvokeAsync(
@@ -1424,6 +1508,93 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
             DispatcherPriority.ApplicationIdle);
         Assert.True(window.IsLoaded, "真实笔记窗口没有加载完成。");
         return (window, window.OpenNoteForTestAsync(noteId));
+    }
+
+    private async Task<ConflictInteractionScenario> CreateConflictInteractionScenarioAsync(
+        string title,
+        string localBody,
+        string serverBody,
+        bool failLocalPayloadCleanup = false)
+    {
+        LocalNoteDocument note;
+        if (failLocalPayloadCleanup)
+        {
+            (note, _) = await CreateMaterialNoteAsync(_mainStore, title, localBody);
+            _mainStore.MaterialDeleteFaultForTest = _ =>
+                throw new IOException("Q07 injected local payload cleanup failure.");
+        }
+        else
+        {
+            note = await _mainStore.CreateAsync(title);
+            note = await _mainStore.SaveAsync(note.NoteId, title, localBody);
+        }
+
+        var secondRoot = Path.Combine(_root, "conflict-choice-" + Guid.NewGuid().ToString("N"));
+        CopyDirectory(_mainStore.Root, secondRoot);
+        var secondApi = new ApiClient();
+        secondApi.SetBaseUrl(_isolated.ApiBaseUrl);
+        var secondAuth = new AuthService(
+            secondApi,
+            Path.Combine(_root, "conflict-choice-token-" + Guid.NewGuid().ToString("N") + ".json"));
+        secondAuth.ServerUrl = _isolated.ApiBaseUrl;
+        Assert.True(
+            await secondAuth.LoginAsync(_isolated.AdminUsername, _isolated.AdminPassword),
+            "冲突选边的第二客户端会话无法登录隔离 API。");
+        Assert.Equal(_mainAccountId, CanonicalAccountId(secondAuth));
+
+        var secondStore = new LocalNoteStore(secondRoot);
+        await secondStore.EnsureInitializedAsync();
+        var secondCloud = new CloudNoteMaterialService(secondApi, secondAuth, secondStore);
+
+        var gateSession = _gate.Arm();
+        NativeNotesWindow? window = null;
+        CloudNoteMaterialSyncResult? conflicted = null;
+        LocalNoteDocument? serverNote = null;
+        NoteMaterialUploadDto? serverUpload = null;
+        try
+        {
+            await wpf.RunAsync(async () =>
+            {
+                window = await OpenWindowAsync(note.NoteId, autoConfirmConflictChoice: true);
+                var localUploadTask = window.UploadCurrentVersionForTestAsync();
+                await gateSession.WaitReachedAsync(TimeSpan.FromMinutes(3));
+
+                var secondCopy = await secondStore.LoadAsync(note.NoteId);
+                serverNote = await secondStore.SaveAsync(note.NoteId, secondCopy.Title, serverBody);
+                var serverBundle = await new ServerNoteMaterialBundleBuilder(secondStore)
+                    .BuildAsync(note.NoteId, serverNote.CurrentVersionId);
+                serverUpload = await UploadDirectAsync(secondApi, serverBundle);
+                Assert.Equal("Uploaded", serverUpload.Phase);
+                Assert.True(serverUpload.IsCurrent);
+                Assert.False(serverUpload.HasConflict);
+
+                gateSession.Release();
+                conflicted = await localUploadTask;
+                Assert.True(window.ConflictChoiceVisibleForTest);
+            });
+        }
+        finally
+        {
+            gateSession.Release();
+            _gate.Disarm(gateSession);
+        }
+
+        var conflict = conflicted
+            ?? throw new XunitException("第二客户端没有形成真实云端冲突。");
+        Assert.Equal("Conflict", conflict.Upload.Phase);
+        Assert.True(conflict.Upload.HasConflict);
+        Assert.False(conflict.Upload.IsCurrent);
+        Assert.Equal(note.CurrentVersionId.ToString("D"), conflict.Upload.VersionId);
+        Assert.Equal(
+            serverNote!.CurrentVersionId.ToString("D"),
+            conflict.Upload.CurrentVersionId);
+        Assert.Equal(
+            serverNote.CurrentVersionId.ToString("D"),
+            serverUpload!.VersionId);
+
+        return new ConflictInteractionScenario(
+            note.CurrentVersionId,
+            window ?? throw new XunitException("冲突窗口没有保留到选边测试。"));
     }
 
     private ServiceProvider BuildServices(
@@ -1755,6 +1926,10 @@ public sealed class NativeNoteQ07IsolatedApiWindowTests(WpfApplicationFixture wp
     private sealed record ServerVersionEvidence(
         NoteMaterialVersionDto Version,
         IReadOnlyList<DownloadedFileEvidence> Files);
+
+    private sealed record ConflictInteractionScenario(
+        Guid LocalConflictVersionId,
+        NativeNotesWindow Window);
 
     private sealed class CompleteGate
     {

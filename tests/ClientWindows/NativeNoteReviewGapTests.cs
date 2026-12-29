@@ -177,13 +177,22 @@ public sealed class NativeNoteReviewGapTests
     {
         var code = Read(
             "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
-        var keep = MethodBody(code, "OnKeepDeviceChanges");
+        var keep = MethodBody(code, "KeepDeviceChangesAsync");
+        var useServer = MethodBody(code, "UseServerContentAsync");
 
         Assert.Contains("_current.CurrentVersionId != conflictVersionId", keep);
         Assert.Contains("UploadVersionAsync", keep);
         Assert.Contains("uploaded.Upload.HasConflict", keep);
+        Assert.Contains("EnsureResolvedVersionIsCurrent", keep);
+        Assert.Contains("LocalNotePayloadCleanupOutcome.Retained", keep);
+        Assert.Contains("LocalNotePayloadCleanupOutcome.PartlyCleaned", keep);
+        Assert.Contains("cloudRefreshSucceeded", keep);
+        Assert.Contains("IsResolvedVersionCurrent(refreshedCurrent, resolvedVersionId)", keep);
         Assert.Contains("cleanupWarning = true", keep);
         Assert.Contains("CloudStatusText.Text = cleanupWarning", keep);
+        Assert.Contains("RefreshCloudVersionsAsync(showErrors: true)", keep);
+        Assert.Contains("OpenNoteFromEntryCoreAsync", useServer);
+        Assert.Contains("await RefreshCloudVersionsAsync(showErrors: true)", useServer);
         Assert.DoesNotContain("USER 人工修订", code, StringComparison.Ordinal);
     }
 
