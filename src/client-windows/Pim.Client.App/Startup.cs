@@ -17,6 +17,10 @@ public static class Startup
         // Core services
         services.AddSingleton<ApiClient>();
         services.AddSingleton<AuthService>();
+        services.AddSingleton(sp => new WindowsPushNotificationService(
+            sp.GetRequiredService<AuthService>(),
+            sp.GetRequiredService<ApiClient>(),
+            Environment.MachineName));
         services.AddSingleton(_ => FileTransferQueueStore.CreateDefault());
         services.AddSingleton<LocalNoteMaterialUsageRegistry>();
         services.AddSingleton(sp => new LocalNoteStore(

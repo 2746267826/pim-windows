@@ -225,8 +225,10 @@ public partial class ApiClient
         ContractOperation operation,
         object body,
         CancellationToken ct,
-        bool allowTokenRenewal = true)
-        => SendAsync<TResponse>(operation, null, body, ct, allowTokenRenewal);
+        bool allowTokenRenewal = true,
+        (string Name, string? Value)[]? headerValues = null)
+        => SendAsync<TResponse>(
+            operation, null, body, ct, allowTokenRenewal, headerValues: headerValues);
 
     private async Task<TResponse?> SendAsync<TResponse>(
         ContractOperation operation,
@@ -235,10 +237,12 @@ public partial class ApiClient
         CancellationToken ct,
         bool allowTokenRenewal = true,
         (string Name, string? Value)[]? queryValues = null,
-        bool logRouteTemplate = false)
+        bool logRouteTemplate = false,
+        (string Name, string? Value)[]? headerValues = null)
     {
         var relativePath = operation.Resolve(routeValues ?? [])
             + operation.ResolveQuery(queryValues ?? []);
+        var requestHeaders = ValidateRequestHeaders(operation, headerValues);
 
         var clientLease = CaptureClientLease();
         var captureNoteError = operation == ContractOperation.Search
@@ -248,7 +252,7 @@ public partial class ApiClient
             || operation == ContractOperation.CompleteFileUploadSession
             || operation == ContractOperation.GetFileDownloadUrl;
         return await SendWithAuthRetryAsync<TResponse>(
-            () => SendHttpAsync(clientLease.Client, operation, relativePath, body, ct),
+            () => SendHttpAsync(clientLease.Client, operation, relativePath, body, requestHeaders, ct),
             ct,
             allowTokenRenewal,
             clientLease,
@@ -256,24 +260,72 @@ public partial class ApiClient
             logRouteTemplate ? $"{operation.HttpMethod} {operation.PathTemplate}" : null);
     }
 
-    private Task<HttpResponseMessage> SendHttpAsync(
+    private async Task<HttpResponseMessage> SendHttpAsync(
         HttpClient client,
         ContractOperation operation,
         string relativePath,
         object? body,
+        IReadOnlyList<KeyValuePair<string, string>> requestHeaders,
         CancellationToken ct)
-        => operation.HttpMethod switch
+    {
+        using var request = new HttpRequestMessage(new HttpMethod(operation.HttpMethod), relativePath);
+        if (body is not null)
         {
-            "GET" => client.GetAsync(relativePath, ct),
-            "POST" => body is null
-                ? client.PostAsync(relativePath, null, ct)
-                : client.PostAsJsonAsync(relativePath, body, ct),
-            "PUT" => client.PutAsJsonAsync(relativePath, body, ct),
-            "PATCH" => client.PatchAsJsonAsync(relativePath, body, ct),
-            "DELETE" => client.DeleteAsync(relativePath, ct),
-            _ => throw new NotSupportedException(
-                $"{operation.HttpMethod} {operation.PathTemplate}：本仓的 HTTP 边界尚未支持该方法"),
-        };
+            request.Content = System.Net.Http.Json.JsonContent.Create(body);
+        }
+
+        foreach (var header in requestHeaders)
+        {
+            if (!request.Headers.TryAddWithoutValidation(header.Key, header.Value))
+            {
+                throw new InvalidOperationException($"Contract request header {header.Key} could not be applied");
+            }
+        }
+
+        return await client.SendAsync(request, ct).ConfigureAwait(false);
+    }
+
+    private static IReadOnlyList<KeyValuePair<string, string>> ValidateRequestHeaders(
+        ContractOperation operation,
+        (string Name, string? Value)[]? headerValues)
+    {
+        if (headerValues is null || headerValues.Length == 0)
+        {
+            return Array.Empty<KeyValuePair<string, string>>();
+        }
+
+        var declared = operation.RequestHeaders.ToDictionary(
+            header => header.Name, header => header.Kind, StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<KeyValuePair<string, string>>(headerValues.Length);
+        foreach (var (name, value) in headerValues)
+        {
+            if (!declared.TryGetValue(name, out var kind) || !seen.Add(name))
+            {
+                throw new ArgumentException(
+                    $"Request header {name} is undeclared or repeated for {operation.PathTemplate}",
+                    nameof(headerValues));
+            }
+
+            if (value is null)
+            {
+                continue;
+            }
+
+            if (kind != "plain-string" || value.Length is < 1 or > 160 ||
+                value.Any(character => !(char.IsAsciiLetterOrDigit(character) ||
+                                         character is '-' or '_' or '.' or ':')))
+            {
+                throw new ArgumentException(
+                    $"Request header {name} has an invalid value for {operation.PathTemplate}",
+                    nameof(headerValues));
+            }
+
+            result.Add(new KeyValuePair<string, string>(name, value));
+        }
+
+        return result;
+    }
 
     private static async Task<HttpResponseMessage> SendNoteMaterialPartHttpAsync(
         HttpClient client,

@@ -124,6 +124,14 @@ public partial class App : Application
 
             Logger.Info("Daemon starting");
             Services = Pim.Client.App.Startup.ConfigureServices();
+            try
+            {
+                Services.GetRequiredService<WindowsPushNotificationService>().RegisterReceiver();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Windows notification receiver registration failed: {ex.GetType().Name}");
+            }
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler(ObserveWorkspaceWindow));
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
@@ -356,6 +364,16 @@ public partial class App : Application
                     Logger.Warn("Login skipped; daemon running without API access, uploads will fail");
                     BootstrapLog.Write("Login skipped; daemon running without API access");
                 }
+            }
+
+            try
+            {
+                await Services.GetRequiredService<WindowsPushNotificationService>()
+                    .StartAsync(_shutdown.Token);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Windows notification startup failed: {ex.GetType().Name}");
             }
 
             var tracker = Services.GetRequiredService<NativeTrackerService>();
@@ -645,6 +663,22 @@ public partial class App : Application
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
+    }
+
+    internal static void ShowFilesWindow()
+    {
+        var workbench = WindowSummoner.ShowOrActivate(
+            Current.Windows.OfType<NativeWorkbenchWindow>(),
+            () => new NativeWorkbenchWindow());
+        WindowSummoner.ShowOrActivate(
+            Current.Windows.OfType<NativeFilesWindow>().Where(InCurrentWorkspace),
+            () => new NativeFilesWindow(
+                Services.GetRequiredService<AuthService>(),
+                Services.GetRequiredService<ApiClient>(),
+                Services.GetRequiredService<FileTransferQueueStore>())
+            {
+                Owner = workbench,
+            });
     }
 
     /// <summary>
@@ -1110,6 +1144,14 @@ public partial class App : Application
                 task => Logger.Warn($"Daemon heartbeat loop faulted: {task.Exception?.GetBaseException().Message ?? "unknown error"}"),
                 TaskContinuationOptions.OnlyOnFaulted);
             _shutdown.Dispose();
+            try
+            {
+                Services.GetService<WindowsPushNotificationService>()?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Windows notification disposal failed: {ex.GetType().Name}");
+            }
             try
             {
                 _globalHotKeyHost?.Dispose();

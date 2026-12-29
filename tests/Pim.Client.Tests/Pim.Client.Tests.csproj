@@ -89,6 +89,7 @@
     <Compile Include="../ClientWindows/TrackerHistoryStoreTests.cs" />
     <Compile Include="../ClientWindows/WindowPlacementTests.cs" />
     <Compile Include="../ClientWindows/WindowsNotificationActionRouterTests.cs" />
+    <Compile Include="../ClientWindows/WindowsNotificationPolicyTests.cs" />
     <Compile Include="../ClientWindows/Wo400TokenRenewalTests.cs" />
   </ItemGroup>
 

@@ -201,12 +201,21 @@ PATH_PARAMETER_FORMATS = {
 ALLOWED_REQUEST_HEADERS = {
     "X-Pim-Lease-Token": "uuid",
     "X-Pim-Fencing-Token": "int64",
+    "X-Pim-Device-Id": "plain-string",
 }
 
 SEGMENT_CONTENT_PATH = "/api/v1/native-notes/asr-routing/leases/{leaseId}/segments/{segmentIndex}/content"
 NOTE_MATERIAL_FILE_PATH = "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}"
 NOTE_MATERIAL_PART_PATH = "/api/v1/native-notes/versions/{versionId}/files/{fileIndex}/parts/{partIndex}"
 MAP_TILE_PATH = "/api/v1/tiles/{z}/{x}/{y}.png"
+NOTIFICATION_DEVICE_HEADER_PATHS = {
+    ("GET", "/api/v1/notifications"),
+    ("GET", "/api/v1/notifications/preferences"),
+    ("PUT", "/api/v1/notifications/preferences"),
+    ("GET", "/api/v1/notifications/{id}"),
+    ("POST", "/api/v1/notifications/{id}/clicked"),
+    ("POST", "/api/v1/notifications/{id}/dismiss"),
+}
 
 RESPONSE_HEADER_KINDS = {
     # actual 9e96: these six response headers are plain `{type: string}` —
@@ -508,14 +517,22 @@ def validate_parameters(op: dict, op_path: str, path_item: dict | None = None,
             continue
 
         if location == "header":
-            if method != "GET" or op_path != SEGMENT_CONTENT_PATH:
+            notification_device_header = (
+                name == "X-Pim-Device-Id"
+                and (method, op_path) in NOTIFICATION_DEVICE_HEADER_PATHS
+            )
+            segment_content_header = method == "GET" and op_path == SEGMENT_CONTENT_PATH
+            if not (notification_device_header or segment_content_header):
                 raise GenerationError(
                     f"operation {op_path} 带 header 参数（{name}）："
-                    "只有 segment content 的契约 header 已建模，拒绝产出。"
+                    "只有显式通知设备 header 和 segment content header 已建模，拒绝产出。"
                 )
-            if parameter.get("required") is not True or name not in ALLOWED_REQUEST_HEADERS:
+            required = parameter.get("required") is True
+            if (name not in ALLOWED_REQUEST_HEADERS
+                    or (segment_content_header and not required)
+                    or (notification_device_header and required)):
                 raise GenerationError(
-                    f"operation {op_path} 的 header 参数（{name}）不在已建模的 required header 集合里。"
+                    f"operation {op_path} 的 header 参数（{name}）required 形状与允许的契约不一致。"
                 )
             _, shape = validate_parameter_schema(parameter, op_path, name, contract)
             if shape != ALLOWED_REQUEST_HEADERS[name]:
@@ -526,7 +543,7 @@ def validate_parameters(op: dict, op_path: str, path_item: dict | None = None,
 
         raise GenerationError(
             f"operation {op_path} 带 {location} 参数（{name}），"
-            "生成器只支持 path/query 参数和两个已建模的 segment content header —— 需要先扩展显式方法签名。"
+            "生成器只支持 path/query 参数、显式通知设备 header 和 segment content header —— 需要先扩展显式方法签名。"
         )
 
 

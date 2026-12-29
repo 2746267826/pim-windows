@@ -16,24 +16,29 @@ public sealed class ClientShellLatestResponse
     /// <summary>契约字段 <c>error</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("error")]
     public string? Error { get; set; }
-    /// <summary>契约字段 <c>shellAndroidUrl</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellAndroidUrl")]
-    public string? ShellAndroidUrl { get; set; }
-    /// <summary>契约字段 <c>shellAndroidVersion</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellAndroidVersion")]
-    public string? ShellAndroidVersion { get; set; }
-    /// <summary>契约字段 <c>shellWindowsUrl</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellWindowsUrl")]
-    public string? ShellWindowsUrl { get; set; }
-    /// <summary>契约字段 <c>shellWindowsVersion</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellWindowsVersion")]
-    public string? ShellWindowsVersion { get; set; }
     /// <summary>契约字段 <c>windowsUrl</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("windowsUrl")]
     public string? WindowsUrl { get; set; }
     /// <summary>契约字段 <c>windowsVersion</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("windowsVersion")]
     public string? WindowsVersion { get; set; }
+}
+
+/// <summary>OpenAPI schema CreateNotificationSubscriptionRequest (request).</summary>
+public sealed class CreateNotificationSubscriptionRequest
+{
+    /// <summary>契约字段 <c>channel</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("channel")]
+    public required string Channel { get; set; }
+    /// <summary>契约字段 <c>deviceId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("deviceId")]
+    public required string DeviceId { get; set; }
+    /// <summary>契约字段 <c>endpoint</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("endpoint")]
+    public required string Endpoint { get; set; }
+    /// <summary>契约字段 <c>keys</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("keys")]
+    public NotificationSubscriptionKeysDto? Keys { get; set; }
 }
 
 /// <summary>OpenAPI schema DaemonHeartbeatDto (response).</summary>
@@ -328,6 +333,411 @@ public sealed class EndpointStatusDtoIReadOnlyListApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
+/// <summary>OpenAPI schema NotificationCapabilitiesDto (response).</summary>
+public sealed class NotificationCapabilitiesDto
+{
+    /// <summary>契约字段 <c>eventTypes</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("eventTypes")]
+    public required System.Collections.Generic.List<string> EventTypes { get; set; }
+    /// <summary>契约字段 <c>fcmConfigured</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("fcmConfigured")]
+    public required bool FcmConfigured { get; set; }
+    /// <summary>契约字段 <c>sseEnabled</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sseEnabled")]
+    public required bool SseEnabled { get; set; }
+    /// <summary>契约字段 <c>webPushConfigured</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("webPushConfigured")]
+    public required bool WebPushConfigured { get; set; }
+    /// <summary>契约字段 <c>webPushPublicKey</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("webPushPublicKey")]
+    public string? WebPushPublicKey { get; set; }
+    /// <summary>契约字段 <c>wnsConfigured</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("wnsConfigured")]
+    public required bool WnsConfigured { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationCapabilitiesDtoApiResponse (response).</summary>
+public sealed class NotificationCapabilitiesDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NotificationCapabilitiesDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationClickedResponse (response).</summary>
+public sealed class NotificationClickedResponse
+{
+    /// <summary>契约字段 <c>clickedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("clickedAt")]
+    public required System.DateTimeOffset ClickedAt { get; set; }
+    /// <summary>契约字段 <c>deviceId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("deviceId")]
+    public required string DeviceId { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationClickedResponseApiResponse (response).</summary>
+public sealed class NotificationClickedResponseApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NotificationClickedResponse? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationDismissResponse (response).</summary>
+public sealed class NotificationDismissResponse
+{
+    /// <summary>契约字段 <c>deviceId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("deviceId")]
+    public required string DeviceId { get; set; }
+    /// <summary>契约字段 <c>dismissedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("dismissedAt")]
+    public required System.DateTimeOffset DismissedAt { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationDismissResponseApiResponse (response).</summary>
+public sealed class NotificationDismissResponseApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NotificationDismissResponse? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationDndWindowDto (request+response).</summary>
+public sealed class NotificationDndWindowDto
+{
+    /// <summary>契约字段 <c>dayOfWeek</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("dayOfWeek")]
+    public required int DayOfWeek { get; set; }
+    /// <summary>契约字段 <c>end</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("end")]
+    public required string End { get; set; }
+    /// <summary>契约字段 <c>start</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("start")]
+    public required string Start { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationDto (response).</summary>
+public sealed class NotificationDto
+{
+    /// <summary>契约字段 <c>body</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("body")]
+    public required string Body { get; set; }
+    /// <summary>契约字段 <c>categoryKey</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("categoryKey")]
+    public string? CategoryKey { get; set; }
+    /// <summary>契约字段 <c>createdAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+    public required System.DateTimeOffset CreatedAt { get; set; }
+    /// <summary>契约字段 <c>cursor</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("cursor")]
+    public required long Cursor { get; set; }
+    /// <summary>契约字段 <c>detailUrl</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("detailUrl")]
+    public string? DetailUrl { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>isDeviceSuppressed</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isDeviceSuppressed")]
+    public bool IsDeviceSuppressed { get; set; }
+    /// <summary>契约字段 <c>isDismissed</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isDismissed")]
+    public bool IsDismissed { get; set; }
+    /// <summary>契约字段 <c>isInvalidated</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isInvalidated")]
+    public bool IsInvalidated { get; set; }
+    /// <summary>契约字段 <c>isRead</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isRead")]
+    public required bool IsRead { get; set; }
+    /// <summary>契约字段 <c>readAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("readAt")]
+    public System.DateTimeOffset? ReadAt { get; set; }
+    /// <summary>契约字段 <c>resolvedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("resolvedAt")]
+    public System.DateTimeOffset? ResolvedAt { get; set; }
+    /// <summary>契约字段 <c>sourceNoteId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceNoteId")]
+    public string? SourceNoteId { get; set; }
+    /// <summary>契约字段 <c>sourceObjectId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceObjectId")]
+    public string? SourceObjectId { get; set; }
+    /// <summary>契约字段 <c>sourceRunId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceRunId")]
+    public string? SourceRunId { get; set; }
+    /// <summary>契约字段 <c>sourceVersionId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceVersionId")]
+    public string? SourceVersionId { get; set; }
+    /// <summary>契约字段 <c>title</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("title")]
+    public required string Title { get; set; }
+    /// <summary>契约字段 <c>type</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("type")]
+    public required string Type { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationDtoApiResponse (response).</summary>
+public sealed class NotificationDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NotificationDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationListResponse (response).</summary>
+public sealed class NotificationListResponse
+{
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NotificationDto> Items { get; set; }
+    /// <summary>契约字段 <c>unreadCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("unreadCount")]
+    public required int UnreadCount { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationListResponseApiResponse (response).</summary>
+public sealed class NotificationListResponseApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NotificationListResponse? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationPreferenceDto (response).</summary>
+public sealed class NotificationPreferenceDto
+{
+    /// <summary>契约字段 <c>calendarReminder</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("calendarReminder")]
+    public required bool CalendarReminder { get; set; }
+    /// <summary>契约字段 <c>categories</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("categories")]
+    public System.Collections.Generic.Dictionary<string, bool>? Categories { get; set; }
+    /// <summary>契约字段 <c>deviceId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("deviceId")]
+    public string? DeviceId { get; set; }
+    /// <summary>契约字段 <c>dndSchedule</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("dndSchedule")]
+    public System.Collections.Generic.List<NotificationDndWindowDto>? DndSchedule { get; set; }
+    /// <summary>契约字段 <c>inAppEnabled</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("inAppEnabled")]
+    public required bool InAppEnabled { get; set; }
+    /// <summary>契约字段 <c>noteDerivedCompleted</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteDerivedCompleted")]
+    public required bool NoteDerivedCompleted { get; set; }
+    /// <summary>契约字段 <c>noteTranscriptionCompleted</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteTranscriptionCompleted")]
+    public required bool NoteTranscriptionCompleted { get; set; }
+    /// <summary>契约字段 <c>pushEnabled</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pushEnabled")]
+    public required bool PushEnabled { get; set; }
+    /// <summary>契约字段 <c>systemPermissionGranted</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("systemPermissionGranted")]
+    public bool SystemPermissionGranted { get; set; }
+    /// <summary>契约字段 <c>taskCompleted</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("taskCompleted")]
+    public required bool TaskCompleted { get; set; }
+    /// <summary>契约字段 <c>timeZoneId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timeZoneId")]
+    public string? TimeZoneId { get; set; }
+    /// <summary>契约字段 <c>updatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("updatedAt")]
+    public required System.DateTimeOffset UpdatedAt { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationPreferenceDtoApiResponse (response).</summary>
+public sealed class NotificationPreferenceDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NotificationPreferenceDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationReadResponse (response).</summary>
+public sealed class NotificationReadResponse
+{
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>readAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("readAt")]
+    public System.DateTimeOffset? ReadAt { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationReadResponseApiResponse (response).</summary>
+public sealed class NotificationReadResponseApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NotificationReadResponse? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationSubscriptionDto (response).</summary>
+public sealed class NotificationSubscriptionDto
+{
+    /// <summary>契约字段 <c>channel</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("channel")]
+    public required string Channel { get; set; }
+    /// <summary>契约字段 <c>createdAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+    public required System.DateTimeOffset CreatedAt { get; set; }
+    /// <summary>契约字段 <c>deviceId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("deviceId")]
+    public required string DeviceId { get; set; }
+    /// <summary>契约字段 <c>endpointHost</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("endpointHost")]
+    public required string EndpointHost { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>lastSeenAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("lastSeenAt")]
+    public System.DateTimeOffset? LastSeenAt { get; set; }
+    /// <summary>契约字段 <c>revokedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("revokedAt")]
+    public System.DateTimeOffset? RevokedAt { get; set; }
+    /// <summary>契约字段 <c>status</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("status")]
+    public required string Status { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationSubscriptionDtoApiResponse (response).</summary>
+public sealed class NotificationSubscriptionDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NotificationSubscriptionDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationSubscriptionDtoIReadOnlyListApiResponse (response).</summary>
+public sealed class NotificationSubscriptionDtoIReadOnlyListApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public System.Collections.Generic.List<NotificationSubscriptionDto>? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationSubscriptionKeysDto (request).</summary>
+public sealed class NotificationSubscriptionKeysDto
+{
+    /// <summary>契约字段 <c>auth</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("auth")]
+    public required string Auth { get; set; }
+    /// <summary>契约字段 <c>p256Dh</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("p256Dh")]
+    public required string P256Dh { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationSubscriptionRevokeResponse (response).</summary>
+public sealed class NotificationSubscriptionRevokeResponse
+{
+    /// <summary>契约字段 <c>revoked</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("revoked")]
+    public required int Revoked { get; set; }
+}
+
+/// <summary>OpenAPI schema NotificationSubscriptionRevokeResponseApiResponse (response).</summary>
+public sealed class NotificationSubscriptionRevokeResponseApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NotificationSubscriptionRevokeResponse? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
 /// <summary>OpenAPI schema PlannedOfflineRequest (request).</summary>
 public sealed class PlannedOfflineRequest
 {
@@ -343,4 +753,50 @@ public sealed class PlannedOfflineRequest
     /// <summary>契约字段 <c>reason</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("reason")]
     public string? Reason { get; set; }
+}
+
+/// <summary>OpenAPI schema RevokeCurrentNotificationSubscriptionRequest (request).</summary>
+public sealed class RevokeCurrentNotificationSubscriptionRequest
+{
+    /// <summary>契约字段 <c>deviceId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("deviceId")]
+    public string? DeviceId { get; set; }
+    /// <summary>契约字段 <c>endpoint</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("endpoint")]
+    public string? Endpoint { get; set; }
+}
+
+/// <summary>OpenAPI schema UpdateNotificationPreferencesRequest (request).</summary>
+public sealed class UpdateNotificationPreferencesRequest
+{
+    /// <summary>契约字段 <c>calendarReminder</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("calendarReminder")]
+    public bool? CalendarReminder { get; set; }
+    /// <summary>契约字段 <c>categories</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("categories")]
+    public System.Collections.Generic.Dictionary<string, bool>? Categories { get; set; }
+    /// <summary>契约字段 <c>dndSchedule</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("dndSchedule")]
+    public System.Collections.Generic.List<NotificationDndWindowDto>? DndSchedule { get; set; }
+    /// <summary>契约字段 <c>inAppEnabled</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("inAppEnabled")]
+    public bool? InAppEnabled { get; set; }
+    /// <summary>契约字段 <c>noteDerivedCompleted</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteDerivedCompleted")]
+    public bool? NoteDerivedCompleted { get; set; }
+    /// <summary>契约字段 <c>noteTranscriptionCompleted</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteTranscriptionCompleted")]
+    public bool? NoteTranscriptionCompleted { get; set; }
+    /// <summary>契约字段 <c>pushEnabled</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pushEnabled")]
+    public bool? PushEnabled { get; set; }
+    /// <summary>契约字段 <c>systemPermissionGranted</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("systemPermissionGranted")]
+    public bool? SystemPermissionGranted { get; set; }
+    /// <summary>契约字段 <c>taskCompleted</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("taskCompleted")]
+    public bool? TaskCompleted { get; set; }
+    /// <summary>契约字段 <c>timeZoneId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timeZoneId")]
+    public string? TimeZoneId { get; set; }
 }

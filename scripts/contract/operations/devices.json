@@ -34,6 +34,66 @@
       "apiClient": "SendEndpointNotificationActionAsync",
       "method": "POST",
       "path": "/api/v1/endpoints/{deviceId}/notification-actions"
+    },
+    {
+      "apiClient": "GetNotificationsAsync",
+      "method": "GET",
+      "path": "/api/v1/notifications"
+    },
+    {
+      "apiClient": "GetNotificationCapabilitiesAsync",
+      "method": "GET",
+      "path": "/api/v1/notifications/capabilities"
+    },
+    {
+      "apiClient": "GetNotificationPreferencesAsync",
+      "method": "GET",
+      "path": "/api/v1/notifications/preferences"
+    },
+    {
+      "apiClient": "UpdateNotificationPreferencesAsync",
+      "method": "PUT",
+      "path": "/api/v1/notifications/preferences"
+    },
+    {
+      "apiClient": "GetNotificationSubscriptionsAsync",
+      "method": "GET",
+      "path": "/api/v1/notifications/subscriptions"
+    },
+    {
+      "apiClient": "UpsertNotificationSubscriptionAsync",
+      "method": "POST",
+      "path": "/api/v1/notifications/subscriptions"
+    },
+    {
+      "apiClient": "RevokeCurrentNotificationSubscriptionAsync",
+      "method": "POST",
+      "path": "/api/v1/notifications/subscriptions/revoke-current"
+    },
+    {
+      "apiClient": "RevokeNotificationSubscriptionAsync",
+      "method": "DELETE",
+      "path": "/api/v1/notifications/subscriptions/{id}"
+    },
+    {
+      "apiClient": "GetNotificationAsync",
+      "method": "GET",
+      "path": "/api/v1/notifications/{id}"
+    },
+    {
+      "apiClient": "MarkNotificationClickedAsync",
+      "method": "POST",
+      "path": "/api/v1/notifications/{id}/clicked"
+    },
+    {
+      "apiClient": "MarkNotificationDismissedAsync",
+      "method": "POST",
+      "path": "/api/v1/notifications/{id}/dismiss"
+    },
+    {
+      "apiClient": "MarkNotificationReadAsync",
+      "method": "POST",
+      "path": "/api/v1/notifications/{id}/read"
     }
   ],
   "schemaVersion": 1
