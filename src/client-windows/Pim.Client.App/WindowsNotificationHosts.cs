@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Toolkit.Uwp.Notifications;
+using Pim.Client.App.Services;
 using Pim.Client.Core.Services;
 using Windows.Networking.PushNotifications;
 using Windows.UI.Notifications;

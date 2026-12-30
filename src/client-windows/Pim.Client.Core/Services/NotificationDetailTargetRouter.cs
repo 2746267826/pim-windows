@@ -28,19 +28,22 @@ public sealed class NotificationDetailTargetRouter
         var deploymentPath = server.AbsolutePath.TrimEnd('/');
 
         Uri candidate;
-        if (Uri.TryCreate(detailUrl, UriKind.Absolute, out var absolute))
+        if (detailUrl.StartsWith("/", StringComparison.Ordinal))
         {
-            candidate = absolute;
-        }
-        else
-        {
-            if (!detailUrl.StartsWith("/", StringComparison.Ordinal)
-                || detailUrl.StartsWith("//", StringComparison.Ordinal))
+            if (detailUrl.StartsWith("//", StringComparison.Ordinal))
             {
                 return false;
             }
 
             candidate = new Uri(server.AbsoluteUri.TrimEnd('/') + detailUrl);
+        }
+        else if (Uri.TryCreate(detailUrl, UriKind.Absolute, out var absolute))
+        {
+            candidate = absolute;
+        }
+        else
+        {
+            return false;
         }
 
         if (!string.Equals(candidate.Scheme, server.Scheme, StringComparison.OrdinalIgnoreCase)
