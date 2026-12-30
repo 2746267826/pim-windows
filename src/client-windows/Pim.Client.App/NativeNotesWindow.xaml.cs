@@ -197,7 +197,9 @@ public partial class NativeNotesWindow : Window
         int RecordingNumber,
         TimeSpan Duration,
         Guid[] NewMaterialIds,
-        bool BoundToAnotherNote);
+        bool BoundToAnotherNote,
+        bool AutomaticUploadQueued,
+        string? AutomaticUploadError);
 
     private sealed record TranscriptPlaybackTarget(
         Guid TaskId,
@@ -505,6 +507,7 @@ public partial class NativeNotesWindow : Window
         {
             if (!_closed) CloudStatusText.Text = $"原上传任务尚未恢复：{CloudNoteErrorMessage.Describe(error.GetBaseException())}";
         }
+        await RefreshAutomaticUploadAuthorizationUiAsync();
     }
 
     private Task EnsureInitialLibraryLoadAsync()
@@ -877,6 +880,33 @@ public partial class NativeNotesWindow : Window
         else if (string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase))
         {
             CloudStatusText.Text = "退出时已暂停；重开会核对服务端已确认分片，也可在原篇重试续传。";
+        }
+        else if (binding.Phase == "Queued" || binding.Phase == "RetryScheduled")
+        {
+            CloudStatusText.Text = "封口录音已加入后台自动上传队列。";
+        }
+        else if (binding.Phase == "WaitingForNetwork")
+        {
+            CloudStatusText.Text = "等待网络恢复，封口录音会自动继续上传。";
+        }
+        else if (binding.Phase == "RateLimited")
+        {
+            CloudStatusText.Text = "服务器要求稍后重试，封口录音已保留并会自动继续。";
+        }
+        else if (binding.Phase == "AuthenticationRequired")
+        {
+            CloudStatusText.Text = "登录状态已失效；重新登录后自动上传任务会继续。";
+        }
+        else if (binding.Phase is "PermissionRequired" or "QuotaExceeded"
+                 or "ChecksumFailed" or "ValidationFailed")
+        {
+            CloudStatusText.Text = binding.Phase switch
+            {
+                "PermissionRequired" => "当前账号没有上传权限；本机原件已保留。",
+                "QuotaExceeded" => "服务器容量或账号限额不足；本机原件已保留。",
+                "ChecksumFailed" => "材料摘要校验失败；本机原件已保留。",
+                _ => "材料未通过校验；本机原件已保留。",
+            };
         }
     }
 
@@ -4428,7 +4458,8 @@ public partial class NativeNotesWindow : Window
         if (!_confirm(
                 "结束这次记录？\n\n"
                 + "会先停止当前录音，并把最新正文和材料保存为本机内容。"
-                + "本次不会自动上传，也不会启动转写或模型任务。",
+                + "如果已开启当前账号和服务器的完整材料自动上传授权，封口后完整固定材料会加入后台上传队列，离线时保留并等待联网。"
+                + "本次不会自动启动转写或模型任务。",
                 "结束这次记录",
                 MessageBoxImage.Question))
         {
@@ -4464,6 +4495,9 @@ public partial class NativeNotesWindow : Window
         _finishing = true;
         _saveTimer.Stop();
         ApplyEditorInteractionState();
+        var automaticUploadQueued = false;
+        string? automaticUploadError = null;
+        Guid? sealedRecordingVersionId = null;
         NativeNoteFinishResult result;
         try
         {
@@ -4495,6 +4529,9 @@ public partial class NativeNotesWindow : Window
                     else
                     {
                         _current = recording.Note;
+                        sealedRecordingVersionId = recording.VersionId;
+                        automaticUploadQueued = recording.AutomaticUploadQueued;
+                        automaticUploadError = recording.AutomaticUploadError;
                         var recordingMaterialIds = recording.Note.Materials
                             .Where(material => !previousMaterialIds.Contains(material.MaterialId))
                             .Where(material => material.Kind is LocalNoteMaterialKind.Recording
@@ -4515,12 +4552,21 @@ public partial class NativeNotesWindow : Window
                 var noteId = _current.NoteId;
                 var finishedTitle = TitleBox.Text;
                 var finishedMarkdown = GetDocumentMarkdown();
-                var finishedNote = await _store.FinalizeAsync(noteId, finishedTitle, finishedMarkdown);
+                var finishedNote = sealedRecordingVersionId == _current.CurrentVersionId
+                    && _current.CurrentVersionId != Guid.Empty
+                    && string.Equals(_current.Title, finishedTitle, StringComparison.Ordinal)
+                    && string.Equals(_current.Markdown, finishedMarkdown, StringComparison.Ordinal)
+                    ? _current
+                    : await _store.FinalizeAsync(noteId, finishedTitle, finishedMarkdown);
                 _current = finishedNote;
                 UpdateMaterials();
                 UpdateWindowChrome();
                 ShowDocument();
-                RecordingStatusText.Text = "本次记录已结束；可继续补录，或稍后手动上传。";
+                RecordingStatusText.Text = automaticUploadQueued
+                    ? "本次记录已结束；封口录音已加入后台自动上传队列。"
+                    : automaticUploadError is not null
+                        ? $"本次记录已结束；自动上传暂未启动：{automaticUploadError}"
+                        : "本次记录已结束；可继续补录或手动上传。";
                 ClearNotice();
 
                 await RefreshNotesAsync(SearchBox.Text);
@@ -5081,7 +5127,9 @@ public partial class NativeNotesWindow : Window
             recordingNumber,
             recording.Wave.Duration,
             NewRecordingMaterialIds(recording.Note, baselineIds, recording.RecordingId),
-            boundToAnotherNote);
+            boundToAnotherNote,
+            recording.AutomaticUploadQueued,
+            recording.AutomaticUploadError);
         await CompletePendingRecordingCommitAsync(commit);
     }
 
@@ -5175,9 +5223,13 @@ public partial class NativeNotesWindow : Window
 
                 _pendingRecordingCommit = null;
                 _recordingBaselineMaterialIds = [];
-                RecordingStatusText.Text = commit.RecordingNumber > 0
-                    ? $"录音 {commit.RecordingNumber} 已保存到开始时的笔记；当前窗口草稿未改动"
-                    : "录音已保存到开始时的笔记；当前窗口草稿未改动";
+                RecordingStatusText.Text = commit.AutomaticUploadQueued
+                    ? "录音已保存到开始时的笔记并加入自动上传；当前窗口草稿未改动。"
+                    : commit.AutomaticUploadError is not null
+                        ? $"录音已保存到开始时的笔记；自动上传暂未启动：{commit.AutomaticUploadError}"
+                        : commit.RecordingNumber > 0
+                            ? $"录音 {commit.RecordingNumber} 已保存到开始时的笔记；当前窗口草稿未改动"
+                            : "录音已保存到开始时的笔记；当前窗口草稿未改动";
                 SaveStateText.Text = "录音已保存到开始时的笔记；当前窗口草稿保持不变";
                 return;
             }
@@ -5197,9 +5249,13 @@ public partial class NativeNotesWindow : Window
             _pendingRecordingCommit = null;
             _recordingBaselineMaterialIds = [];
             UpdateMaterials(rebuildFlow: false);
-            RecordingStatusText.Text = commit.RecordingNumber > 0
-                ? $"录音 {commit.RecordingNumber} · {NativeNotePresentation.RecordingClock(commit.Duration)} 已保存；可继续写或补录。"
-                : $"本次录音 {NativeNotePresentation.RecordingClock(commit.Duration)} 已保存；可继续写或补录。";
+            RecordingStatusText.Text = commit.AutomaticUploadQueued
+                ? $"录音 {NativeNotePresentation.RecordingClock(commit.Duration)} 已保存并加入后台自动上传。"
+                : commit.AutomaticUploadError is not null
+                    ? $"录音已保存；自动上传暂未启动：{commit.AutomaticUploadError}"
+                    : commit.RecordingNumber > 0
+                        ? $"录音 {commit.RecordingNumber} · {NativeNotePresentation.RecordingClock(commit.Duration)} 已保存；可继续写或补录。"
+                        : $"本次录音 {NativeNotePresentation.RecordingClock(commit.Duration)} 已保存；可继续写或补录。";
             SaveStateText.Text = "本次录音已保存到本机笔记草稿；整篇结束才统一内容";
             if (_current.EffectiveInterruptedRecordings.Count > 0)
             {
@@ -11780,7 +11836,7 @@ public partial class NativeNotesWindow : Window
         ApplyResponsiveLayout();
     }
 
-    private void OnToggleCloudPanel(object sender, RoutedEventArgs e)
+    private async void OnToggleCloudPanel(object sender, RoutedEventArgs e)
     {
         if (_current is null || _finishing)
         {
@@ -11789,6 +11845,79 @@ public partial class NativeNotesWindow : Window
 
         _layout.ToggleCloud(noteAvailable: true);
         ApplyResponsiveLayout();
+        await RefreshAutomaticUploadAuthorizationUiAsync();
+    }
+
+    private async void OnToggleAutomaticUploadAuthorization(object sender, RoutedEventArgs e)
+    {
+        var account = _cloud.CurrentAccountScope;
+        if (account is null)
+        {
+            CloudStatusText.Text = "请先登录并确认服务器，再设置完整材料自动上传。";
+            return;
+        }
+
+        try
+        {
+            var authorization = await _cloud.GetAutomaticUploadAuthorizationAsync();
+            var enabledForCurrent = authorization is { Enabled: true }
+                && string.Equals(authorization.ServerUrl, account.ServerUrl, StringComparison.Ordinal)
+                && string.Equals(authorization.AccountId, account.AccountId, StringComparison.Ordinal);
+            var enable = !enabledForCurrent;
+            var message = enable
+                ? "开启后，当前账号和服务器将获得持续授权。停止录音时，完整固定材料会自动加入后台上传，包括笔记正文、照片、手写材料及录音原件。离线任务会等待联网并自动重试。不会自动启动付费转写或 AI 分析。撤销授权只阻止之后创建的任务，已入队任务仍会继续。\n\n是否开启？"
+                : "撤销后，之后停止的录音不会自动加入上传队列。已经入队的任务仍会继续上传到原账号和服务器。\n\n是否撤销？";
+            if (!_confirm(message, "完整材料自动上传授权", MessageBoxImage.Warning))
+            {
+                return;
+            }
+
+            await _cloud.SetAutomaticRecordingUploadAuthorizationAsync(enable);
+            await RefreshAutomaticUploadAuthorizationUiAsync();
+            CloudStatusText.Text = enable
+                ? "持续授权已保存到当前账号和服务器。之后录音固定版本会加入后台上传队列。"
+                : "已撤销当前账号和服务器的持续授权；已入队任务会继续。";
+        }
+        catch (Exception ex)
+        {
+            CloudStatusText.Text = $"未能保存自动上传授权：{CloudNoteErrorMessage.Describe(ex)}";
+        }
+    }
+
+    private async Task RefreshAutomaticUploadAuthorizationUiAsync()
+    {
+        var account = _cloud.CurrentAccountScope;
+        if (account is null)
+        {
+            AutomaticUploadAuthorizationButton.IsEnabled = false;
+            AutomaticUploadAuthorizationText.Text = "默认只保存在本机。登录后可为当前账号和服务器开启完整固定材料自动上传。";
+            return;
+        }
+
+        try
+        {
+            var authorization = await _cloud.GetAutomaticUploadAuthorizationAsync();
+            var enabledForCurrent = authorization is { Enabled: true }
+                && string.Equals(authorization.ServerUrl, account.ServerUrl, StringComparison.Ordinal)
+                && string.Equals(authorization.AccountId, account.AccountId, StringComparison.Ordinal);
+            AutomaticUploadAuthorizationButton.IsEnabled = true;
+            AutomaticUploadAuthorizationButton.Content = enabledForCurrent
+                ? "撤销完整材料自动上传"
+                : authorization is { Enabled: true }
+                    ? "切换授权到当前账号和服务器"
+                    : "开启完整材料自动上传";
+            AutomaticUploadAuthorizationText.Text = enabledForCurrent
+                ? "当前账号和服务器已授权。停止录音会自动上传完整固定材料。撤销授权只影响之后创建的任务，已入队任务仍会继续。"
+                : authorization is { Enabled: true }
+                    ? "自动上传授权绑定在其他账号和服务器，当前目标不会使用该授权。"
+                    : "默认只保存在本机。开启后，停止录音会把笔记正文、照片、手写材料及录音原件作为完整固定版本上传到当前账号和服务器。";
+        }
+        catch (Exception ex)
+        {
+            AutomaticUploadAuthorizationButton.IsEnabled = false;
+            AutomaticUploadAuthorizationText.Text =
+                $"无法读取本机自动上传授权状态，录音不会加入自动上传队列。{CloudNoteErrorMessage.Describe(ex)}";
+        }
     }
 
     private void CollapseOverlayLibrary()
@@ -13459,6 +13588,7 @@ public partial class NativeNotesWindow : Window
         if (Dispatcher.CheckAccess())
         {
             UpdateRoleRestrictedVisibility();
+            _ = RefreshAutomaticUploadAuthorizationUiAsync();
             ApplyNotesPresentation();
             if (NoteUploadHistoryPanel.Visibility == Visibility.Visible)
             {
@@ -13476,6 +13606,7 @@ public partial class NativeNotesWindow : Window
             }
 
             UpdateRoleRestrictedVisibility();
+            _ = RefreshAutomaticUploadAuthorizationUiAsync();
             ApplyNotesPresentation();
             if (NoteUploadHistoryPanel.Visibility == Visibility.Visible)
             {

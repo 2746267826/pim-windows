@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
 using Pim.Client.App.Services;
@@ -43,6 +44,9 @@ public partial class App : Application
     private readonly object _plannedOfflineLock = new();
     private readonly SemaphoreSlim _reportSemaphore = new(1, 1);
     private AppearanceThemeService? _appearanceTheme;
+    private readonly HashSet<(Guid NoteId, Guid VersionId)> _pendingUploadAttention = [];
+    private DispatcherTimer? _uploadAttentionTimer;
+    private CloudNoteAccountScope? _pendingUploadAttentionScope;
 
     /// <summary>最近一次「计划内下线」请求是否真的被服务端接受（1 = 已送达）。</summary>
     private int _plannedOfflineDelivered;
@@ -306,6 +310,8 @@ public partial class App : Application
 
             _trayIcon = Services.GetRequiredService<TrayIcon>();
             _trayIcon.Show();
+            Services.GetRequiredService<CloudNoteMaterialService>()
+                .AutomaticUploadNeedsAttention += QueueAutomaticUploadAttention;
             if (startupServerUrlWarning is not null)
             {
                 _trayIcon.NotifyWarning(startupServerUrlWarning);
@@ -410,6 +416,74 @@ public partial class App : Application
     internal static void ShowNotesWindow()
     {
         if (Current is not App { _exitPreparing: true }) ShowOrActivateNotesWindow();
+    }
+
+    internal static Task OpenUploadHistoryFromNotificationAsync()
+    {
+        if (Current is not App app) return Task.CompletedTask;
+        return app.Dispatcher.InvokeAsync(() =>
+        {
+            if (app._exitPreparing) return Task.CompletedTask;
+            return ShowOrActivateNotesWindow().OpenUploadHistoryFromNotificationAsync();
+        }).Task.Unwrap();
+    }
+
+    private void QueueAutomaticUploadAttention(LocalNoteCloudBinding binding)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(new Action(() => QueueAutomaticUploadAttention(binding)));
+            return;
+        }
+
+        if (_exitPreparing) return;
+        var account = Services.GetRequiredService<CloudNoteMaterialService>().CurrentAccountScope;
+        if (account is null
+            || !string.Equals(account.ServerUrl, binding.ServerUrl, StringComparison.Ordinal)
+            || !string.Equals(account.AccountId, binding.AccountId, StringComparison.Ordinal))
+        {
+            return;
+        }
+        if (_pendingUploadAttentionScope is not null
+            && _pendingUploadAttentionScope != account)
+        {
+            _pendingUploadAttention.Clear();
+        }
+        _pendingUploadAttentionScope = account;
+        _pendingUploadAttention.Add((binding.NoteId, binding.LastVersionId));
+        _uploadAttentionTimer ??= new DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(1),
+        };
+        _uploadAttentionTimer.Stop();
+        _uploadAttentionTimer.Tick -= FlushAutomaticUploadAttention;
+        _uploadAttentionTimer.Tick += FlushAutomaticUploadAttention;
+        _uploadAttentionTimer.Start();
+    }
+
+    private void FlushAutomaticUploadAttention(object? sender, EventArgs args)
+    {
+        if (_uploadAttentionTimer is null) return;
+        _uploadAttentionTimer.Stop();
+        _uploadAttentionTimer.Tick -= FlushAutomaticUploadAttention;
+        var count = _pendingUploadAttention.Count;
+        _pendingUploadAttention.Clear();
+        var attentionScope = _pendingUploadAttentionScope;
+        _pendingUploadAttentionScope = null;
+        var currentAccount = Services.GetRequiredService<CloudNoteMaterialService>().CurrentAccountScope;
+        if (count == 0 || _exitPreparing || _trayIcon is null
+            || currentAccount is null || currentAccount != attentionScope
+            || Windows.Cast<Window>().Any(window => window.IsVisible
+                && window.WindowState != WindowState.Minimized
+                && window.IsActive))
+        {
+            return;
+        }
+
+        var text = count == 1
+            ? "有 1 项笔记自动上传需要处理。点击查看上传记录。"
+            : $"有 {count} 项笔记自动上传需要处理。点击查看上传记录。";
+        _trayIcon.NotifyUploadAttention(text, OpenUploadHistoryFromNotificationAsync);
     }
 
     internal static Task CreateNoteAsync()
