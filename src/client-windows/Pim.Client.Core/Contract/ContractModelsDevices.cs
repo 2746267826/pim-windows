@@ -16,18 +16,6 @@ public sealed class ClientShellLatestResponse
     /// <summary>契约字段 <c>error</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("error")]
     public string? Error { get; set; }
-    /// <summary>契约字段 <c>shellAndroidUrl</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellAndroidUrl")]
-    public string? ShellAndroidUrl { get; set; }
-    /// <summary>契约字段 <c>shellAndroidVersion</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellAndroidVersion")]
-    public string? ShellAndroidVersion { get; set; }
-    /// <summary>契约字段 <c>shellWindowsUrl</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellWindowsUrl")]
-    public string? ShellWindowsUrl { get; set; }
-    /// <summary>契约字段 <c>shellWindowsVersion</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellWindowsVersion")]
-    public string? ShellWindowsVersion { get; set; }
     /// <summary>契约字段 <c>windowsUrl</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("windowsUrl")]
     public string? WindowsUrl { get; set; }
