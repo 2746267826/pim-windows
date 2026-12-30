@@ -58,6 +58,7 @@ public partial class NativeWorkbenchWindow : Window
             (LocationHistoryButton, "历史位置", "◎"),
             (NotesButton, "原生笔记", "✎"),
             (FilesButton, "文件", "▧"),
+            (RecycleBinButton, "统一回收站", "♲"),
             (DataCenterButton, "数据中心（Web 兼容）", "▥"),
             (DeviceCenterButton, "设备中心", "▣"),
             (StorageCacheButton, "存储与缓存", "▣"),
@@ -314,6 +315,9 @@ public partial class NativeWorkbenchWindow : Window
             case "Files":
                 WindowSummoner.ShowOrActivate(OwnedWindows.OfType<NativeFilesWindow>(),
                     () => new NativeFilesWindow(_auth, _api, _transferStore) { Owner = this });
+                break;
+            case "RecycleBin":
+                App.ShowRecycleBinWindow(this);
                 break;
             case "History":
                 WindowSummoner.ShowOrActivate(

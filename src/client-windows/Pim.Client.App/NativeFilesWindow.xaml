@@ -16,6 +16,9 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <DockPanel Margin="0,0,0,8">
+            <Button x:Name="RecycleBinButton" Content="统一回收站" DockPanel.Dock="Right"
+                    Margin="8,0,0,0" Style="{StaticResource PimSecondaryButton}"
+                    Click="OnOpenRecycleBin" />
             <Button x:Name="RefreshButton" Content="刷新" DockPanel.Dock="Right" Margin="8,0,0,0"
                     Style="{StaticResource PimSecondaryButton}" Click="OnRefresh" />
             <Button x:Name="UploadButton" Content="上传文件" DockPanel.Dock="Right" Margin="8,0,0,0"

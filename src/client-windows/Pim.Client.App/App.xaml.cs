@@ -540,6 +540,9 @@ public partial class App : Application
                     Services.GetRequiredService<ApiClient>(),
                     Services.GetRequiredService<FileTransferQueueStore>()));
                 break;
+            case "RecycleBin":
+                ShowRecycleBinWindow(workbench);
+                break;
             case "History": Recall(() => new ComputerHistoryWindow()); break;
             case "LocationHistory":
                 Recall(() => new NativeLocationHistoryWindow(
@@ -578,6 +581,7 @@ public partial class App : Application
         NativePlannerWindow planner => planner.PlannerTabs.SelectedIndex == 1 ? "Tasks" : "Calendar",
         NativeNotesWindow => "Notes",
         NativeFilesWindow => "Files",
+        NativeRecycleBinWindow => "RecycleBin",
         ComputerHistoryWindow => "History",
         NativeLocationHistoryWindow => "LocationHistory",
         AppKnowledgeWindow => "Knowledge",
@@ -689,6 +693,29 @@ public partial class App : Application
         }
 
         new NativeTodayWindow { Owner = owner }.Show();
+    }
+
+    internal static void ShowRecycleBinWindow(Window? owner = null)
+    {
+        var existing = Current.Windows.OfType<NativeRecycleBinWindow>()
+            .FirstOrDefault(InCurrentWorkspace);
+        var workspaceOwner = owner is NativeWorkbenchWindow
+            ? owner
+            : owner?.Owner as NativeWorkbenchWindow
+                ?? Current.Windows.OfType<NativeWorkbenchWindow>().FirstOrDefault(InCurrentWorkspace)
+                ?? owner;
+        if (existing is not null)
+        {
+            if (workspaceOwner is not null && existing.Owner is null)
+                existing.Owner = workspaceOwner;
+            WindowSummoner.BringToFront(existing);
+            return;
+        }
+
+        new NativeRecycleBinWindow(
+            Services.GetRequiredService<AuthService>(),
+            Services.GetRequiredService<ApiClient>())
+        { Owner = workspaceOwner }.Show();
     }
 
     internal static void ShowPlannerWindow(Window? owner = null)

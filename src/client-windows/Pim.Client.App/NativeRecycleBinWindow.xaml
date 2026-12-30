@@ -1,0 +1,163 @@
+<Window x:Class="Pim.Client.App.NativeRecycleBinWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="统一回收站" Height="760" Width="1120"
+        MinHeight="580" MinWidth="800"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource PimMutedSurfaceBrush}"
+        Loaded="OnLoaded" Closed="OnClosed">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <DockPanel Margin="0,0,0,6">
+            <Button x:Name="RefreshButton" Content="刷新" DockPanel.Dock="Right"
+                    Margin="8,0,0,0" Style="{StaticResource PimSecondaryButton}"
+                    Click="OnRefresh" />
+            <TextBlock Text="统一回收站" FontSize="24" FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+        </DockPanel>
+
+        <TextBlock x:Name="DescriptionText" Grid.Row="1" Margin="0,0,0,12"
+                   Text="集中查看笔记、文件、任务和日历的已删除项目。恢复或彻底清理会逐项返回服务器回执。"
+                   TextWrapping="Wrap" Foreground="{StaticResource PimMutedTextBrush}" />
+
+        <Border Grid.Row="2" Padding="10" Margin="0,0,0,10"
+                Background="{StaticResource PimSurfaceBrush}"
+                BorderBrush="{StaticResource PimBorderBrush}" BorderThickness="1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="分组" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <ComboBox x:Name="DomainBox" Grid.Column="1"
+                          AutomationProperties.Name="回收站分组"
+                          VerticalContentAlignment="Center"
+                          SelectionChanged="OnFilterChanged">
+                    <ComboBoxItem Content="全部" Tag="all" />
+                    <ComboBoxItem Content="笔记" Tag="notes" />
+                    <ComboBoxItem Content="文件" Tag="files" />
+                    <ComboBoxItem Content="任务" Tag="tasks" />
+                    <ComboBoxItem Content="日历" Tag="calendar" />
+                </ComboBox>
+                <TextBlock Grid.Column="2" Text="搜索" VerticalAlignment="Center" Margin="18,0,8,0" />
+                <TextBox x:Name="SearchBox" Grid.Column="3"
+                         AutomationProperties.Name="回收站搜索"
+                         VerticalContentAlignment="Center" Padding="6,3"
+                         KeyDown="OnSearchKeyDown" />
+                <Button x:Name="SearchButton" Grid.Column="4" Content="搜索"
+                        Margin="8,0,0,0" Style="{StaticResource PimPrimaryButton}"
+                        Click="OnSearch" />
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="3">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <DockPanel Margin="0,0,0,8">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="RestoreButton" Content="批量恢复" IsEnabled="False"
+                            Margin="8,0,0,0" Style="{StaticResource PimPrimaryButton}"
+                            Click="OnRestore" />
+                    <Button x:Name="PurgeButton" Content="彻底清理" IsEnabled="False"
+                            Margin="8,0,0,0" Style="{StaticResource PimSecondaryButton}"
+                            Click="OnPurge" />
+                    <Button x:Name="RetryUnfinishedButton" Content="重试未完成" IsEnabled="False"
+                            Margin="8,0,0,0" Style="{StaticResource PimSecondaryButton}"
+                            Click="OnRetryUnfinished" />
+                </StackPanel>
+                <CheckBox x:Name="SelectAllCheckBox" Content="全选当前页"
+                          VerticalAlignment="Center" Click="OnSelectAll" />
+                <TextBlock x:Name="GroupSummaryText" Margin="18,0,0,0"
+                           VerticalAlignment="Center" Foreground="{StaticResource PimMutedTextBrush}" />
+            </DockPanel>
+
+            <ListView x:Name="ItemsList" Grid.Row="1"
+                      AutomationProperties.Name="统一回收站项目"
+                      SelectionMode="Single"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                      SelectionChanged="OnItemSelectionChanged">
+                <ListView.GroupStyle>
+                    <GroupStyle>
+                        <GroupStyle.HeaderTemplate>
+                            <DataTemplate>
+                                <Border Padding="8,5" Margin="0,8,0,2"
+                                        Background="{StaticResource PimMutedSurfaceBrush}">
+                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                               Foreground="{StaticResource PimTextBrush}" />
+                                </Border>
+                            </DataTemplate>
+                        </GroupStyle.HeaderTemplate>
+                    </GroupStyle>
+                </ListView.GroupStyle>
+                <ListView.View>
+                    <GridView>
+                        <GridViewColumn Header="选择" Width="48">
+                            <GridViewColumn.CellTemplate>
+                                <DataTemplate>
+                                    <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                              IsEnabled="{Binding CanSelect}"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              Click="OnRowSelectionChanged" />
+                                </DataTemplate>
+                            </GridViewColumn.CellTemplate>
+                        </GridViewColumn>
+                        <GridViewColumn Header="类型" Width="80" DisplayMemberBinding="{Binding TypeLabel}" />
+                        <GridViewColumn Header="标题" Width="230" DisplayMemberBinding="{Binding Title}" />
+                        <GridViewColumn Header="来源 / 位置" Width="220" DisplayMemberBinding="{Binding LocationText}" />
+                        <GridViewColumn Header="删除时间" Width="145" DisplayMemberBinding="{Binding RecycledAtText}" />
+                        <GridViewColumn Header="回执" Width="220">
+                            <GridViewColumn.CellTemplate>
+                                <DataTemplate>
+                                    <StackPanel ToolTip="{Binding ReceiptMessage}">
+                                        <TextBlock Text="{Binding ReceiptText}"
+                                                   Foreground="{Binding ReceiptBrush}" />
+                                        <TextBlock Text="{Binding ReceiptDetailText}"
+                                                   FontSize="11"
+                                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </GridViewColumn.CellTemplate>
+                        </GridViewColumn>
+                        <GridViewColumn Header="操作" Width="120">
+                            <GridViewColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Button Content="{Binding RetryLabel}"
+                                            IsEnabled="{Binding CanRetry}"
+                                            Style="{StaticResource PimSecondaryButton}"
+                                            Padding="8,3" Click="OnRetryRow" />
+                                </DataTemplate>
+                            </GridViewColumn.CellTemplate>
+                        </GridViewColumn>
+                    </GridView>
+                </ListView.View>
+            </ListView>
+        </Grid>
+
+        <DockPanel Grid.Row="4" Margin="0,10,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="PreviousPageButton" Content="上一页" IsEnabled="False"
+                        Margin="0,0,8,0" Style="{StaticResource PimSecondaryButton}"
+                        Click="OnPreviousPage" />
+                <Button x:Name="NextPageButton" Content="下一页" IsEnabled="False"
+                        Style="{StaticResource PimSecondaryButton}" Click="OnNextPage" />
+            </StackPanel>
+            <TextBlock x:Name="StatusText" Text="请先登录，再读取回收站。"
+                       AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"
+                       VerticalAlignment="Center" Foreground="{StaticResource PimMutedTextBrush}" />
+        </DockPanel>
+    </Grid>
+</Window>
