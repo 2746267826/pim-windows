@@ -50,11 +50,8 @@ public sealed record NativeNoteListStateView(
         var unreadable = unreadableNotes ?? [];
         if (unreadable.Count > 0)
         {
-            var identity = unreadable[0].NoteId is { } noteId
-                ? $"（标识 {noteId.ToString("N")[..8]}）"
-                : string.Empty;
             return new NativeNoteListStateView(
-                $"{unreadable.Count} 篇本机笔记读取失败{identity}；已跳过坏文件但保留可见提示，可重试。",
+                $"{unreadable.Count} 篇本机笔记读取失败；已跳过坏文件但保留可见提示，可重试。",
                 Show: true,
                 ShowRetry: true);
         }
@@ -624,12 +621,7 @@ public sealed record NativeNoteListPresentation(
             && (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)))
         {
-            var uploadError = NoteProcessingStatusView.SanitizeUserVisibleText(binding.UploadError);
-            return (
-                string.IsNullOrWhiteSpace(uploadError)
-                    ? "上次上传未完成，可在本篇重试。"
-                    : $"上次上传未完成：{uploadError}",
-                NativeNoteAttentionLevel.Error);
+            return ("上次上传未完成，可在本篇重试。", NativeNoteAttentionLevel.Error);
         }
 
         if (!note.IsServerSource
@@ -941,20 +933,19 @@ public sealed record NativeNoteListPresentation(
 
         var text = binding.Phase switch
         {
-            "Failed" => string.IsNullOrWhiteSpace(binding.UploadError)
-                ? "上次上传失败，可重试。"
-                : $"上次上传失败：{NoteProcessingStatusView.SanitizeUserVisibleText(binding.UploadError)}",
-            "Cancelled" => string.IsNullOrWhiteSpace(binding.UploadError)
-                ? "上次上传已取消，可重试。"
-                : $"上次上传已取消：{NoteProcessingStatusView.SanitizeUserVisibleText(binding.UploadError)}",
+            "Failed" => "上次上传失败，可重试。",
+            "Cancelled" => "上次上传已取消，可重试。",
             "PausedForExit" => "退出时已暂停；重开会检查服务端已确认分片，也可在原篇重试续传。",
             "Uploading" => "上次上传在完成前中断，可重试续传。",
             _ => string.Empty,
         };
-        return binding is { Phase: "Failed", UploadCorrelationId: { Length: > 0 } id }
-            ? $"{text} · 关联编号 {id}"
-            : text;
+        return text;
     }
+
+    public static string DescribeUploadDiagnostics(LocalNoteCloudBinding? binding)
+        => binding is { UploadCorrelationId: { Length: > 0 } id }
+            ? $"上传关联编号：{id}"
+            : string.Empty;
 
     private static bool IsUnresolved(NoteProcessingChainState state)
         => state is NoteProcessingChainState.NeedsAttention

@@ -106,8 +106,8 @@ public static class NativeNotePresentation
             : $"{noteTitle.Trim()} · 笔记";
     }
 
-    public static string SessionFinished(Guid versionId)
-        => $"已结束并保存本机固定版本 {versionId.ToString("N")[..8]}；尚未自动上传。";
+    public static string SessionFinished()
+        => "已结束并保存本机内容；尚未自动上传。";
 
     public static string RecordingClock(TimeSpan elapsed)
     {

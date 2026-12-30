@@ -53,12 +53,11 @@ Name: "chinese"; MessagesFile: "compiler:Default.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-; 统一安装包只承载守护程序；旧 Pim.Shell.App 及其 WebView2 专属载荷不得进入发布目录。
-; CloseApplications/KillPimProcesses 保留旧进程清理，确保覆盖安装能升级原位旧壳。
+; 统一安装包承载主客户端及其内部辅助组件。
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "Pim.Shell.App.*,Microsoft.Web.WebView2.*,WebView2Loader.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
-; 覆盖安装时删除旧版开始菜单入口、旧壳文件和 WebView2 依赖；不触碰 Pim.Client.App 或 Web 兼容入口。
+; 升级时移除旧版安装遗留的整页壳、快捷方式与 WebView2 文件。
 Type: files; Name: "{group}\PIM Shell.lnk"
 Type: files; Name: "{app}\Pim.Shell.App.*"
 Type: files; Name: "{app}\Microsoft.Web.WebView2.*"
@@ -241,7 +240,7 @@ var
   Lines: TArrayOfString;
 begin
   Result := '';
-  // 检测三进程是否在运行
+  // 检测主客户端、采集进程或旧壳是否在运行
   CheckFile := ExpandConstant('{tmp}\pim_tasklist.txt');
   Exec(ExpandConstant('{cmd}'), '/c tasklist /FI "IMAGENAME eq Pim.Client.App.exe" /FO CSV /NH > "' + CheckFile + '" 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   HasRunning := False;
@@ -265,7 +264,6 @@ begin
       if Pos('Pim.Shell.App.exe', Lines[0]) > 0 then HasRunning := True;
     DeleteFile(CheckFile);
   end;
-
   if HasRunning then
   begin
     if MsgBox('检测到 PIM 相关程序正在运行，安装程序将先关闭它们以完成更新，是否继续？', mbConfirmation, MB_YESNO) = IDNO then

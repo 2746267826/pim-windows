@@ -28,8 +28,8 @@ public sealed record NoteProcessingStatusTarget(
             : null;
 
     public string Label => IsServerSource
-        ? "服务器恢复的只读版本"
-        : "已上传的服务器固定版本";
+        ? "服务器当前内容"
+        : "当前笔记内容";
 }
 
 /// <summary>

@@ -2,6 +2,8 @@ using System.Windows;
 using System.Windows.Controls;
 using Pim.Client.App;
 using Xunit;
+using WpfButton = System.Windows.Controls.Button;
+using WpfProgressBar = System.Windows.Controls.ProgressBar;
 
 namespace Pim.Client.App.Tests;
 
@@ -18,8 +20,8 @@ public sealed class PimFeedbackPanelTests(WpfApplicationFixture wpf)
                 State = PimFeedbackState.Loading,
                 Message = "正在读取记录…",
             };
-            var progress = Assert.IsType<ProgressBar>(panel.FindName("LoadingIndicator"));
-            var retry = Assert.IsType<Button>(panel.FindName("ActionButton"));
+            var progress = Assert.IsType<WpfProgressBar>(panel.FindName("LoadingIndicator"));
+            var retry = Assert.IsType<WpfButton>(panel.FindName("ActionButton"));
 
             Assert.Equal(System.Windows.Automation.AutomationLiveSetting.Polite,
                 System.Windows.Automation.AutomationProperties.GetLiveSetting(panel));
@@ -51,7 +53,7 @@ public sealed class PimFeedbackPanelTests(WpfApplicationFixture wpf)
             var details = Assert.IsType<TextBlock>(panel.FindName("DetailsText"));
             Assert.Equal(Visibility.Visible, details.Visibility);
 
-            retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            retry.RaiseEvent(new RoutedEventArgs(WpfButton.ClickEvent));
             Assert.Equal(1, retryCount);
             Assert.Equal(PimFeedbackState.Loading, panel.State);
             Assert.Equal(Visibility.Visible, progress.Visibility);

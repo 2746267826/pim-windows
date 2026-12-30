@@ -2163,7 +2163,7 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                 {
                     window.Show();
                     var saveState = Assert.IsType<TextBlock>(window.FindName("SaveStateText"));
-                    await WaitForAsync(window, () => saveState.Text == "已加载固定版本", "首次打开本机笔记");
+                    await WaitForAsync(window, () => saveState.Text == "已加载笔记内容", "首次打开本机笔记");
                     var searchPanel = Assert.IsType<Expander>(window.FindName("ServerSearchExpander"));
                     if (!searchPanel.IsVisible)
                     {
@@ -2178,17 +2178,14 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     search.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForSettledSearchRequestsAsync(window, 1);
                     Assert.Empty(window.SearchItemsForTest);
-                    Assert.Contains("搜索服务请求失败（HTTP 503）", window.SearchStatusForTest, StringComparison.Ordinal);
+                    Assert.Contains("服务器暂时无法处理请求", window.SearchStatusForTest, StringComparison.Ordinal);
                     var details = Assert.IsType<Expander>(window.FindName("ServerSearchErrorDetails"));
                     Assert.DoesNotContain("关联编号", window.SearchStatusForTest, StringComparison.Ordinal);
-                    Assert.True(details.IsVisible);
+                    Assert.Equal(Visibility.Collapsed, details.Visibility);
                     Assert.False(details.IsExpanded);
                     var detailsText = Assert.IsType<TextBox>(details.Content);
                     Assert.False(detailsText.IsVisible);
-                    ExpandDetails(details);
-                    await WaitForAsync(window, () => detailsText.IsVisible, "展开首次搜索失败详情");
-                    Assert.Contains("HTTP 503", detailsText.Text, StringComparison.Ordinal);
-                    Assert.Contains("未收到可解析关联编号", detailsText.Text, StringComparison.Ordinal);
+                    Assert.Empty(detailsText.Text);
 
                     var after503 = Assert.Single(await journal.ReadAsync());
                     Assert.Equal("windows", after503.Surface);
@@ -2200,7 +2197,8 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     Assert.True(after503.Retryable);
                     Assert.Equal(2, after503.QueryLength);
                     Assert.Equal(NoteSearchFailureLog.HashQuery("梯度"), after503.QueryHash);
-                    Assert.Contains("503", after503.Message, StringComparison.Ordinal);
+                    Assert.Contains("服务器暂时无法处理请求", after503.Message, StringComparison.Ordinal);
+                    Assert.DoesNotContain("503", after503.Message, StringComparison.Ordinal);
 
                     // 2) 重试成功：原失败记录仍在，且只追加不重写。
                     var retry = Assert.IsType<Button>(window.FindName("ServerSearchRetryButton"));
@@ -2315,13 +2313,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                     var initialDetails = Assert.IsType<Expander>(window.FindName("ServerSearchErrorDetails"));
                     var pageDetails = Assert.IsType<Expander>(window.FindName("ServerSearchMoreErrorDetails"));
                     Assert.Equal(Visibility.Collapsed, initialDetails.Visibility);
-                    Assert.True(pageDetails.IsVisible);
+                    Assert.Equal(Visibility.Collapsed, pageDetails.Visibility);
                     Assert.False(pageDetails.IsExpanded);
-                    ExpandDetails(pageDetails);
                     var pageDetailsText = Assert.IsType<TextBox>(pageDetails.Content);
-                    Assert.True(pageDetailsText.IsVisible);
-                    Assert.Contains("HTTP 503", pageDetailsText.Text, StringComparison.Ordinal);
-                    Assert.Contains(correlationId, pageDetailsText.Text, StringComparison.Ordinal);
+                    Assert.False(pageDetailsText.IsVisible);
+                    Assert.Empty(pageDetailsText.Text);
                     var failure = Assert.Single(await journal.ReadAsync());
                     Assert.Equal("load-more", failure.Stage);
                     Assert.Equal("HTTP 503", failure.HttpStatus);
@@ -3119,11 +3115,11 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
 
     /// <summary>
     /// A04-07：本机保留的冲突待确认改动可被断网缓存搜索命中，行内明确标
-    /// “冲突待确认 · 待确认改动”；用真实结果行和打开按钮进入该篇后，版本与
-    /// 云端控件必须直接选中冲突版本并启用既有提升流程，而不是只停在正文。
+    /// “冲突待确认 · 待确认改动”；用真实结果行和打开按钮进入该篇后，普通
+    /// 用户界面必须显示两侧语义选择，而不是暴露版本或 Head 控件。
     /// </summary>
     [Fact]
-    public async Task OfflineConflictHitOpensTheExistingConflictResolutionControls()
+    public async Task OfflineConflictHitOpensSemanticConflictChoices()
     {
         var store = new LocalNoteStore(Path.Combine(_root, "notes"));
         await store.EnsureInitializedAsync();
@@ -3204,12 +3200,13 @@ public sealed class NativeNoteSearchWindowTests(WpfApplicationFixture wpf) : IDi
                         window,
                         () => window.CurrentNoteIdForTest == note.NoteId
                               && window.CloudPanelVisibleForTest
-                              && window.SelectedCloudVersionIdForTest
-                                  == conflictVersionId.ToString("D"),
-                        "冲突命中直达既有冲突版本控件");
-                    Assert.True(window.PromoteCloudVersionEnabledForTest);
+                              && window.ConflictChoiceVisibleForTest,
+                        "冲突命中显示语义化两侧选择");
+                    Assert.Null(window.FindName("VersionsBox"));
+                    Assert.Null(window.FindName("CloudVersionsList"));
+                    Assert.Null(window.FindName("CloudArtifactsList"));
                     Assert.Contains(
-                        "已定位待确认改动",
+                        "请选择服务器当前内容或此设备的改动",
                         window.CloudStatusForTest,
                         StringComparison.Ordinal);
                 }

@@ -360,7 +360,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 var title = Assert.IsType<TextBox>(window.FindName("TitleBox"));
                 var saveState = Assert.IsType<TextBlock>(window.FindName("SaveStateText"));
                 await WaitForAsync(() => state.NoteId is { } id
-                    && id != existing.NoteId && saveState.Text == "已加载固定版本");
+                    && id != existing.NoteId && saveState.Text == "已加载笔记内容");
                 var recordingNoteId = state.NoteId!.Value;
                 Assert.Equal("未命名笔记", title.Text);
                 Assert.True(title.IsEnabled);
@@ -398,7 +398,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 }
 
                 await WaitForAsync(() => state.NoteId is { } id && id != recordingNoteId
-                    && id != existing.NoteId && saveState.Text == "已加载固定版本");
+                    && id != existing.NoteId && saveState.Text == "已加载笔记内容");
                 var secondNoteId = state.NoteId;
                 Assert.Equal(3, (await store.ListAsync()).Count);
                 Assert.Equal(recordingId, recording.CurrentState.RecordingId);
@@ -415,18 +415,18 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 Assert.Equal("返回录音：会议记录已补字", returnButton.Content);
                 Click(window, "ReturnToRecordingButton");
                 await WaitForAsync(() => state.NoteId == recordingNoteId
-                    && saveState.Text == "已加载固定版本");
+                    && saveState.Text == "已加载笔记内容");
                 Assert.Equal("会议记录已补字", title.Text);
 
                 var list = Assert.IsType<ListBox>(window.FindName("NotesList"));
                 list.SelectedItem = Assert.Single(
                     list.Items.OfType<NativeNoteListRow>(), row => row.Note.NoteId == secondNoteId);
                 await WaitForAsync(() => state.NoteId == secondNoteId
-                    && saveState.Text == "已加载固定版本");
+                    && saveState.Text == "已加载笔记内容");
                 menu.Show(0, 0);
                 returnToRecording.PerformClick();
                 await WaitForAsync(() => state.NoteId == recordingNoteId
-                    && saveState.Text == "已加载固定版本");
+                    && saveState.Text == "已加载笔记内容");
                 Assert.Equal(recordingId, recording.CurrentState.RecordingId);
                 Assert.Equal(WindowsRecordingPhase.Suspended, recording.CurrentState.Phase);
                 Assert.Empty((await store.LoadAsync(secondNoteId!.Value)).Materials);
@@ -448,7 +448,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
                 }
 
                 await WaitForAsync(() => state.NoteId == existing.NoteId
-                    && saveState.Text == "已加载固定版本");
+                    && saveState.Text == "已加载笔记内容");
                 Assert.Equal(4, (await store.ListAsync()).Count);
                 Assert.Equal(recordingNoteId, recording.CurrentNoteId);
             }
@@ -627,7 +627,15 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             using (File.Open(notePath, FileMode.Open, FileAccess.Read, FileShare.None))
             {
                 window.Close();
-                await WaitForAsync(() => saveState.Text == "保存失败，窗口保持打开以保护当前正文");
+                await WaitForAsync(() =>
+                    saveState.Text == "保存失败，窗口保持打开以保护当前正文"
+                    && window.IsVisible
+                    && title.IsVisible
+                    && title.IsEnabled
+                    && !title.IsReadOnly
+                    && editor.IsVisible
+                    && editor.IsEnabled
+                    && !editor.IsReadOnly);
                 Assert.True(window.IsVisible);
                 Assert.True(title.IsVisible && title.IsEnabled && !title.IsReadOnly);
                 Assert.True(editor.IsVisible && editor.IsEnabled && !editor.IsReadOnly);
@@ -750,7 +758,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
 
             var state = Assert.IsType<NativeNoteWindowState>(window.DataContext);
             var saveState = Assert.IsType<TextBlock>(window.FindName("SaveStateText"));
-            await WaitForAsync(() => state.NoteId == createdId && saveState.Text == "已加载固定版本");
+            await WaitForAsync(() => state.NoteId == createdId && saveState.Text == "已加载笔记内容");
             Assert.Equal(createdId, state.NoteId);
             Assert.Equal(2, (await store.ListAsync()).Count);
 
@@ -819,7 +827,7 @@ public sealed class NativeNotesRecordingWindowTests(WpfApplicationFixture wpf) :
             }
 
             var saveState = Assert.IsType<TextBlock>(pendingWindow.FindName("SaveStateText"));
-            await WaitForAsync(() => saveState.Text == "已加载固定版本"
+            await WaitForAsync(() => saveState.Text == "已加载笔记内容"
                 && !(bool)typeof(NativeNotesWindow).GetField("_creatingNote", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .GetValue(pendingWindow)!);
             var currentId = Assert.IsType<Guid>(state.NoteId);

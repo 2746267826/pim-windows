@@ -83,6 +83,8 @@ public class AuthService
     public string? CurrentUserId { get; private set; }
     public string? CurrentUsername { get; private set; }
     public string? CurrentDisplayName { get; private set; }
+    public string? CurrentRole { get; private set; }
+    public bool IsAdministrator => string.Equals(CurrentRole, "admin", StringComparison.OrdinalIgnoreCase);
     public string? CurrentAccessToken => _accessToken;
 
     public string ServerUrl
@@ -218,6 +220,7 @@ public class AuthService
                 CurrentUserId = data.UserId;
                 CurrentUsername = data.Username;
                 CurrentDisplayName = data.DisplayName;
+                CurrentRole = data.Role;
 
                 if (!string.IsNullOrEmpty(_accessToken))
                 {
@@ -247,6 +250,25 @@ public class AuthService
                     }
                 }
                 if (migrationFailure is { } mf) TokenSaveFailed?.Invoke(mf);
+            }
+
+            // Older token files did not persist role. Refresh a still-valid token once to
+            // recover the server-authoritative role without blocking offline note access.
+            if (string.IsNullOrWhiteSpace(CurrentRole)
+                && IsAuthenticated
+                && !string.IsNullOrEmpty(_refreshToken))
+            {
+                await RefreshAsync();
+                if (!IsRestoreSessionCurrent(requestEpoch, requestServer))
+                {
+                    lock (_saveLock)
+                    {
+                        return string.IsNullOrEmpty(_accessToken)
+                               && string.IsNullOrEmpty(_refreshToken)
+                            ? TokenRestoreResult.InvalidCredentials
+                            : TokenRestoreResult.NoSavedToken;
+                    }
+                }
             }
 
             // If token not expired, restored successfully
@@ -348,7 +370,8 @@ public class AuthService
                 ServerBaseUrl = _apiClient.CurrentBaseUrl,
                 UserId = CurrentUserId,
                 Username = CurrentUsername,
-                DisplayName = CurrentDisplayName
+                DisplayName = CurrentDisplayName,
+                Role = CurrentRole
             };
             var json = JsonSerializer.Serialize(data);
             var bytes = Encoding.UTF8.GetBytes(json);
@@ -480,6 +503,7 @@ public class AuthService
         CurrentUserId = data.User.Id;
         CurrentUsername = data.User.Username;
         CurrentDisplayName = data.User.DisplayName;
+        CurrentRole = data.User.Role;
 
         _apiClient.SetAccessToken(_accessToken);
         _apiClient.RenewTokenAsync = RefreshAsync;
@@ -565,6 +589,7 @@ public class AuthService
                 _accessToken = result.Data.AccessToken;
                 _refreshToken = result.Data.RefreshToken;
                 _accessTokenExpiry = result.Data.ExpiresAt;
+                CurrentRole = result.Data.User.Role;
                 _apiClient.SetAccessToken(_accessToken);
                 failure = SaveTokenLocked(requestEpoch);
             }
@@ -604,6 +629,7 @@ public class AuthService
         CurrentUserId = null;
         CurrentUsername = null;
         CurrentDisplayName = null;
+        CurrentRole = null;
         if (clearHttpAuthorization)
         {
             _apiClient.ClearAccessToken();
@@ -635,5 +661,6 @@ public class AuthService
         public string? UserId { get; set; }
         public string? Username { get; set; }
         public string? DisplayName { get; set; }
+        public string? Role { get; set; }
     }
 }

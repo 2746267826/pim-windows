@@ -16,6 +16,7 @@ using ComboBox = System.Windows.Controls.ComboBox;
 using ListBox = System.Windows.Controls.ListBox;
 using Point = System.Windows.Point;
 using TextBox = System.Windows.Controls.TextBox;
+using ProgressBar = System.Windows.Controls.ProgressBar;
 
 namespace Pim.Client.App.Tests;
 
@@ -88,13 +89,11 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     Assert.Empty(list.Items);
                     var errorDetails = Assert.IsType<Expander>(window.FindName("NotesStateErrorDetails"));
                     var errorText = Assert.IsType<TextBox>(window.FindName("NotesStateErrorDetailsText"));
-                    Assert.True(errorDetails.IsVisible);
+                    Assert.Equal(Visibility.Collapsed, errorDetails.Visibility);
                     Assert.False(errorDetails.IsExpanded);
                     Assert.False(errorText.IsVisible);
-                    errorDetails.IsExpanded = true;
-                    await WaitForLibraryAsync(window, () => errorText.IsVisible, "展开本机读取失败详情");
-                    Assert.Contains(diskError.Message, errorText.Text, StringComparison.Ordinal);
-                    Assert.Contains("第 1 次读取失败", errorText.Text, StringComparison.Ordinal);
+                    Assert.Empty(errorText.Text);
+                    Assert.DoesNotContain(diskError.Message, errorText.Text, StringComparison.Ordinal);
 
                     File.Delete(notesPath);
                     retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -106,19 +105,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     Assert.False(errorDetails.IsVisible);
                     Assert.Empty(list.Items);
                     Assert.Empty(await store.ListAsync());
-                    var (historyPanel, historyDetails, historyText, historyIntro) =
-                        RequireHistoryErrorDetails(window);
-                    Assert.True(historyPanel.IsVisible);
-                    Assert.False(historyDetails.IsExpanded);
-                    Assert.Contains("此前的读取失败记录", historyIntro.Text, StringComparison.Ordinal);
-                    historyDetails.IsExpanded = true;
-                    await WaitForLibraryAsync(
-                        window,
-                        () => historyText.IsVisible && historyIntro.IsVisible,
-                        "展开空库前的历史错误详情");
-                    Assert.Contains("第 1 次读取失败", historyText.Text, StringComparison.Ordinal);
-                    Assert.Contains("读取本机笔记库失败", historyText.Text, StringComparison.Ordinal);
-                    historyDetails.IsExpanded = false;
+                    AssertOrdinaryUserReadFailureDetailsAreHidden(window);
 
                     create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await WaitForLibraryAsync(window, () => list.Items.Count == 1 && record.IsEnabled,
@@ -498,31 +485,19 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                         Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
                         AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
 
-                        Assert.Equal(Visibility.Visible, inlineDetails.Visibility);
+                        Assert.Equal(Visibility.Collapsed, inlineDetails.Visibility);
                         Assert.False(inlineDetails.IsExpanded);
-                        inlineDetails.IsExpanded = true;
-                        await WaitForLibraryAsync(
-                            window,
-                            () => inlineDetailsText.IsVisible
-                                && inlineDetailsText.Text.Contains(
-                                    "第 1 次读取失败",
-                                    StringComparison.Ordinal),
-                            "展开刷新失败详情并保留首次失败记录");
-                        Assert.Contains("读取本机笔记库失败", inlineDetailsText.Text, StringComparison.Ordinal);
-                        Assert.Contains("System.IO.IOException", inlineDetailsText.Text, StringComparison.Ordinal);
-                        Assert.Contains("发生时间：", inlineDetailsText.Text, StringComparison.Ordinal);
+                        Assert.False(inlineDetailsText.IsVisible);
+                        Assert.Empty(inlineDetailsText.Text);
 
                         retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                         await WaitForLibraryAsync(
                             window,
                             () => failure.IsVisible
-                                && retry.IsVisible
-                                && inlineDetailsText.Text.Contains(
-                                    "第 2 次读取失败",
-                                    StringComparison.Ordinal),
+                                && retry.IsVisible,
                             "第二次刷新失败并追加失败记录");
-                        Assert.Contains("第 1 次读取失败", inlineDetailsText.Text, StringComparison.Ordinal);
-                        Assert.Contains("第 2 次读取失败", inlineDetailsText.Text, StringComparison.Ordinal);
+                        Assert.Equal(Visibility.Collapsed, inlineDetails.Visibility);
+                        Assert.Empty(inlineDetailsText.Text);
                         Assert.Equal(expectedOrder, Rows(list).Select(row => row.Note.NoteId));
                         AssertLibraryPosition(window, list, scroll, reference, viewportTop, targetId);
                     }
@@ -545,20 +520,7 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
                     Assert.Equal(Visibility.Collapsed, inlineDetails.Visibility);
                     Assert.Equal(Visibility.Collapsed, failure.Visibility);
                     Assert.Equal(string.Empty, error.Text);
-                    var (historyPanel, historyDetails, historyText, historyIntro) =
-                        RequireHistoryErrorDetails(window);
-                    Assert.True(historyPanel.IsVisible);
-                    Assert.False(historyDetails.IsExpanded);
-                    Assert.Contains("此前的读取失败记录", historyIntro.Text, StringComparison.Ordinal);
-                    historyDetails.IsExpanded = true;
-                    await WaitForLibraryAsync(
-                        window,
-                        () => historyText.IsVisible && historyIntro.IsVisible,
-                        "展开刷新成功后的历史错误详情");
-                    Assert.Contains("第 1 次读取失败", historyText.Text, StringComparison.Ordinal);
-                    Assert.Contains("第 2 次读取失败", historyText.Text, StringComparison.Ordinal);
-                    Assert.Contains("读取本机笔记库失败", historyText.Text, StringComparison.Ordinal);
-                    historyDetails.IsExpanded = false;
+                    AssertOrdinaryUserReadFailureDetailsAreHidden(window);
 
                     async Task ShowLibraryAsync()
                     {
@@ -602,28 +564,23 @@ public sealed class NativeNoteListWindowTests(WpfApplicationFixture wpf) : IDisp
         throw new Xunit.Sdk.XunitException($"等待笔记列表超时：{action}。{details?.Invoke()}");
     }
 
-    private static (Border Panel, Expander Details, TextBox Text, TextBlock Intro)
-        RequireHistoryErrorDetails(Window window)
+    private static void AssertOrdinaryUserReadFailureDetailsAreHidden(Window window)
     {
-        var panel = window.FindName("NotesHistoryErrorPanel") as Border;
-        var details = window.FindName("NotesHistoryErrorDetails") as Expander;
-        var text = window.FindName("NotesHistoryErrorDetailsText") as TextBox;
-        var intro = window.FindName("NotesHistoryErrorIntroText") as TextBlock;
-        if (panel is null || details is null || text is null || intro is null
-            || !panel.IsVisible || !details.IsVisible || !details.IsEnabled)
-        {
-            var inline = window.FindName("NotesInlineErrorDetails") as Expander;
-            var state = window.FindName("NotesStateErrorDetails") as Expander;
-            throw new Xunit.Sdk.XunitException(
-                "成功重试后缺少可见、可操作的历史错误详情入口；"
-                + $"panel={panel?.Visibility.ToString() ?? "missing"}, "
-                + $"details={details?.Visibility.ToString() ?? "missing"}, "
-                + $"enabled={details?.IsEnabled.ToString() ?? "missing"}, "
-                + $"inlineDetails={inline?.Visibility.ToString() ?? "missing"}, "
-                + $"stateDetails={state?.Visibility.ToString() ?? "missing"}。");
-        }
+        var panel = Assert.IsType<Border>(window.FindName("NotesHistoryErrorPanel"));
+        var historyDetails = Assert.IsType<Expander>(window.FindName("NotesHistoryErrorDetails"));
+        var historyText = Assert.IsType<TextBox>(window.FindName("NotesHistoryErrorDetailsText"));
+        var stateDetails = Assert.IsType<Expander>(window.FindName("NotesStateErrorDetails"));
+        var stateText = Assert.IsType<TextBox>(window.FindName("NotesStateErrorDetailsText"));
+        var inlineDetails = Assert.IsType<Expander>(window.FindName("NotesInlineErrorDetails"));
+        var inlineText = Assert.IsType<TextBox>(window.FindName("NotesInlineErrorDetailsText"));
 
-        return (panel, details, text, intro);
+        Assert.Equal(Visibility.Collapsed, panel.Visibility);
+        Assert.Equal(Visibility.Collapsed, historyDetails.Visibility);
+        Assert.Equal(Visibility.Collapsed, stateDetails.Visibility);
+        Assert.Equal(Visibility.Collapsed, inlineDetails.Visibility);
+        Assert.Empty(historyText.Text);
+        Assert.Empty(stateText.Text);
+        Assert.Empty(inlineText.Text);
     }
 
     private static (Guid NoteId, double Top)[] ViewportRows(ListBox list, ScrollViewer scroll)

@@ -149,41 +149,84 @@ public sealed class NativeNoteReviewGapTests
     }
 
     [Fact]
-    public void CloudResultSaveAndSelectionUseTheFinishBarrier()
+    public void CloudResultSaveUsesTheFinishBarrierAndVersionSelectionIsHidden()
     {
         var code = Read(
             "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var xaml = Read(
+            "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml");
         var save = MethodBody(code, "OnSaveCloudRevision");
-        var select = MethodBody(code, "OnSelectCloudResultVersion");
-
         Assert.Contains("TryRunNoteOperationAsync", save);
         Assert.Contains("SaveManualRevisionAsync", save);
-        Assert.Contains("TryRunNoteOperationAsync", select);
-        Assert.Contains("SelectDerivedVersionAsync", select);
+        Assert.DoesNotContain("SelectDerivedVersionAsync", code);
+        Assert.DoesNotContain("OnSelectCloudResultVersion", code);
+        Assert.DoesNotContain("x:Name=\"CloudArtifactsList\"", xaml);
+        Assert.DoesNotContain("设为结果当前版本", xaml);
+        Assert.DoesNotContain("x:Name=\"CloudVersionsList\"", xaml);
+        Assert.DoesNotContain("x:Name=\"VersionsBox\"", xaml);
+        Assert.Contains("UseServerContentButton", xaml);
+        Assert.Contains("KeepDeviceChangesButton", xaml);
         Assert.True(
             save.IndexOf("TryRunNoteOperationAsync", StringComparison.Ordinal)
                 < save.IndexOf("SaveManualRevisionAsync", StringComparison.Ordinal),
             "The save request must start inside the note operation barrier.");
-        Assert.True(
-            select.IndexOf("TryRunNoteOperationAsync", StringComparison.Ordinal)
-                < select.IndexOf("SelectDerivedVersionAsync", StringComparison.Ordinal),
-            "The select request must start inside the note operation barrier.");
     }
 
     [Fact]
-    public void FailureNoticesKeepConcreteDetailsRetryAndLogging()
+    public void KeepDeviceChangesUsesTheLatestLocalContentAndPreservesCleanupWarnings()
+    {
+        var code = Read(
+            "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var keep = MethodBody(code, "KeepDeviceChangesAsync");
+        var useServer = MethodBody(code, "UseServerContentAsync");
+
+        Assert.Contains("_current.CurrentVersionId != conflictVersionId", keep);
+        Assert.Contains("UploadVersionAsync", keep);
+        Assert.Contains("uploaded.Upload.HasConflict", keep);
+        Assert.Contains("EnsureResolvedVersionIsCurrent", keep);
+        Assert.Contains("LocalNotePayloadCleanupOutcome.Retained", keep);
+        Assert.Contains("LocalNotePayloadCleanupOutcome.PartlyCleaned", keep);
+        Assert.Contains("cloudRefreshSucceeded", keep);
+        Assert.Contains("IsResolvedVersionCurrent(refreshedCurrent, resolvedVersionId)", keep);
+        Assert.Contains("cleanupWarning = true", keep);
+        Assert.Contains("CloudStatusText.Text = cleanupWarning", keep);
+        Assert.Contains("RefreshCloudVersionsAsync(showErrors: true)", keep);
+        Assert.Contains("OpenNoteFromEntryCoreAsync", useServer);
+        Assert.Contains("await RefreshCloudVersionsAsync(showErrors: true)", useServer);
+        Assert.DoesNotContain("USER 人工修订", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FailureNoticesKeepSafeSummariesAndAdministratorDiagnostics()
     {
         var code = Read(
             "src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
         var xaml = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml");
         var showFailure = MethodBody(code, "ShowFailure");
+        var showNotice = MethodBody(code, "ShowNotice");
+        var roleVisibility = MethodBody(code, "UpdateRoleRestrictedVisibility");
+        var authSessionChanged = MethodBody(code, "OnAuthSessionChanged");
+        var notesPresentation = MethodBody(code, "ApplyNotesPresentation");
 
         Assert.Contains("NativeNoteFailure.Describe", showFailure);
         Assert.Contains("NativeNoteFailure.Details", showFailure);
         Assert.Contains("Logger.Error", showFailure);
         Assert.Contains("retry", showFailure);
         Assert.Contains("NoticeDetailsExpander", xaml);
-        Assert.Contains("错误详情", xaml);
+        Assert.Contains("IsAdministrator ? details ?? string.Empty : string.Empty", showNotice);
+        Assert.Contains("NoticeDetailsExpander.Visibility = IsAdministrator &&", showNotice);
+        Assert.Contains("private bool IsAdministrator => _auth?.IsAdministrator == true;", code);
+        Assert.Contains("ServerDirectoryButton", roleVisibility);
+        Assert.Contains("CloudDiagnosticsExpander", roleVisibility);
+        Assert.Contains("CloudDiagnosticsText.Text = string.Empty", roleVisibility);
+        Assert.Contains("NoticeDetailsText.Text = string.Empty", roleVisibility);
+        Assert.Contains("RenderSearchErrorDetails()", roleVisibility);
+        Assert.Contains("UpdateRoleRestrictedVisibility()", authSessionChanged);
+        Assert.Contains("ApplyNotesPresentation()", authSessionChanged);
+        Assert.Contains("var hasErrorDetails = IsAdministrator", notesPresentation);
+        Assert.Contains("var detailsText = IsAdministrator", notesPresentation);
+        Assert.Contains("var showHistoryDetails = IsAdministrator", notesPresentation);
+        Assert.Contains("IsAdministrator && SearchFailed", code);
         Assert.Contains("NotesStateCreateButton", xaml);
         Assert.Contains("NotesStateClearSearchButton", xaml);
         Assert.Contains("NotesStateFeedback", xaml);
@@ -203,11 +246,65 @@ public sealed class NativeNoteReviewGapTests
             DateTimeOffset.Parse("2026-11-29T08:00:00+08:00"));
 
         Assert.Contains("结束记录", summary);
-        Assert.Contains(nameof(IOException), summary);
-        Assert.Contains(noteId.ToString("D"), summary);
-        Assert.Contains("固定版本写入失败", summary);
+        Assert.Contains("本机文件读写未完成", summary);
+        Assert.DoesNotContain(nameof(IOException), summary);
+        Assert.DoesNotContain(noteId.ToString("D"), summary);
+        Assert.DoesNotContain("固定版本写入失败", summary);
+        Assert.Contains(noteId.ToString("D"), details);
+        Assert.Contains(nameof(IOException), details);
+        Assert.Contains("固定版本写入失败", details);
         Assert.Contains("异常堆栈", details);
         Assert.Contains("2026-11-29 08:00:00 +08:00", details);
+    }
+
+    [Fact]
+    public void Z01HistoryAndTechnicalIdentityAreAdministratorScoped()
+    {
+        var notesCode = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml.cs");
+        var notesXaml = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.xaml");
+        var cloudCode = Read("src", "client-windows", "Pim.Client.App", "CloudNoteSourcesWindow.xaml.cs");
+        var suggestionsCode = Read("src", "client-windows", "Pim.Client.App", "NoteTaskSuggestionsWindow.xaml.cs");
+        var suggestionsXaml = Read("src", "client-windows", "Pim.Client.App", "NoteTaskSuggestionsWindow.xaml");
+        var organizationCode = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.LibraryOrganization.cs");
+        var uploadHistory = Read("src", "client-windows", "Pim.Client.App", "NativeNotesWindow.UploadHistory.cs");
+        var presentation = Read("src", "client-windows", "Pim.Client.Core", "Services", "Notes", "NativeNoteListPresentation.cs");
+        var refresh = MethodBody(notesCode, "RefreshCloudVersionsAsync");
+        var uploadNote = MethodBody(notesCode, "UploadNoteAsync");
+        var keepChanges = MethodBody(notesCode, "OnKeepDeviceChanges");
+        var cloudRoleChange = MethodBody(cloudCode, "OnAuthSessionChanged");
+        var storageCode = Read("src", "client-windows", "Pim.Client.App", "StorageCacheWindow.xaml.cs");
+        var storageRoleRefresh = MethodBody(storageCode, "RefreshForCurrentRole");
+
+        Assert.Contains("GetService<AuthService>()", notesCode);
+        Assert.Contains("private bool IsAdministrator => _auth?.IsAdministrator == true;", notesCode);
+        Assert.Contains("if (!IsAdministrator)", MethodBody(notesCode, "OnOpenCloudSources"));
+        Assert.Contains("ServerDirectoryButton", notesXaml);
+        Assert.Contains("Visibility", notesXaml);
+        Assert.Contains("GetService<AuthService>()", cloudCode);
+        Assert.Contains("private bool IsAdministrator => _auth?.IsAdministrator == true;", cloudCode);
+        Assert.Contains("if (!IsAdministrator)", MethodBody(cloudCode, "OnRestore"));
+        Assert.Contains("if (!IsAdministrator)", MethodBody(cloudCode, "SelectCurrent"));
+        Assert.Contains("cancellationToken: _authorizationLost.Token", MethodBody(cloudCode, "RestoreAsync"));
+        Assert.Contains("_authorizationLost.Cancel()", MethodBody(cloudCode, "OnAuthSessionChanged"));
+        Assert.Contains("SourcesList.ItemsSource = null", cloudRoleChange);
+        Assert.DoesNotContain("ex.Message", cloudCode, StringComparison.Ordinal);
+        Assert.Contains("SourceDiagnosticsExpander", suggestionsXaml);
+        Assert.Contains("GetService<AuthService>()", suggestionsCode);
+        Assert.Contains("if (_auth?.IsAdministrator == true)", suggestionsCode);
+        Assert.Contains("DescribeUploadDiagnostics", uploadHistory);
+        Assert.Contains("无标题笔记", uploadHistory);
+        Assert.Contains("NoteUploadHistoryList.ItemsSource = null", MethodBody(uploadHistory, "RefreshOpenUploadHistory"));
+        Assert.DoesNotContain("UploadCorrelationId", MethodBody(presentation, "DescribeUploadError"));
+        Assert.DoesNotContain("binding.UploadError", MethodBody(presentation, "DescribeUploadError"));
+        Assert.DoesNotContain("binding.UploadError", MethodBody(presentation, "BuildStatusSummary"));
+        Assert.Contains("CloudDiagnosticsText.Text", uploadNote);
+        Assert.DoesNotContain("message += $\" · 关联编号", uploadNote, StringComparison.Ordinal);
+        Assert.DoesNotContain("CorrelationId", MethodBody(organizationCode, "DescribeOrganizationException"));
+        Assert.DoesNotContain("ex.Message", keepChanges, StringComparison.Ordinal);
+        Assert.Contains("本机清理核对未完成", refresh);
+        Assert.Contains("RetainedItemsList.ItemsSource = Array.Empty<StorageRetentionRow>()", storageRoleRefresh);
+        Assert.Contains("StatusText.Text = string.Empty", storageRoleRefresh);
+        Assert.Contains("CacheResultText.Text = string.Empty", storageRoleRefresh);
     }
 
     private static string Read(params string[] parts)

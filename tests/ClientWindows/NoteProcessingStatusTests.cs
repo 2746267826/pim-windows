@@ -219,8 +219,8 @@ public sealed class NoteProcessingStatusTests
         Assert.NotNull(uploaded);
         Assert.Equal(uploaded.NoteId, restored.NoteId);
         Assert.Equal(uploaded.VersionId, restored.VersionId);
-        Assert.Equal("服务器恢复的只读版本", restored.Label);
-        Assert.Equal("已上传的服务器固定版本", uploaded.Label);
+        Assert.Equal("服务器当前内容", restored.Label);
+        Assert.Equal("当前笔记内容", uploaded.Label);
 
         var view = NoteProcessingStatusView.From(status);
         Assert.Equal("总体：部分完成 · 自动处理开启", view.OverallText);
@@ -248,7 +248,7 @@ public sealed class NoteProcessingStatusTests
         Assert.Equal(NoteId, resolved.NoteId);
         Assert.Equal(VersionId, resolved.VersionId);
         Assert.True(resolved.IsServerSource);
-        Assert.Equal("服务器恢复的只读版本", resolved.Label);
+        Assert.Equal("服务器当前内容", resolved.Label);
         Assert.DoesNotContain(NoteId.ToString("N")[..8], resolved.Label);
         Assert.DoesNotContain(VersionId.ToString("N")[..8], resolved.Label);
     }

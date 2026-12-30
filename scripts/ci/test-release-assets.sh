@@ -34,7 +34,6 @@ check() {
 DIST="$WORKDIR/dist"; OUT="$WORKDIR/out"
 mkdir -p "$DIST"
 printf 'windows' > "$DIST/pim-windows-v26.10.42.zip"
-printf 'shell'   > "$DIST/pim-shell-windows-v26.10.42.zip"
 printf 'setup'   > "$DIST/PIM-Setup-v26.10.42.exe"
 
 bash "$SCRIPT" --version 26.10.42 --tag pim-v26.10.42 \
@@ -42,7 +41,7 @@ bash "$SCRIPT" --version 26.10.42 --tag pim-v26.10.42 \
 status=$?
 check "完整输入退出码" "$status" "0"
 
-for asset in pim-windows-v26.10.42.zip pim-shell-windows-v26.10.42.zip PIM-Setup-v26.10.42.exe version.json; do
+for asset in pim-windows-v26.10.42.zip PIM-Setup-v26.10.42.exe version.json; do
   if [[ -f "$OUT/$asset" ]]; then echo "OK   产出资产 $asset"; else echo "FAIL 缺少产出资产 $asset"; fail=1; fi
 done
 
@@ -50,9 +49,9 @@ check "version.json version" "$(jq -r '.version' "$OUT/version.json")" "26.10.42
 check "version.json windows url" \
   "$(jq -r '.assets.windows.url' "$OUT/version.json")" \
   "https://github.com/2746267826/pim-windows/releases/download/pim-v26.10.42/pim-windows-v26.10.42.zip"
-check "version.json shellWindows url" \
-  "$(jq -r '.assets.shellWindows.url' "$OUT/version.json")" \
-  "https://github.com/2746267826/pim-windows/releases/download/pim-v26.10.42/pim-shell-windows-v26.10.42.zip"
+check "version.json 只含有效资产" \
+  "$(jq -c '.assets | keys' "$OUT/version.json")" \
+  '["installer","windows"]'
 check "version.json installer url" \
   "$(jq -r '.assets.installer.url' "$OUT/version.json")" \
   "https://github.com/2746267826/pim-windows/releases/download/pim-v26.10.42/PIM-Setup-v26.10.42.exe"
@@ -67,7 +66,6 @@ fi
 DIST_NO_SETUP="$WORKDIR/dist-nosetup"; OUT_NO_SETUP="$WORKDIR/out-nosetup"
 mkdir -p "$DIST_NO_SETUP"
 printf 'windows' > "$DIST_NO_SETUP/pim-windows-v26.10.42.zip"
-printf 'shell'   > "$DIST_NO_SETUP/pim-shell-windows-v26.10.42.zip"
 
 bash "$SCRIPT" --version 26.10.42 --tag pim-v26.10.42 \
   --repository 2746267826/pim-windows --dist "$DIST_NO_SETUP" --out "$OUT_NO_SETUP" \
@@ -89,7 +87,6 @@ missing_case() {
   local d="$WORKDIR/dist-$label" o="$WORKDIR/out-$label"
   rm -rf "$d" "$o"; mkdir -p "$d"
   printf 'x' > "$d/pim-windows-v9.9.9.zip"
-  printf 'x' > "$d/pim-shell-windows-v9.9.9.zip"
   printf 'x' > "$d/PIM-Setup-v9.9.9.exe"
   rm -f "$d/$drop"
   bash "$SCRIPT" --version 9.9.9 --tag t --repository o/r --dist "$d" --out "$o" >/dev/null 2>&1
@@ -107,7 +104,6 @@ missing_case() {
 }
 
 missing_case windows 'pim-windows-v9.9.9.zip' 'pim-windows-v9.9.9.zip'
-missing_case shell 'pim-shell-windows-v9.9.9.zip' 'pim-shell-windows-v9.9.9.zip'
 missing_case setup 'PIM-Setup-v9.9.9.exe' 'PIM-Setup-v9.9.9.exe'
 
 # ---------------------------------------------------------------------------
@@ -134,7 +130,6 @@ D4="$WORKDIR/dist-dup"; O4="$WORKDIR/out-dup"
 rm -rf "$D4" "$O4"; mkdir -p "$D4"
 printf 'a' > "$D4/pim-windows-v9.9.9.zip"
 printf 'b' > "$D4/pim-windows-v9.9.9-extra.zip"
-printf 'x' > "$D4/pim-shell-windows-v9.9.9.zip"
 bash "$SCRIPT" --version 9.9.9 --tag t --repository o/r --dist "$D4" --out "$O4" \
   --allow-missing-installer >/dev/null 2>&1
 st=$?

@@ -232,7 +232,7 @@ public sealed class NativeNoteListTests : IDisposable
             note,
             Binding("Failed", lastVersionId: failedVersionId) with
             {
-                UploadError = "网络不可达，请检查服务器地址与网络连接。",
+                UploadError = "upstream secret exception payload and server token",
             });
 
         Assert.Equal("上传：上传失败", failed.UploadStatusText);
@@ -240,7 +240,8 @@ public sealed class NativeNoteListTests : IDisposable
         Assert.True(failed.CanRetryUpload);
         Assert.Equal(failedVersionId, failed.RetryUploadVersionId);
         Assert.False(failed.CanCancelUpload);
-        Assert.Contains("网络不可达", failed.UploadErrorText, StringComparison.Ordinal);
+        Assert.Equal("上次上传失败，可重试。", failed.UploadErrorText);
+        Assert.DoesNotContain("upstream secret exception payload", failed.UploadErrorText, StringComparison.Ordinal);
 
         var cancelled = Build(
             note,
@@ -311,6 +312,7 @@ public sealed class NativeNoteListTests : IDisposable
             unreadableNotes: unreadable,
             statusFailureCount: 0);
         Assert.Contains("1 篇本机笔记读取失败", failed.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(NoteId.ToString("N")[..8], failed.Text, StringComparison.Ordinal);
         Assert.True(failed.Show);
         Assert.True(failed.ShowRetry);
 

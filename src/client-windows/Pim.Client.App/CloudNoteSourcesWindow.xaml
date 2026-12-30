@@ -13,9 +13,9 @@
         </Grid.RowDefinitions>
         <DockPanel Grid.Row="0" Margin="0,0,0,8">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <Button Content="刷新目录" Style="{StaticResource PimSecondaryButton}"
+                <Button x:Name="RefreshButton" Content="刷新目录" Style="{StaticResource PimSecondaryButton}"
                         Margin="4,0" Click="OnRefresh" />
-                <Button Content="选择此笔记" Style="{StaticResource PimPrimaryButton}"
+                <Button x:Name="SelectButton" Content="选择此笔记" Style="{StaticResource PimPrimaryButton}"
                         Margin="4,0" Click="OnSelect" />
             </StackPanel>
             <StackPanel>
@@ -32,7 +32,7 @@
         <ListBox x:Name="SourcesList" Grid.Row="2"
                  BorderBrush="{StaticResource PimBorderBrush}"
                  DisplayMemberPath="Label" MouseDoubleClick="OnSourceDoubleClick" />
-        <Button Grid.Row="3" Margin="0,10,0,0" HorizontalAlignment="Right"
+        <Button x:Name="RestoreButton" Grid.Row="3" Margin="0,10,0,0" HorizontalAlignment="Right"
                 Content="下载并恢复为本机笔记" Style="{StaticResource PimPrimaryButton}"
                 Click="OnRestore" />
     </Grid>
