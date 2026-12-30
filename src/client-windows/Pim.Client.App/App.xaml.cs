@@ -418,6 +418,18 @@ public partial class App : Application
     internal static Task OpenNoteAsync(Guid noteId)
         => ShowOrActivateNotesWindow().OpenNoteAsync(noteId);
 
+    internal static async Task AddRecordingMarkerAsync(
+        Guid noteId,
+        Guid recordingId,
+        long offsetSamples)
+    {
+        var window = ShowOrActivateNotesWindow();
+        if (await window.OpenNoteAsync(noteId))
+        {
+            await window.BeginRecordingMarkerAsync(recordingId, offsetSamples);
+        }
+    }
+
     private static NativeNotesWindow ShowOrActivateNotesWindow()
         => WindowSummoner.ShowOrActivate(
             Current.Windows.OfType<NativeNotesWindow>(),

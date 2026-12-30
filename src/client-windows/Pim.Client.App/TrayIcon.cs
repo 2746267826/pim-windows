@@ -30,12 +30,18 @@ public partial class TrayIcon : IDisposable
     private System.Windows.Forms.ToolStripMenuItem? _continueRecordingItem;
     private System.Windows.Forms.ToolStripMenuItem? _storageManagementItem;
     private System.Windows.Forms.ToolStripMenuItem? _stopRecordingItem;
+    private System.Windows.Forms.ToolStripMenuItem? _addRecordingMarkerItem;
     private System.Windows.Forms.ToolStripMenuItem? _recordingStatusItem;
     private EndpointNotificationActionRequest? _pendingNotificationAction;
     private Func<EndpointNotificationActionRequest, CancellationToken, Task<NotificationActionRoute>>?
         _notificationRouteHandler;
     private Action<string>? _detailLinkOpener;
     private Action<string>? _balloonTextPresenter;
+
+    private sealed record RecordingMarkerTarget(
+        Guid NoteId,
+        Guid RecordingId,
+        long OffsetSamples);
 
     // Q06 narrow slice (review 6345915106, path B): this tray-side route is a
     // click consumer only. There is currently no production producer that
@@ -239,6 +245,23 @@ public partial class TrayIcon : IDisposable
             Enabled = false,
         };
         menu.Items.Add(_pauseRecordingItem);
+        _addRecordingMarkerItem = new System.Windows.Forms.ToolStripMenuItem(
+            "添加录音重点",
+            null,
+            async (_, _) =>
+            {
+                if (_addRecordingMarkerItem?.Tag is RecordingMarkerTarget target)
+                {
+                    await App.AddRecordingMarkerAsync(
+                        target.NoteId,
+                        target.RecordingId,
+                        target.OffsetSamples);
+                }
+            })
+        {
+            Enabled = false,
+        };
+        menu.Items.Add(_addRecordingMarkerItem);
         _continueRecordingItem = new System.Windows.Forms.ToolStripMenuItem(
             "继续笔记录音",
             null,
@@ -277,6 +300,16 @@ public partial class TrayIcon : IDisposable
             _pauseRecordingItem.Tag = recordingActionSessionId;
             _continueRecordingItem.Tag = recordingActionSessionId;
             _stopRecordingItem.Tag = recordingActionSessionId;
+            _addRecordingMarkerItem.Tag = recordingState is
+                { IsRecording: true, NoteId: { } noteId, RecordingId: { } recordingId,
+                    Phase: WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed }
+                ? new RecordingMarkerTarget(noteId, recordingId, recordingState.RecordedSamples)
+                : null;
+            SetRecordingMenuItemEnabled(
+                _addRecordingMarkerItem,
+                recordingState is
+                    { IsRecording: true, NoteId: not null, RecordingId: not null,
+                        Phase: WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed });
 
             TrayHealthSnapshot snapshot;
             try
@@ -378,6 +411,12 @@ public partial class TrayIcon : IDisposable
         SetRecordingMenuItemEnabled(
             _pauseRecordingItem,
             state.Phase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed);
+        SetRecordingMenuItemEnabled(
+            _addRecordingMarkerItem,
+            state.IsRecording
+                && state.NoteId.HasValue
+                && state.RecordingId.HasValue
+                && state.Phase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed);
         SetRecordingMenuItemEnabled(
             _continueRecordingItem,
             state.IsRecording

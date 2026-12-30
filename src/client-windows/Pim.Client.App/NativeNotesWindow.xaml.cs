@@ -561,6 +561,11 @@ public partial class NativeNotesWindow : Window
             {
                 RecordButton.Content = "■ 停止本次录音";
                 OnRecordingStateChanged(null, _recording.CurrentState);
+                if (_recording.CurrentState is
+                    { NoteId: { } noteId, RecordingId: { } recordingId })
+                {
+                    await EnsureRecordingLeaseAsync(noteId, recordingId, showFailure: false);
+                }
             }
         }
         catch (Exception ex)
@@ -4625,6 +4630,15 @@ public partial class NativeNotesWindow : Window
         await ToggleRecordingAsync();
     }
 
+    private async void OnAddRecordingMarker(object sender, RoutedEventArgs e)
+    {
+        var state = _recording.CurrentState;
+        if (state.RecordingId is { } recordingId)
+        {
+            await BeginRecordingMarkerAsync(recordingId, state.RecordedSamples);
+        }
+    }
+
     internal async Task<bool> SaveCurrentDraftBeforeStopAsync()
     {
         if (_recording.IsRecording
@@ -5003,6 +5017,11 @@ public partial class NativeNotesWindow : Window
                 .Select(material => material.MaterialId)
                 .ToHashSet();
             await _recording.StartAsync(_current.NoteId);
+            if (_recording.CurrentState is
+                { NoteId: { } noteId, RecordingId: { } recordingId })
+            {
+                await EnsureRecordingLeaseAsync(noteId, recordingId, showFailure: true);
+            }
             RecordButton.Content = "■ 停止本次录音";
         }
         catch (Exception ex)
@@ -5047,6 +5066,8 @@ public partial class NativeNotesWindow : Window
         bool boundToAnotherNote)
     {
         WindowsRecordingResult? recording;
+        var leaseNoteId = _recordingLeaseNoteId;
+        var leaseRecordingId = _recordingLeaseId;
         try
         {
             recording = await _recording.StopAsync();
@@ -5069,11 +5090,18 @@ public partial class NativeNotesWindow : Window
 
         if (recording is null)
         {
+            if (leaseNoteId is { } emptyStopNoteId
+                && leaseRecordingId is { } emptyStopRecordingId)
+            {
+                await ReleaseRecordingLeaseAsync(emptyStopNoteId, emptyStopRecordingId);
+            }
             _recordingBaselineMaterialIds = [];
             SaveStateText.Text = "本次录音没有产生可用音频；正文仍保留在窗口中";
             RecordingStatusText.Text = "本次录音未生成音频，可以继续记录或结束整篇。";
             return;
         }
+
+        await ReleaseRecordingLeaseAsync(recording.NoteId, recording.RecordingId ?? leaseRecordingId ?? Guid.Empty);
 
         var commit = new PendingRecordingCommit(
             recording.NoteId,
@@ -5204,6 +5232,21 @@ public partial class NativeNotesWindow : Window
             if (_current.EffectiveInterruptedRecordings.Count > 0)
             {
                 ApplyRecoveredRecordingPresentation();
+            }
+
+            try
+            {
+                var markerMaterials = await _store.ResolveVersionMaterialsAsync(
+                    _current.NoteId,
+                    _current.CurrentVersionId);
+                await LoadRecordingMarkersForCurrentNoteAsync(
+                    _current.NoteId,
+                    markerMaterials);
+            }
+            catch (Exception markerException)
+            {
+                Services.Logger.Warn(
+                    $"Native recording markers refresh after save failed: {markerException.GetType().Name}");
             }
 
             try
@@ -5457,6 +5500,7 @@ public partial class NativeNotesWindow : Window
 
         ApplyRecordingToRows(state);
         ApplyEditorInteractionState();
+        ApplyRecordingMarkerState(state);
         UpdateWindowChrome();
     }
 
@@ -5554,11 +5598,21 @@ public partial class NativeNotesWindow : Window
             }
             else if (_recording.CurrentNoteId != _current.NoteId)
             {
+                if (_recording.CurrentState is
+                    { NoteId: { } noteId, RecordingId: { } recordingId })
+                {
+                    await EnsureRecordingLeaseAsync(noteId, recordingId, showFailure: true);
+                }
                 RecordingStatusText.Text =
                     $"已继续录音 {_recording.CurrentState.SegmentNumber}；录音仍保存在开始时绑定的笔记。";
             }
             else
             {
+                if (_recording.CurrentState is
+                    { NoteId: { } noteId, RecordingId: { } recordingId })
+                {
+                    await EnsureRecordingLeaseAsync(noteId, recordingId, showFailure: true);
+                }
                 ApplyRecordingState(_recording.CurrentState);
             }
         }
@@ -6786,6 +6840,7 @@ public partial class NativeNotesWindow : Window
         MaterialsList.IsEnabled = canInteract;
         CloudPanel.IsEnabled = canInteract && !PayloadReceiptInFlight;
         UpdateDeleteHandwritingButtonState();
+        ApplyRecordingMarkerState(recordingState);
     }
 
     private void UpdateFloatingRecordingControl(
@@ -7057,6 +7112,8 @@ public partial class NativeNotesWindow : Window
             _transcriptTargetForLoad = null;
             _transcriptSegments = [];
             _localRecordingPlaybackLoadedFor = null;
+            _recordingMarkerCollections.Clear();
+            RecordingMarkersPanel.Children.Clear();
             TranscriptRecordingsPanel.Children.Clear();
             StopTranscriptPlayback(deleteWave: true);
             TranscriptBox.Text = string.Empty;
@@ -7168,6 +7225,7 @@ public partial class NativeNotesWindow : Window
             }
 
             TranscriptRecordingsPanel.Children.Clear();
+            await LoadRecordingMarkersForCurrentNoteAsync(current.NoteId, materials);
             var recordings = materials
                 .Where(material => material.Material.RecordingId is not null
                     && material.Material.Kind is LocalNoteMaterialKind.Recording
@@ -7228,7 +7286,8 @@ public partial class NativeNotesWindow : Window
         Guid noteId,
         Guid versionId,
         Guid recordingId,
-        IReadOnlyList<LocalNoteMaterialFile> recordingMaterials)
+        IReadOnlyList<LocalNoteMaterialFile> recordingMaterials,
+        long startOffsetSamples = 0)
     {
         if (IsRecordingCaptureActive(_recording.CurrentState))
         {
@@ -7337,11 +7396,13 @@ public partial class NativeNotesWindow : Window
             _transcriptPlaybackRecordingId = recordingId;
             _transcriptPlaybackTotalSamples = baseSample;
             TranscriptStateText.Text = "本机录音播放器已准备。";
+            var (startChunkIndex, startLocalSample) =
+                ResolveTranscriptPlaybackOffset(source, startOffsetSamples);
             await StartTranscriptPlaybackChunkAsync(
                 source,
-                0,
-                0,
-                0,
+                startChunkIndex,
+                startLocalSample,
+                Math.Clamp(startOffsetSamples, 0, source.TotalSamples),
                 resumeAfterOpen: true,
                 playbackGeneration);
         }
@@ -8457,6 +8518,28 @@ public partial class NativeNotesWindow : Window
             target.SourceSha256,
             target.SourceOffsetSamples,
             target.RecordingOffsetSamples);
+
+    private static (int ChunkIndex, long LocalSample) ResolveTranscriptPlaybackOffset(
+        TranscriptPlaybackSource source,
+        long globalSample)
+    {
+        if (globalSample < 0 || globalSample > source.TotalSamples || source.Chunks.Count == 0)
+        {
+            throw new InvalidDataException("录音重点样本位置超出录音时间轴。");
+        }
+
+        for (var index = 0; index < source.Chunks.Count; index++)
+        {
+            var chunk = source.Chunks[index];
+            if (globalSample < chunk.BaseSample + chunk.Samples
+                || index == source.Chunks.Count - 1)
+            {
+                return (index, Math.Clamp(globalSample - chunk.BaseSample, 0, chunk.Samples));
+            }
+        }
+
+        throw new InvalidDataException("录音重点样本位置无法映射到录音分片。");
+    }
 
     private static (int ChunkIndex, long LocalSample) ResolveTranscriptPlaybackOffset(
         TranscriptPlaybackSource source,

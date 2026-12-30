@@ -31,6 +31,8 @@ public sealed record WindowsRecordingState(
 {
     public bool NeedsMicrophonePrivacySettings { get; init; }
 
+    public long RecordedSamples { get; init; }
+
     public IReadOnlyList<double> WaveformPeaks { get; init; } = Array.Empty<double>();
 }
 
@@ -3696,6 +3698,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
             _notice)
         {
             NeedsMicrophonePrivacySettings = _needsMicrophonePrivacySettings,
+            RecordedSamples = _recordingId is null ? 0 : GetAcceptedSourceSamplesLocked(),
             WaveformPeaks = _phase is WindowsRecordingPhase.Recording or WindowsRecordingPhase.Resumed
                 ? _waveformPeaks.ToArray()
                 : Array.Empty<double>(),

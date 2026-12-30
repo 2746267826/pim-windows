@@ -15,6 +15,14 @@ internal static partial class ContractRequests
     internal static readonly (string Method, string Path) GetNoteAsrTask = ("GET", "/api/v1/native-notes/asr-tasks/{taskId}");
     internal static readonly (string Method, string Path) GetNoteAsrTaskSegments = ("GET", "/api/v1/native-notes/asr-tasks/{taskId}/segments");
     internal static readonly (string Method, string Path) RetryNoteAsrTask = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/retry");
+    internal static readonly (string Method, string Path) RetranscribeNoteAsrSegment = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/retranscribe");
+    internal static readonly (string Method, string Path) MarkNoteAsrSegmentNoContent = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/no-content");
+    internal static readonly (string Method, string Path) RestoreNoteAsrSegmentNoContent = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/restore-no-content");
+    internal static readonly (string Method, string Path) SaveNoteAsrSegmentTranscript = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript");
+    internal static readonly (string Method, string Path) BeginNoteAsrTranscriptEdit = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session");
+    internal static readonly (string Method, string Path) EndNoteAsrTranscriptEdit = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/end");
+    internal static readonly (string Method, string Path) RenewNoteAsrTranscriptEdit = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/{sessionId}/renew");
+    internal static readonly (string Method, string Path) SaveNoteAsrSegmentTranscriptResult = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-result");
     internal static readonly (string Method, string Path) GetNoteDerivedArtifacts = ("GET", "/api/v1/native-notes/derived-artifacts");
     internal static readonly (string Method, string Path) GetNoteDerivedArtifact = ("GET", "/api/v1/native-notes/derived-artifacts/{artifactId}");
     internal static readonly (string Method, string Path) SaveNoteDerivedManualRevision = ("POST", "/api/v1/native-notes/derived-artifacts/{artifactId}/manual-revisions");
@@ -64,4 +72,9 @@ internal static partial class ContractRequests
     internal static readonly (string Method, string Path) MoveNativeNoteToFolder = ("PUT", "/api/v1/native-notes/{noteId}/folder");
     internal static readonly (string Method, string Path) GetNativeNoteTagsForNote = ("GET", "/api/v1/native-notes/{noteId}/tags");
     internal static readonly (string Method, string Path) SetNativeNoteTags = ("PUT", "/api/v1/native-notes/{noteId}/tags");
+    internal static readonly (string Method, string Path) SetNativeNoteRecordingLease = ("PUT", "/api/v1/native-notes/{noteId}/recording-lease");
+    internal static readonly (string Method, string Path) GetNativeNoteRecordingMarkers = ("GET", "/api/v1/native-notes/{noteId}/recordings/{recordingId}/markers");
+    internal static readonly (string Method, string Path) CreateNativeNoteRecordingMarker = ("POST", "/api/v1/native-notes/{noteId}/recordings/{recordingId}/markers");
+    internal static readonly (string Method, string Path) DeleteNativeNoteRecordingMarker = ("DELETE", "/api/v1/native-notes/{noteId}/recordings/{recordingId}/markers/{markerId}");
+    internal static readonly (string Method, string Path) UpdateNativeNoteRecordingMarker = ("PUT", "/api/v1/native-notes/{noteId}/recordings/{recordingId}/markers/{markerId}");
 }

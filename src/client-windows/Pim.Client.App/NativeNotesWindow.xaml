@@ -827,6 +827,7 @@
                                             </Border>
                                             <Grid x:Name="TranscriptPlaybackWaveform" Height="34" Margin="0,6,0,2"
                                                   ClipToBounds="True" />
+                                            <StackPanel x:Name="RecordingMarkersPanel" />
                                             <StackPanel x:Name="TranscriptRecordingsPanel" />
                                             <TextBox x:Name="TranscriptBox" IsReadOnly="True"
                                                      AcceptsReturn="True" TextWrapping="Wrap"
@@ -977,6 +978,10 @@
                                                 Style="{StaticResource PimSecondaryButton}"
                                                 Margin="0,0,6,6" Visibility="Collapsed"
                                                 Click="OnPauseRecording" />
+                                        <Button x:Name="AddRecordingMarkerButton" Content="添加重点"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Margin="0,0,6,6" IsEnabled="False"
+                                                Click="OnAddRecordingMarker" />
                                         <ComboBox x:Name="InterruptedRecordingPicker" Width="150" Height="32"
                                                   Margin="0,0,6,6" Visibility="Collapsed"
                                                   DisplayMemberPath="DisplayLabel"
