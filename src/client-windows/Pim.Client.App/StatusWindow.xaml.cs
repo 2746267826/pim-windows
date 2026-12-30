@@ -319,7 +319,7 @@ public partial class StatusWindow : Window
                 Environment.MachineName,
                 request);
             await RefreshNotificationPreferencesAsync();
-            await ((App)Application.Current).SynchronizeNotificationInboxAsync(null, CancellationToken.None);
+            await SynchronizeNotificationInboxAsync();
         }
         catch (Exception exception)
         {
@@ -742,8 +742,7 @@ public partial class StatusWindow : Window
         {
             if (targetChanged)
             {
-                subscriptionRevoked = await ((App)Application.Current)
-                    .ChangeServerUrlWithNotificationRevokeAsync(normalizedUrl);
+                subscriptionRevoked = await ChangeServerUrlWithNotificationRevokeAsync(normalizedUrl);
             }
 
             ServerUrlBox.Text = normalizedUrl;
@@ -807,8 +806,7 @@ public partial class StatusWindow : Window
             return;
         }
 
-        var subscriptionRevoked = await ((App)Application.Current)
-            .LogoutWithNotificationRevokeAsync();
+        var subscriptionRevoked = await LogoutWithNotificationRevokeAsync();
         await SyncLocalAsrBacklogScopeAsync();
         RefreshAll();
         if (!subscriptionRevoked)
@@ -818,6 +816,61 @@ public partial class StatusWindow : Window
                 "PIM",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
+        }
+    }
+
+    private Task SynchronizeNotificationInboxAsync()
+    {
+        return Application.Current is App app
+            ? app.SynchronizeNotificationInboxAsync(null, CancellationToken.None)
+            : Task.CompletedTask;
+    }
+
+    private async Task<bool> ChangeServerUrlWithNotificationRevokeAsync(string serverUrl)
+    {
+        if (Application.Current is App app)
+        {
+            return await app.ChangeServerUrlWithNotificationRevokeAsync(serverUrl);
+        }
+
+        var subscriptionRevoked = await TryRevokeNotificationSubscriptionAsync();
+        _authService.ServerUrl = serverUrl;
+        return subscriptionRevoked;
+    }
+
+    private async Task<bool> LogoutWithNotificationRevokeAsync()
+    {
+        if (Application.Current is App app)
+        {
+            return await app.LogoutWithNotificationRevokeAsync();
+        }
+
+        var subscriptionRevoked = await TryRevokeNotificationSubscriptionAsync();
+        _authService.Logout();
+        return subscriptionRevoked;
+    }
+
+    private async Task<bool> TryRevokeNotificationSubscriptionAsync()
+    {
+        var accountId = _authService.CurrentUserId;
+        if (!_authService.IsAuthenticated || string.IsNullOrWhiteSpace(accountId))
+        {
+            return true;
+        }
+
+        try
+        {
+            await _notificationInboxConsumer.RevokeDeviceSubscriptionAsync(
+                _authService.ServerUrl,
+                accountId,
+                Environment.MachineName);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Pim.Client.App.Services.Logger.Warn(
+                $"Windows notification subscription revoke failed: {exception.GetType().Name}");
+            return false;
         }
     }
 
