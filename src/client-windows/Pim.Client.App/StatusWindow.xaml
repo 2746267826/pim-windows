@@ -88,6 +88,75 @@
                 </ScrollViewer>
             </TabItem>
 
+            <!-- 通知 -->
+            <TabItem Header="通知">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
+                    <StackPanel>
+                        <TextBlock Text="本设备通知"
+                                   FontSize="16"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}"/>
+                        <TextBlock Text="Windows 通知受账号、本设备类别和系统通知权限共同控制。"
+                                   TextWrapping="Wrap"
+                                   Margin="0,5,0,10"
+                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                        <TextBlock x:Name="NotificationAccountGateText"
+                                   Text="账号通知偏好：正在读取…"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,4"
+                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                        <TextBlock x:Name="NotificationSystemPermissionText"
+                                   Text="Windows 系统通知权限：正在读取…"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,10"
+                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                        <CheckBox x:Name="NotificationPushEnabledCheckBox"
+                                  Content="在本设备启用推送通知"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <CheckBox x:Name="NotificationInAppEnabledCheckBox"
+                                  Content="在本设备启用站内通知同步"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <Separator Margin="0,10,0,10"/>
+                        <TextBlock Text="通知类别"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,4"
+                                   Foreground="{StaticResource PimTextBrush}"/>
+                        <CheckBox x:Name="NotificationSummaryReadyCheckBox"
+                                  Tag="notes.summary_ready"
+                                  Content="笔记总结已就绪"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <CheckBox x:Name="NotificationTranscriptionAttentionCheckBox"
+                                  Tag="notes.transcription_attention"
+                                  Content="笔记转写需要处理"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <CheckBox x:Name="NotificationOrganizingReviewCheckBox"
+                                  Tag="notes.organizing_review"
+                                  Content="笔记整理需要复核"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <CheckBox x:Name="NotificationUploadAttentionCheckBox"
+                                  Tag="uploads.attention_digest"
+                                  Content="上传问题汇总"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <CheckBox x:Name="NotificationCalendarReminderCheckBox"
+                                  Tag="calendar.reminder_due"
+                                  Content="日历提醒"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <TextBlock x:Name="NotificationPreferenceStatusText"
+                                   Text=""
+                                   TextWrapping="Wrap"
+                                   Margin="0,10,0,0"
+                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
             <!-- 数据源 -->
             <TabItem Header="数据源">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">

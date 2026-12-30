@@ -270,6 +270,10 @@ public class ContractBoundaryBehaviorTests
                     ?? testCase.Path.Replace("{deviceId}", "PC-01"),
                 sent.Path);
             Assert.Equal(testCase.ExpectedQuery ?? string.Empty, sent.Query);
+            if (testCase.AssertDeviceIdHeader)
+            {
+                Assert.Equal(testCase.ExpectedDeviceIdHeader, sent.DeviceIdHeader);
+            }
 
             if (testCase.MultipartBody)
             {
@@ -943,7 +947,9 @@ public class ContractBoundaryBehaviorTests
         string? ExpectedPath = null,
         string? ExpectedQuery = null,
         bool BinaryBody = false,
-        bool MultipartBody = false);
+        bool MultipartBody = false,
+        bool AssertDeviceIdHeader = false,
+        string? ExpectedDeviceIdHeader = null);
 
     private sealed record FileUploadCase(Guid ProviderId, string DirectoryPath, string FileName, string Contents);
 
@@ -970,6 +976,69 @@ public class ContractBoundaryBehaviorTests
         new("POST", "/api/v1/auth/refresh",
             new RefreshRequest { RefreshToken = "r" },
             (api, req) => api.RefreshTokenAsync((RefreshRequest)req!)),
+        new("GET", "/api/v1/notifications/capabilities", null,
+            (api, _) => api.GetNotificationCapabilitiesAsync(),
+            AssertDeviceIdHeader: true),
+        new("GET", "/api/v1/notifications/preferences", null,
+            (api, _) => api.GetNotificationPreferencesAsync("PC-01"),
+            AssertDeviceIdHeader: true, ExpectedDeviceIdHeader: "PC-01"),
+        new("GET", "/api/v1/notifications/preferences", null,
+            (api, _) => api.GetNotificationPreferencesAsync(),
+            AssertDeviceIdHeader: true),
+        new("PUT", "/api/v1/notifications/preferences",
+            new UpdateNotificationPreferencesRequest
+            {
+                Categories = new Dictionary<string, bool> { ["notes.summary_ready"] = true },
+                PushEnabled = true,
+            },
+            (api, req) => api.UpdateNotificationPreferencesAsync(
+                (UpdateNotificationPreferencesRequest)req!, "PC-01"),
+            AssertDeviceIdHeader: true, ExpectedDeviceIdHeader: "PC-01"),
+        new("GET", "/api/v1/notifications/subscriptions", null,
+            (api, _) => api.GetNotificationSubscriptionsAsync(),
+            AssertDeviceIdHeader: true),
+        new("POST", "/api/v1/notifications/subscriptions",
+            new CreateNotificationSubscriptionRequest
+            {
+                Channel = "WNS",
+                DeviceId = "PC-01",
+                Endpoint = "https://notify.windows.com/?token=test-channel",
+            },
+            (api, req) => api.RegisterNotificationSubscriptionAsync(
+                (CreateNotificationSubscriptionRequest)req!),
+            AssertDeviceIdHeader: true),
+        new("POST", "/api/v1/notifications/subscriptions/revoke-current",
+            new RevokeCurrentNotificationSubscriptionRequest { DeviceId = "PC-01" },
+            (api, req) => api.RevokeCurrentNotificationSubscriptionAsync(
+                (RevokeCurrentNotificationSubscriptionRequest)req!),
+            AssertDeviceIdHeader: true),
+        new("GET", "/api/v1/notifications", null,
+            (api, _) => api.GetNotificationInboxAsync("PC-01", 100, 50),
+            ExpectedQuery: "?limit=100&before=50",
+            AssertDeviceIdHeader: true, ExpectedDeviceIdHeader: "PC-01"),
+        new("GET", "/api/v1/notifications", null,
+            (api, _) => api.GetNotificationInboxAsync(limit: 100),
+            ExpectedQuery: "?limit=100", AssertDeviceIdHeader: true),
+        new("GET", "/api/v1/notifications/{id}", null,
+            (api, _) => api.GetNotificationByIdAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"), "PC-01"),
+            ExpectedPath: "/api/v1/notifications/11111111-1111-1111-1111-111111111111",
+            AssertDeviceIdHeader: true, ExpectedDeviceIdHeader: "PC-01"),
+        new("POST", "/api/v1/notifications/{id}/clicked", null,
+            (api, _) => api.SendNotificationClickedAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"), "PC-01"),
+            ExpectedPath: "/api/v1/notifications/11111111-1111-1111-1111-111111111111/clicked",
+            AssertDeviceIdHeader: true, ExpectedDeviceIdHeader: "PC-01"),
+        new("POST", "/api/v1/notifications/{id}/dismiss", null,
+            (api, _) => api.SendNotificationDismissedAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"), "PC-01"),
+            ExpectedPath: "/api/v1/notifications/11111111-1111-1111-1111-111111111111/dismiss",
+            AssertDeviceIdHeader: true, ExpectedDeviceIdHeader: "PC-01"),
+        new("POST", "/api/v1/notifications/{id}/local-post-accepted", null,
+            (api, _) => api.SendNotificationLocalPostAcceptedAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"), "PC-01"),
+            ExpectedPath: "/api/v1/notifications/11111111-1111-1111-1111-111111111111/local-post-accepted",
+            AssertDeviceIdHeader: true, ExpectedDeviceIdHeader: "PC-01"),
         new("GET", "/api/version", null,
             (api, _) => api.GetApiVersionAsync(),
             ResponseBody: ApiVersionBody),
@@ -1986,7 +2055,7 @@ public class ContractBoundaryBehaviorTests
             _responseFactory = responseFactory;
         }
 
-        public List<(string Method, string Path, string Query, string? ContentType, string? Body)> Requests { get; } = new();
+        public List<(string Method, string Path, string Query, string? ContentType, string? Body, string? DeviceIdHeader)> Requests { get; } = new();
 
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(
             System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
@@ -2000,7 +2069,10 @@ public class ContractBoundaryBehaviorTests
                 request.RequestUri!.AbsolutePath,
                 request.RequestUri.Query,
                 request.Content?.Headers.ContentType?.ToString(),
-                body));
+                body,
+                request.Headers.TryGetValues("X-Pim-Device-Id", out var deviceIds)
+                    ? string.Join(",", deviceIds)
+                    : null));
 
             // 契约给信封标了必填字段（code/message/timestamp），所以桩响应必须带上它们 ——
             // 这才是服务端真实会发出的形状。个别 operation 的 data 非可空，由调用方传入专用 body。

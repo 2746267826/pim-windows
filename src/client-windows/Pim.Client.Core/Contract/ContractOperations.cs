@@ -9,7 +9,7 @@ namespace Pim.Client.Core.Contract;
 /// 并由 <c>scripts/ci/check-contract-csharp.sh</c> 在 CI 里逐字节复核。
 /// 需要契约里没有的接口时：不要在这里加，按 AGENTS.md「接口契约与门禁」把需求交给后端。
 /// </summary>
-public sealed record ContractHeader(string Name, string Kind);
+public sealed record ContractHeader(string Name, string Kind, bool Required = true);
 public sealed record ContractQueryParameter(string Name, string Kind, bool Required, System.Collections.Generic.IReadOnlyList<string>? AllowedValues = null);
 
 public sealed partial class ContractOperation
@@ -55,7 +55,7 @@ public sealed partial class ContractOperation
     /// <summary>契约声明的 query 参数，按契约顺序序列化；enum-array 允许重复同名参数。</summary>
     public System.Collections.Generic.IReadOnlyList<ContractQueryParameter> QueryParameters { get; }
 
-    /// <summary>契约要求的必需请求 header。</summary>
+    /// <summary>契约声明的请求 header。</summary>
     public System.Collections.Generic.IReadOnlyList<ContractHeader> RequestHeaders { get; }
 
     /// <summary>契约声明的请求体媒体类型；无请求体时为 null。</summary>

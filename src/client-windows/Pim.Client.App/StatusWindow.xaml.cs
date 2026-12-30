@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.Core;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.LocalRuntime;
@@ -25,6 +26,9 @@ public partial class StatusWindow : Window
     private readonly EndpointHeartbeatReporter? _endpointHeartbeat;
     private readonly ModelInstallStore _modelInstallStore;
     private readonly RuntimeInstallStore _runtimeInstallStore;
+    private readonly INotificationInboxApi _notificationApi;
+    private readonly NotificationInboxConsumer _notificationInboxConsumer;
+    private readonly INotificationToastHost _notificationToastHost;
 
     private string _lastDiagnosticsReport = string.Empty;
     private string _trackerState = "Unknown";
@@ -33,6 +37,7 @@ public partial class StatusWindow : Window
     private bool _apiOk;
     private bool _suppressAutoStartToggle;
     private bool _suppressAppearanceChange;
+    private bool _suppressNotificationPreferenceChanges;
     private readonly AppearanceThemeService? _appearanceTheme;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
@@ -50,6 +55,9 @@ public partial class StatusWindow : Window
         _endpointHeartbeat = App.Services.GetService<EndpointHeartbeatReporter>();
         _modelInstallStore = App.Services.GetRequiredService<ModelInstallStore>();
         _runtimeInstallStore = App.Services.GetRequiredService<RuntimeInstallStore>();
+        _notificationApi = App.Services.GetRequiredService<INotificationInboxApi>();
+        _notificationInboxConsumer = App.Services.GetRequiredService<NotificationInboxConsumer>();
+        _notificationToastHost = App.Services.GetRequiredService<INotificationToastHost>();
         InitializeLocalAsrBacklog();
         _authService.SessionChanged += OnAuthSessionChanged;
         Closed += (_, _) => _authService.SessionChanged -= OnAuthSessionChanged;
@@ -72,6 +80,7 @@ public partial class StatusWindow : Window
         _appearanceTheme = App.AppearanceTheme;
         InitializeAppearanceControls();
         OnLocalModelsRefresh(this, new RoutedEventArgs());
+        _ = RefreshNotificationPreferencesAsync();
         RefreshAll();
     }
 
@@ -168,6 +177,7 @@ public partial class StatusWindow : Window
             try
             {
                 await SyncLocalAsrBacklogScopeAsync();
+                await RefreshNotificationPreferencesAsync();
                 RefreshAll();
             }
             catch (Exception ex)
@@ -212,6 +222,134 @@ public partial class StatusWindow : Window
             LoginButton.Visibility = Visibility.Visible;
             LogoutButton.Visibility = Visibility.Collapsed;
         }
+    }
+
+    private async Task RefreshNotificationPreferencesAsync()
+    {
+        if (!_authService.IsAuthenticated || string.IsNullOrWhiteSpace(_authService.CurrentUserId))
+        {
+            NotificationAccountGateText.Text = "账号通知偏好：请先登录。";
+            NotificationSystemPermissionText.Text = _notificationToastHost.IsPermissionGranted
+                ? "Windows 系统通知权限：允许。"
+                : "Windows 系统通知权限：当前不可用。";
+            NotificationPreferenceStatusText.Text = "设备偏好会在登录后读取。";
+            return;
+        }
+
+        try
+        {
+            using var operationScope = _notificationApi.BeginScope();
+            var account = await _notificationApi.GetPreferencesAsync(null, CancellationToken.None);
+            var device = await _notificationApi.GetPreferencesAsync(
+                Environment.MachineName, CancellationToken.None);
+            if (account is null || device is null)
+            {
+                NotificationPreferenceStatusText.Text = "通知偏好暂不可用，请稍后刷新。";
+                return;
+            }
+
+            _suppressNotificationPreferenceChanges = true;
+            try
+            {
+                NotificationAccountGateText.Text =
+                    $"账号总开关：推送{EnabledLabel(account.PushEnabled)}，站内通知{EnabledLabel(account.InAppEnabled)}。";
+                NotificationSystemPermissionText.Text = _notificationToastHost.IsPermissionGranted
+                    ? "Windows 系统通知权限：允许。"
+                    : "Windows 系统通知权限：已关闭或不可用。";
+                NotificationPushEnabledCheckBox.IsChecked = device.PushEnabled;
+                NotificationInAppEnabledCheckBox.IsChecked = device.InAppEnabled;
+                SetNotificationCategoryValue(NotificationSummaryReadyCheckBox, device, "notes.summary_ready");
+                SetNotificationCategoryValue(
+                    NotificationTranscriptionAttentionCheckBox, device, "notes.transcription_attention");
+                SetNotificationCategoryValue(
+                    NotificationOrganizingReviewCheckBox, device, "notes.organizing_review");
+                SetNotificationCategoryValue(NotificationUploadAttentionCheckBox, device, "uploads.attention_digest");
+                SetNotificationCategoryValue(NotificationCalendarReminderCheckBox, device, "calendar.reminder_due");
+                NotificationPreferenceStatusText.Text = "设备偏好已同步。";
+            }
+            finally
+            {
+                _suppressNotificationPreferenceChanges = false;
+            }
+        }
+        catch (Exception exception)
+        {
+            NotificationPreferenceStatusText.Text =
+                $"读取通知偏好失败（{exception.GetType().Name}），请稍后刷新。";
+        }
+    }
+
+    private async void OnNotificationPreferenceChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressNotificationPreferenceChanges || sender is not CheckBox checkBox)
+        {
+            return;
+        }
+
+        var accountId = _authService.CurrentUserId;
+        if (!_authService.IsAuthenticated || string.IsNullOrWhiteSpace(accountId))
+        {
+            NotificationPreferenceStatusText.Text = "请先登录，再修改本设备通知偏好。";
+            await RefreshNotificationPreferencesAsync();
+            return;
+        }
+
+        var request = new UpdateNotificationPreferencesRequest();
+        if (ReferenceEquals(checkBox, NotificationPushEnabledCheckBox))
+        {
+            request.PushEnabled = checkBox.IsChecked == true;
+        }
+        else if (ReferenceEquals(checkBox, NotificationInAppEnabledCheckBox))
+        {
+            request.InAppEnabled = checkBox.IsChecked == true;
+        }
+        else if (checkBox.Tag is string categoryKey)
+        {
+            request.Categories = new Dictionary<string, bool>(StringComparer.Ordinal)
+            {
+                [categoryKey] = checkBox.IsChecked == true,
+            };
+        }
+        else
+        {
+            return;
+        }
+
+        NotificationPreferenceStatusText.Text = "正在保存本设备通知偏好…";
+        try
+        {
+            await _notificationInboxConsumer.UpdateDevicePreferencesAsync(
+                _authService.ServerUrl,
+                accountId,
+                Environment.MachineName,
+                request);
+            await RefreshNotificationPreferencesAsync();
+            await ((App)Application.Current).SynchronizeNotificationInboxAsync(null, CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            NotificationPreferenceStatusText.Text =
+                $"保存失败（{exception.GetType().Name}），请重试。";
+            await RefreshNotificationPreferencesAsync();
+        }
+    }
+
+    private static string EnabledLabel(bool enabled) => enabled ? "已开启" : "已关闭";
+
+    private static void SetNotificationCategoryValue(
+        CheckBox checkBox,
+        NotificationPreferenceDto preferences,
+        string categoryKey)
+    {
+        checkBox.IsChecked = preferences.Categories?.TryGetValue(categoryKey, out var enabled) == true
+            ? enabled
+            : categoryKey switch
+            {
+                "notes.summary_ready" or "notes.organizing_review" => preferences.NoteDerivedCompleted,
+                "notes.transcription_attention" => preferences.NoteTranscriptionCompleted,
+                "calendar.reminder_due" => preferences.CalendarReminder,
+                _ => false,
+            };
     }
 
     private async Task RefreshStatusAsync()
@@ -604,11 +742,13 @@ public partial class StatusWindow : Window
             return;
         }
 
+        var subscriptionRevoked = true;
         try
         {
             if (targetChanged)
             {
-                _authService.ServerUrl = normalizedUrl;
+                subscriptionRevoked = await ((App)Application.Current)
+                    .ChangeServerUrlWithNotificationRevokeAsync(normalizedUrl);
             }
 
             ServerUrlBox.Text = normalizedUrl;
@@ -623,8 +763,13 @@ public partial class StatusWindow : Window
         {
             await SyncLocalAsrBacklogScopeAsync();
             RefreshAll();
+            var message = $"服务器地址已更新为：\n{normalizedUrl}\n旧会话已清除，请先连接并验证新服务器，再登录。";
+            if (!subscriptionRevoked)
+            {
+                message += "\n旧服务器的 Windows 推送订阅撤销尚未确认。";
+            }
             MessageBox.Show(
-                $"服务器地址已更新为：\n{normalizedUrl}\n旧会话已清除，请先连接并验证新服务器，再登录。",
+                message,
                 "PIM",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
@@ -667,9 +812,18 @@ public partial class StatusWindow : Window
             return;
         }
 
-        _authService.Logout();
+        var subscriptionRevoked = await ((App)Application.Current)
+            .LogoutWithNotificationRevokeAsync();
         await SyncLocalAsrBacklogScopeAsync();
         RefreshAll();
+        if (!subscriptionRevoked)
+        {
+            MessageBox.Show(
+                "已退出登录。本机通知订阅尚未确认撤销，重新登录原服务器后请关闭本设备通知。",
+                "PIM",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
     }
 
     private async void OnManualSync(object sender, RoutedEventArgs e)
