@@ -2879,7 +2879,7 @@ public sealed partial class CloudNoteMaterialService
             : previousRetryCount;
         var scheduleRetry = automaticFailure?.Retry == true
             && ShouldScheduleAutomaticRetry(retryCount);
-        var retryAt = scheduleRetry
+        DateTimeOffset? retryAt = scheduleRetry
             ? ComputeAutomaticRetryAt(DateTimeOffset.UtcNow, automaticFailure!.RetryAfter, retryCount)
             : null;
         var failurePhase = automaticFailure?.Retry == true && !scheduleRetry
