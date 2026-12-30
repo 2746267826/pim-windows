@@ -1689,6 +1689,48 @@ public class ContractBoundaryBehaviorTests
                 Guid.Parse("11111111-1111-1111-1111-111111111111"),
                 (SetNativeNoteTagsRequest)req!),
             ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/tags"),
+        new("PUT", "/api/v1/native-notes/{noteId}/recording-lease",
+            new SetNativeNoteRecordingLeaseRequest
+            {
+                Active = true,
+                DeviceName = "PC-01",
+                SessionId = "22222222-2222-2222-2222-222222222222",
+            },
+            (api, req) => api.SetNativeNoteRecordingLeaseAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                (SetNativeNoteRecordingLeaseRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/recording-lease"),
+        new("GET", "/api/v1/native-notes/{noteId}/recordings/{recordingId}/markers", null,
+            (api, _) => api.GetNativeNoteRecordingMarkersAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                Guid.Parse("22222222-2222-2222-2222-222222222222")),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/recordings/22222222-2222-2222-2222-222222222222/markers"),
+        new("POST", "/api/v1/native-notes/{noteId}/recordings/{recordingId}/markers",
+            new CreateNativeNoteRecordingMarkerRequest
+            {
+                OffsetSamples = 48000,
+                SessionId = "22222222-2222-2222-2222-222222222222",
+                Text = "重点",
+            },
+            (api, req) => api.CreateNativeNoteRecordingMarkerAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                Guid.Parse("22222222-2222-2222-2222-222222222222"),
+                (CreateNativeNoteRecordingMarkerRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/recordings/22222222-2222-2222-2222-222222222222/markers"),
+        new("PUT", "/api/v1/native-notes/{noteId}/recordings/{recordingId}/markers/{markerId}",
+            new UpdateNativeNoteRecordingMarkerRequest { Text = "重点（更新）" },
+            (api, req) => api.UpdateNativeNoteRecordingMarkerAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                Guid.Parse("22222222-2222-2222-2222-222222222222"),
+                Guid.Parse("33333333-3333-3333-3333-333333333333"),
+                (UpdateNativeNoteRecordingMarkerRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/recordings/22222222-2222-2222-2222-222222222222/markers/33333333-3333-3333-3333-333333333333"),
+        new("DELETE", "/api/v1/native-notes/{noteId}/recordings/{recordingId}/markers/{markerId}", null,
+            (api, _) => api.DeleteNativeNoteRecordingMarkerAsync(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                Guid.Parse("22222222-2222-2222-2222-222222222222"),
+                Guid.Parse("33333333-3333-3333-3333-333333333333")),
+            ExpectedPath: "/api/v1/native-notes/11111111-1111-1111-1111-111111111111/recordings/22222222-2222-2222-2222-222222222222/markers/33333333-3333-3333-3333-333333333333"),
         new("GET", "/api/v1/native-notes/derived-artifacts", null,
             (api, _) => api.GetNoteDerivedArtifactsAsync(
                 Guid.Parse("11111111-1111-1111-1111-111111111111")),

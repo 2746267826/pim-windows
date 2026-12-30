@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using Pim.Client.Core.Contract;
+using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
 
