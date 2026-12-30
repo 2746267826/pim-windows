@@ -303,7 +303,7 @@ public sealed class NativeNoteReviewGapTests
         Assert.DoesNotContain("ex.Message", keepChanges, StringComparison.Ordinal);
         Assert.Contains("本机清理核对未完成", refresh);
         Assert.Contains("RetainedItemsList.ItemsSource = Array.Empty<StorageRetentionRow>()", storageRoleRefresh);
-        Assert.Contains("StatusText.Text = string.Empty", storageRoleRefresh);
+        Assert.Contains("StorageStatusPanel.Details = string.Empty", storageRoleRefresh);
         Assert.Contains("CacheResultText.Text = string.Empty", storageRoleRefresh);
     }
 
