@@ -204,12 +204,22 @@ public sealed class NotificationInboxConsumer
 
                 if (currentNotification is null
                     || !ShouldPresent(
-                        currentNotification, accountPreferences, devicePreferences, systemPermissionGranted)
-                    || !_targetRouter.TryResolve(serverUrl, currentNotification.DetailUrl, out var target)
+                        currentNotification, accountPreferences, devicePreferences, systemPermissionGranted))
+                {
+                    AdvanceCheckpoint(scopeId, checkpoint, notification.Cursor);
+                    continue;
+                }
+
+                if (!_targetRouter.TryResolve(serverUrl, currentNotification.DetailUrl, out var target)
                     || target is null)
                 {
                     AdvanceCheckpoint(scopeId, checkpoint, notification.Cursor);
                     continue;
+                }
+
+                if (IsInDnd(devicePreferences, DateTimeOffset.UtcNow))
+                {
+                    break;
                 }
 
                 var payload = CreateToastPayload(
@@ -506,6 +516,68 @@ public sealed class NotificationInboxConsumer
             "calendar.reminder_due" => preferences.CalendarReminder,
             _ => false,
         };
+    }
+
+    private static bool IsInDnd(
+        NotificationPreferenceDto preferences,
+        DateTimeOffset utcNow)
+    {
+        var schedule = preferences.DndSchedule;
+        if (schedule is null || schedule.Count == 0)
+        {
+            return false;
+        }
+
+        TimeZoneInfo timeZone;
+        try
+        {
+            var timeZoneId = preferences.TimeZoneId;
+            if (string.IsNullOrWhiteSpace(timeZoneId))
+            {
+                timeZoneId = "UTC";
+            }
+
+            timeZone = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            timeZone = TimeZoneInfo.Utc;
+        }
+        catch (InvalidTimeZoneException)
+        {
+            timeZone = TimeZoneInfo.Utc;
+        }
+
+        var localNow = TimeZoneInfo.ConvertTime(utcNow, timeZone);
+        var localTime = TimeOnly.FromDateTime(localNow.DateTime);
+        var today = (int)localNow.DayOfWeek;
+        var yesterday = (today + 6) % 7;
+        foreach (var window in schedule)
+        {
+            if (window.DayOfWeek is < 0 or > 6
+                || !TimeOnly.TryParseExact(
+                    window.Start, "HH:mm", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var start)
+                || !TimeOnly.TryParseExact(
+                    window.End, "HH:mm", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var end))
+            {
+                continue;
+            }
+
+            if (window.DayOfWeek == today
+                && (end > start ? localTime >= start && localTime < end : localTime >= start))
+            {
+                return true;
+            }
+
+            if (end <= start && window.DayOfWeek == yesterday && localTime < end)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static NotificationToastPayload CreateToastPayload(

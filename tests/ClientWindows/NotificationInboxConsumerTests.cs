@@ -269,6 +269,41 @@ public sealed class NotificationInboxConsumerTests
     }
 
     [Fact]
+    public async Task DndDefersInboxCheckpointUntilWindowIsRemoved()
+    {
+        var api = new FakeNotificationInboxApi { InboxItems = [Notification(1)] };
+        api.DevicePreferences.TimeZoneId = "UTC";
+        api.DevicePreferences.DndSchedule = Enumerable.Range(0, 7)
+            .Select(day => new NotificationDndWindowDto
+            {
+                DayOfWeek = day,
+                Start = "00:00",
+                End = "00:00",
+            })
+            .ToList();
+        var toastHost = new FakeNotificationToastHost();
+        var consumer = CreateConsumer(api, toastHost, new MemoryCheckpointStore());
+        await consumer.SynchronizeAsync(
+            ServerUrl, AccountId, DeviceId, _ => Task.FromResult<Uri?>(WnsEndpoint));
+
+        api.InboxItems = [Notification(1), Notification(2)];
+        var deferred = await consumer.SynchronizeAsync(
+            ServerUrl, AccountId, DeviceId, _ => Task.FromResult<Uri?>(WnsEndpoint));
+
+        Assert.Equal(0, deferred.ToastHandoffsAccepted);
+        Assert.Empty(toastHost.Posts);
+        Assert.Empty(api.SentReceipts);
+
+        api.DevicePreferences.DndSchedule = [];
+        var resumed = await consumer.SynchronizeAsync(
+            ServerUrl, AccountId, DeviceId, _ => Task.FromResult<Uri?>(WnsEndpoint));
+
+        Assert.Equal(1, resumed.ToastHandoffsAccepted);
+        Assert.Equal(Guid.Parse(Notification(2).Id), Assert.Single(toastHost.Posts).NotificationId);
+        Assert.Equal(NotificationReceiptKind.LocalPostAccepted, Assert.Single(api.SentReceipts).Kind);
+    }
+
+    [Fact]
     public async Task OldSilentWakeUsesInboxPaginationAndKeepsReadSeparate()
     {
         var api = new FakeNotificationInboxApi
