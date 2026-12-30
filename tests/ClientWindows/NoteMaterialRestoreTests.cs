@@ -1695,9 +1695,22 @@ public sealed class NoteMaterialRestoreTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_root))
+        if (!Directory.Exists(_root))
         {
-            Directory.Delete(_root, recursive: true);
+            return;
+        }
+
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(_root, recursive: true);
+                return;
+            }
+            catch (IOException) when (Directory.Exists(_root) && attempt < 5)
+            {
+                Thread.Sleep(TimeSpan.FromMilliseconds(25 * (1 << attempt)));
+            }
         }
     }
 
