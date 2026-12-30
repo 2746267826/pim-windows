@@ -9,9 +9,11 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
-using System.Windows.Media;
+using Pim.Client.App.Services;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
+using WpfBrush = System.Windows.Media.Brush;
+using WpfBrushes = System.Windows.Media.Brushes;
 
 namespace Pim.Client.App;
 
@@ -896,7 +898,7 @@ public partial class NativeRecycleBinWindow : Window
         public string ReceiptDetailText
             => string.IsNullOrWhiteSpace(_status) ? string.Empty : _message ?? string.Empty;
         public string ReceiptMessage => _message ?? "尚未提交恢复或清理操作。";
-        public System.Windows.Media.Brush ReceiptBrush => ReceiptColor(_status);
+        public WpfBrush ReceiptBrush => ReceiptColor(_status);
         public bool CanRestoreAsCopy
             => string.Equals(_status, "conflict", StringComparison.OrdinalIgnoreCase)
                 && ((string.Equals(Item.Domain, "calendar", StringComparison.OrdinalIgnoreCase)
@@ -964,14 +966,14 @@ public partial class NativeRecycleBinWindow : Window
                 _ => status ?? "未知",
             };
 
-        private static System.Windows.Media.Brush ReceiptColor(string? status)
+        private static WpfBrush ReceiptColor(string? status)
             => status?.ToLowerInvariant() switch
             {
-                "success" or "succeeded" => Brushes.SeaGreen,
+                "success" or "succeeded" => WpfBrushes.SeaGreen,
                 "source_pending" or "conflict" or "unknown" or "not_verified"
-                    => Brushes.DarkOrange,
-                "failed" => Brushes.Firebrick,
-                _ => Brushes.SlateGray,
+                    => WpfBrushes.DarkOrange,
+                "failed" => WpfBrushes.Firebrick,
+                _ => WpfBrushes.SlateGray,
             };
 
         private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
