@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Brush = System.Windows.Media.Brush;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.Notes;
@@ -295,13 +296,30 @@ public partial class NativeNotesWindow
     }
 
     private bool IsTranscriptMutationContextCurrent(TranscriptMutationContext context)
-        => IsTranscriptRetryContextCurrent(
-            context.Auth,
-            context.AccountScope,
-            context.AccountId,
-            context.LocalNoteId,
-            context.SourceVersionId,
-            context.Generation);
+    {
+        var auth = _auth;
+        var accountScope = _cloud.CurrentAccountScope;
+        var current = _current;
+        return !_closed
+            && auth is not null
+            && ReferenceEquals(auth, context.Auth)
+            && auth.IsAuthenticated
+            && Guid.TryParse(auth.CurrentUserId, out var accountId)
+            && accountId == context.AccountId
+            && accountScope is not null
+            && string.Equals(
+                accountScope.AccountId,
+                context.AccountId.ToString("D"),
+                StringComparison.OrdinalIgnoreCase)
+            && string.Equals(
+                ApiClient.NormalizeServerUrl(accountScope.ServerUrl),
+                ApiClient.NormalizeServerUrl(context.AccountScope.ServerUrl),
+                StringComparison.OrdinalIgnoreCase)
+            && current is { } note
+            && note.NoteId == context.LocalNoteId
+            && note.ServerSource?.SourceVersionId == context.SourceVersionId
+            && Interlocked.Read(ref _transcriptLoadGeneration) == context.Generation;
+    }
 
     private async Task<(NoteAsrTaskDto Task, NoteAsrSegmentDto Segment)> ReadFreshTranscriptSegmentAsync(
         TranscriptPlaybackTarget target,
@@ -3145,8 +3163,8 @@ public partial class NativeNotesWindow
                 return;
             }
 
-            var pendingTextIsCurrent = localState.PendingSaveText is { } pendingText
-                && string.Equals(freshSegment.Transcript, pendingText, StringComparison.Ordinal);
+            var pendingTextIsCurrent = localState.PendingSaveText is { } confirmedText
+                && string.Equals(freshSegment.Transcript, confirmedText, StringComparison.Ordinal);
             var serverTextChanged = !string.Equals(
                 localState.BaseTranscript,
                 freshSegment.Transcript,
