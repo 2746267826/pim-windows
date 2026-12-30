@@ -1093,10 +1093,20 @@
                                                Text="登录后可上传当前内容并读取云端结果。"
                                                TextWrapping="Wrap" FontSize="12"
                                                Foreground="{StaticResource PimMutedTextBrush}" />
+                                    <TextBlock x:Name="AutomaticUploadAuthorizationText"
+                                               Margin="0,0,0,6"
+                                               Text="默认只保存在本机。开启后，停止录音会把完整固定材料上传到当前账号和服务器。"
+                                               TextWrapping="Wrap" FontSize="12"
+                                               Foreground="{StaticResource PimMutedTextBrush}" />
                                     <WrapPanel Margin="0,0,0,8">
                                         <Button Content="上传当前内容"
                                                 Style="{StaticResource PimPrimaryButton}"
                                                 Margin="0,0,6,6" Click="OnUploadCloudVersion" />
+                                        <Button x:Name="AutomaticUploadAuthorizationButton"
+                                                Content="开启完整材料自动上传"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                Margin="0,0,6,6"
+                                                Click="OnToggleAutomaticUploadAuthorization" />
                                         <Button Content="刷新云端"
                                                 Style="{StaticResource PimSecondaryButton}"
                                                 Margin="0,0,6,6" Click="OnRefreshCloud" />

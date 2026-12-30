@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text;
 using Pim.Client.Core.Contract;
@@ -46,10 +49,39 @@ public sealed record CloudNoteCurrentSearchTarget(
 /// <summary>Uploads immutable local versions and reads owner-bound server versions and results.</summary>
 public sealed partial class CloudNoteMaterialService
 {
+    internal const int MaximumAutomaticUploadFailures = 9;
+
+    private static class AutomaticUploadFailureKind
+    {
+        internal const string AuthenticationRequired = "AuthenticationRequired";
+        internal const string PermissionRequired = "PermissionRequired";
+        internal const string QuotaExceeded = "QuotaExceeded";
+        internal const string TemporaryNetwork = "TemporaryNetwork";
+        internal const string ChecksumFailed = "ChecksumFailed";
+        internal const string ValidationFailed = "ValidationFailed";
+        internal const string RateLimited = "RateLimited";
+        internal const string Unknown = "Unknown";
+    }
+
+    internal sealed record AutomaticUploadFailure(
+        string Phase,
+        string Kind,
+        bool Retry,
+        TimeSpan? RetryAfter = null,
+        HttpStatusCode? StatusCode = null,
+        int? Code = null);
+
+    private sealed class CloudOperationResponseException(int code, string message)
+        : InvalidOperationException(message)
+    {
+        internal int Code { get; } = code;
+    }
+
     private readonly ApiClient _api;
     private readonly LocalNoteStore _store;
     private readonly ServerNoteMaterialBundleBuilder _builder;
     private readonly Func<CloudNoteAccountScope?> _accountProvider;
+    private readonly Action<string>? _automaticUploadFailureLogger;
     private readonly LocalNoteImportLimits _restoreLimits;
     private readonly Func<Guid, bool>? _isNoteRecording;
     private readonly LocalStorageCacheSettingsStore? _storageSettings;
@@ -59,17 +91,23 @@ public sealed partial class CloudNoteMaterialService
     private readonly HashSet<Guid> _pausedHere = [];
     private readonly SemaphoreSlim _resumeGate = new(1, 1);
     private readonly SemaphoreSlim _pauseGate = new(1, 1);
+    private readonly SemaphoreSlim _automaticWake = new(0, 1);
+    private readonly object _automaticSync = new();
+    private CancellationTokenSource? _automaticStop;
+    private Task? _automaticTask;
     private bool _exitHold;
 
     private sealed class UploadTicket(Guid noteId, Guid versionId, CloudNoteAccountScope account,
-        CancellationToken caller, LocalNoteCloudBinding? resume)
+        CancellationToken caller, LocalNoteCloudBinding? resume, bool automatic, Guid? taskId)
     {
         internal Guid NoteId { get; } = noteId;
         internal Guid VersionId { get; } = versionId;
         internal CloudNoteAccountScope Account { get; } = account;
         internal Guid Attempt { get; } = Guid.NewGuid();
-        internal Guid TaskId { get; set; } = resume?.UploadTaskId ?? resume?.UploadAttemptId ?? Guid.NewGuid();
+        internal Guid TaskId { get; set; } = resume?.UploadTaskId ?? resume?.UploadAttemptId
+            ?? taskId ?? Guid.NewGuid();
         internal CancellationToken Caller { get; } = caller;
+        internal bool IsAutomatic { get; } = automatic || resume?.IsAutomatic == true;
         internal CancellationTokenSource Stop { get; } = new();
         internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal volatile bool Pausing;
@@ -118,7 +156,8 @@ public sealed partial class CloudNoteMaterialService
         AuthService auth,
         LocalNoteStore store,
         Func<Guid, bool>? isNoteRecording,
-        LocalStorageCacheSettingsStore? storageSettings)
+        LocalStorageCacheSettingsStore? storageSettings,
+        Action<string>? automaticUploadFailureLogger = null)
         : this(api, store, () =>
         {
             if (!auth.IsAuthenticated || string.IsNullOrWhiteSpace(auth.CurrentUserId))
@@ -133,7 +172,8 @@ public sealed partial class CloudNoteMaterialService
                     : throw new InvalidDataException("当前登录账号标识无效。"));
         },
         isNoteRecording: isNoteRecording,
-        storageSettings: storageSettings)
+        storageSettings: storageSettings,
+        automaticUploadFailureLogger: automaticUploadFailureLogger)
     {
     }
 
@@ -143,7 +183,8 @@ public sealed partial class CloudNoteMaterialService
         Func<CloudNoteAccountScope?> accountProvider,
         LocalNoteImportLimits? restoreLimits = null,
         Func<Guid, bool>? isNoteRecording = null,
-        LocalStorageCacheSettingsStore? storageSettings = null)
+        LocalStorageCacheSettingsStore? storageSettings = null,
+        Action<string>? automaticUploadFailureLogger = null)
     {
         _api = api ?? throw new ArgumentNullException(nameof(api));
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -153,6 +194,7 @@ public sealed partial class CloudNoteMaterialService
         _restoreLimits.Validate();
         _isNoteRecording = isNoteRecording;
         _storageSettings = storageSettings;
+        _automaticUploadFailureLogger = automaticUploadFailureLogger;
         _api.ExternalScopeChanged += OnExternalScopeChanged;
     }
 
@@ -178,6 +220,55 @@ public sealed partial class CloudNoteMaterialService
     /// </summary>
     public event Action<LocalNoteCloudBinding>? UploadStateChanged;
 
+    public event Action<LocalNoteCloudBinding>? AutomaticUploadNeedsAttention;
+
+    public Task<LocalNoteAutomaticUploadAuthorization?> GetAutomaticUploadAuthorizationAsync(
+        CancellationToken cancellationToken = default)
+        => _store.LoadAutomaticUploadAuthorizationAsync(cancellationToken);
+
+    public async Task<bool> IsAutomaticRecordingUploadAuthorizedAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var account = CurrentAccountScope;
+        if (account is null)
+        {
+            return false;
+        }
+
+        var authorization = await _store.LoadAutomaticUploadAuthorizationAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return authorization is { Enabled: true }
+            && string.Equals(authorization.ServerUrl, account.ServerUrl, StringComparison.Ordinal)
+            && string.Equals(authorization.AccountId, account.AccountId, StringComparison.Ordinal);
+    }
+
+    public async Task SetAutomaticRecordingUploadAuthorizationAsync(
+        bool enabled,
+        CancellationToken cancellationToken = default)
+    {
+        var account = RequireAccount();
+        if (CurrentAccountScope != account)
+        {
+            throw new InvalidOperationException("账号或服务器已切换，未保存自动上传授权。");
+        }
+
+        await _store.SaveAutomaticUploadAuthorizationAsync(
+                new LocalNoteAutomaticUploadAuthorization
+                {
+                    ServerUrl = account.ServerUrl,
+                    AccountId = account.AccountId,
+                    Enabled = enabled,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (enabled)
+        {
+            EnsureAutomaticScheduler();
+            WakeAutomaticUploads();
+        }
+    }
+
     public Task<CloudNoteMaterialSyncResult> UploadVersionAsync(
         Guid noteId,
         Guid versionId,
@@ -189,16 +280,611 @@ public sealed partial class CloudNoteMaterialService
             throw new InvalidOperationException("上传前必须由用户明确确认本次固定材料存入当前服务器。");
         }
 
-        return RunUploadAsync(noteId, versionId, null, cancellationToken);
+        return RunUploadAsync(noteId, versionId, null, cancellationToken, automatic: false);
     }
 
+    /// <summary>Persists a queue item for one sealed recording version.</summary>
+    public async Task QueueAutomaticRecordingUploadAsync(
+        Guid noteId,
+        Guid versionId,
+        CancellationToken cancellationToken = default)
+    {
+        if (noteId == Guid.Empty || versionId == Guid.Empty)
+        {
+            throw new ArgumentException("笔记或固定版本标识不能为空。");
+        }
+
+        var account = RequireAccount();
+        var authorization = await _store.LoadAutomaticUploadAuthorizationAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (authorization is not { Enabled: true }
+            || !string.Equals(authorization.ServerUrl, account.ServerUrl, StringComparison.Ordinal)
+            || !string.Equals(authorization.AccountId, account.AccountId, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("当前账号和服务器没有有效的完整材料自动上传授权。");
+        }
+
+        var version = await _store.LoadVersionAsync(noteId, versionId, cancellationToken)
+            .ConfigureAwait(false);
+        if (!version.Materials.Any(material =>
+                (material.Kind is LocalNoteMaterialKind.Recording or LocalNoteMaterialKind.RecordingSegment)
+                && string.Equals(material.MediaType, "audio/ogg", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException("自动录音上传要求固定版本包含已封口的 Ogg 录音材料。");
+        }
+        var queuedTasks = await _store.ListAutomaticUploadTasksAsync(
+                account.ServerUrl,
+                account.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (queuedTasks.Any(task => task.NoteId == noteId && task.VersionId == versionId))
+        {
+            EnsureAutomaticScheduler();
+            WakeAutomaticUploads();
+            return;
+        }
+        var existing = await _store.LoadCloudBindingAsync(
+                noteId,
+                account.ServerUrl,
+                account.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (existing is { LastVersionId: var existingVersion }
+            && existingVersion == versionId)
+        {
+            if (IsCompleteUploadPhase(existing.Phase))
+            {
+                return;
+            }
+        }
+
+        var networkAvailable = NetworkInterface.GetIsNetworkAvailable();
+        var now = DateTimeOffset.UtcNow;
+        var taskId = Guid.NewGuid();
+        var task = await _store.AddAutomaticUploadTaskAsync(
+                new LocalNoteAutomaticUploadTask
+                {
+                    TaskId = taskId,
+                    NoteId = noteId,
+                    VersionId = versionId,
+                    ServerUrl = account.ServerUrl,
+                    AccountId = account.AccountId,
+                    Phase = networkAvailable ? "Queued" : "WaitingForNetwork",
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                    FailureKind = networkAvailable
+                        ? null
+                        : AutomaticUploadFailureKind.TemporaryNetwork,
+                    Error = networkAvailable
+                        ? null
+                        : "网络不可达，已保留任务，联网后自动继续。",
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (task.TaskId != taskId)
+        {
+            EnsureAutomaticScheduler();
+            WakeAutomaticUploads();
+            return;
+        }
+        lock (_uploads)
+        {
+            if (_uploads.Concat(_exitReceipts).Any(upload =>
+                    upload.NoteId == noteId && upload.Account == account))
+            {
+                EnsureAutomaticScheduler();
+                WakeAutomaticUploads();
+                return;
+            }
+        }
+
+        var queued = new LocalNoteCloudBinding
+        {
+            NoteId = noteId,
+            ServerUrl = account.ServerUrl,
+            AccountId = account.AccountId,
+            BaseVersionId = existing?.CurrentVersionId,
+            CurrentVersionId = existing?.CurrentVersionId,
+            LastVersionId = versionId,
+            Phase = networkAvailable ? "Queued" : "WaitingForNetwork",
+            HasConflict = false,
+            UpdatedAt = DateTimeOffset.UtcNow,
+            UploadTaskId = task.TaskId,
+            UploadError = networkAvailable
+                ? null
+                : "网络不可达，已保留任务，联网后自动继续。",
+            UploadFailureKind = networkAvailable
+                ? null
+                : AutomaticUploadFailureKind.TemporaryNetwork,
+            IsAutomatic = true,
+            NeedsUploadBaseLookup = existing is null || existing.NeedsUploadBaseLookup,
+        };
+        bool bindingSaved;
+        try
+        {
+            bindingSaved = await _store.SaveCloudBindingIfUnchangedAsync(
+                    queued,
+                    existing,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            EnsureAutomaticScheduler();
+            WakeAutomaticUploads();
+            throw;
+        }
+        if (!bindingSaved)
+        {
+            EnsureAutomaticScheduler();
+            WakeAutomaticUploads();
+            throw new InvalidOperationException("自动上传任务已被另一项上传更新，请稍后重试。");
+        }
+
+        NotifyUploadState(queued);
+        EnsureAutomaticScheduler();
+        WakeAutomaticUploads();
+    }
+
+    private void EnsureAutomaticScheduler()
+    {
+        lock (_automaticSync)
+        {
+            if (_automaticTask is not null)
+            {
+                return;
+            }
+
+            _automaticStop = new CancellationTokenSource();
+            NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+            _automaticTask = Task.Run(() => RunAutomaticUploadLoopAsync(_automaticStop.Token));
+        }
+    }
+
+    private void WakeAutomaticUploads()
+    {
+        try
+        {
+            _automaticWake.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+        }
+    }
+
+    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs args)
+    {
+        if (args.IsAvailable)
+        {
+            WakeAutomaticUploads();
+        }
+    }
+
+    private async Task RunAutomaticUploadLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await _automaticWake.WaitAsync(cancellationToken).ConfigureAwait(false);
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    DateTimeOffset? nextAttempt;
+                    try
+                    {
+                        nextAttempt = await ProcessAutomaticUploadsAsync(cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        nextAttempt = DateTimeOffset.UtcNow.AddSeconds(30);
+                    }
+                    if (nextAttempt is null)
+                    {
+                        break;
+                    }
+
+                    var delay = nextAttempt.Value - DateTimeOffset.UtcNow;
+                    if (delay <= TimeSpan.Zero)
+                    {
+                        continue;
+                    }
+                    if (delay > TimeSpan.FromDays(1))
+                    {
+                        delay = TimeSpan.FromDays(1);
+                    }
+
+                    using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    var wake = _automaticWake.WaitAsync(wait.Token);
+                    var timer = Task.Delay(delay, wait.Token);
+                    var finished = await Task.WhenAny(wake, timer).ConfigureAwait(false);
+                    wait.Cancel();
+                    try
+                    {
+                        await finished.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                    }
+                    if (finished == wake)
+                    {
+                        continue;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task<DateTimeOffset?> ProcessAutomaticUploadsAsync(
+        CancellationToken cancellationToken)
+    {
+        var account = CurrentAccountScope;
+        if (account is null)
+        {
+            return DateTimeOffset.UtcNow.AddMinutes(1);
+        }
+
+        lock (_uploads)
+        {
+            if (_exitHold)
+            {
+                return null;
+            }
+        }
+
+        var tasks = await _store.ListAutomaticUploadTasksAsync(
+                account.ServerUrl,
+                account.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        var automatic = tasks
+            .Where(task => IsAutomaticUploadAttemptable(task.Phase))
+            .OrderBy(task => task.NextAttemptAt ?? DateTimeOffset.MinValue)
+            .ThenBy(task => task.CreatedAt)
+            .ToArray();
+        if (automatic.Length == 0)
+        {
+            return null;
+        }
+        var earliestTaskIds = automatic
+            .GroupBy(task => task.NoteId)
+            .Select(group => group.OrderBy(task => task.CreatedAt).First().TaskId)
+            .ToHashSet();
+
+        var now = DateTimeOffset.UtcNow;
+        DateTimeOffset? next = null;
+        var completedAny = false;
+        foreach (var task in automatic)
+        {
+            if (!earliestTaskIds.Contains(task.TaskId))
+            {
+                continue;
+            }
+
+            if (task.NextAttemptAt is { } scheduled && scheduled > now)
+            {
+                next = next is null || scheduled < next.Value ? scheduled : next;
+                continue;
+            }
+
+            if (CurrentAccountScope != account)
+            {
+                return null;
+            }
+
+            var previousBinding = await _store.LoadCloudBindingAsync(
+                    task.NoteId,
+                    task.ServerUrl,
+                    task.AccountId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (previousBinding?.LastVersionId == task.VersionId
+                && previousBinding.UploadTaskId == task.TaskId
+                && IsCompleteUploadPhase(previousBinding.Phase))
+            {
+                await _store.RemoveAutomaticUploadTaskAsync(task.TaskId, cancellationToken)
+                    .ConfigureAwait(false);
+                await PromoteLatestAutomaticTaskBindingAsync(
+                        task.NoteId,
+                        account,
+                        task.VersionId,
+                        task.TaskId)
+                    .ConfigureAwait(false);
+                completedAny = true;
+                continue;
+            }
+
+            if (!NetworkInterface.GetIsNetworkAvailable())
+            {
+                await MarkAutomaticWaitingForNetworkAsync(task, cancellationToken)
+                    .ConfigureAwait(false);
+                continue;
+            }
+
+            lock (_uploads)
+            {
+                if (_exitHold
+                    || _uploads.Any(item => item.NoteId == task.NoteId && item.Account == account))
+                {
+                    return next;
+                }
+            }
+
+            var uploadingTask = task with
+            {
+                Phase = "Uploading",
+                NextAttemptAt = null,
+                Error = null,
+                FailureKind = null,
+                FailureCode = null,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            };
+            try
+            {
+                if (!await _store.SaveAutomaticUploadTaskIfUnchangedAsync(
+                        uploadingTask,
+                        task,
+                        cancellationToken)
+                    .ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                var binding = await _store.LoadCloudBindingAsync(
+                        task.NoteId,
+                        task.ServerUrl,
+                        task.AccountId,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                await RunUploadAsync(
+                        task.NoteId,
+                        task.VersionId,
+                        binding?.LastVersionId == task.VersionId
+                            && binding.UploadTaskId == task.TaskId
+                            ? binding
+                            : null,
+                        cancellationToken,
+                        automatic: true,
+                        automaticTaskId: task.TaskId,
+                        expectedAccountScope: account)
+                    .ConfigureAwait(false);
+                completedAny = true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                await RecoverAutomaticUploadAfterUnexpectedFailureAsync(
+                        task,
+                        uploadingTask,
+                        account,
+                        error,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            now = DateTimeOffset.UtcNow;
+        }
+
+        if (completedAny)
+        {
+            return DateTimeOffset.UtcNow;
+        }
+
+        var refreshedTasks = await _store.ListAutomaticUploadTasksAsync(
+                account.ServerUrl,
+                account.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var task in refreshedTasks.Where(item =>
+                     IsAutomaticUploadAttemptable(item.Phase)
+                     && item.NextAttemptAt is not null))
+        {
+            var scheduled = task.NextAttemptAt!.Value;
+            if (scheduled <= now)
+            {
+                return DateTimeOffset.UtcNow;
+            }
+            next = next is null || scheduled < next.Value ? scheduled : next;
+        }
+        if (refreshedTasks.Any(item =>
+                item.NextAttemptAt is null
+                && item.Phase is "Queued" or "WaitingForNetwork" or "PausedForExit" or "Uploading"))
+        {
+            return DateTimeOffset.UtcNow;
+        }
+        return next;
+    }
+
+    private async Task MarkAutomaticWaitingForNetworkAsync(
+        LocalNoteAutomaticUploadTask task,
+        CancellationToken cancellationToken)
+    {
+        var waiting = task with
+        {
+            Phase = "WaitingForNetwork",
+            FailureKind = AutomaticUploadFailureKind.TemporaryNetwork,
+            FailureCode = null,
+            Error = "网络不可达，已保留任务，联网后自动继续。",
+            NextAttemptAt = null,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        };
+        if (await _store.SaveAutomaticUploadTaskIfUnchangedAsync(waiting, task, cancellationToken)
+                .ConfigureAwait(false))
+        {
+            var binding = await _store.LoadCloudBindingAsync(
+                    task.NoteId,
+                    task.ServerUrl,
+                    task.AccountId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (binding?.LastVersionId == task.VersionId && binding.UploadTaskId == task.TaskId)
+            {
+                var updatedBinding = binding with
+                {
+                    Phase = waiting.Phase,
+                    UploadError = waiting.Error,
+                    UploadFailureKind = waiting.FailureKind,
+                    UploadFailureCode = waiting.FailureCode,
+                    NextAttemptAt = null,
+                    UpdatedAt = waiting.UpdatedAt,
+                };
+                if (await _store.SaveCloudBindingIfUnchangedAsync(
+                        updatedBinding,
+                        binding,
+                        cancellationToken)
+                    .ConfigureAwait(false))
+                {
+                    NotifyUploadState(updatedBinding);
+                }
+            }
+        }
+    }
+
+    private async Task RecoverAutomaticUploadAfterUnexpectedFailureAsync(
+        LocalNoteAutomaticUploadTask previousTask,
+        LocalNoteAutomaticUploadTask uploadingTask,
+        CloudNoteAccountScope account,
+        Exception error,
+        CancellationToken cancellationToken)
+    {
+        var tasks = await _store.ListAutomaticUploadTasksAsync(
+                account.ServerUrl,
+                account.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        var currentTask = tasks.SingleOrDefault(task => task.TaskId == uploadingTask.TaskId);
+        if (currentTask is null || currentTask.Phase != "Uploading")
+        {
+            return;
+        }
+
+        var binding = await _store.LoadCloudBindingAsync(
+                currentTask.NoteId,
+                currentTask.ServerUrl,
+                currentTask.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (binding is { } completedBinding
+            && completedBinding.LastVersionId == currentTask.VersionId
+            && completedBinding.UploadTaskId == currentTask.TaskId
+            && IsCompleteUploadPhase(completedBinding.Phase))
+        {
+            await _store.RemoveAutomaticUploadTaskAsync(currentTask.TaskId, cancellationToken)
+                .ConfigureAwait(false);
+            await PromoteLatestAutomaticTaskBindingAsync(
+                    currentTask.NoteId,
+                    account,
+                    currentTask.VersionId,
+                    currentTask.TaskId)
+                .ConfigureAwait(false);
+            WakeAutomaticUploads();
+            return;
+        }
+
+        bool deferForActiveUpload;
+        lock (_uploads)
+        {
+            deferForActiveUpload = _exitHold
+                || _uploads.Concat(_exitReceipts).Any(upload =>
+                    upload.NoteId == currentTask.NoteId && upload.Account == account);
+        }
+        if (deferForActiveUpload)
+        {
+            var restoredTask = currentTask with
+            {
+                Phase = previousTask.Phase,
+                NextAttemptAt = previousTask.NextAttemptAt,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            };
+            await _store.SaveAutomaticUploadTaskIfUnchangedAsync(
+                    restoredTask,
+                    currentTask,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (CurrentAccountScope != account || IsAccountScopeChanged(error))
+        {
+            var restoredTask = currentTask with
+            {
+                Phase = previousTask.Phase,
+                NextAttemptAt = previousTask.NextAttemptAt,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            };
+            await _store.SaveAutomaticUploadTaskIfUnchangedAsync(
+                    restoredTask,
+                    currentTask,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var failure = ClassifyAutomaticUploadFailure(error);
+        var ticket = new UploadTicket(
+            currentTask.NoteId,
+            currentTask.VersionId,
+            account,
+            CancellationToken.None,
+            resume: null,
+            automatic: true,
+            taskId: currentTask.TaskId)
+        {
+            Before = binding,
+            ReadBefore = true,
+        };
+        await SaveUploadFailureAsync(
+                ticket,
+                failure.Phase,
+                CloudNoteErrorMessage.Describe(error),
+                CancellationToken.None,
+                (error as NoteApiResponseException)?.CorrelationId,
+                failure)
+            .ConfigureAwait(false);
+    }
+
+    internal static bool IsAutomaticUploadPending(string phase)
+        => phase is "Queued" or "WaitingForNetwork" or "RetryScheduled" or "RateLimited"
+            or "PausedForExit" or "Uploading" or "AuthenticationRequired";
+
+    private static bool IsAutomaticUploadAttemptable(string phase)
+        => phase is "Queued" or "WaitingForNetwork" or "RetryScheduled" or "RateLimited"
+            or "PausedForExit" or "Uploading";
+
+    private static bool IsAccountScopeChanged(Exception error)
+        => error is InvalidOperationException invalidOperation
+            && invalidOperation.Message.Contains("账号或服务器在操作期间已切换", StringComparison.Ordinal);
+
     private async Task<CloudNoteMaterialSyncResult> RunUploadAsync(Guid noteId, Guid versionId,
-        LocalNoteCloudBinding? resume, CancellationToken caller)
+        LocalNoteCloudBinding? resume, CancellationToken caller, bool automatic,
+        Guid? automaticTaskId = null,
+        CloudNoteAccountScope? expectedAccountScope = null)
     {
         using var operation = BeginOperation();
+        if (expectedAccountScope is not null && operation.Account != expectedAccountScope)
+        {
+            throw new InvalidOperationException("自动上传任务绑定的账号或服务器已切换，任务仍保留在原作用域。");
+        }
         if (resume is not null && (resume.ServerUrl != operation.Account.ServerUrl || resume.AccountId != operation.Account.AccountId))
             throw new InvalidOperationException("上传回执不属于当前账号或服务器。");
-        var ticket = new UploadTicket(noteId, versionId, operation.Account, caller, resume);
+        var ticket = new UploadTicket(
+            noteId,
+            versionId,
+            operation.Account,
+            caller,
+            resume,
+            automatic,
+            automaticTaskId);
         lock (_uploads)
         {
             if (_exitHold || _uploads.Concat(_exitReceipts).Any(other => other.Account == ticket.Account && other.NoteId == noteId))
@@ -208,7 +894,30 @@ public sealed partial class CloudNoteMaterialService
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(caller, ticket.Stop.Token);
-            return await UploadCoreAsync(ticket, operation, linked.Token).ConfigureAwait(false);
+            var result = await UploadCoreAsync(ticket, operation, linked.Token).ConfigureAwait(false);
+            if (ticket.IsAutomatic)
+            {
+                await _store.RemoveAutomaticUploadTaskAsync(ticket.TaskId, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await _store.RemoveAutomaticUploadTasksForVersionAsync(
+                        noteId,
+                        versionId,
+                        operation.Account.ServerUrl,
+                        operation.Account.AccountId,
+                        CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            await PromoteLatestAutomaticTaskBindingAsync(
+                    noteId,
+                    operation.Account,
+                    versionId,
+                    ticket.TaskId)
+                .ConfigureAwait(false);
+
+            return result;
         }
         finally
         {
@@ -219,6 +928,73 @@ public sealed partial class CloudNoteMaterialService
                 ticket.Finished.TrySetResult();
             }
             ticket.Stop.Dispose();
+            if (!ticket.IsAutomatic
+                || ticket.Saved is { } saved && IsCompleteUploadPhase(saved.Phase))
+            {
+                WakeAutomaticUploads();
+            }
+        }
+    }
+
+    private async Task PromoteLatestAutomaticTaskBindingAsync(
+        Guid noteId,
+        CloudNoteAccountScope account,
+        Guid completedVersionId,
+        Guid completedTaskId)
+    {
+        var current = await _store.LoadCloudBindingAsync(
+                noteId,
+                account.ServerUrl,
+                account.AccountId,
+                CancellationToken.None)
+            .ConfigureAwait(false);
+        if (current is null
+            || current.LastVersionId != completedVersionId
+            || current.UploadTaskId != completedTaskId)
+        {
+            return;
+        }
+
+        var remaining = await _store.ListAutomaticUploadTasksAsync(
+                account.ServerUrl,
+                account.AccountId,
+                CancellationToken.None)
+            .ConfigureAwait(false);
+        var latest = remaining
+            .Where(task => task.NoteId == noteId)
+            .OrderByDescending(task => task.CreatedAt)
+            .ThenByDescending(task => task.TaskId)
+            .FirstOrDefault();
+        if (latest is null)
+        {
+            return;
+        }
+
+        var promoted = current with
+        {
+            BaseVersionId = current.CurrentVersionId,
+            LastVersionId = latest.VersionId,
+            Phase = latest.Phase,
+            HasConflict = false,
+            UpdatedAt = DateTimeOffset.UtcNow,
+            UploadAttemptId = null,
+            UploadTaskId = latest.TaskId,
+            UploadSourceSha256 = null,
+            UploadPartSize = null,
+            ConfirmedUploadParts = null,
+            NeedsUploadBaseLookup = false,
+            UploadError = latest.Error,
+            UploadCorrelationId = null,
+            IsAutomatic = true,
+            AutomaticRetryCount = latest.RetryCount,
+            NextAttemptAt = latest.NextAttemptAt,
+            UploadFailureKind = latest.FailureKind,
+            UploadFailureCode = latest.FailureCode,
+        };
+        if (await _store.SaveCloudBindingIfUnchangedAsync(promoted, current, CancellationToken.None)
+                .ConfigureAwait(false))
+        {
+            NotifyUploadState(promoted);
         }
     }
 
@@ -238,7 +1014,8 @@ public sealed partial class CloudNoteMaterialService
         ticket.ReadBefore = true;
         if (ticket.Resume is { } resume && !SameReceipt(resume, binding))
             throw new InvalidOperationException("暂停回执已被更新；不重放旧任务。");
-        if (binding?.LastVersionId == versionId)
+        if (binding?.LastVersionId == versionId
+            && (!ticket.IsAutomatic || binding.UploadTaskId == ticket.TaskId))
             ticket.TaskId = binding.UploadTaskId ?? binding.UploadAttemptId ?? ticket.TaskId;
         // Keep the old server-confirmed part progress in the ticket before
         // the bundle build. An exit pause can cancel this same fixed version
@@ -285,6 +1062,11 @@ public sealed partial class CloudNoteMaterialService
                     UploadError = null,
                     UploadCorrelationId = null,
                     UploadTaskId = ticket.TaskId,
+                    IsAutomatic = ticket.IsAutomatic,
+                    AutomaticRetryCount = 0,
+                    NextAttemptAt = null,
+                    UploadFailureKind = null,
+                    UploadFailureCode = null,
                     UploadSourceSha256 = ticket.Source,
                     ConfirmedUploadParts = null,
                     UploadPartSize = null,
@@ -311,6 +1093,10 @@ public sealed partial class CloudNoteMaterialService
                 }
                 else completedBinding = binding;
                 ticket.Saved = completedBinding;
+                if (ticket.IsAutomatic && completedBinding.HasConflict)
+                {
+                    NotifyAutomaticUploadNeedsAttention(completedBinding);
+                }
 
                 var cleanup = await CleanupAfterCompleteAsync(
                         operation,
@@ -376,6 +1162,8 @@ public sealed partial class CloudNoteMaterialService
             UploadSourceSha256 = ticket.Source,
             UploadPartSize = ticket.CarriedPartSize,
             ConfirmedUploadParts = CloneParts(ticket.CarriedParts),
+            IsAutomatic = ticket.IsAutomatic,
+            AutomaticRetryCount = binding?.AutomaticRetryCount ?? 0,
         };
         if (!await _store.SaveCloudBindingIfUnchangedAsync(uploadingBinding, binding, cancellationToken))
             throw new InvalidOperationException("启动上传时已有较新的回执，没有覆盖。");
@@ -521,6 +1309,11 @@ public sealed partial class CloudNoteMaterialService
                 UploadError = null,
                 UploadTaskId = ticket.TaskId,
                 UploadSourceSha256 = ticket.Source,
+                IsAutomatic = ticket.IsAutomatic,
+                AutomaticRetryCount = 0,
+                NextAttemptAt = null,
+                UploadFailureKind = null,
+                UploadFailureCode = null,
             };
             if (!await _store.SaveCloudBindingIfAttemptAsync(
                     updatedBinding,
@@ -532,6 +1325,10 @@ public sealed partial class CloudNoteMaterialService
             }
             ticket.Saved = updatedBinding;
             NotifyUploadState(updatedBinding);
+            if (ticket.IsAutomatic && updatedBinding.HasConflict)
+            {
+                NotifyAutomaticUploadNeedsAttention(updatedBinding);
+            }
             try
             {
                 RequireOperationCurrent(operation);
@@ -587,12 +1384,34 @@ public sealed partial class CloudNoteMaterialService
         catch (Exception ex)
         {
             if (ticket.Pausing || ticket.Saved is not null) throw;
+            if (ticket.IsAutomatic && IsAccountScopeChanged(ex)) throw;
+            if (ticket.IsAutomatic
+                && IsOfflineTemporaryUploadFailure(ex, NetworkInterface.GetIsNetworkAvailable()))
+            {
+                var automaticTask = (await _store.ListAutomaticUploadTasksAsync(
+                        ticket.Account.ServerUrl,
+                        ticket.Account.AccountId,
+                        CancellationToken.None)
+                    .ConfigureAwait(false))
+                    .SingleOrDefault(task => task.TaskId == ticket.TaskId);
+                if (automaticTask is not null)
+                {
+                    await MarkAutomaticWaitingForNetworkAsync(automaticTask, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                throw;
+            }
+
             await SaveUploadFailureAsync(
                 ticket,
-                ticket.Resume is not null && IsTemporaryUploadFailure(ex) ? "PausedForExit" : "Failed",
+                ticket.Resume is not null && !ticket.IsAutomatic && IsTemporaryUploadFailure(ex)
+                    ? "PausedForExit"
+                    : ticket.IsAutomatic ? ClassifyAutomaticUploadFailure(ex).Phase : "Failed",
                 CloudNoteErrorMessage.Describe(ex),
                 CancellationToken.None,
-                (ex as NoteApiResponseException)?.CorrelationId);
+                (ex as NoteApiResponseException)?.CorrelationId,
+                ticket.IsAutomatic ? ClassifyAutomaticUploadFailure(ex) : null);
             throw;
         }
     }
@@ -1606,6 +2425,7 @@ public sealed partial class CloudNoteMaterialService
             // cleared. A successful exit never reaches this method.
             _pausedHere.Clear();
         }
+        WakeAutomaticUploads();
     }
 
     public async Task ResumePausedUploadsAsync(CancellationToken cancellationToken = default)
@@ -1613,13 +2433,27 @@ public sealed partial class CloudNoteMaterialService
         var account = CurrentAccountScope;
         if (account is null) return;
         var generation = AccountGeneration;
+        await ReconcileAutomaticUploadStateAsync(account, requeueAuthentication: true, cancellationToken)
+            .ConfigureAwait(false);
+        var automaticTasks = await _store.ListAutomaticUploadTasksAsync(
+                account.ServerUrl,
+                account.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (automaticTasks.Any(task => IsAutomaticUploadPending(task.Phase)
+            && task.Phase != "AuthenticationRequired"))
+        {
+            EnsureAutomaticScheduler();
+            WakeAutomaticUploads();
+        }
         if (!await _resumeGate.WaitAsync(0, cancellationToken).ConfigureAwait(false)) return;
         try
         {
             lock (_uploads) if (_exitHold) return;
             var rows = await _store.ListCloudBindingsAsync(account.ServerUrl, account.AccountId, cancellationToken).ConfigureAwait(false);
             List<Exception> errors = [];
-            foreach (var row in rows.Where(item => item.Phase == "PausedForExit" && item.UploadAttemptId is not null))
+            foreach (var row in rows.Where(item => !item.IsAutomatic
+                         && item.Phase == "PausedForExit" && item.UploadAttemptId is not null))
             {
                 if (CurrentAccountScope != account || AccountGeneration != generation) return;
                 lock (_uploads)
@@ -1628,7 +2462,7 @@ public sealed partial class CloudNoteMaterialService
                     if (row.UploadTaskId is { } taskId && _pausedHere.Contains(taskId)) continue;
                     if (_uploads.Any(item => item.NoteId == row.NoteId && item.Account == account)) continue;
                 }
-                try { await RunUploadAsync(row.NoteId, row.LastVersionId, row, cancellationToken).ConfigureAwait(false); }
+                try { await RunUploadAsync(row.NoteId, row.LastVersionId, row, cancellationToken, automatic: false).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception error) { errors.Add(error); }
             }
@@ -1641,6 +2475,160 @@ public sealed partial class CloudNoteMaterialService
         error is TimeoutException or OperationCanceledException
         || error is HttpRequestException request && (request.StatusCode is null || (int)request.StatusCode >= 500
             || (int)request.StatusCode is 408 or 429);
+
+    internal static AutomaticUploadFailure ClassifyAutomaticUploadFailure(Exception error)
+    {
+        var apiResponse = error as NoteApiResponseException
+            ?? error.InnerException as NoteApiResponseException;
+        var operationResponse = error as CloudOperationResponseException
+            ?? error.InnerException as CloudOperationResponseException;
+        var request = error as HttpRequestException ?? error.InnerException as HttpRequestException;
+        var status = apiResponse?.StatusCode ?? request?.StatusCode;
+        var retryAfter = apiResponse?.RetryAfter;
+        var code = apiResponse?.Code ?? operationResponse?.Code;
+        if (status == HttpStatusCode.TooManyRequests)
+        {
+            return new AutomaticUploadFailure("RateLimited", AutomaticUploadFailureKind.RateLimited,
+                true, retryAfter, status, code);
+        }
+        if (status == HttpStatusCode.Unauthorized)
+        {
+            return new AutomaticUploadFailure("AuthenticationRequired",
+                AutomaticUploadFailureKind.AuthenticationRequired, false, StatusCode: status, Code: code);
+        }
+        if (status == HttpStatusCode.Forbidden)
+        {
+            return new AutomaticUploadFailure("PermissionRequired",
+                AutomaticUploadFailureKind.PermissionRequired, false, StatusCode: status, Code: code);
+        }
+
+        var reason = apiResponse?.Reason ?? operationResponse?.Message ?? error.GetBaseException().Message;
+        if (reason.Contains("登录", StringComparison.Ordinal)
+            || reason.Contains("认证", StringComparison.Ordinal)
+            || reason.Contains("token", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("未登录", StringComparison.Ordinal))
+        {
+            return new AutomaticUploadFailure(
+                "AuthenticationRequired",
+                AutomaticUploadFailureKind.AuthenticationRequired,
+                false,
+                StatusCode: status,
+                Code: code);
+        }
+        if (reason.Contains("权限", StringComparison.Ordinal)
+            || reason.Contains("forbidden", StringComparison.OrdinalIgnoreCase)
+            || reason.Contains("无权", StringComparison.Ordinal)
+            || reason.Contains("禁止", StringComparison.Ordinal))
+        {
+            return new AutomaticUploadFailure(
+                "PermissionRequired",
+                AutomaticUploadFailureKind.PermissionRequired,
+                false,
+                StatusCode: status,
+                Code: code);
+        }
+        if ((int?)status is 413 or 507
+            || (reason?.Contains("quota", StringComparison.OrdinalIgnoreCase) ?? false)
+            || (reason?.Contains("storage", StringComparison.OrdinalIgnoreCase) ?? false)
+            || (reason?.Contains("limit", StringComparison.OrdinalIgnoreCase) ?? false)
+            || (reason?.Contains("容量", StringComparison.Ordinal) ?? false)
+            || (reason?.Contains("限额", StringComparison.Ordinal) ?? false)
+            || (reason?.Contains("空间不足", StringComparison.Ordinal) ?? false))
+        {
+            return new AutomaticUploadFailure(
+                "QuotaExceeded",
+                AutomaticUploadFailureKind.QuotaExceeded,
+                false,
+                StatusCode: status,
+                Code: code);
+        }
+        if (status is HttpStatusCode.BadRequest
+            or HttpStatusCode.Conflict
+            or HttpStatusCode.UnprocessableEntity)
+        {
+            var checksumFailure = reason?.Contains("摘要", StringComparison.Ordinal) == true
+                || reason?.Contains("SHA", StringComparison.OrdinalIgnoreCase) == true
+                || reason?.Contains("hash", StringComparison.OrdinalIgnoreCase) == true;
+            return new AutomaticUploadFailure(
+                checksumFailure ? "ChecksumFailed" : "ValidationFailed",
+                checksumFailure ? AutomaticUploadFailureKind.ChecksumFailed
+                    : AutomaticUploadFailureKind.ValidationFailed,
+                false,
+                StatusCode: status,
+                Code: code);
+        }
+        if (error is InvalidDataException
+            || error.InnerException is InvalidDataException
+            || reason?.Contains("摘要", StringComparison.Ordinal) == true
+            || reason?.Contains("校验", StringComparison.Ordinal) == true
+            || reason?.Contains("manifest", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            var checksum = reason?.Contains("摘要", StringComparison.Ordinal) == true
+                || reason?.Contains("SHA", StringComparison.OrdinalIgnoreCase) == true
+                || reason?.Contains("hash", StringComparison.OrdinalIgnoreCase) == true;
+            return new AutomaticUploadFailure(
+                checksum ? "ChecksumFailed" : "ValidationFailed",
+                checksum ? AutomaticUploadFailureKind.ChecksumFailed : AutomaticUploadFailureKind.ValidationFailed,
+                false,
+                StatusCode: status,
+                Code: code);
+        }
+        if (status == HttpStatusCode.RequestTimeout
+            || status is { } serverStatus && (int)serverStatus >= 500
+            || error is TimeoutException or TaskCanceledException
+            || error is HttpRequestException { StatusCode: null })
+        {
+            return new AutomaticUploadFailure(
+                "RetryScheduled",
+                AutomaticUploadFailureKind.TemporaryNetwork,
+                true,
+                StatusCode: status,
+                Code: code);
+        }
+
+        return new AutomaticUploadFailure(
+            "Failed",
+            AutomaticUploadFailureKind.Unknown,
+            false,
+            StatusCode: status,
+            Code: code);
+    }
+
+    internal static bool IsOfflineTemporaryUploadFailure(Exception error, bool networkAvailable)
+    {
+        if (networkAvailable)
+        {
+            return false;
+        }
+
+        return error is HttpRequestException { StatusCode: null } or TimeoutException or TaskCanceledException
+            || error.InnerException is HttpRequestException { StatusCode: null } or TimeoutException or TaskCanceledException;
+    }
+
+    internal static TimeSpan AutomaticRetryDelay(int retryCount)
+    {
+        var seconds = Math.Min(900, 15 * Math.Pow(2, Math.Clamp(retryCount - 1, 0, 20)));
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    internal static bool ShouldScheduleAutomaticRetry(int consecutiveFailures)
+        => consecutiveFailures < MaximumAutomaticUploadFailures;
+
+    internal static DateTimeOffset ComputeAutomaticRetryAt(
+        DateTimeOffset now,
+        TimeSpan? retryAfter,
+        int retryCount)
+    {
+        var delay = retryAfter ?? AutomaticRetryDelay(retryCount);
+        if (delay < TimeSpan.Zero)
+        {
+            delay = TimeSpan.Zero;
+        }
+
+        var maximumDelay = DateTimeOffset.MaxValue - now;
+        return delay >= maximumDelay ? DateTimeOffset.MaxValue : now + delay;
+    }
 
     private static string SourceDigest(ServerNoteMaterialBundle bundle)
     {
@@ -1658,6 +2646,11 @@ public sealed partial class CloudNoteMaterialService
             && expected.HasConflict == actual.HasConflict
             && expected.UploadSourceSha256 == actual.UploadSourceSha256 && expected.UploadPartSize == actual.UploadPartSize
             && expected.NeedsUploadBaseLookup == actual.NeedsUploadBaseLookup
+            && expected.IsAutomatic == actual.IsAutomatic
+            && expected.AutomaticRetryCount == actual.AutomaticRetryCount
+            && expected.NextAttemptAt == actual.NextAttemptAt
+            && expected.UploadFailureKind == actual.UploadFailureKind
+            && expected.UploadFailureCode == actual.UploadFailureCode
             && (expected.ConfirmedUploadParts is null ? actual.ConfirmedUploadParts is null :
                 actual.ConfirmedUploadParts is { } parts && parts.Count == expected.ConfirmedUploadParts.Count
                 && expected.ConfirmedUploadParts.All(pair => parts.TryGetValue(pair.Key, out var indexes)
@@ -1735,7 +2728,124 @@ public sealed partial class CloudNoteMaterialService
             ticket.Account.AccountId, cancellationToken).ConfigureAwait(false);
         if (!SameReceipt(desired, readback)) throw new IOException("无法回读本次上传暂停的持久状态。");
         ticket.Saved = desired;
+        if (ticket.IsAutomatic)
+        {
+            await UpdateAutomaticTaskAfterPauseAsync(ticket, desired, cancellationToken)
+                .ConfigureAwait(false);
+        }
         NotifyUploadState(desired);
+    }
+
+    private async Task UpdateAutomaticTaskAfterPauseAsync(
+        UploadTicket ticket,
+        LocalNoteCloudBinding binding,
+        CancellationToken cancellationToken)
+    {
+        var task = (await _store.ListAutomaticUploadTasksAsync(
+                ticket.Account.ServerUrl,
+                ticket.Account.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false))
+            .SingleOrDefault(item => item.TaskId == ticket.TaskId);
+        if (task is null)
+        {
+            throw new IOException("退出时自动上传任务已消失，没有确认暂停状态。");
+        }
+
+        var paused = task with
+        {
+            Phase = binding.Phase,
+            NextAttemptAt = null,
+            Error = binding.UploadError,
+            FailureKind = binding.UploadFailureKind,
+            FailureCode = binding.UploadFailureCode,
+            UpdatedAt = binding.UpdatedAt,
+        };
+        if (!await _store.SaveAutomaticUploadTaskIfUnchangedAsync(paused, task, cancellationToken)
+                .ConfigureAwait(false))
+        {
+            throw new IOException("退出时自动上传任务已变化，没有确认暂停状态。");
+        }
+    }
+
+    private async Task ReconcileAutomaticUploadStateAsync(
+        CloudNoteAccountScope account,
+        bool requeueAuthentication,
+        CancellationToken cancellationToken)
+    {
+        var tasks = await _store.ListAutomaticUploadTasksAsync(
+                account.ServerUrl,
+                account.AccountId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var task in tasks)
+        {
+            var updatedTask = task;
+            if (task.Phase == "Uploading"
+                || requeueAuthentication && task.Phase == "AuthenticationRequired")
+            {
+                updatedTask = task with
+                {
+                    Phase = "Queued",
+                    NextAttemptAt = null,
+                    Error = null,
+                    FailureKind = null,
+                    FailureCode = null,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                };
+                if (!await _store.SaveAutomaticUploadTaskIfUnchangedAsync(
+                        updatedTask,
+                        task,
+                        cancellationToken)
+                    .ConfigureAwait(false))
+                {
+                    continue;
+                }
+            }
+
+            if (IsAutomaticUploadPending(updatedTask.Phase))
+            {
+                continue;
+            }
+
+            var binding = await _store.LoadCloudBindingAsync(
+                    updatedTask.NoteId,
+                    updatedTask.ServerUrl,
+                    updatedTask.AccountId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            var reconciled = (binding ?? new LocalNoteCloudBinding
+            {
+                NoteId = updatedTask.NoteId,
+                ServerUrl = updatedTask.ServerUrl,
+                AccountId = updatedTask.AccountId,
+                LastVersionId = updatedTask.VersionId,
+                Phase = updatedTask.Phase,
+                HasConflict = false,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            }) with
+            {
+                LastVersionId = updatedTask.VersionId,
+                Phase = updatedTask.Phase,
+                UploadTaskId = updatedTask.TaskId,
+                UploadError = updatedTask.Error,
+                UploadFailureKind = updatedTask.FailureKind,
+                UploadFailureCode = updatedTask.FailureCode,
+                AutomaticRetryCount = updatedTask.RetryCount,
+                NextAttemptAt = updatedTask.NextAttemptAt,
+                IsAutomatic = true,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            };
+            if (await _store.SaveCloudBindingIfUnchangedAsync(
+                    reconciled,
+                    binding,
+                    cancellationToken)
+                .ConfigureAwait(false))
+            {
+                NotifyUploadState(reconciled);
+                NotifyAutomaticUploadNeedsAttention(reconciled);
+            }
+        }
     }
 
     private async Task SaveUploadFailureAsync(
@@ -1743,24 +2853,144 @@ public sealed partial class CloudNoteMaterialService
         string phase,
         string error,
         CancellationToken cancellationToken,
-        string? correlationId = null)
+        string? correlationId = null,
+        AutomaticUploadFailure? automaticFailure = null)
     {
-        var failed = ticket.Started! with
+        var persistedBefore = ticket.Started ?? ticket.Resume ?? ticket.Before;
+
+        LocalNoteAutomaticUploadTask? automaticTask = null;
+        if (ticket.IsAutomatic)
         {
-            Phase = phase,
+            automaticTask = (await _store.ListAutomaticUploadTasksAsync(
+                    ticket.Account.ServerUrl,
+                    ticket.Account.AccountId,
+                    cancellationToken)
+                .ConfigureAwait(false))
+                .SingleOrDefault(task => task.TaskId == ticket.TaskId);
+            if (automaticTask is null)
+            {
+                throw new IOException("自动上传任务在失败分类前已消失。");
+            }
+        }
+
+        var previousRetryCount = automaticTask?.RetryCount ?? persistedBefore?.AutomaticRetryCount ?? 0;
+        var retryCount = automaticFailure?.Retry == true
+            ? checked(previousRetryCount + 1)
+            : previousRetryCount;
+        var scheduleRetry = automaticFailure?.Retry == true
+            && ShouldScheduleAutomaticRetry(retryCount);
+        DateTimeOffset? retryAt = scheduleRetry
+            ? ComputeAutomaticRetryAt(DateTimeOffset.UtcNow, automaticFailure!.RetryAfter, retryCount)
+            : null;
+        var failurePhase = automaticFailure?.Retry == true && !scheduleRetry
+            ? "Failed"
+            : phase;
+        var previous = persistedBefore is { } stored
+            && stored.LastVersionId == ticket.VersionId
+                ? stored
+                : new LocalNoteCloudBinding
+                {
+                    NoteId = ticket.NoteId,
+                    ServerUrl = ticket.Account.ServerUrl,
+                    AccountId = ticket.Account.AccountId,
+                    BaseVersionId = persistedBefore?.CurrentVersionId,
+                    CurrentVersionId = persistedBefore?.CurrentVersionId,
+                    LastVersionId = ticket.VersionId,
+                    Phase = "Queued",
+                    HasConflict = false,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    UploadTaskId = ticket.TaskId,
+                    IsAutomatic = ticket.IsAutomatic,
+                    AutomaticRetryCount = previousRetryCount,
+                    NeedsUploadBaseLookup = persistedBefore is null
+                        || persistedBefore.NeedsUploadBaseLookup,
+                };
+        var failed = previous with
+        {
+            Phase = failurePhase,
             UploadAttemptId = ticket.Attempt,
+            UploadTaskId = ticket.TaskId,
             UploadPartSize = ticket.PartSize ?? ticket.CarriedPartSize,
             ConfirmedUploadParts = ticket.PartSize is null ? CloneParts(ticket.CarriedParts) :
                 ticket.Parts.ToDictionary(pair => pair.Key, pair => pair.Value.Order().ToArray()),
             UploadError = NoteProcessingStatusView.SanitizeUserVisibleText(error),
             UploadCorrelationId = correlationId,
+            IsAutomatic = ticket.IsAutomatic,
+            AutomaticRetryCount = retryCount,
+            NextAttemptAt = retryAt,
+            UploadFailureKind = automaticFailure?.Kind,
+            UploadFailureCode = automaticFailure?.Code,
             UpdatedAt = DateTimeOffset.UtcNow,
         };
         ticket.Desired = failed;
-        if (!await _store.SaveCloudBindingIfAttemptAsync(failed, ticket.Attempt, cancellationToken).ConfigureAwait(false))
+        if (automaticTask is not null && automaticFailure is not null)
+        {
+            var updatedTask = automaticTask with
+            {
+                Phase = failurePhase,
+                RetryCount = retryCount,
+                NextAttemptAt = retryAt,
+                Error = failed.UploadError,
+                FailureKind = automaticFailure.Kind,
+                FailureCode = automaticFailure.Code,
+                UpdatedAt = failed.UpdatedAt,
+            };
+            if (!await _store.SaveAutomaticUploadTaskIfUnchangedAsync(
+                    updatedTask,
+                    automaticTask,
+                    cancellationToken)
+                .ConfigureAwait(false))
+            {
+                throw new IOException("自动上传失败状态未保存：队列任务已被更新。");
+            }
+        }
+        var saved = ticket.Started is not null
+            ? await _store.SaveCloudBindingIfAttemptAsync(failed, ticket.Attempt, cancellationToken)
+                .ConfigureAwait(false)
+            : await _store.SaveCloudBindingIfUnchangedAsync(failed, persistedBefore, cancellationToken)
+                .ConfigureAwait(false);
+        if (!saved)
             throw new IOException("上传状态未保存：原任务已被替换。");
         ticket.Saved = failed;
         NotifyUploadState(failed);
+        if (automaticFailure is not null)
+        {
+            var retryDetails = automaticFailure.Retry
+                ? $" consecutiveFailures={retryCount}/{MaximumAutomaticUploadFailures}"
+                    + (retryAt is { } due ? $" nextAttemptUtc={due:O}" : " automaticRetryPaused=true")
+                : string.Empty;
+            try
+            {
+                _automaticUploadFailureLogger?.Invoke(
+                    $"Automatic recording upload failed; noteId={ticket.NoteId:D}; versionId={ticket.VersionId:D};"
+                    + $"taskId={ticket.TaskId:D}; kind={automaticFailure.Kind}; phase={failurePhase};"
+                    + (automaticFailure.StatusCode is { } status ? $" httpStatus={(int)status};" : string.Empty)
+                    + (automaticFailure.Code is { } code ? $" serverCode={code};" : string.Empty)
+                    + retryDetails
+                    + (correlationId is { Length: > 0 } id ? $" correlationId={id}" : string.Empty));
+            }
+            catch
+            {
+                // Diagnostics cannot invalidate the persisted queue and receipt.
+            }
+
+            if (!automaticFailure.Retry || retryAt is null)
+            {
+                NotifyAutomaticUploadNeedsAttention(failed);
+            }
+        }
+    }
+
+    private void NotifyAutomaticUploadNeedsAttention(LocalNoteCloudBinding binding)
+    {
+        try
+        {
+            AutomaticUploadNeedsAttention?.Invoke(binding);
+        }
+        catch
+        {
+            // A notification observer cannot invalidate a persisted upload result.
+        }
     }
 
     private void NotifyUploadState(LocalNoteCloudBinding binding)
@@ -2469,7 +3699,19 @@ public sealed partial class CloudNoteMaterialService
     }
 
     private void OnExternalScopeChanged()
-        => Interlocked.Increment(ref _accountGeneration);
+    {
+        Interlocked.Increment(ref _accountGeneration);
+        EnsureAutomaticScheduler();
+        var account = CurrentAccountScope;
+        if (account is not null)
+        {
+            _ = ReconcileAutomaticUploadStateAsync(
+                account,
+                requeueAuthentication: true,
+                CancellationToken.None);
+        }
+        WakeAutomaticUploads();
+    }
 
     private void RequireOperationCurrent(CloudOperation operation)
     {
@@ -2554,7 +3796,8 @@ public sealed partial class CloudNoteMaterialService
     {
         if (code != 0)
         {
-            throw new InvalidOperationException(
+            throw new CloudOperationResponseException(
+                code,
                 string.IsNullOrWhiteSpace(message) ? "服务器操作失败。" : message);
         }
     }
