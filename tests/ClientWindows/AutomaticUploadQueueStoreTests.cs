@@ -1,3 +1,4 @@
+using System.IO;
 using Pim.Client.Core.Services.Notes;
 using Xunit;
 

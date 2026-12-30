@@ -38,9 +38,15 @@ public partial class TrayIcon : IDisposable
     private Action<string>? _detailLinkOpener;
     private Action<string>? _balloonTextPresenter;
 
-    // Endpoint-action routing stays separate from local automatic-upload
-    // attention. Upload notifications use the dedicated callback below and
-    // never carry upstream notification identifiers.
+    // Q06 narrow slice (review 6345915106, path B): this tray-side route is a
+    // click consumer only. There is currently no production producer that
+    // constructs EndpointNotificationActionRequest and passes it here: all
+    // production NotifyWarning callers pass text only, so the click route
+    // stays dormant until a real notification producer exists. This PR makes
+    // no production-entry claim. Endpoint-action routing stays separate from
+    // local automatic-upload attention. Upload notifications use the
+    // dedicated callback below and never carry upstream notification
+    // identifiers.
 
     /// <summary>安全告警气泡（登录凭据保存失败等）。NotifyIcon 未就绪时静默，由调用方日志兜底。</summary>
     public void NotifyWarning(string text, EndpointNotificationActionRequest? notificationAction = null)
