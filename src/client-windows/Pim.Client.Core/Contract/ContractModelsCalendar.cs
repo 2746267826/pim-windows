@@ -456,6 +456,9 @@ public sealed class EventResponse
     /// <summary>契约字段 <c>undoAvailable</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("undoAvailable")]
     public bool UndoAvailable { get; set; }
+    /// <summary>契约字段 <c>updatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("updatedAt")]
+    public System.DateTimeOffset? UpdatedAt { get; set; }
     /// <summary>契约字段 <c>userMessage</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("userMessage")]
     public string? UserMessage { get; set; }
