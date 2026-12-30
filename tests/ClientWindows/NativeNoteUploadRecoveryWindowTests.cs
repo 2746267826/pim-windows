@@ -33,7 +33,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
         "11111111-1111-4111-8111-111111111111";
     private const string ServerUrl = "http://127.0.0.1:5858";
     private const string FailedError =
-        "网络不可达，请检查服务器地址与网络连接。";
+        "private HTTP 503 token and server exception text";
 
     private readonly string _root = Path.Combine(
         Path.GetTempPath(),
@@ -146,8 +146,9 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     var displayed = FindVisualChildren<TextBlock>(selectedContainer)
                         .Where(text => text.IsVisible).Select(text => text.Text).ToArray();
                     Assert.Contains(target.Title, displayed);
-                    Assert.Contains(displayed, text => text.Contains("网络不可达", StringComparison.Ordinal));
-                    Assert.Contains(displayed, text => text.Contains(fixedVersion.ToString("N")[..8], StringComparison.Ordinal));
+                    Assert.Contains(displayed, text => text.Contains("上次上传失败，可重试。", StringComparison.Ordinal));
+                    Assert.DoesNotContain(displayed, text => text.Contains("private HTTP 503 token", StringComparison.Ordinal));
+                    Assert.DoesNotContain(displayed, text => text.Contains(fixedVersion.ToString("N")[..8], StringComparison.Ordinal));
                 }
                 finally
                 {
@@ -335,8 +336,8 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     var failedRow = RowFor(window, target.NoteId)!;
                     Assert.Equal("上传失败", failedRow.StatusSummaryText);
                     Assert.Equal("上传：上传失败", failedRow.UploadStatusText);
-                    Assert.Contains("上次上传失败", failedRow.UploadErrorText, StringComparison.Ordinal);
-                    Assert.Contains("HTTP 503", failedRow.UploadErrorText, StringComparison.Ordinal);
+                    Assert.Equal("上次上传失败，可重试。", failedRow.UploadErrorText);
+                    Assert.DoesNotContain("HTTP 503", failedRow.UploadErrorText, StringComparison.Ordinal);
                     Assert.Equal(Visibility.Visible, failedRow.UploadRetryVisibility);
                     Assert.Equal(Visibility.Collapsed, failedRow.UploadCancelVisibility);
                     Assert.Equal(fixedVersionId, failedRow.RetryUploadVersionId);
@@ -349,7 +350,8 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     Assert.Equal(fixedVersionId, failedBinding.LastVersionId);
                     Assert.NotEqual(Guid.Empty, failedBinding.UploadAttemptId ?? Guid.Empty);
                     Assert.Equal(target.NoteId, failedBinding.NoteId);
-                    Assert.Contains("HTTP 503", failedBinding.UploadError, StringComparison.Ordinal);
+                    Assert.Contains("服务器暂时无法处理请求", failedBinding.UploadError, StringComparison.Ordinal);
+                    Assert.DoesNotContain("HTTP 503", failedBinding.UploadError, StringComparison.Ordinal);
                     var firstBegin = Assert.Single(handler.Begins);
                     Assert.Equal(target.NoteId.ToString("D"), firstBegin.NoteId);
                     Assert.Equal(fixedVersionId.ToString("D"), firstBegin.VersionId);
@@ -415,10 +417,9 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                         "取消上传后的行状态");
                     Assert.Contains("上传已取消", CloudStatus(window), StringComparison.Ordinal);
                     var cancelStatus = CloudStatus(window);
-                    Assert.True(
-                        cancelStatus.Contains("可在同一固定版本上重试", StringComparison.Ordinal)
-                        || cancelStatus.Contains("可在本篇重试", StringComparison.Ordinal),
-                        $"取消状态没有指明可在原版本重试：{cancelStatus}");
+                    Assert.Contains("稍后重试", cancelStatus, StringComparison.Ordinal);
+                    Assert.DoesNotContain("HTTP", cancelStatus, StringComparison.Ordinal);
+                    Assert.DoesNotContain(target.NoteId.ToString("D"), cancelStatus, StringComparison.Ordinal);
 
                     var cancelledRow = RowFor(window, target.NoteId)!;
                     Assert.Equal("上传已取消", cancelledRow.StatusSummaryText);
@@ -506,7 +507,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                     await WaitForAsync(
                         reopened,
                         () => CloudStatus(reopened).Contains(
-                            $"已上传并完成固定版本 {fixedVersionId.ToString("D")[..8]}。",
+                            "内容已上传并同步。",
                             StringComparison.Ordinal),
                         "重开后的重试成功提示");
                     await WaitForAsync(
@@ -519,7 +520,7 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
                               && row.UploadRetryVisibility == Visibility.Collapsed,
                         "重开后的重试成功");
                     Assert.Contains(
-                        $"已上传并完成固定版本 {fixedVersionId.ToString("D")[..8]}。",
+                        "内容已上传并同步。",
                         CloudStatus(reopened),
                         StringComparison.Ordinal);
                     var begin = Assert.Single(reopenedHandler.Begins);
@@ -825,17 +826,16 @@ public sealed class NativeNoteUploadRecoveryWindowTests(WpfApplicationFixture wp
     }
 
     /// <summary>
-    /// 失败文案有两条合法落点（窗口 catch 的“云端上传未完成…”与
-    /// UploadStateChanged 的“上次上传失败…”）；两者都必须在界面给出具体原因。
+    /// 失败状态有两条合法落点（窗口 catch 与 UploadStateChanged）；两者都只显示安全摘要。
     /// </summary>
     private static void AssertFailureCauseVisible(Window window)
     {
         var status = CloudStatus(window);
-        Assert.Contains("HTTP 503", status, StringComparison.Ordinal);
+        Assert.DoesNotContain("HTTP 503", status, StringComparison.Ordinal);
         Assert.True(
-            status.Contains("云端上传未完成；本机固定版本未修改。", StringComparison.Ordinal)
+            status.Contains("服务器暂时无法处理请求", StringComparison.Ordinal)
             || status.Contains("上次上传失败", StringComparison.Ordinal),
-            $"失败状态没有给出可核对的文案：{status}");
+            $"失败状态没有显示安全摘要：{status}");
     }
 
     private static async Task<LocalNoteCloudBinding> WaitForBindingAsync(

@@ -62,6 +62,7 @@
     <Compile Include="../ClientWindows/IsolatedApiHarness.cs" />
     <Compile Include="../ClientWindows/NativeNoteIsolatedApiWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNotesWindowCompositionTests.cs" />
+    <Compile Include="../ClientWindows/StorageCacheWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeTodayWindowTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteInlineHandwritingTests.cs" />
     <Compile Include="../ClientWindows/NativeWorkbenchBehaviorTests.cs" />

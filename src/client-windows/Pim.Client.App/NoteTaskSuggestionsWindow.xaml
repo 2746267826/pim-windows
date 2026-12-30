@@ -15,10 +15,17 @@
                 <ColumnDefinition Width="420" />
             </Grid.ColumnDefinitions>
             <StackPanel>
-                <TextBlock Text="从固定笔记结果提取任务与日程" FontSize="23" FontWeight="SemiBold"
+                <TextBlock Text="从笔记提取任务与日程" FontSize="23" FontWeight="SemiBold"
                            Foreground="{StaticResource PimTextBrush}" />
-                <TextBlock x:Name="SourceIdentityText" Margin="0,4,0,0" FontSize="12"
-                           Foreground="{StaticResource PimMutedTextBrush}" TextWrapping="Wrap" />
+                <Expander x:Name="SourceDiagnosticsExpander" Header="查看诊断" Margin="0,4,0,0"
+                          Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock x:Name="SourceIdentityText" FontSize="12"
+                                   Foreground="{StaticResource PimMutedTextBrush}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="SourceHashText" Margin="0,4,0,0" FontSize="11"
+                                   Foreground="{StaticResource PimMutedTextBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Expander>
             </StackPanel>
             <StackPanel Grid.Column="1">
                 <DockPanel>
@@ -54,14 +61,11 @@
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Text="固定来源正文（只读）" FontSize="16" FontWeight="SemiBold"
+                    <TextBlock Text="笔记正文（只读）" FontSize="16" FontWeight="SemiBold"
                                Foreground="{StaticResource PimTextBrush}" />
-                    <TextBlock x:Name="SourceHashText" Grid.Row="1" Margin="0,4,0,8" FontSize="11"
-                               Foreground="{StaticResource PimMutedTextBrush}" TextWrapping="Wrap" />
-                    <TextBox x:Name="SourceTextBox" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True"
+                    <TextBox x:Name="SourceTextBox" Grid.Row="1" IsReadOnly="True" AcceptsReturn="True"
                              TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
                              FontFamily="Consolas" FontSize="13" Padding="10"
                              BorderBrush="{StaticResource PimBorderBrush}" />

@@ -61,7 +61,8 @@ public class AuthServiceTests : IDisposable
             ServerBaseUrl = "http://127.0.0.1:5858/api/v1",
             UserId = "user-123",
             Username = "testuser",
-            DisplayName = "Test User"
+            DisplayName = "Test User",
+            Role = "user"
         });
         await File.WriteAllTextAsync(_tokenPath, validJson);
 
@@ -72,6 +73,49 @@ public class AuthServiceTests : IDisposable
         Assert.True(authService.HasSavedToken);
         Assert.Equal("testuser", authService.CurrentUsername);
         Assert.Equal("user-123", authService.CurrentUserId);
+        Assert.Equal("user", authService.CurrentRole);
+        Assert.False(authService.IsAdministrator);
+    }
+
+    [Fact]
+    public async Task ValidLegacyTokenRefreshesOnceToRecoverItsRole()
+    {
+        var handler = new ServerSwitchHandler(role: "admin");
+        var apiClient = new ApiClient(() => handler);
+        apiClient.SetBaseUrl("https://pim.example.test");
+        await File.WriteAllTextAsync(_tokenPath, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            AccessToken = "legacy-access-token",
+            RefreshToken = "legacy-refresh-token",
+            ExpiresAt = DateTimeOffset.UtcNow.AddHours(2),
+            ServerBaseUrl = "https://pim.example.test/api/v1",
+            UserId = "legacy-user-id",
+            Username = "legacy-admin",
+            DisplayName = "Legacy Admin",
+        }));
+        var authService = new AuthService(apiClient, _tokenPath);
+
+        Assert.Equal(TokenRestoreResult.Success, await authService.TryRestoreTokenDetailedAsync());
+        Assert.True(authService.IsAdministrator);
+        Assert.Equal(1, handler.RefreshCalls);
+    }
+
+    [Fact]
+    public async Task AdministratorRoleIsPersistedAndRestoredForDiagnostics()
+    {
+        var handler = new ServerSwitchHandler(role: "admin");
+        var apiClient = new ApiClient(() => handler);
+        apiClient.SetBaseUrl("https://pim.example.test");
+        var authService = new AuthService(apiClient, _tokenPath);
+
+        Assert.True(await authService.LoginAsync("admin-user", "synthetic-password"));
+        Assert.Equal("admin", authService.CurrentRole);
+        Assert.True(authService.IsAdministrator);
+
+        var restoredAuth = new AuthService(apiClient, _tokenPath);
+        Assert.Equal(TokenRestoreResult.Success, await restoredAuth.TryRestoreTokenDetailedAsync());
+        Assert.Equal("admin", restoredAuth.CurrentRole);
+        Assert.True(restoredAuth.IsAdministrator);
     }
 
     [Fact]
@@ -266,7 +310,9 @@ public class AuthServiceTests : IDisposable
         }
     }
 
-    private sealed class ServerSwitchHandler(string username = "server-switch-user") : HttpMessageHandler
+    private sealed class ServerSwitchHandler(
+        string username = "server-switch-user",
+        string role = "user") : HttpMessageHandler
     {
         public List<Uri> Requests { get; } = [];
         public int RefreshCalls { get; private set; }
@@ -296,7 +342,7 @@ public class AuthServiceTests : IDisposable
                       "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
                       "username": "{{username}}",
                       "displayName": "Server Switch User",
-                      "role": "user"
+                      "role": "{{role}}"
                     }
                   }
                 }

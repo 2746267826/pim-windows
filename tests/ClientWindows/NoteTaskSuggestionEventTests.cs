@@ -233,8 +233,9 @@ public sealed class NoteTaskSuggestionEventTests
         var detail = NoteTaskSuggestionPresentation.Detail(suggestion);
 
         Assert.Contains("日程", receipt);
-        Assert.Contains(EventReceiptId, receipt);
-        Assert.Contains(EventReceiptId, detail);
+        Assert.DoesNotContain(EventReceiptId, receipt, StringComparison.Ordinal);
+        Assert.DoesNotContain(EventReceiptId, detail, StringComparison.Ordinal);
+        Assert.DoesNotContain(suggestion.Revision, detail, StringComparison.Ordinal);
         Assert.DoesNotContain("任务 ", receipt);
     }
 }

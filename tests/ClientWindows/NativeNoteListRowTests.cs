@@ -274,7 +274,8 @@ public sealed class NativeNoteListRowTests(WpfApplicationFixture wpf)
             Assert.Equal(System.Windows.Visibility.Visible, row.UploadRetryVisibility);
             Assert.Equal(System.Windows.Visibility.Collapsed, row.UploadCancelVisibility);
             Assert.Equal(failedVersionId, row.RetryUploadVersionId);
-            Assert.Contains("登录状态已失效", row.UploadErrorText, StringComparison.Ordinal);
+            Assert.Equal("上次上传失败，可重试。", row.UploadErrorText);
+            Assert.DoesNotContain("登录状态已失效", row.UploadErrorText, StringComparison.Ordinal);
 
             row.SetUploadActive(true);
             Assert.Equal("上传：上传中", row.UploadStatusText);

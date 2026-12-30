@@ -631,6 +631,26 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
     }
 
     [Fact]
+    public void CloudErrorSummariesDoNotExposeExceptionOrServerResponseText()
+    {
+        const string privateErrorText = "server token and internal exception details";
+        var exceptionMessage = CloudNoteErrorMessage.Describe(new IOException(privateErrorText));
+        var responseMessage = CloudNoteErrorMessage.Describe(new NoteApiResponseException(
+            HttpStatusCode.BadRequest,
+            73142,
+            "private-correlation-id",
+            privateErrorText,
+            retryAfter: null));
+
+        Assert.Contains("本机文件读写未完成", exceptionMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain(privateErrorText, exceptionMessage, StringComparison.Ordinal);
+        Assert.Contains("云端请求未完成", responseMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain(privateErrorText, responseMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("73142", responseMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("private-correlation-id", responseMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task PermissionFailureIsPersistedForRetryAndMapsToTheSameUserMessage()
     {
         var store = new LocalNoteStore(_root);

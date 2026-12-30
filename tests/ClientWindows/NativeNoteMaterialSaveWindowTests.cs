@@ -338,22 +338,14 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
                         CardTexts(window, photo.MaterialId),
                         StringComparison.Ordinal);
                     Assert.Contains(
-                        "材料已保存为新的固定版本",
+                        "材料已保存",
                         SaveStateText(window),
                         StringComparison.Ordinal);
-                    var versionLabels = VersionLabels(window);
-                    Assert.Contains(
-                        versionLabels,
-                        label => label.StartsWith(
-                                MaterialSavedAt.ToLocalTime().ToString("MM-dd HH:mm"),
-                                StringComparison.Ordinal)
-                            && label.Contains("· 材料 ·", StringComparison.Ordinal));
-                    Assert.Contains(
-                        versionLabels,
-                        label => label.StartsWith(
-                                MaterialSavedAt.ToLocalTime().ToString("MM-dd HH:mm"),
-                                StringComparison.Ordinal)
-                            && label.Contains("· 正文保存 ·", StringComparison.Ordinal));
+                    Assert.Null(window.FindName("VersionsBox"));
+                    Assert.DoesNotContain(
+                        saved.CurrentVersionId.ToString("N")[..8],
+                        MaterialsText(window),
+                        StringComparison.Ordinal);
 
                     // 磁盘读回：note.json 的两个时钟与正文、标记。
                     noteJson = await File.ReadAllTextAsync(notePath);
@@ -834,16 +826,6 @@ public sealed class NativeNoteMaterialSaveWindowTests(WpfApplicationFixture wpf,
 
     private static string SaveStateText(Window window)
         => Assert.IsType<TextBlock>(window.FindName("SaveStateText")).Text;
-
-    private static IReadOnlyList<string> VersionLabels(Window window)
-    {
-        var box = Assert.IsType<ComboBox>(window.FindName("VersionsBox"));
-        return box.Items.Cast<object>()
-            .Select(item => item.GetType()
-                .GetProperty("Label", BindingFlags.Instance | BindingFlags.Public)!
-                .GetValue(item) as string ?? string.Empty)
-            .ToArray();
-    }
 
     private static string CardTexts(Window window, Guid materialId)
     {

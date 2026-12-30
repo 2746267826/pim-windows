@@ -908,10 +908,7 @@ public partial class NativeNotesWindow
 
     private static string DescribeOrganizationException(Exception exception)
     {
-        var message = CloudNoteErrorMessage.Describe(exception);
-        return exception is NoteApiResponseException { CorrelationId: { Length: > 0 } correlationId }
-            ? $"{message} · 关联编号 {correlationId}"
-            : message;
+        return CloudNoteErrorMessage.Describe(exception);
     }
 
     private async Task<bool> RunOrganizationMutationAsync(
@@ -950,6 +947,11 @@ public partial class NativeNotesWindow
             if (IsOrganizationRequestCurrent(request.Generation) && !_closed)
             {
                 Services.Logger.Error($"笔记组织操作失败：{operation}", exception);
+                CloudDiagnosticsText.Text = exception is NoteApiResponseException
+                    { CorrelationId: { Length: > 0 } correlationId }
+                    ? $"组织操作关联编号：{correlationId}"
+                    : string.Empty;
+                UpdateRoleRestrictedVisibility();
                 SetOrganizationStatus($"{operation}失败：{DescribeOrganizationException(exception)}", isError: true);
             }
 

@@ -582,11 +582,16 @@
                                         <StackPanel Margin="2,5">
                                             <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
                                                        TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding VersionText}" ToolTip="{Binding VersionId}"
+                                            <TextBlock Text="{Binding VersionText}"
                                                        FontSize="11" TextWrapping="Wrap" />
                                             <TextBlock Text="{Binding Status}" FontSize="11" />
                                             <TextBlock Text="{Binding ErrorText}" FontSize="11" TextWrapping="Wrap"
                                                        Foreground="{StaticResource PimDangerBrush}" />
+                                            <Expander Header="查看诊断"
+                                                      Visibility="{Binding DiagnosticVisibility}">
+                                                <TextBlock Text="{Binding DiagnosticText}" FontSize="11"
+                                                           TextWrapping="Wrap" />
+                                            </Expander>
                                         </StackPanel>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
@@ -630,7 +635,7 @@
                         <Button x:Name="LibraryToggleButton" Content="笔记列表"
                                 Style="{StaticResource PimSecondaryButton}" Height="36"
                                 Margin="0,0,8,0" Click="OnToggleLibrary" />
-                        <Button x:Name="CloudPanelToggleButton" Content="版本与云端"
+                        <Button x:Name="CloudPanelToggleButton" Content="同步与处理"
                                 Style="{StaticResource PimSecondaryButton}" Height="36"
                                 Margin="0,0,8,0" IsEnabled="False"
                                 Click="OnToggleCloudPanel" />
@@ -718,7 +723,7 @@
                                     <Button x:Name="ImportPackageButton" Content="导入笔记包"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Click="OnImportPackage" />
-                                    <Button x:Name="ExportButton" Content="导出固定版本"
+                                    <Button x:Name="ExportButton" Content="导出笔记包"
                                             Style="{StaticResource PimSecondaryButton}"
                                             Margin="0,0,6,6" Click="OnExport" />
                                 </WrapPanel>
@@ -757,7 +762,7 @@
                                                        Foreground="{StaticResource PimActivityBrush}"
                                                        Margin="0,0,0,8"
                                                        Visibility="Collapsed" />
-                                            <TextBlock Text="总结与标签来自服务器当前固定版本；标题仍在上方可直接编辑。"
+                                            <TextBlock Text="总结与标签来自服务器当前内容；标题仍在上方可直接编辑。"
                                                        FontSize="12"
                                                        Foreground="{StaticResource PimMutedTextBrush}"
                                                        TextWrapping="Wrap"
@@ -789,7 +794,7 @@
                                     </TabItem>
                                     <TabItem Header="概览">
                                         <StackPanel Margin="0,8,0,0">
-                                            <TextBlock Text="概览来自服务器当前固定版本；本机没有该内容时会明确显示。"
+                                            <TextBlock Text="概览来自服务器当前内容；本机没有该内容时会明确显示。"
                                                        FontSize="12"
                                                        Foreground="{StaticResource PimMutedTextBrush}"
                                                        TextWrapping="Wrap"
@@ -875,7 +880,7 @@
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
                                             <TextBlock x:Name="MaterialsText"
-                                                       Text="固定材料版本 · 尚无材料"
+                                                       Text="材料 · 尚无材料"
                                                        Foreground="{StaticResource PimMutedTextBrush}"
                                                        TextWrapping="Wrap" VerticalAlignment="Center" />
                                             <StackPanel Grid.Column="1" Orientation="Horizontal"
@@ -888,7 +893,7 @@
                                                         Content="删除所选手写"
                                                         Style="{StaticResource PimSecondaryButton}"
                                                         Margin="6,0,0,0" IsEnabled="False"
-                                                        ToolTip="选择手写预览（.png）后，删除它和唯一配对的笔迹源；不会删除照片、录音或历史版本"
+                                                       ToolTip="选择手写预览（.png）后，删除它和唯一配对的笔迹源；不会删除照片、录音或其他材料"
                                                         Click="OnDeleteHandwriting" />
                                             </StackPanel>
                                         </Grid>
@@ -1099,56 +1104,67 @@
                                 <Button DockPanel.Dock="Right" Content="收起"
                                         Style="{StaticResource PimSecondaryButton}"
                                         Padding="9,4" Click="OnToggleCloudPanel" />
-                                <TextBlock Text="版本与云端" FontSize="18" FontWeight="SemiBold"
+                                <TextBlock Text="同步与处理" FontSize="18" FontWeight="SemiBold"
                                            VerticalAlignment="Center"
                                            Foreground="{StaticResource PimTextBrush}" />
                             </DockPanel>
                             <ScrollViewer VerticalScrollBarVisibility="Auto"
                                           HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel>
-                                    <TextBlock Text="本机固定版本" FontWeight="SemiBold"
-                                               Foreground="{StaticResource PimTextBrush}" />
-                                    <ComboBox x:Name="VersionsBox" Margin="0,7,0,7"
-                                              DisplayMemberPath="Label"
-                                              ToolTip="选择要查看或恢复的固定版本" />
-                                    <Button Content="恢复所选版本"
-                                            Style="{StaticResource PimSecondaryButton}"
-                                            HorizontalAlignment="Left"
-                                            Click="OnRestoreVersion" />
-
-                                    <Border BorderBrush="{StaticResource PimBorderBrush}"
-                                            BorderThickness="0,1,0,0" Margin="0,14,0,12" />
-
-                                    <TextBlock Text="云端固定版本与结果" FontSize="18"
+                                    <TextBlock Text="云端同步" FontSize="18"
                                                FontWeight="SemiBold"
                                                Foreground="{StaticResource PimTextBrush}" />
                                     <TextBlock x:Name="CloudStatusText" Margin="0,5,0,10"
-                                               Text="登录后可上传固定版本并读取云端结果。"
+                                               Text="登录后可上传当前内容并读取云端结果。"
                                                TextWrapping="Wrap" FontSize="12"
                                                Foreground="{StaticResource PimMutedTextBrush}" />
                                     <WrapPanel Margin="0,0,0,8">
-                                        <Button Content="上传当前版本"
+                                        <Button Content="上传当前内容"
                                                 Style="{StaticResource PimPrimaryButton}"
                                                 Margin="0,0,6,6" Click="OnUploadCloudVersion" />
                                         <Button Content="刷新云端"
                                                 Style="{StaticResource PimSecondaryButton}"
                                                 Margin="0,0,6,6" Click="OnRefreshCloud" />
-                                        <Button Content="服务器目录"
+                                        <Button x:Name="ServerDirectoryButton" Content="服务器目录"
                                                 Style="{StaticResource PimSecondaryButton}"
-                                                Margin="0,0,6,6" Click="OnOpenCloudSources" />
+                                                Margin="0,0,6,6" Visibility="Collapsed"
+                                                Click="OnOpenCloudSources" />
                                     </WrapPanel>
-                                    <TextBlock Text="服务器固定材料版本"
-                                               Foreground="{StaticResource PimMutedTextBrush}"
-                                               FontSize="12" Margin="0,0,0,4" />
-                                    <ListBox x:Name="CloudVersionsList" Height="150"
-                                             BorderBrush="{StaticResource PimBorderBrush}"
-                                             DisplayMemberPath="Label"
-                                             SelectionChanged="OnCloudVersionSelected" />
-                                    <Button x:Name="PromoteCloudVersionButton"
-                                            Content="设为云端当前版本"
-                                            Style="{StaticResource PimSecondaryButton}"
-                                            Margin="0,8,0,6"
-                                            Click="OnPromoteCloudVersion" />
+                                    <Border x:Name="ConflictChoicePanel"
+                                            Background="{StaticResource PimSurfaceBrush}"
+                                            BorderBrush="{StaticResource PimBorderBrush}"
+                                            BorderThickness="1" CornerRadius="8"
+                                            Padding="10" Margin="0,0,0,10"
+                                            Visibility="Collapsed">
+                                        <StackPanel>
+                                            <TextBlock x:Name="ConflictSummaryText"
+                                                       TextWrapping="Wrap"
+                                                       Foreground="{StaticResource PimTextBrush}" />
+                                            <WrapPanel Margin="0,8,0,0">
+                                                <Button x:Name="UseServerContentButton"
+                                                        Content="采用服务器当前内容"
+                                                        Style="{StaticResource PimSecondaryButton}"
+                                                        Margin="0,0,6,6"
+                                                        Click="OnUseServerContent" />
+                                                <Button x:Name="KeepDeviceChangesButton"
+                                                        Content="保留此设备的改动"
+                                                        Style="{StaticResource PimPrimaryButton}"
+                                                        Margin="0,0,6,6"
+                                                        Click="OnKeepDeviceChanges" />
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+                                    <Expander x:Name="CloudDiagnosticsExpander"
+                                              Header="查看诊断" Margin="0,0,0,10"
+                                              Visibility="Collapsed">
+                                        <TextBox x:Name="CloudDiagnosticsText"
+                                                 IsReadOnly="True" TextWrapping="Wrap"
+                                                 AcceptsReturn="True" MaxHeight="140"
+                                                 VerticalScrollBarVisibility="Auto"
+                                                 FontFamily="Consolas, Microsoft YaHei UI"
+                                                 FontSize="11" Padding="8"
+                                                 BorderBrush="{StaticResource PimBorderBrush}" />
+                                    </Expander>
                                     <Button x:Name="ReconcileCleanupButton"
                                             Content="核对并重试清理"
                                             Style="{StaticResource PimSecondaryButton}"
@@ -1197,7 +1213,7 @@
                                         </StackPanel>
                                     </Border>
                                     <DockPanel Margin="0,4,0,0">
-                                        <TextBlock DockPanel.Dock="Left" Text="云端记录与分析"
+                                        <TextBlock DockPanel.Dock="Left" Text="最新整理结果"
                                                    Foreground="{StaticResource PimTextBrush}"
                                                    FontWeight="SemiBold" />
                                         <Button DockPanel.Dock="Right" Content="刷新结果"
@@ -1205,21 +1221,12 @@
                                                 Padding="9,3"
                                                 Click="OnRefreshCloudResults" />
                                     </DockPanel>
-                                    <ListBox x:Name="CloudArtifactsList" Height="130"
-                                             Margin="0,6,0,8"
-                                             BorderBrush="{StaticResource PimBorderBrush}"
-                                             DisplayMemberPath="Label"
-                                             SelectionChanged="OnCloudArtifactSelected" />
                                     <WrapPanel Margin="0,0,0,6">
                                         <Button Content="保存人工修订"
                                                 Style="{StaticResource PimSecondaryButton}"
                                                 Margin="0,0,6,6"
                                                 Click="OnSaveCloudRevision" />
-                                        <Button Content="设为结果当前版本"
-                                                Style="{StaticResource PimSecondaryButton}"
-                                                Margin="0,0,6,6"
-                                                Click="OnSelectCloudResultVersion" />
-                                        <Button Content="从此版本提取任务与日程建议"
+                                        <Button Content="从当前结果提取任务与日程建议"
                                                 Style="{StaticResource PimPrimaryButton}"
                                                 Margin="0,0,6,6"
                                                 Click="OnOpenTaskSuggestions" />
@@ -1231,9 +1238,9 @@
                                              FontSize="13" Padding="10"
                                              BorderBrush="{StaticResource PimBorderBrush}"
                                              TextChanged="OnCloudResultEdited"
-                                             Text="云端结果会显示在这里。只读预览不会启动新的 ASR 或模型任务。" />
+                                             Text="最新云端结果会显示在这里。只读预览不会启动新的 ASR 或模型任务。" />
                                     <TextBlock x:Name="CloudResultStateText"
-                                               Margin="0,6,0,0" Text="未选择结果版本"
+                                               Margin="0,6,0,0" Text="未选择结果"
                                                TextWrapping="Wrap" FontSize="12"
                                                Foreground="{StaticResource PimMutedTextBrush}" />
                                 </StackPanel>
