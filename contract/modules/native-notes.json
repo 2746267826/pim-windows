@@ -1396,6 +1396,100 @@
         ],
         "type": "object"
       },
+      "NoteAsrDestinationDto": {
+        "additionalProperties": false,
+        "properties": {
+          "backgroundProcessingAvailable": {
+            "type": "boolean"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "languages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "model": {
+            "type": "string"
+          },
+          "modelId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "modelRevision": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "presetId": {
+            "type": "string"
+          },
+          "presetVersion": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "backgroundProcessingAvailable",
+          "displayName",
+          "endpoint",
+          "languages",
+          "model",
+          "modelId",
+          "modelRevision",
+          "presetId",
+          "presetVersion"
+        ],
+        "type": "object"
+      },
+      "NoteAsrDestinationsDto": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NoteAsrDestinationDto"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "NoteAsrDestinationsDtoApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "#/components/schemas/NoteAsrDestinationsDto"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
       "NoteAsrExecutionDto": {
         "additionalProperties": false,
         "properties": {
@@ -1771,6 +1865,100 @@
           "passed",
           "reasons",
           "sampledAt"
+        ],
+        "type": "object"
+      },
+      "NoteAsrRouteConfigDto": {
+        "additionalProperties": false,
+        "properties": {
+          "cloudConfigured": {
+            "type": "boolean"
+          },
+          "cloudModelId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "consentVersion": {
+            "type": "string"
+          },
+          "defaultRoute": {
+            "type": "string"
+          },
+          "effectiveCloudModelId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "effectiveCloudModelName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "effectiveCloudRoute": {
+            "nullable": true,
+            "type": "string"
+          },
+          "globalCloudModelId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "globalCloudModelName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "globalCloudRoute": {
+            "nullable": true,
+            "type": "string"
+          },
+          "localModelId": {
+            "nullable": true,
+            "type": "string"
+          },
+          "localModelRevision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "revision": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cloudConfigured",
+          "consentVersion",
+          "defaultRoute",
+          "revision",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "NoteAsrRouteConfigDtoApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "#/components/schemas/NoteAsrRouteConfigDto"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
         ],
         "type": "object"
       },
@@ -2754,6 +2942,80 @@
           "expectedUserId",
           "operationId",
           "sessionId"
+        ],
+        "type": "object"
+      },
+      "NoteAsrTranscriptHistoryDto": {
+        "additionalProperties": false,
+        "properties": {
+          "canRedo": {
+            "type": "boolean"
+          },
+          "canUndo": {
+            "type": "boolean"
+          },
+          "confirmedOperationId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "revision": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "canRedo",
+          "canUndo",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "NoteAsrTranscriptHistoryDtoApiResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "#/components/schemas/NoteAsrTranscriptHistoryDto"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "NoteAsrTranscriptHistoryOperationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedHistoryRevision": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "expectedUserId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "operationId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedHistoryRevision",
+          "expectedUserId",
+          "operationId"
         ],
         "type": "object"
       },
@@ -5568,6 +5830,39 @@
   },
   "openapi": "3.0.1",
   "paths": {
+    "/api/v1/native-notes/asr-routing/config": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteAsrRouteConfigDtoApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "426": {
+            "$ref": "../shared.json#/components/responses/PimHttpsRequired"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Native note ASR routing"
+        ]
+      }
+    },
     "/api/v1/native-notes/asr-routing/leases/claim": {
       "post": {
         "requestBody": {
@@ -6133,6 +6428,39 @@
           },
           "413": {
             "description": "Content Too Large"
+          },
+          "426": {
+            "$ref": "../shared.json#/components/responses/PimHttpsRequired"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Native note ASR"
+        ]
+      }
+    },
+    "/api/v1/native-notes/asr-tasks/destinations": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteAsrDestinationsDtoApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
           },
           "426": {
             "$ref": "../shared.json#/components/responses/PimHttpsRequired"
@@ -7014,6 +7342,179 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NoteAsrTaskDtoApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "426": {
+            "$ref": "../shared.json#/components/responses/PimHttpsRequired"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Native note ASR"
+        ]
+      }
+    },
+    "/api/v1/native-notes/asr-tasks/{taskId}/transcript-history": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "taskId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteAsrTranscriptHistoryDtoApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "426": {
+            "$ref": "../shared.json#/components/responses/PimHttpsRequired"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Native note ASR"
+        ]
+      }
+    },
+    "/api/v1/native-notes/asr-tasks/{taskId}/transcript-history/redo": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "taskId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoteAsrTranscriptHistoryOperationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteAsrTranscriptHistoryDtoApiResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "426": {
+            "$ref": "../shared.json#/components/responses/PimHttpsRequired"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "tags": [
+          "Native note ASR"
+        ]
+      }
+    },
+    "/api/v1/native-notes/asr-tasks/{taskId}/transcript-history/undo": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "taskId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoteAsrTranscriptHistoryOperationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteAsrTranscriptHistoryDtoApiResponse"
                 }
               }
             },

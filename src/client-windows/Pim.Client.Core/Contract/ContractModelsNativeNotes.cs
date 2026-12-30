@@ -944,6 +944,66 @@ public sealed class NoteAsrClaimDtoApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
+/// <summary>OpenAPI schema NoteAsrDestinationDto (response).</summary>
+public sealed class NoteAsrDestinationDto
+{
+    /// <summary>契约字段 <c>backgroundProcessingAvailable</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("backgroundProcessingAvailable")]
+    public required bool BackgroundProcessingAvailable { get; set; }
+    /// <summary>契约字段 <c>displayName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("displayName")]
+    public required string DisplayName { get; set; }
+    /// <summary>契约字段 <c>endpoint</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("endpoint")]
+    public required string Endpoint { get; set; }
+    /// <summary>契约字段 <c>languages</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("languages")]
+    public required System.Collections.Generic.List<string> Languages { get; set; }
+    /// <summary>契约字段 <c>model</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("model")]
+    public required string Model { get; set; }
+    /// <summary>契约字段 <c>modelId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("modelId")]
+    public required string ModelId { get; set; }
+    /// <summary>契约字段 <c>modelRevision</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("modelRevision")]
+    public required string ModelRevision { get; set; }
+    /// <summary>契约字段 <c>presetId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("presetId")]
+    public required string PresetId { get; set; }
+    /// <summary>契约字段 <c>presetVersion</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("presetVersion")]
+    public required string PresetVersion { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrDestinationsDto (response).</summary>
+public sealed class NoteAsrDestinationsDto
+{
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NoteAsrDestinationDto> Items { get; set; }
+    /// <summary>契约字段 <c>total</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("total")]
+    public required int Total { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrDestinationsDtoApiResponse (response).</summary>
+public sealed class NoteAsrDestinationsDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NoteAsrDestinationsDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
 /// <summary>OpenAPI schema NoteAsrExecutionDto (response).</summary>
 public sealed class NoteAsrExecutionDto
 {
@@ -1189,6 +1249,70 @@ public sealed class NoteAsrResourceGateDecision
     /// <summary>契约字段 <c>sampledAt</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sampledAt")]
     public required System.DateTimeOffset SampledAt { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrRouteConfigDto (response).</summary>
+public sealed class NoteAsrRouteConfigDto
+{
+    /// <summary>契约字段 <c>cloudConfigured</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("cloudConfigured")]
+    public required bool CloudConfigured { get; set; }
+    /// <summary>契约字段 <c>cloudModelId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("cloudModelId")]
+    public string? CloudModelId { get; set; }
+    /// <summary>契约字段 <c>consentVersion</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("consentVersion")]
+    public required string ConsentVersion { get; set; }
+    /// <summary>契约字段 <c>defaultRoute</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("defaultRoute")]
+    public required string DefaultRoute { get; set; }
+    /// <summary>契约字段 <c>effectiveCloudModelId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("effectiveCloudModelId")]
+    public string? EffectiveCloudModelId { get; set; }
+    /// <summary>契约字段 <c>effectiveCloudModelName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("effectiveCloudModelName")]
+    public string? EffectiveCloudModelName { get; set; }
+    /// <summary>契约字段 <c>effectiveCloudRoute</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("effectiveCloudRoute")]
+    public string? EffectiveCloudRoute { get; set; }
+    /// <summary>契约字段 <c>globalCloudModelId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("globalCloudModelId")]
+    public string? GlobalCloudModelId { get; set; }
+    /// <summary>契约字段 <c>globalCloudModelName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("globalCloudModelName")]
+    public string? GlobalCloudModelName { get; set; }
+    /// <summary>契约字段 <c>globalCloudRoute</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("globalCloudRoute")]
+    public string? GlobalCloudRoute { get; set; }
+    /// <summary>契约字段 <c>localModelId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("localModelId")]
+    public string? LocalModelId { get; set; }
+    /// <summary>契约字段 <c>localModelRevision</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("localModelRevision")]
+    public string? LocalModelRevision { get; set; }
+    /// <summary>契约字段 <c>revision</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("revision")]
+    public required string Revision { get; set; }
+    /// <summary>契约字段 <c>updatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("updatedAt")]
+    public required System.DateTimeOffset UpdatedAt { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrRouteConfigDtoApiResponse (response).</summary>
+public sealed class NoteAsrRouteConfigDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NoteAsrRouteConfigDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
 }
 
 /// <summary>OpenAPI schema NoteAsrRouteConsent (request).</summary>
@@ -1834,6 +1958,54 @@ public sealed class NoteAsrTranscriptEditSessionRequest
     /// <summary>契约字段 <c>sessionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sessionId")]
     public required string SessionId { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrTranscriptHistoryDto (response).</summary>
+public sealed class NoteAsrTranscriptHistoryDto
+{
+    /// <summary>契约字段 <c>canRedo</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("canRedo")]
+    public required bool CanRedo { get; set; }
+    /// <summary>契约字段 <c>canUndo</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("canUndo")]
+    public required bool CanUndo { get; set; }
+    /// <summary>契约字段 <c>confirmedOperationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("confirmedOperationId")]
+    public string? ConfirmedOperationId { get; set; }
+    /// <summary>契约字段 <c>revision</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("revision")]
+    public required string Revision { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrTranscriptHistoryDtoApiResponse (response).</summary>
+public sealed class NoteAsrTranscriptHistoryDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NoteAsrTranscriptHistoryDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrTranscriptHistoryOperationRequest (request).</summary>
+public sealed class NoteAsrTranscriptHistoryOperationRequest
+{
+    /// <summary>契约字段 <c>expectedHistoryRevision</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedHistoryRevision")]
+    public required string ExpectedHistoryRevision { get; set; }
+    /// <summary>契约字段 <c>expectedUserId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedUserId")]
+    public required string ExpectedUserId { get; set; }
+    /// <summary>契约字段 <c>operationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("operationId")]
+    public required string OperationId { get; set; }
 }
 
 /// <summary>OpenAPI schema NoteAsrTranscriptSentenceDto (response).</summary>

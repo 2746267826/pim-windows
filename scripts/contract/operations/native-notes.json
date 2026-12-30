@@ -1,6 +1,11 @@
 {
   "operations": [
     {
+      "apiClient": "GetNoteAsrRouteConfigAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/asr-routing/config"
+    },
+    {
       "apiClient": "ClaimNativeAsrLeaseAsync",
       "method": "POST",
       "path": "/api/v1/native-notes/asr-routing/leases/claim"
@@ -44,6 +49,11 @@
       "apiClient": "StartNoteAsrTaskAsync",
       "method": "POST",
       "path": "/api/v1/native-notes/asr-tasks"
+    },
+    {
+      "apiClient": "GetNoteAsrDestinationsAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/asr-tasks/destinations"
     },
     {
       "apiClient": "GetNoteAsrSourcesAsync",
@@ -109,6 +119,21 @@
       "apiClient": "SaveNoteAsrSegmentTranscriptResultAsync",
       "method": "POST",
       "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-result"
+    },
+    {
+      "apiClient": "GetNoteAsrTranscriptHistoryAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/transcript-history"
+    },
+    {
+      "apiClient": "RedoNoteAsrTranscriptHistoryAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/transcript-history/redo"
+    },
+    {
+      "apiClient": "UndoNoteAsrTranscriptHistoryAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/transcript-history/undo"
     },
     {
       "apiClient": "GetNoteDerivedArtifactsAsync",

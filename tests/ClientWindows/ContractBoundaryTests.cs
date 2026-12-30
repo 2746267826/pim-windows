@@ -1474,6 +1474,8 @@ public class ContractBoundaryBehaviorTests
                 "55555555-5555-5555-5555-555555555555",
                 (NoteAsrAckRequest)req!),
             ExpectedPath: "/api/v1/native-notes/asr-routing/leases/55555555-5555-5555-5555-555555555555/ack"),
+        new("GET", "/api/v1/native-notes/asr-routing/config", null,
+            (api, _) => api.GetNoteAsrRouteConfigAsync()),
         new("POST", "/api/v1/native-notes/versions",
             new BeginNoteMaterialUploadRequest
             {
@@ -1540,6 +1542,8 @@ public class ContractBoundaryBehaviorTests
         new("GET", "/api/v1/native-notes/asr-tasks/sources", null,
             (api, _) => api.GetNoteAsrSourcesAsync(),
             ExpectedQuery: "?offset=0&limit=20"),
+        new("GET", "/api/v1/native-notes/asr-tasks/destinations", null,
+            (api, _) => api.GetNoteAsrDestinationsAsync()),
         new("POST", "/api/v1/native-notes/asr-tasks",
             new StartNoteAsrRequest
             {
@@ -1559,6 +1563,32 @@ public class ContractBoundaryBehaviorTests
                 Guid.Parse("44444444-4444-4444-4444-444444444444")),
             ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments",
             ExpectedQuery: "?offset=0&limit=10"),
+        new("GET", "/api/v1/native-notes/asr-tasks/{taskId}/transcript-history", null,
+            (api, _) => api.GetNoteAsrTranscriptHistoryAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444")),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/transcript-history"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/transcript-history/undo",
+            new NoteAsrTranscriptHistoryOperationRequest
+            {
+                ExpectedHistoryRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                OperationId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            },
+            (api, req) => api.UndoNoteAsrTranscriptHistoryAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                (NoteAsrTranscriptHistoryOperationRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/transcript-history/undo"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/transcript-history/redo",
+            new NoteAsrTranscriptHistoryOperationRequest
+            {
+                ExpectedHistoryRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                OperationId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            },
+            (api, req) => api.RedoNoteAsrTranscriptHistoryAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                (NoteAsrTranscriptHistoryOperationRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/transcript-history/redo"),
         new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/retry",
             new RetryNoteAsrRequest
             {

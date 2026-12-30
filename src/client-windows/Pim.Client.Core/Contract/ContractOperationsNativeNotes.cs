@@ -3,6 +3,14 @@ namespace Pim.Client.Core.Contract;
 
 public sealed partial class ContractOperation
 {
+    public static readonly ContractOperation GetNoteAsrRouteConfig =
+        new(ContractRequests.GetNoteAsrRouteConfig.Method, ContractRequests.GetNoteAsrRouteConfig.Path, "native-notes/asr-routing/config",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation ClaimNativeAsrLease =
         new(ContractRequests.ClaimNativeAsrLease.Method, ContractRequests.ClaimNativeAsrLease.Path, "native-notes/asr-routing/leases/claim",
             new ContractHeader[] {  },
@@ -73,6 +81,14 @@ public sealed partial class ContractOperation
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
             "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNoteAsrDestinations =
+        new(ContractRequests.GetNoteAsrDestinations.Method, ContractRequests.GetNoteAsrDestinations.Path, "native-notes/asr-tasks/destinations",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
             new string[] { "application/json" },
             new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteAsrSources =
@@ -174,6 +190,30 @@ public sealed partial class ContractOperation
     public static readonly ContractOperation SaveNoteAsrSegmentTranscriptResult =
         new(ContractRequests.SaveNoteAsrSegmentTranscriptResult.Method, ContractRequests.SaveNoteAsrSegmentTranscriptResult.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-result",
             new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNoteAsrTranscriptHistory =
+        new(ContractRequests.GetNoteAsrTranscriptHistory.Method, ContractRequests.GetNoteAsrTranscriptHistory.Path, "native-notes/asr-tasks/{taskId}/transcript-history",
+            new ContractHeader[] { new("taskId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RedoNoteAsrTranscriptHistory =
+        new(ContractRequests.RedoNoteAsrTranscriptHistory.Method, ContractRequests.RedoNoteAsrTranscriptHistory.Path, "native-notes/asr-tasks/{taskId}/transcript-history/redo",
+            new ContractHeader[] { new("taskId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation UndoNoteAsrTranscriptHistory =
+        new(ContractRequests.UndoNoteAsrTranscriptHistory.Method, ContractRequests.UndoNoteAsrTranscriptHistory.Path, "native-notes/asr-tasks/{taskId}/transcript-history/undo",
+            new ContractHeader[] { new("taskId", "uuid") },
             new ContractQueryParameter[] {  },
             new ContractHeader[] {  },
             "application/json",

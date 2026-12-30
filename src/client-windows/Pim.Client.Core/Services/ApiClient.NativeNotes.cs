@@ -354,6 +354,24 @@ public partial class ApiClient
                 ("limit", limit.ToString(CultureInfo.InvariantCulture)),
             ]);
 
+    /// <summary><c>GET /api/v1/native-notes/asr-tasks/destinations</c>。</summary>
+    public Task<NoteAsrDestinationsDtoApiResponse?> GetNoteAsrDestinationsAsync(
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrDestinationsDtoApiResponse>(
+            ContractOperation.GetNoteAsrDestinations,
+            null,
+            null,
+            ct);
+
+    /// <summary><c>GET /api/v1/native-notes/asr-routing/config</c>。</summary>
+    public Task<NoteAsrRouteConfigDtoApiResponse?> GetNoteAsrRouteConfigAsync(
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrRouteConfigDtoApiResponse>(
+            ContractOperation.GetNoteAsrRouteConfig,
+            null,
+            null,
+            ct);
+
     /// <summary><c>POST /api/v1/native-notes/asr-tasks</c>。</summary>
     public Task<NoteAsrTaskDtoApiResponse?> StartNoteAsrTaskAsync(
         StartNoteAsrRequest request,
@@ -380,6 +398,38 @@ public partial class ApiClient
             ContractOperation.GetNoteAsrTask,
             [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
             null,
+            ct);
+
+    /// <summary><c>GET /api/v1/native-notes/asr-tasks/{taskId}/transcript-history</c>。</summary>
+    public Task<NoteAsrTranscriptHistoryDtoApiResponse?> GetNoteAsrTranscriptHistoryAsync(
+        Guid taskId,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTranscriptHistoryDtoApiResponse>(
+            ContractOperation.GetNoteAsrTranscriptHistory,
+            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
+            null,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/transcript-history/undo</c>。</summary>
+    public Task<NoteAsrTranscriptHistoryDtoApiResponse?> UndoNoteAsrTranscriptHistoryAsync(
+        Guid taskId,
+        NoteAsrTranscriptHistoryOperationRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTranscriptHistoryDtoApiResponse>(
+            ContractOperation.UndoNoteAsrTranscriptHistory,
+            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
+            request,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/transcript-history/redo</c>。</summary>
+    public Task<NoteAsrTranscriptHistoryDtoApiResponse?> RedoNoteAsrTranscriptHistoryAsync(
+        Guid taskId,
+        NoteAsrTranscriptHistoryOperationRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTranscriptHistoryDtoApiResponse>(
+            ContractOperation.RedoNoteAsrTranscriptHistory,
+            [("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D"))],
+            request,
             ct);
 
     /// <summary><c>GET /api/v1/native-notes/asr-tasks/{taskId}/segments</c>。</summary>
