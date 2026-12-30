@@ -1521,6 +1521,208 @@ public sealed partial class LocalNoteStore
         }
     }
 
+    internal async Task<LocalNoteAutomaticUploadAuthorization?> LoadAutomaticUploadAuthorizationAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var path = AutomaticUploadAuthorizationPathLocked();
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            try
+            {
+                var authorization = await ReadJsonAsync<LocalNoteAutomaticUploadAuthorization>(
+                    path,
+                    cancellationToken);
+                if (authorization is null)
+                {
+                    throw new JsonException("自动上传授权文件为空。");
+                }
+
+                ValidateAutomaticUploadAuthorization(authorization);
+                return authorization;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or LocalNoteStoreException)
+            {
+                throw new LocalNoteStoreException("本机自动上传授权数据损坏；没有静默覆盖。", ex);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async Task SaveAutomaticUploadAuthorizationAsync(
+        LocalNoteAutomaticUploadAuthorization authorization,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAutomaticUploadAuthorization(authorization);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            await AtomicWriteJsonAsync(
+                AutomaticUploadAuthorizationPathLocked(),
+                authorization,
+                cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async Task<LocalNoteAutomaticUploadTask> AddAutomaticUploadTaskAsync(
+        LocalNoteAutomaticUploadTask task,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAutomaticUploadTask(task);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var tasks = await ReadAutomaticUploadTasksLockedAsync(cancellationToken);
+            var existing = tasks.SingleOrDefault(item =>
+                item.ServerUrl == task.ServerUrl
+                && item.AccountId == task.AccountId
+                && item.NoteId == task.NoteId
+                && item.VersionId == task.VersionId);
+            if (existing is not null)
+            {
+                return existing;
+            }
+            if (tasks.Any(item => item.TaskId == task.TaskId))
+            {
+                throw new LocalNoteStoreException("自动上传任务标识已被其他任务占用。");
+            }
+
+            tasks.Add(task);
+            await WriteAutomaticUploadTasksLockedAsync(tasks, cancellationToken);
+            return task;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async Task<IReadOnlyList<LocalNoteAutomaticUploadTask>> ListAutomaticUploadTasksAsync(
+        string serverUrl,
+        string accountId,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var tasks = await ReadAutomaticUploadTasksLockedAsync(cancellationToken);
+            return tasks
+                .Where(task => task.ServerUrl == serverUrl && task.AccountId == accountId)
+                .OrderBy(task => task.CreatedAt)
+                .ThenBy(task => task.TaskId)
+                .ToArray();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async Task<bool> SaveAutomaticUploadTaskIfUnchangedAsync(
+        LocalNoteAutomaticUploadTask task,
+        LocalNoteAutomaticUploadTask expected,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateAutomaticUploadTask(task);
+        if (task.TaskId != expected.TaskId
+            || task.NoteId != expected.NoteId
+            || task.VersionId != expected.VersionId
+            || task.ServerUrl != expected.ServerUrl
+            || task.AccountId != expected.AccountId)
+        {
+            throw new LocalNoteStoreException("自动上传任务身份不能在状态更新中变化。");
+        }
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var tasks = await ReadAutomaticUploadTasksLockedAsync(cancellationToken);
+            var index = tasks.FindIndex(item => item.TaskId == expected.TaskId);
+            if (index < 0 || tasks[index].UpdatedAt != expected.UpdatedAt
+                || tasks[index].Phase != expected.Phase
+                || tasks[index].VersionId != expected.VersionId)
+            {
+                return false;
+            }
+
+            tasks[index] = task;
+            await WriteAutomaticUploadTasksLockedAsync(tasks, cancellationToken);
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async Task RemoveAutomaticUploadTaskAsync(
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var tasks = await ReadAutomaticUploadTasksLockedAsync(cancellationToken);
+            if (tasks.RemoveAll(task => task.TaskId == taskId) == 0)
+            {
+                return;
+            }
+
+            await WriteAutomaticUploadTasksLockedAsync(tasks, cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async Task RemoveAutomaticUploadTasksForVersionAsync(
+        Guid noteId,
+        Guid versionId,
+        string serverUrl,
+        string accountId,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureDirectoriesLocked();
+            var tasks = await ReadAutomaticUploadTasksLockedAsync(cancellationToken);
+            if (tasks.RemoveAll(task => task.NoteId == noteId && task.VersionId == versionId
+                && task.ServerUrl == serverUrl && task.AccountId == accountId) == 0)
+            {
+                return;
+            }
+
+            await WriteAutomaticUploadTasksLockedAsync(tasks, cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// <summary>
     /// Replaces a binding only when the stored row still belongs to the same
     /// upload attempt. A late failure from an old attempt can never overwrite a
@@ -2540,6 +2742,73 @@ public sealed partial class LocalNoteStore
         var path = Path.Combine(_root, "cloud-bindings.json");
         EnsureUnderRootLocked(path);
         return path;
+    }
+
+    private string AutomaticUploadTasksPathLocked()
+    {
+        var path = Path.Combine(_root, "automatic-upload-queue.json");
+        EnsureUnderRootLocked(path);
+        return path;
+    }
+
+    private string AutomaticUploadAuthorizationPathLocked()
+    {
+        var path = Path.Combine(_root, "automatic-upload-authorization.json");
+        EnsureUnderRootLocked(path);
+        return path;
+    }
+
+    private async Task<List<LocalNoteAutomaticUploadTask>> ReadAutomaticUploadTasksLockedAsync(
+        CancellationToken cancellationToken)
+    {
+        var path = AutomaticUploadTasksPathLocked();
+        if (!File.Exists(path))
+        {
+            return [];
+        }
+
+        try
+        {
+            return await ReadJsonAsync<List<LocalNoteAutomaticUploadTask>>(path, cancellationToken)
+                ?? [];
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or LocalNoteStoreException)
+        {
+            throw new LocalNoteStoreException("本机自动上传队列数据损坏；没有静默覆盖。", ex);
+        }
+    }
+
+    private Task WriteAutomaticUploadTasksLockedAsync(
+        IReadOnlyCollection<LocalNoteAutomaticUploadTask> tasks,
+        CancellationToken cancellationToken)
+        => AtomicWriteJsonAsync(
+            AutomaticUploadTasksPathLocked(),
+            tasks.OrderBy(task => task.CreatedAt).ThenBy(task => task.TaskId).ToArray(),
+            cancellationToken);
+
+    private static void ValidateAutomaticUploadTask(LocalNoteAutomaticUploadTask task)
+    {
+        if (task.TaskId == Guid.Empty
+            || task.NoteId == Guid.Empty
+            || task.VersionId == Guid.Empty
+            || string.IsNullOrWhiteSpace(task.ServerUrl)
+            || string.IsNullOrWhiteSpace(task.AccountId)
+            || string.IsNullOrWhiteSpace(task.Phase)
+            || task.RetryCount < 0)
+        {
+            throw new LocalNoteStoreException("本机自动上传任务数据无效。");
+        }
+    }
+
+    private static void ValidateAutomaticUploadAuthorization(
+        LocalNoteAutomaticUploadAuthorization authorization)
+    {
+        if (string.IsNullOrWhiteSpace(authorization.ServerUrl)
+            || string.IsNullOrWhiteSpace(authorization.AccountId)
+            || authorization.UpdatedAt == default)
+        {
+            throw new LocalNoteStoreException("本机自动上传授权数据无效。");
+        }
     }
 
     private static void ValidateCloudBinding(LocalNoteCloudBinding binding)

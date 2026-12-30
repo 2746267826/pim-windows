@@ -59,13 +59,16 @@ public static class Startup
                 var recording = sp.GetRequiredService<WindowsRecordingService>();
                 return recording.IsRecording && recording.CurrentNoteId == noteId;
             },
-            sp.GetRequiredService<LocalStorageCacheSettingsStore>()));
+            sp.GetRequiredService<LocalStorageCacheSettingsStore>(),
+            message => Logger.Warn(message)));
         services.AddSingleton<NoteTaskSuggestionService>(sp => new NoteTaskSuggestionService(
             sp.GetRequiredService<ApiClient>(),
             sp.GetRequiredService<LocalNoteStore>(),
             () => sp.GetRequiredService<CloudNoteMaterialService>().CurrentAccountScope,
             () => sp.GetRequiredService<CloudNoteMaterialService>().AccountGeneration));
-        services.AddSingleton<WindowsRecordingService>();
+        services.AddSingleton(sp => new WindowsRecordingService(
+            sp.GetRequiredService<LocalNoteStore>(),
+            sp.GetRequiredService<CloudNoteMaterialService>()));
         services.AddSingleton<TrackerLogger>();
         services.AddSingleton<TrackerHistoryStore>();
         services.AddSingleton<RemoteComputerHistoryService>();

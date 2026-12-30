@@ -56,6 +56,14 @@ public sealed record WindowsRecordingResult(
     Guid? RecordingId = null)
 {
     public bool IsBoundToAnotherNote(Guid currentNoteId) => currentNoteId != NoteId;
+
+    public Guid? VersionId { get; init; }
+
+    public bool AutomaticUploadQueued { get; init; }
+
+    public string? AutomaticUploadError { get; init; }
+
+    public bool AutomaticUploadNotAuthorized { get; init; }
 }
 
 public interface IAudioCaptureBackend : IDisposable
@@ -95,6 +103,7 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     private const int MaxRecoveryManifests = 64;
     private const long MaxRecoveryAudioBytes = 1L * 1024 * 1024 * 1024;
     private readonly LocalNoteStore _store;
+    private readonly CloudNoteMaterialService? _cloud;
     private readonly IAudioCaptureBackendFactory _captureFactory;
     private readonly string _recordingsRoot;
     private readonly object _sync = new();
@@ -268,13 +277,37 @@ public sealed class WindowsRecordingService : IAsyncDisposable
     {
     }
 
+    public WindowsRecordingService(LocalNoteStore store, CloudNoteMaterialService cloud)
+        : this(
+            store,
+            new WinMmAudioCaptureFactory(),
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PIM",
+                "Recordings"),
+            useOpus: true,
+            cloud: cloud)
+    {
+    }
+
     internal WindowsRecordingService(
         LocalNoteStore store,
         IAudioCaptureBackendFactory captureFactory,
         string recordingsRoot,
         bool useOpus = false)
+        : this(store, captureFactory, recordingsRoot, useOpus, null)
+    {
+    }
+
+    private WindowsRecordingService(
+        LocalNoteStore store,
+        IAudioCaptureBackendFactory captureFactory,
+        string recordingsRoot,
+        bool useOpus,
+        CloudNoteMaterialService? cloud)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        _cloud = cloud;
         _captureFactory = captureFactory ?? throw new ArgumentNullException(nameof(captureFactory));
         _recordingsRoot = Path.GetFullPath(recordingsRoot);
         _useOpus = useOpus;
@@ -1049,6 +1082,35 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     noteId,
                     recordingId,
                     cancellationToken).ConfigureAwait(false);
+                Guid? uploadVersionId = null;
+                var automaticUploadQueued = false;
+                string? automaticUploadError = null;
+                var shouldQueueAutomaticUpload = false;
+                var hasSealedOgg = segments.Any(segment => string.Equals(
+                        segment.MediaType,
+                        "audio/ogg",
+                        StringComparison.OrdinalIgnoreCase));
+                if (_cloud is not null && _useOpus && hasSealedOgg)
+                {
+                    try
+                    {
+                        shouldQueueAutomaticUpload = await _cloud.IsAutomaticRecordingUploadAuthorizedAsync(
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        automaticUploadError =
+                            $"无法读取自动上传授权，录音固定版本已保留在本机：{CloudNoteErrorMessage.Describe(ex)}";
+                    }
+                    if (shouldQueueAutomaticUpload)
+                    {
+                        note = await CreateSealedRecordingVersionAsync(
+                            note,
+                            recordingId,
+                            cancellationToken).ConfigureAwait(false);
+                        uploadVersionId = note.CurrentVersionId;
+                    }
+                }
                 var aggregate = new WavePcmResult(
                     restoredDataBytes + segments.Sum(segment => segment.Wave.DataBytes),
                     PcmBytesToDuration(
@@ -1070,13 +1132,39 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                     captureFailure is null
                         ? null
                         : "录音文件已保存，但采集设备在停止时报告异常。");
+                if (shouldQueueAutomaticUpload && _cloud is not null && uploadVersionId is { } sealedVersionId)
+                {
+                    try
+                    {
+                        await _cloud.QueueAutomaticRecordingUploadAsync(
+                            noteId,
+                            sealedVersionId,
+                            cancellationToken).ConfigureAwait(false);
+                        automaticUploadQueued = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        automaticUploadError = _cloud.CurrentAccountScope is null
+                            ? "请先登录云端账号；录音固定版本已保留在本机。"
+                            : CloudNoteErrorMessage.Describe(ex);
+                    }
+                }
                 PublishState();
                 result = new WindowsRecordingResult(
                     noteId,
                     sourcePath,
                     aggregate,
                     note,
-                    recordingId);
+                    recordingId)
+                {
+                    VersionId = uploadVersionId,
+                    AutomaticUploadQueued = automaticUploadQueued,
+                    AutomaticUploadError = automaticUploadError,
+                    AutomaticUploadNotAuthorized = _cloud is not null
+                        && _useOpus
+                        && hasSealedOgg
+                        && !shouldQueueAutomaticUpload,
+                };
             }
             catch (Exception ex)
             {
@@ -3489,6 +3577,45 @@ public sealed class WindowsRecordingService : IAsyncDisposable
                 }
             }
         }
+    }
+
+    private async Task<LocalNoteDocument> CreateSealedRecordingVersionAsync(
+        LocalNoteDocument note,
+        Guid recordingId,
+        CancellationToken cancellationToken)
+    {
+        var recordingMaterials = note.Materials
+            .Where(material => material.RecordingId == recordingId
+                && material.Kind is LocalNoteMaterialKind.Recording
+                    or LocalNoteMaterialKind.RecordingSegment)
+            .GroupBy(material => material.RecordingId ?? material.MaterialId)
+            .Select(group => group
+                .OrderBy(material => material.RecordingSegment ?? 1)
+                .ThenBy(material => material.RecordingChunkIndex ?? 1)
+                .First())
+            .Select(material => material.MaterialId)
+            .ToArray();
+        var insertion = NativeNoteDocumentLayout.InsertMarkers(
+            note.Markdown,
+            note.Markdown.Length,
+            note.Materials,
+            recordingMaterials);
+        if (!string.Equals(insertion.Markdown, note.Markdown, StringComparison.Ordinal))
+        {
+            note = await _store.SaveDraftAsync(
+                    note.NoteId,
+                    note.Title,
+                    insertion.Markdown,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return await _store.FinalizeAsync(
+                note.NoteId,
+                note.Title,
+                note.Markdown,
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private void RetainStopFailure(
