@@ -1,12 +1,12 @@
 {
-  "commit": "4b32efbd7cf040d59154b312a254ea5c028743ba",
+  "commit": "7760fbcefb1805e87aef650f9e69cd7a5227c948",
   "schemaVersion": 1,
-  "snapshotSha256": "51864aae4ffa45e673259a984d77cee4ff2c3d66bece804ef7f79be17bb6159c",
+  "snapshotSha256": "63aef76bf0e5b4001b0cee8a799da1bf37201228034ad5be77c0900082b80b62",
   "source": {
-    "bytes": 293100,
-    "commit": "4b32efbd7cf040d59154b312a254ea5c028743ba",
-    "sha256": "a3b347644cb87abc928921973955725f302c351d4bc77c6ae91a02ef143ec1cc",
+    "bytes": 293431,
+    "commit": "7760fbcefb1805e87aef650f9e69cd7a5227c948",
+    "sha256": "4bb33cb5f78d700590b44eb05768b0fdb8c5def8fc8c89745d399af6875fdcbe",
     "sourcePath": "contract/modules/calendar.json",
-    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/4b32efbd7cf040d59154b312a254ea5c028743ba/contract/modules/calendar.json"
+    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/7760fbcefb1805e87aef650f9e69cd7a5227c948/contract/modules/calendar.json"
   }
 }
