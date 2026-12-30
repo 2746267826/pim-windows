@@ -407,6 +407,21 @@
                                 Margin="0,0,0,16"
                                 Click="OnOpenStorageCache"/>
 
+                        <TextBlock Text="数据恢复"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}"
+                                   Margin="0,0,0,6"/>
+                        <TextBlock Text="集中查看笔记、文件、任务和日历的已删除项目，并查看逐项恢复或清理结果。"
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                   FontSize="11"
+                                   Margin="0,0,0,8"/>
+                        <Button Content="打开统一回收站"
+                                Style="{StaticResource PimSecondaryButton}"
+                                HorizontalAlignment="Left"
+                                Margin="0,0,0,16"
+                                Click="OnOpenRecycleBin"/>
+
                         <StackPanel Orientation="Horizontal">
                             <Button Content="查看日志"
                                     Style="{StaticResource PimSecondaryButton}"

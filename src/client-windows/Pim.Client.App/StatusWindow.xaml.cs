@@ -572,6 +572,9 @@ public partial class StatusWindow : Window
             Application.Current.Windows.OfType<StorageCacheWindow>(),
             () => new StorageCacheWindow { Owner = this });
 
+    private void OnOpenRecycleBin(object sender, RoutedEventArgs e)
+        => App.ShowRecycleBinWindow(this);
+
     private async void OnSaveServerUrl(object sender, RoutedEventArgs e)
     {
         var url = ServerUrlBox.Text.Trim();

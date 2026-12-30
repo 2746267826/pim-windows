@@ -183,6 +183,9 @@
                                 Style="{StaticResource WorkbenchNavButtonStyle}" Click="OnNavigateToPage" />
 
                         <TextBlock x:Name="GovernanceGroupHeader" Text="治理" Style="{StaticResource WorkbenchGroupHeaderStyle}" />
+                        <Button x:Name="RecycleBinButton" Content="统一回收站" Tag="RecycleBin"
+                                ToolTip="统一回收站" AutomationProperties.Name="统一回收站"
+                                Style="{StaticResource WorkbenchNavButtonStyle}" Click="OnNavigateToPage" />
                         <Button x:Name="DataCenterButton" Content="数据中心（Web 兼容）" Tag="DataCenter"
                                 ToolTip="数据中心（Web 兼容）" AutomationProperties.Name="数据中心（Web 兼容）"
                                 Style="{StaticResource WorkbenchNavButtonStyle}" Click="OnNavigateToPage" />
