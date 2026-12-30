@@ -131,6 +131,14 @@ public sealed partial class ContractOperation
             "application/json",
             new string[] { "application/json" },
             new ContractHeader[] {  });
+    public static readonly ContractOperation SaveNoteAsrSegmentSentence =
+        new(ContractRequests.SaveNoteAsrSegmentSentence.Method, ContractRequests.SaveNoteAsrSegmentSentence.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/sentences/{sentenceId}/transcript",
+            new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32"), new("sentenceId", "plain-string") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation SaveNoteAsrSegmentTranscript =
         new(ContractRequests.SaveNoteAsrSegmentTranscript.Method, ContractRequests.SaveNoteAsrSegmentTranscript.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript",
             new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32") },

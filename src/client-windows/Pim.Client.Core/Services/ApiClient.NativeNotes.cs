@@ -422,6 +422,22 @@ public partial class ApiClient
             request,
             ct);
 
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/sentences/{sentenceId}/transcript</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> SaveNoteAsrSegmentSentenceAsync(
+        Guid taskId,
+        int segmentIndex,
+        string sentenceId,
+        NoteAsrSegmentSentenceRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sentenceId);
+        return SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.SaveNoteAsrSegmentSentence,
+            [.. AsrSegmentRouteValues(taskId, segmentIndex), ("sentenceId", sentenceId)],
+            request,
+            ct);
+    }
+
     /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/no-content</c>。</summary>
     public Task<NoteAsrTaskDtoApiResponse?> MarkNoteAsrSegmentNoContentAsync(
         Guid taskId,

@@ -2317,8 +2317,8 @@ public partial class NativeNotesWindow
                 var speaker = string.IsNullOrWhiteSpace(sentence.SpeakerName)
                     ? "未标记说话人"
                     : sentence.SpeakerName;
-                var timeLabel = $"{TimeSpan.FromSeconds(sentence.StartSeconds):mm\:ss}–"
-                    + $"{TimeSpan.FromSeconds(sentence.EndSeconds):mm\:ss} · {speaker}";
+                var timeLabel = $"{TimeSpan.FromSeconds(sentence.StartSeconds):mm\\:ss}–"
+                    + $"{TimeSpan.FromSeconds(sentence.EndSeconds):mm\\:ss} · {speaker}";
                 sentenceRows.Children.Add(new TextBlock
                 {
                     Text = timeLabel,

@@ -1440,6 +1440,26 @@ public enum NoteAsrSegmentResultRequestChoice
     @new,
 }
 
+/// <summary>OpenAPI schema NoteAsrSegmentSentenceRequest (request).</summary>
+public sealed class NoteAsrSegmentSentenceRequest
+{
+    /// <summary>契约字段 <c>editSessionId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("editSessionId")]
+    public string? EditSessionId { get; set; }
+    /// <summary>契约字段 <c>expectedRevision</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedRevision")]
+    public required string ExpectedRevision { get; set; }
+    /// <summary>契约字段 <c>expectedUserId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("expectedUserId")]
+    public required string ExpectedUserId { get; set; }
+    /// <summary>契约字段 <c>operationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("operationId")]
+    public required string OperationId { get; set; }
+    /// <summary>契约字段 <c>text</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("text")]
+    public required string Text { get; set; }
+}
+
 /// <summary>OpenAPI schema NoteAsrSegmentTranscriptRequest (request).</summary>
 public sealed class NoteAsrSegmentTranscriptRequest
 {

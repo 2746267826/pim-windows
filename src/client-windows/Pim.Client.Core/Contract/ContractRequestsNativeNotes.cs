@@ -18,6 +18,7 @@ internal static partial class ContractRequests
     internal static readonly (string Method, string Path) MarkNoteAsrSegmentNoContent = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/no-content");
     internal static readonly (string Method, string Path) RestoreNoteAsrSegmentNoContent = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/restore-no-content");
     internal static readonly (string Method, string Path) RetranscribeNoteAsrSegment = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/retranscribe");
+    internal static readonly (string Method, string Path) SaveNoteAsrSegmentSentence = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/sentences/{sentenceId}/transcript");
     internal static readonly (string Method, string Path) SaveNoteAsrSegmentTranscript = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript");
     internal static readonly (string Method, string Path) BeginNoteAsrTranscriptEdit = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session");
     internal static readonly (string Method, string Path) EndNoteAsrTranscriptEdit = ("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/end");

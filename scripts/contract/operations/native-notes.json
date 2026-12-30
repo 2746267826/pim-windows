@@ -81,6 +81,11 @@
       "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/retranscribe"
     },
     {
+      "apiClient": "SaveNoteAsrSegmentSentenceAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/sentences/{sentenceId}/transcript"
+    },
+    {
       "apiClient": "SaveNoteAsrSegmentTranscriptAsync",
       "method": "POST",
       "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript"
