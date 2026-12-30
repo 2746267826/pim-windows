@@ -13,6 +13,23 @@ public sealed class NotificationInboxConsumerTests
     private static readonly Uri WnsEndpoint = new("https://notify.windows.com/?token=fake-channel-token");
 
     [Fact]
+    public void PushWakeParserAcceptsOnlyCurrentUnambiguousPayloadShape()
+    {
+        var notificationId = Guid.NewGuid();
+        var payload = $$"""{"protocolVersion":1,"notificationId":"{{notificationId:D}}","deviceId":"PC-TEST","silentUpdate":true}""";
+
+        Assert.True(NotificationPushWakeParser.TryParse(payload, out var wake));
+        Assert.Equal(new NotificationPushWake(DeviceId, notificationId, true), wake);
+        Assert.False(NotificationPushWakeParser.TryParse(
+            $$"""{"protocolVersion":2,"notificationId":"{{notificationId:D}}","deviceId":"PC-TEST","silentUpdate":false}""",
+            out _));
+        Assert.False(NotificationPushWakeParser.TryParse(
+            $$"""{"protocolVersion":1,"protocolVersion":1,"notificationId":"{{notificationId:D}}","deviceId":"PC-TEST","silentUpdate":false}""",
+            out _));
+        Assert.False(NotificationPushWakeParser.TryParse(new string('x', 8_193), out _));
+    }
+
+    [Fact]
     public async Task FirstSyncBaselinesAndUsesAccountAndDeviceScopes()
     {
         var item = Notification(1);
@@ -233,6 +250,25 @@ public sealed class NotificationInboxConsumerTests
     }
 
     [Fact]
+    public async Task AccountCategoryGateSkipsDeviceToast()
+    {
+        var api = new FakeNotificationInboxApi();
+        api.AccountPreferences.Categories!["notes.summary_ready"] = false;
+        var toastHost = new FakeNotificationToastHost();
+        var consumer = CreateConsumer(api, toastHost, new MemoryCheckpointStore());
+        await consumer.SynchronizeAsync(
+            ServerUrl, AccountId, DeviceId, _ => Task.FromResult<Uri?>(WnsEndpoint));
+
+        api.InboxItems = [Notification(2)];
+        var result = await consumer.SynchronizeAsync(
+            ServerUrl, AccountId, DeviceId, _ => Task.FromResult<Uri?>(WnsEndpoint));
+
+        Assert.Equal(0, result.ToastHandoffsAccepted);
+        Assert.Empty(toastHost.Posts);
+        Assert.Empty(api.SentReceipts);
+    }
+
+    [Fact]
     public async Task OldSilentWakeUsesInboxPaginationAndKeepsReadSeparate()
     {
         var api = new FakeNotificationInboxApi
@@ -353,6 +389,9 @@ public sealed class NotificationInboxConsumerTests
         Assert.Equal($"{ServerUrl}/confirmations/{confirmationId:D}", confirmationTarget!.AbsoluteUri);
         Assert.False(router.TryResolve(ServerUrl, "https://outside.invalid/calendar", out _));
         Assert.False(router.TryResolve(ServerUrl, "/calendar?token=private", out _));
+        Assert.True(router.TryResolve("https://pim.example.test/tenant", "/reminders", out var tenantTarget));
+        Assert.Equal("https://pim.example.test/tenant/reminders", tenantTarget!.AbsoluteUri);
+        Assert.False(router.TryResolve("https://pim.example.test/tenant", "https://pim.example.test/calendar", out _));
     }
 
     [Fact]

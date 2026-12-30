@@ -96,7 +96,7 @@
                                    FontSize="16"
                                    FontWeight="SemiBold"
                                    Foreground="{StaticResource PimTextBrush}"/>
-                        <TextBlock Text="Windows 通知受账号、本设备类别和系统通知权限共同控制。"
+                        <TextBlock Text="Windows 推送受账号/设备推送开关、通知类别和系统权限控制。"
                                    TextWrapping="Wrap"
                                    Margin="0,5,0,10"
                                    Foreground="{StaticResource PimMutedTextBrush}"/>
@@ -112,10 +112,6 @@
                                    Foreground="{StaticResource PimMutedTextBrush}"/>
                         <CheckBox x:Name="NotificationPushEnabledCheckBox"
                                   Content="在本设备启用推送通知"
-                                  Margin="0,3"
-                                  Click="OnNotificationPreferenceChanged"/>
-                        <CheckBox x:Name="NotificationInAppEnabledCheckBox"
-                                  Content="在本设备启用站内通知同步"
                                   Margin="0,3"
                                   Click="OnNotificationPreferenceChanged"/>
                         <Separator Margin="0,10,0,10"/>

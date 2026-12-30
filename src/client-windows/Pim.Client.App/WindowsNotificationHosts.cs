@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Microsoft.Toolkit.Uwp.Notifications;
 using Pim.Client.Core.Services;
 using Windows.Networking.PushNotifications;
@@ -195,7 +194,8 @@ internal sealed class WindowsWnsChannelHost : IDisposable
         PushNotificationReceivedEventArgs arguments)
     {
         if (arguments.NotificationType != PushNotificationType.Raw
-            || !TryParseWake(arguments.RawNotification.Content, out var wake))
+            || !NotificationPushWakeParser.TryParse(arguments.RawNotification.Content, out var wake)
+            || wake is null)
         {
             return;
         }
@@ -204,42 +204,4 @@ internal sealed class WindowsWnsChannelHost : IDisposable
         PushReceived?.Invoke(wake);
     }
 
-    private static bool TryParseWake(string content, out NotificationPushWake wake)
-    {
-        wake = null!;
-        try
-        {
-            using var document = JsonDocument.Parse(content);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("protocolVersion", out var versionElement)
-                || versionElement.ValueKind != JsonValueKind.Number
-                || !versionElement.TryGetInt32(out var protocolVersion)
-                || protocolVersion != 1
-                || !root.TryGetProperty("deviceId", out var deviceIdElement)
-                || deviceIdElement.ValueKind != JsonValueKind.String
-                || !root.TryGetProperty("notificationId", out var notificationIdElement)
-                || notificationIdElement.ValueKind != JsonValueKind.String
-                || !Guid.TryParse(notificationIdElement.GetString(), out var notificationId)
-                || notificationId == Guid.Empty)
-            {
-                return false;
-            }
-
-            var deviceId = deviceIdElement.GetString();
-            if (string.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 160)
-            {
-                return false;
-            }
-
-            var silentUpdate = root.TryGetProperty("silentUpdate", out var silentElement)
-                && silentElement.ValueKind == JsonValueKind.True;
-            wake = new NotificationPushWake(deviceId, notificationId, silentUpdate);
-            return true;
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
-        {
-            return false;
-        }
-    }
 }

@@ -30,6 +30,77 @@ public sealed record NotificationPushWake(
     Guid NotificationId,
     bool SilentUpdate);
 
+public static class NotificationPushWakeParser
+{
+    private const int MaximumPayloadLength = 8_192;
+
+    public static bool TryParse(string? content, out NotificationPushWake? wake)
+    {
+        wake = null;
+        if (string.IsNullOrWhiteSpace(content) || content.Length > MaximumPayloadLength)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(content);
+            var root = document.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object
+                || !HasUniqueProperties(root)
+                || !root.TryGetProperty("protocolVersion", out var versionElement)
+                || versionElement.ValueKind != System.Text.Json.JsonValueKind.Number
+                || !versionElement.TryGetInt32(out var protocolVersion)
+                || protocolVersion != 1
+                || !root.TryGetProperty("deviceId", out var deviceIdElement)
+                || deviceIdElement.ValueKind != System.Text.Json.JsonValueKind.String
+                || !root.TryGetProperty("notificationId", out var notificationIdElement)
+                || notificationIdElement.ValueKind != System.Text.Json.JsonValueKind.String
+                || !Guid.TryParse(notificationIdElement.GetString(), out var notificationId)
+                || notificationId == Guid.Empty
+                || !root.TryGetProperty("silentUpdate", out var silentUpdateElement)
+                || silentUpdateElement.ValueKind is not (System.Text.Json.JsonValueKind.True
+                    or System.Text.Json.JsonValueKind.False))
+            {
+                return false;
+            }
+
+            var deviceId = deviceIdElement.GetString();
+            if (string.IsNullOrWhiteSpace(deviceId)
+                || deviceId.Length > 160
+                || deviceId.Any(character => !(char.IsAsciiLetterOrDigit(character)
+                    || character is '-' or '_' or '.' or ':')))
+            {
+                return false;
+            }
+
+            wake = new NotificationPushWake(
+                deviceId,
+                notificationId,
+                silentUpdateElement.GetBoolean());
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasUniqueProperties(System.Text.Json.JsonElement root)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!names.Add(property.Name))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
+
 public sealed class NotificationInboxCheckpoint
 {
     public int Format { get; set; } = 1;

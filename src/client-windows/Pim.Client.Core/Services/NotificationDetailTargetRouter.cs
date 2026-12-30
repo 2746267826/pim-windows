@@ -25,6 +25,7 @@ public sealed class NotificationDetailTargetRouter
         {
             return false;
         }
+        var deploymentPath = server.AbsolutePath.TrimEnd('/');
 
         Uri candidate;
         if (Uri.TryCreate(detailUrl, UriKind.Absolute, out var absolute))
@@ -39,7 +40,7 @@ public sealed class NotificationDetailTargetRouter
                 return false;
             }
 
-            candidate = new Uri(server, detailUrl);
+            candidate = new Uri(server.AbsoluteUri.TrimEnd('/') + detailUrl);
         }
 
         if (!string.Equals(candidate.Scheme, server.Scheme, StringComparison.OrdinalIgnoreCase)
@@ -51,7 +52,18 @@ public sealed class NotificationDetailTargetRouter
             return false;
         }
 
-        if (candidate.AbsolutePath is "/calendar" or "/reminders" or "/confirmations")
+        var detailPath = candidate.AbsolutePath;
+        if (deploymentPath.Length > 0)
+        {
+            if (!detailPath.StartsWith(deploymentPath + "/", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            detailPath = detailPath[deploymentPath.Length..];
+        }
+
+        if (detailPath is "/calendar" or "/reminders" or "/confirmations")
         {
             if (candidate.Query.Length != 0)
             {
@@ -63,8 +75,8 @@ public sealed class NotificationDetailTargetRouter
         }
 
         const string confirmationPrefix = "/confirmations/";
-        if (candidate.AbsolutePath.StartsWith(confirmationPrefix, StringComparison.Ordinal)
-            && Guid.TryParse(candidate.AbsolutePath[confirmationPrefix.Length..], out _)
+        if (detailPath.StartsWith(confirmationPrefix, StringComparison.Ordinal)
+            && Guid.TryParse(detailPath[confirmationPrefix.Length..], out _)
             && candidate.Query.Length == 0)
         {
             target = candidate;
@@ -72,7 +84,7 @@ public sealed class NotificationDetailTargetRouter
         }
 
         if (!string.Equals(
-                candidate.AbsolutePath,
+                detailPath,
                 "/native-notes/processing",
                 StringComparison.Ordinal)
             || !TryParseNoteQuery(candidate.Query, out var query))

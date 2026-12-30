@@ -257,7 +257,6 @@ public partial class StatusWindow : Window
                     ? "Windows 系统通知权限：允许。"
                     : "Windows 系统通知权限：已关闭或不可用。";
                 NotificationPushEnabledCheckBox.IsChecked = device.PushEnabled;
-                NotificationInAppEnabledCheckBox.IsChecked = device.InAppEnabled;
                 SetNotificationCategoryValue(NotificationSummaryReadyCheckBox, device, "notes.summary_ready");
                 SetNotificationCategoryValue(
                     NotificationTranscriptionAttentionCheckBox, device, "notes.transcription_attention");
@@ -298,10 +297,6 @@ public partial class StatusWindow : Window
         if (ReferenceEquals(checkBox, NotificationPushEnabledCheckBox))
         {
             request.PushEnabled = checkBox.IsChecked == true;
-        }
-        else if (ReferenceEquals(checkBox, NotificationInAppEnabledCheckBox))
-        {
-            request.InAppEnabled = checkBox.IsChecked == true;
         }
         else if (checkBox.Tag is string categoryKey)
         {
