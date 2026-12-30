@@ -38,6 +38,7 @@ public partial class NativeNotesWindow
         public string? AccountId { get; set; }
         public string? DraftText { get; set; }
         public string? BaseTranscript { get; set; }
+        public Dictionary<string, TranscriptSentenceDraftState> SentenceDrafts { get; set; } = [];
         public Guid? EditSessionId { get; set; }
         public Guid? BeginOperationId { get; set; }
         public Guid? PendingEndOperationId { get; set; }
@@ -50,10 +51,31 @@ public partial class NativeNotesWindow
         public string? NoContentPreviousTranscript { get; set; }
         public Guid? PendingTranscriptResultOperationId { get; set; }
         public string? PendingTranscriptResultChoice { get; set; }
+        public Guid? PendingHistoryOperationId { get; set; }
+        public string? PendingHistoryRevision { get; set; }
+        public bool PendingHistoryIsRedo { get; set; }
         public RetryNoteAsrRequest? PendingRetranscription { get; set; }
         public RetryNoteAsrRequest? PendingFailureRetry { get; set; }
         public int PendingFailureRetryAttemptCount { get; set; }
     }
+
+    private sealed class TranscriptSentenceDraftState
+    {
+        public int Ordinal { get; set; }
+        public string? BaseText { get; set; }
+        public string? DraftText { get; set; }
+        public Guid? PendingSaveOperationId { get; set; }
+        public Guid? PendingSaveSessionId { get; set; }
+        public string? PendingSaveText { get; set; }
+    }
+
+    private sealed record TranscriptRetranscriptionTargetChoice(
+        string Label,
+        string Route,
+        string ExecutionMode,
+        NoteAsrDestinationDto? Destination,
+        string ConfigRevision,
+        string ConsentVersion);
 
     private sealed record TranscriptMutationContext(
         AuthService Auth,
@@ -67,8 +89,11 @@ public partial class NativeNotesWindow
     {
         public required Window Window { get; init; }
         public required TextBox Editor { get; init; }
+        public Dictionary<string, TextBox> SentenceEditors { get; init; } = [];
         public required TextBlock Status { get; init; }
         public required Button SaveButton { get; init; }
+        public required Button UndoButton { get; init; }
+        public required Button RedoButton { get; init; }
         public required Button CancelButton { get; init; }
         public required DispatcherTimer DraftTimer { get; init; }
         public required TranscriptPlaybackTarget Target { get; init; }
@@ -77,6 +102,7 @@ public partial class NativeNotesWindow
         public bool Busy { get; set; }
         public bool AllowClose { get; set; }
         public bool CloseInFlight { get; set; }
+        public bool IsComposing { get; set; }
     }
 
     private Dictionary<(Guid TaskId, int SegmentIndex), TranscriptSegmentLocalState>
@@ -358,14 +384,15 @@ public partial class NativeNotesWindow
     {
         var key = (target.TaskId, segment.Index);
         var hasLocalState = _transcriptSegmentLocalStates.TryGetValue(key, out var localState);
-        var hasUnsavedLocalDraft = localState is { DraftText: { } draftText }
-            && !string.Equals(draftText, localState.BaseTranscript, StringComparison.Ordinal);
+        var hasUnsavedLocalDraft = localState is not null && HasUnsavedTranscriptDraft(localState);
         var hasPendingTranscriptSave = localState?.PendingSaveOperationId is not null
             || localState?.SaveAccepted == true;
         var hasActiveLocalEditSession = localState?.EditSessionId is not null;
+        var hasPendingHistoryOperation = localState?.PendingHistoryOperationId is not null;
         var hasPendingLocalEdit = hasUnsavedLocalDraft
             || hasPendingTranscriptSave
-            || hasActiveLocalEditSession;
+            || hasActiveLocalEditSession
+            || hasPendingHistoryOperation;
         if (segment.TranscriptManuallyModified)
         {
             transcriptBody.Inlines.Add(new Run("已手动校对 · ")
@@ -452,6 +479,7 @@ public partial class NativeNotesWindow
                     && (pendingChoice is null or "new"));
         }
 
+        var menu = new ContextMenu();
         if (segment.TranscriptEditing)
         {
             transcriptBody.Inlines.Add(new Run("正在其他编辑会话中修改 · "));
@@ -461,23 +489,27 @@ public partial class NativeNotesWindow
             && (segment.Transcript is not null
                 || string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase)))
         {
-            var draftLabel = hasLocalState && localState?.DraftText is not null
-                ? "编辑文字 · 有本机草稿"
-                : "编辑文字";
-            AddTranscriptActionButton(
-                transcriptBody,
+            var draftLabel = localState?.PendingHistoryOperationId is not null
+                ? localState.PendingHistoryIsRedo ? "核对重做操作" : "核对撤销操作"
+                : hasLocalState && hasUnsavedLocalDraft
+                    ? "编辑文字 · 有待同步草稿"
+                    : "修改文字";
+            AddTranscriptSegmentMenuItem(
+                menu,
                 target,
                 segment.Index,
                 draftLabel,
-                "按当前片段打开可恢复的本机文字草稿，并保存到服务器。",
+                segment.Sentences is { Count: > 0 }
+                    ? "按句编辑并保留原句身份、时间和说话人。停顿后同步，未确认内容保存在本机。"
+                    : "按片段编辑文字。停顿后同步，未确认内容保存在本机。",
                 () => OpenTranscriptEditorAsync(target, segment));
         }
 
         if (localState?.PendingDispositionOperationId is not null)
         {
             var pendingRestore = localState.PendingDispositionIsRestore;
-            AddTranscriptActionButton(
-                transcriptBody,
+            AddTranscriptSegmentMenuItem(
+                menu,
                 target,
                 segment.Index,
                 pendingRestore ? "核对撤销状态" : "核对无内容状态",
@@ -488,8 +520,8 @@ public partial class NativeNotesWindow
         }
         else if (segment.NoContentMarked)
         {
-            AddTranscriptActionButton(
-                transcriptBody,
+            AddTranscriptSegmentMenuItem(
+                menu,
                 target,
                 segment.Index,
                 "撤销无内容",
@@ -498,8 +530,8 @@ public partial class NativeNotesWindow
         }
         else
         {
-            AddTranscriptActionButton(
-                transcriptBody,
+            AddTranscriptSegmentMenuItem(
+                menu,
                 target,
                 segment.Index,
                 "标记无内容",
@@ -518,14 +550,14 @@ public partial class NativeNotesWindow
             && !segment.NoContentMarked
             && (hasPendingRetranscription || CanRetranscribeTranscriptSegment(segment)))
         {
-            AddTranscriptActionButton(
-                transcriptBody,
+            AddTranscriptSegmentMenuItem(
+                menu,
                 target,
                 segment.Index,
                 hasPendingRetranscription ? "核对重转请求" : "重新转写此段",
                 hasPendingLocalEdit
                     ? "请先保存或核对本机文字草稿，再重新转写。"
-                    : "只重新处理此录音片段。旧文字会保持显示，候选结果需要明确选择。",
+                    : "只重新处理本片。完成前保留旧文字。未手改时自动采用成功结果，手动校订或清空时先比较再选择。",
                 () => RetranscribeTranscriptSegmentAsync(target, segment),
                 actionAllowed: !hasPendingLocalEdit);
         }
@@ -535,8 +567,8 @@ public partial class NativeNotesWindow
             && !segment.NoContentMarked
             && (hasPendingFailureRetry || CanRetryTranscriptSegment(segment)))
         {
-            AddTranscriptActionButton(
-                transcriptBody,
+            AddTranscriptSegmentMenuItem(
+                menu,
                 target,
                 segment.Index,
                 hasPendingFailureRetry ? "核对恢复请求" : "重试失败片段",
@@ -551,18 +583,40 @@ public partial class NativeNotesWindow
                 actionAllowed: !hasPendingLocalEdit);
         }
 
+        var menuButton = new Button
+        {
+            Content = "…",
+            Margin = new Thickness(4, 1, 0, 1),
+            Padding = new Thickness(6, 1, 6, 1),
+            ToolTip = "片段操作",
+            ContextMenu = menu,
+            IsEnabled = !IsRecordingCaptureActive(_recording.CurrentState)
+                && !_transcriptSegmentActionsInFlight.Contains((target.TaskId, segment.Index)),
+        };
+        if (TryFindResource("PimSecondaryButton") is Style menuStyle)
+        {
+            menuButton.Style = menuStyle;
+        }
+
+        menuButton.Click += (_, _) =>
+        {
+            menu.PlacementTarget = menuButton;
+            menu.IsOpen = true;
+        };
+        transcriptBody.Inlines.Add(new InlineUIContainer(menuButton));
+
         if (segment.PendingTranscript is not null
+            && !segment.NoContentMarked
             && !segment.TranscriptManuallyModified
             && !segment.TranscriptManuallyCleared
             && !segment.TranscriptEditing
-            && localState?.EditSessionId is null
-            && localState?.PendingSaveOperationId is null
+            && !hasPendingLocalEdit
             && localState?.PendingDispositionOperationId is null
-            && !hasUnsavedLocalDraft
             && localState?.PendingTranscriptResultChoice != "current")
         {
             _ = ResolveTranscriptCandidateAsync(target, segment, "new");
         }
+
     }
 
     private void AddTranscriptActionButton(
@@ -618,6 +672,52 @@ public partial class NativeNotesWindow
         transcriptBody.Inlines.Add(new InlineUIContainer(button));
     }
 
+    private void AddTranscriptSegmentMenuItem(
+        ContextMenu menu,
+        TranscriptPlaybackTarget target,
+        int segmentIndex,
+        string header,
+        string toolTip,
+        Func<Task> action,
+        bool actionAllowed = true)
+    {
+        var item = new MenuItem
+        {
+            Header = header,
+            ToolTip = toolTip,
+            IsEnabled = actionAllowed
+                && !IsRecordingCaptureActive(_recording.CurrentState)
+                && !_transcriptSegmentActionsInFlight.Contains((target.TaskId, segmentIndex)),
+        };
+        item.Click += async (_, _) =>
+        {
+            item.IsEnabled = false;
+            try
+            {
+                await action();
+            }
+            catch (Exception ex)
+            {
+                if (!_closed)
+                {
+                    TranscriptStateText.Text = "片段操作未确认，可重试核对。";
+                    Services.Logger.Warn(
+                        $"Native ASR segment action failed for segment {segmentIndex}: {ex.GetType().Name}");
+                }
+            }
+            finally
+            {
+                if (!_closed)
+                {
+                    item.IsEnabled = actionAllowed
+                        && !IsRecordingCaptureActive(_recording.CurrentState)
+                        && !_transcriptSegmentActionsInFlight.Contains((target.TaskId, segmentIndex));
+                }
+            }
+        };
+        menu.Items.Add(item);
+    }
+
     private static bool CanRetranscribeTranscriptSegment(NoteAsrSegmentDto segment)
     {
         if (segment.NoContentMarked
@@ -655,6 +755,15 @@ public partial class NativeNotesWindow
             || string.Equals(segment.RetranscriptionStatus, "Unknown", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool HasUnsavedTranscriptDraft(TranscriptSegmentLocalState localState)
+        => localState.PendingSaveOperationId is not null
+            || localState.SaveAccepted
+            || localState.DraftText is { } draftText
+                && !string.Equals(draftText, localState.BaseTranscript, StringComparison.Ordinal)
+            || localState.SentenceDrafts.Values.Any(sentenceDraft =>
+                sentenceDraft.PendingSaveOperationId is not null
+                || !string.Equals(sentenceDraft.DraftText, sentenceDraft.BaseText, StringComparison.Ordinal));
+
     private async Task RetryFailedTranscriptSegmentAsync(
         TranscriptPlaybackTarget target,
         NoteAsrSegmentDto segment)
@@ -691,11 +800,9 @@ public partial class NativeNotesWindow
             }
 
             var localState = GetTranscriptSegmentLocalState(target, segment.Index);
-            if (localState.PendingSaveOperationId is not null
-                || localState.SaveAccepted
+            if (HasUnsavedTranscriptDraft(localState)
                 || localState.EditSessionId is not null
-                || localState.DraftText is { } localDraft
-                    && !string.Equals(localDraft, localState.BaseTranscript, StringComparison.Ordinal))
+                || localState.PendingHistoryOperationId is not null)
             {
                 TranscriptStateText.Text = "本机文字草稿或编辑会话仍待处理，请先保存或核对后再处理片段。";
                 return;
@@ -704,6 +811,12 @@ public partial class NativeNotesWindow
             if (localState.PendingDispositionOperationId is not null)
             {
                 TranscriptStateText.Text = "无内容操作待确认，请先核对原操作。";
+                return;
+            }
+
+            if (localState.PendingHistoryOperationId is not null)
+            {
+                TranscriptStateText.Text = "编辑历史操作待确认，请先核对撤销或重做结果。";
                 return;
             }
 
@@ -908,15 +1021,12 @@ public partial class NativeNotesWindow
 
             var localState = GetTranscriptSegmentLocalState(target, segment.Index);
             var hasPendingOperation = localState.PendingDispositionOperationId is not null;
-            if (!restore
-                && !hasPendingOperation
-                && (localState.PendingSaveOperationId is not null
-                    || localState.SaveAccepted
-                    || localState.EditSessionId is not null
-                    || localState.DraftText is { } localDraft
-                        && !string.Equals(localDraft, localState.BaseTranscript, StringComparison.Ordinal)))
+            if (!hasPendingOperation
+                && (localState.EditSessionId is not null
+                    || HasUnsavedTranscriptDraft(localState)
+                    || localState.PendingHistoryOperationId is not null))
             {
-                TranscriptStateText.Text = "本机文字草稿或编辑会话仍待处理，请先保存或核对后再标记无内容。";
+                TranscriptStateText.Text = "本机文字草稿或编辑操作仍待处理，请先保存或核对后再更改无内容状态。";
                 return;
             }
 
@@ -1069,11 +1179,9 @@ public partial class NativeNotesWindow
             }
 
             var localState = GetTranscriptSegmentLocalState(target, segment.Index);
-            if (localState.PendingSaveOperationId is not null
-                || localState.SaveAccepted
+            if (HasUnsavedTranscriptDraft(localState)
                 || localState.EditSessionId is not null
-                || localState.DraftText is { } localDraft
-                    && !string.Equals(localDraft, localState.BaseTranscript, StringComparison.Ordinal))
+                || localState.PendingHistoryOperationId is not null)
             {
                 TranscriptStateText.Text = "本机文字草稿或编辑会话仍待处理，请先保存或核对后再重新转写。";
                 return;
@@ -1108,29 +1216,56 @@ public partial class NativeNotesWindow
                     return;
                 }
 
-                var selectedRoute = segment.AdoptedRoute ?? task.Route;
-                var selectedDestination = segment.AdoptedDestination ?? task.Destination;
-                var isLocal = string.Equals(selectedRoute, "Local", StringComparison.OrdinalIgnoreCase)
-                    || selectedRoute is null && selectedDestination is null;
-                var consent = selectedDestination is null
-                    ? null
-                    : new AiAsrDestinationConsent
-                    {
-                        Confirmed = selectedDestination.Confirmed,
-                        Endpoint = selectedDestination.Endpoint,
-                        ModelId = selectedDestination.ModelId,
-                        ModelRevision = selectedDestination.ModelRevision,
-                        PresetId = selectedDestination.PresetId,
-                        PresetVersion = selectedDestination.PresetVersion,
-                    };
-                if (!isLocal && (consent is null || !consent.Confirmed))
+                var choice = await SelectTranscriptRetranscriptionTargetAsync(target, task, freshSegment);
+                if (choice is null)
                 {
-                    TranscriptStateText.Text = "固定云端转写目标缺少有效确认信息，未提交单片重转。";
+                    TranscriptStateText.Text = "已取消单片重新转写。";
                     return;
                 }
 
+                var isLocal = string.Equals(choice.Route, "local", StringComparison.OrdinalIgnoreCase);
+                var consent = choice.Destination is null
+                    ? null
+                    : new AiAsrDestinationConsent
+                    {
+                        Confirmed = true,
+                        Endpoint = choice.Destination.Endpoint,
+                        ModelId = choice.Destination.ModelId,
+                        ModelRevision = choice.Destination.ModelRevision,
+                        PresetId = choice.Destination.PresetId,
+                        PresetVersion = choice.Destination.PresetVersion,
+                    };
+                if (!isLocal && consent is null)
+                {
+                    TranscriptStateText.Text = "云端目标缺少可用模型信息，未提交单片重转。";
+                    return;
+                }
+
+                if (!Guid.TryParse(choice.ConfigRevision, out var configRevision)
+                    || configRevision == Guid.Empty)
+                {
+                    TranscriptStateText.Text = "转写目标配置暂不可用，请刷新设置后重试。";
+                    return;
+                }
+
+                var executionMode = choice.ExecutionMode;
+                var routeConsent = new NoteAsrRouteConsent
+                {
+                    Route = choice.Route,
+                    ConfigRevision = configRevision.ToString("D"),
+                    ConsentVersion = choice.ConsentVersion,
+                    Confirmed = true,
+                    ExecutionMode = executionMode,
+                    BatchScopeConfirmed = string.Equals(executionMode, "batch", StringComparison.Ordinal),
+                };
+
                 if (!_confirm(
-                    DescribeTranscriptRetranscriptionConfirmation(target, segment, task, selectedRoute, consent),
+                    DescribeTranscriptRetranscriptionConfirmation(
+                        target,
+                        segment,
+                        choice.Route,
+                        executionMode,
+                        choice.Destination),
                     "确认单片重新转写",
                     MessageBoxImage.Warning))
                 {
@@ -1145,6 +1280,7 @@ public partial class NativeNotesWindow
                     ExpectedRevision = task.Revision,
                     ExpectedUserId = context.AccountId.ToString("D"),
                     RetryId = Guid.NewGuid().ToString("D"),
+                    Route = routeConsent,
                     SegmentIndexes = [segment.Index],
                 };
                 localState.PendingRetranscription = request;
@@ -1184,6 +1320,12 @@ public partial class NativeNotesWindow
                 request);
             if (response is not { Code: 0, Data: { } childTask })
             {
+                if (response is { Code: 40901 })
+                {
+                    localState.PendingRetranscription = null;
+                    await PersistOrDeleteTranscriptSegmentLocalStateAsync(context, target, localState);
+                }
+
                 TranscriptStateText.Text = response?.Message
                     ?? "单片重转结果未确认，可重试核对同一请求。";
                 return;
@@ -1224,28 +1366,222 @@ public partial class NativeNotesWindow
         }
     }
 
+    private async Task<TranscriptRetranscriptionTargetChoice?> SelectTranscriptRetranscriptionTargetAsync(
+        TranscriptPlaybackTarget target,
+        NoteAsrTaskDto task,
+        NoteAsrSegmentDto segment)
+    {
+        var routeTask = _api.GetNoteAsrRouteConfigAsync();
+        var destinationTask = _api.GetNoteAsrDestinationsAsync();
+        await Task.WhenAll(routeTask, destinationTask);
+        var routeResponse = await routeTask;
+        var destinationResponse = await destinationTask;
+        if (routeResponse is not { Code: 0, Data: { } config }
+            || destinationResponse is not { Code: 0, Data: { } destinations }
+            || !Guid.TryParse(config.Revision, out var configRevision)
+            || configRevision == Guid.Empty)
+        {
+            TranscriptStateText.Text = routeResponse?.Message
+                ?? destinationResponse?.Message
+                ?? "无法读取当前转写目标，请刷新后重试。";
+            return null;
+        }
+
+        var options = new List<TranscriptRetranscriptionTargetChoice>();
+        if (!string.IsNullOrWhiteSpace(config.LocalModelId))
+        {
+            options.Add(new TranscriptRetranscriptionTargetChoice(
+                $"本机 · {config.LocalModelId} {config.LocalModelRevision}",
+                "local",
+                "realtime",
+                null,
+                config.Revision,
+                config.ConsentVersion));
+        }
+
+        foreach (var destination in destinations.Items)
+        {
+            var route = string.Equals(destination.PresetId, "mimo-multimodal", StringComparison.Ordinal)
+                ? "cloud-multimodal"
+                : "cloud-asr";
+            options.Add(new TranscriptRetranscriptionTargetChoice(
+                $"云端 · {destination.DisplayName} · {destination.Model} · {route}",
+                route,
+                "realtime",
+                destination,
+                config.Revision,
+                config.ConsentVersion));
+        }
+
+        var adoptedDestination = segment.AdoptedDestination ?? task.Destination;
+        if (adoptedDestination is not null
+            && !options.Any(option => option.Destination is { } destination
+                && string.Equals(destination.ModelId, adoptedDestination.ModelId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(destination.ModelRevision, adoptedDestination.ModelRevision, StringComparison.OrdinalIgnoreCase)))
+        {
+            var route = string.Equals(adoptedDestination.PresetId, "mimo-multimodal", StringComparison.Ordinal)
+                ? "cloud-multimodal"
+                : "cloud-asr";
+            options.Add(new TranscriptRetranscriptionTargetChoice(
+                $"当前目标 · {adoptedDestination.ModelId} {adoptedDestination.ModelRevision}",
+                segment.AdoptedRoute ?? task.Route ?? route,
+                segment.AdoptedExecutionMode ?? task.ExecutionMode ?? "realtime",
+                new NoteAsrDestinationDto
+                {
+                    BackgroundProcessingAvailable = false,
+                    DisplayName = adoptedDestination.ModelId,
+                    Endpoint = adoptedDestination.Endpoint,
+                    Languages = [],
+                    Model = adoptedDestination.ModelId,
+                    ModelId = adoptedDestination.ModelId,
+                    ModelRevision = adoptedDestination.ModelRevision,
+                    PresetId = adoptedDestination.PresetId,
+                    PresetVersion = adoptedDestination.PresetVersion,
+                },
+                config.Revision,
+                config.ConsentVersion));
+        }
+
+        if (options.Count == 0)
+        {
+            TranscriptStateText.Text = "当前账号没有已配置且可用的 ASR 目标。";
+            return null;
+        }
+
+        var selectedRoute = segment.AdoptedRoute ?? task.Route ?? config.DefaultRoute;
+        var selectedModelId = adoptedDestination?.ModelId ?? config.EffectiveCloudModelId;
+        var selectedModelRevision = adoptedDestination?.ModelRevision;
+        var selectedOption = options.FirstOrDefault(option =>
+                string.Equals(option.Route, selectedRoute, StringComparison.OrdinalIgnoreCase)
+                && (option.Destination is null
+                    || selectedModelId is not null
+                        && string.Equals(option.Destination.ModelId, selectedModelId, StringComparison.OrdinalIgnoreCase)
+                        && (selectedModelRevision is null
+                            || string.Equals(option.Destination.ModelRevision, selectedModelRevision, StringComparison.OrdinalIgnoreCase))))
+            ?? options[0];
+        var preferredMode = segment.AdoptedExecutionMode ?? task.ExecutionMode ?? "realtime";
+
+        var chooser = new Window
+        {
+            Title = "选择单片转写目标",
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 510,
+            Height = 310,
+            MinWidth = 460,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+        };
+        var layout = new Grid { Margin = new Thickness(18) };
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var start = FormatRecordingTime(segment.RecordingOffsetSamples);
+        var end = FormatRecordingTime(segment.RecordingOffsetSamples + segment.Samples);
+        var instructions = new TextBlock
+        {
+            Text = $"录音 {target.RecordingNumber} · 片段 {segment.Index + 1} · {start}–{end}。只发送本片固定音频范围，旧文字会保留。",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12),
+        };
+        Grid.SetRow(instructions, 0);
+        layout.Children.Add(instructions);
+        var targetPicker = new ComboBox
+        {
+            ItemsSource = options,
+            DisplayMemberPath = nameof(TranscriptRetranscriptionTargetChoice.Label),
+            SelectedItem = selectedOption,
+            Margin = new Thickness(0, 0, 0, 10),
+            Padding = new Thickness(6),
+        };
+        Grid.SetRow(targetPicker, 1);
+        layout.Children.Add(targetPicker);
+        var modeLabel = new TextBlock { Text = "执行方式", Margin = new Thickness(0, 0, 0, 4) };
+        Grid.SetRow(modeLabel, 2);
+        layout.Children.Add(modeLabel);
+        var modePicker = new ComboBox { Padding = new Thickness(6) };
+        Grid.SetRow(modePicker, 3);
+        layout.Children.Add(modePicker);
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 12, 0, 0),
+        };
+        var cancel = new Button { Content = "取消", MinWidth = 90, Margin = new Thickness(0, 0, 8, 0) };
+        var submit = new Button { Content = "继续", MinWidth = 100, IsDefault = true };
+        if (TryFindResource("PimSecondaryButton") is Style secondaryStyle)
+        {
+            cancel.Style = secondaryStyle;
+        }
+
+        if (TryFindResource("PimPrimaryButton") is Style primaryStyle)
+        {
+            submit.Style = primaryStyle;
+        }
+
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(submit);
+        Grid.SetRow(buttons, 4);
+        layout.Children.Add(buttons);
+        chooser.Content = layout;
+
+        void RefreshModes(string? preferred)
+        {
+            modePicker.Items.Clear();
+            modePicker.Items.Add(new ComboBoxItem { Content = "普通调用", Tag = "realtime" });
+            if (targetPicker.SelectedItem is TranscriptRetranscriptionTargetChoice selectedTarget
+                && string.Equals(selectedTarget.Route, "cloud-multimodal", StringComparison.Ordinal)
+                && selectedTarget.Destination is { PresetId: "mimo-multimodal" } destination
+                && (destination.BackgroundProcessingAvailable
+                    || string.Equals(preferred, "batch", StringComparison.Ordinal)))
+            {
+                modePicker.Items.Add(new ComboBoxItem { Content = "Batch 延时批量", Tag = "batch" });
+            }
+
+            modePicker.SelectedItem = modePicker.Items
+                .OfType<ComboBoxItem>()
+                .FirstOrDefault(item => string.Equals(item.Tag as string, preferred, StringComparison.Ordinal))
+                ?? modePicker.Items[0];
+        }
+
+        RefreshModes(preferredMode);
+        targetPicker.SelectionChanged += (_, _) => RefreshModes("realtime");
+        cancel.Click += (_, _) => chooser.DialogResult = false;
+        submit.Click += (_, _) => chooser.DialogResult = true;
+        if (chooser.ShowDialog() != true
+            || targetPicker.SelectedItem is not TranscriptRetranscriptionTargetChoice selected
+            || modePicker.SelectedItem is not ComboBoxItem { Tag: string executionMode })
+        {
+            return null;
+        }
+
+        return selected with { ExecutionMode = executionMode };
+    }
+
     private static string DescribeTranscriptRetranscriptionConfirmation(
         TranscriptPlaybackTarget target,
         NoteAsrSegmentDto segment,
-        NoteAsrTaskDto task,
-        string? selectedRoute,
-        AiAsrDestinationConsent? consent)
+        string selectedRoute,
+        string executionMode,
+        NoteAsrDestinationDto? destination)
     {
         var start = FormatRecordingTime(segment.RecordingOffsetSamples);
         var end = FormatRecordingTime(segment.RecordingOffsetSamples + segment.Samples);
-        var routeLabel = consent is null
-            ? $"沿用本机目标（{selectedRoute ?? "Local"}）"
-            : $"{consent.Endpoint} · {consent.ModelId} {consent.ModelRevision}";
-        var executionMode = segment.AdoptedExecutionMode ?? task.ExecutionMode;
-        var modeLabel = string.IsNullOrWhiteSpace(executionMode)
-            ? "原执行方式未知"
-            : executionMode;
-        var billingNote = consent is null
-            ? "本次沿用本机处理目标。"
+        var routeLabel = destination is null
+            ? $"本机 · {selectedRoute}"
+            : $"{destination.DisplayName} · {destination.Model} · {destination.ModelRevision}";
+        var modeLabel = string.Equals(executionMode, "batch", StringComparison.Ordinal)
+            ? "Batch 延时批量"
+            : "普通调用";
+        var billingNote = destination is null
+            ? "本次使用已配置的本机目标。"
             : "云端调用可能产生重复计费。";
         return $"仅重新转写录音 {target.RecordingNumber} 的片段 {segment.Index + 1}（{start}–{end}）。"
             + $"\n\n目标：{routeLabel}\n执行方式：{modeLabel}"
-            + $"\n\n旧文字会继续显示，候选完成后由你决定采用。{billingNote} 确认继续吗？";
+            + $"\n\n处理期间继续显示旧文字。未手改片段会自动采用成功结果，已有手动校订或清空时再由你选择。{billingNote} 确认继续吗？";
     }
 
     private static string DescribeTranscriptNoContentConfirmation(
@@ -1303,11 +1639,9 @@ public partial class NativeNotesWindow
             }
 
             var localState = GetTranscriptSegmentLocalState(target, segment.Index);
-            if (localState.PendingSaveOperationId is not null
-                || localState.SaveAccepted
+            if (HasUnsavedTranscriptDraft(localState)
                 || localState.EditSessionId is not null
-                || localState.DraftText is { } localDraft
-                    && !string.Equals(localDraft, localState.BaseTranscript, StringComparison.Ordinal))
+                || localState.PendingHistoryOperationId is not null)
             {
                 TranscriptStateText.Text = "本机文字草稿或编辑会话仍待处理，请先保存或核对后再选择识别候选。";
                 return;
@@ -1423,9 +1757,11 @@ public partial class NativeNotesWindow
         TranscriptSegmentLocalState state)
     {
         var hasState = state.DraftText is not null
+            || state.SentenceDrafts.Count != 0
             || state.EditSessionId is not null
             || state.PendingEndOperationId is not null
             || state.PendingSaveOperationId is not null
+            || state.PendingHistoryOperationId is not null
             || state.PendingDispositionOperationId is not null
             || state.NoContentPreviousTranscript is not null
             || state.PendingTranscriptResultOperationId is not null
@@ -1497,12 +1833,6 @@ public partial class NativeNotesWindow
                 return;
             }
 
-            if (freshSegment.Transcript is null && !freshSegment.TranscriptManuallyCleared)
-            {
-                TranscriptStateText.Text = "当前片段没有可编辑的转写文字。";
-                return;
-            }
-
             var currentSource = _current?.ServerSource;
             if (currentSource is null)
             {
@@ -1526,6 +1856,19 @@ public partial class NativeNotesWindow
                         SegmentIndex = segment.Index,
                     };
                 _transcriptSegmentLocalStates[key] = localState;
+            }
+
+            var hasLocalTranscriptDraft = localState.DraftText is not null
+                || localState.SentenceDrafts.Count != 0
+                || localState.PendingSaveOperationId is not null
+                || localState.SaveAccepted;
+            if (freshSegment.Transcript is null
+                && !freshSegment.TranscriptManuallyCleared
+                && !string.Equals(freshSegment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase)
+                && !hasLocalTranscriptDraft)
+            {
+                TranscriptStateText.Text = "当前片段没有可编辑的转写文字。";
+                return;
             }
 
             if (localState.PendingDispositionOperationId is not null)
@@ -1557,7 +1900,7 @@ public partial class NativeNotesWindow
                     VersionId = target.SourceVersionId,
                     TaskId = target.TaskId,
                     SegmentIndex = segment.Index,
-                        BaseTranscript = freshSegment.Transcript ?? string.Empty,
+                    BaseTranscript = freshSegment.Transcript ?? string.Empty,
                     DraftText = freshSegment.Transcript ?? string.Empty,
                 };
             }
@@ -1574,6 +1917,55 @@ public partial class NativeNotesWindow
             if (localState.DraftText is null)
             {
                 localState.DraftText = freshSegment.Transcript ?? string.Empty;
+            }
+
+            var convertedSentenceDraftsToSegmentText = false;
+            if (localState.SentenceDrafts.Count != 0)
+            {
+                var currentSentenceIds = freshSegment.Sentences is { } currentSentences
+                    ? currentSentences.Select(sentence => sentence.Id).ToHashSet(StringComparer.Ordinal)
+                    : new HashSet<string>(StringComparer.Ordinal);
+                var hasMissingSentenceIdentity = localState.SentenceDrafts.Keys
+                    .Any(sentenceId => !currentSentenceIds.Contains(sentenceId));
+                if (hasMissingSentenceIdentity)
+                {
+                    var hasUnsavedSentenceDraft = localState.SentenceDrafts.Values.Any(sentenceDraft =>
+                        sentenceDraft.PendingSaveOperationId is not null
+                        || !string.Equals(sentenceDraft.DraftText, sentenceDraft.BaseText, StringComparison.Ordinal));
+                    if (hasUnsavedSentenceDraft)
+                    {
+                        localState.DraftText = string.Join(
+                            "\n",
+                            localState.SentenceDrafts.Values
+                                .OrderBy(sentenceDraft => sentenceDraft.Ordinal)
+                                .Select(sentenceDraft => sentenceDraft.DraftText ?? sentenceDraft.BaseText ?? string.Empty));
+                        convertedSentenceDraftsToSegmentText = true;
+                    }
+                    else
+                    {
+                        localState.BaseTranscript = freshSegment.Transcript ?? string.Empty;
+                        localState.DraftText = freshSegment.Transcript ?? string.Empty;
+                    }
+
+                    localState.SentenceDrafts.Clear();
+                }
+            }
+
+            if (freshSegment.Sentences is { Count: > 0 } sentences
+                && localState.DraftText == (freshSegment.Transcript ?? string.Empty))
+            {
+                foreach (var sentence in sentences)
+                {
+                    if (!localState.SentenceDrafts.TryGetValue(sentence.Id, out var sentenceDraft))
+                    {
+                        sentenceDraft = new TranscriptSentenceDraftState();
+                        localState.SentenceDrafts[sentence.Id] = sentenceDraft;
+                    }
+
+                    sentenceDraft.Ordinal = sentence.Ordinal;
+                    sentenceDraft.BaseText ??= sentence.Text;
+                    sentenceDraft.DraftText ??= sentence.Text;
+                }
             }
 
             var sessionTask = await EnsureTranscriptEditSessionAsync(
@@ -1594,7 +1986,11 @@ public partial class NativeNotesWindow
             }
 
             await PersistTranscriptSegmentLocalStateAsync(context, target, localState);
-            dialogState = CreateTranscriptEditorDialog(target, context, localState);
+            dialogState = CreateTranscriptEditorDialog(target, context, localState, freshSegment);
+            if (convertedSentenceDraftsToSegmentText)
+            {
+                dialogState.Status.Text = "服务器句级结构已变化。原句草稿已合并为整片文字，请核对后同步。";
+            }
         }
         catch (Exception ex)
         {
@@ -1620,6 +2016,7 @@ public partial class NativeNotesWindow
             return;
         }
 
+        await RefreshTranscriptHistoryButtonsAsync(dialogState);
         dialogState.Window.ShowDialog();
     }
 
@@ -1862,7 +2259,8 @@ public partial class NativeNotesWindow
     private TranscriptEditorDialogState CreateTranscriptEditorDialog(
         TranscriptPlaybackTarget target,
         TranscriptMutationContext context,
-        TranscriptSegmentLocalState localState)
+        TranscriptSegmentLocalState localState,
+        NoteAsrSegmentDto segment)
     {
         var editorWindow = new Window
         {
@@ -1884,7 +2282,7 @@ public partial class NativeNotesWindow
 
         var instructions = new TextBlock
         {
-            Text = "修改只作用于当前录音片段。服务器当前文字会保留为编辑前版本。",
+            Text = "文字编辑只作用于当前录音片段，服务器当前文字会保留为编辑前版本。撤销和重做按同篇笔记的编辑历史执行，可能影响其他转写片段或笔记材料。",
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 8),
         };
@@ -1906,13 +2304,64 @@ public partial class NativeNotesWindow
             Background = TryFindResource("PimSurfaceBrush") as Brush,
             Foreground = TryFindResource("PimTextBrush") as Brush,
         };
-        Grid.SetRow(editor, 1);
-        layout.Children.Add(editor);
+        var sentenceEditors = new Dictionary<string, TextBox>(StringComparer.Ordinal);
+        var usesSentenceEditors = segment.Sentences is { Count: > 0 }
+            && localState.DraftText == (segment.Transcript ?? string.Empty);
+        if (usesSentenceEditors)
+        {
+            editor.Visibility = Visibility.Collapsed;
+            var sentenceRows = new StackPanel { Margin = new Thickness(0, 2, 8, 2) };
+            foreach (var sentence in segment.Sentences!)
+            {
+                var sentenceDraft = localState.SentenceDrafts[sentence.Id];
+                var speaker = string.IsNullOrWhiteSpace(sentence.SpeakerName)
+                    ? "未标记说话人"
+                    : sentence.SpeakerName;
+                var timeLabel = $"{TimeSpan.FromSeconds(sentence.StartSeconds):mm\:ss}–"
+                    + $"{TimeSpan.FromSeconds(sentence.EndSeconds):mm\:ss} · {speaker}";
+                sentenceRows.Children.Add(new TextBlock
+                {
+                    Text = timeLabel,
+                    FontWeight = FontWeights.SemiBold,
+                    Margin = new Thickness(0, 4, 0, 3),
+                });
+                var sentenceEditor = new TextBox
+                {
+                    Text = sentenceDraft.DraftText ?? sentence.Text,
+                    MaxLength = 500_000,
+                    AcceptsReturn = true,
+                    TextWrapping = TextWrapping.Wrap,
+                    MinHeight = 54,
+                    Padding = new Thickness(8),
+                    Margin = new Thickness(0, 0, 0, 8),
+                    BorderBrush = TryFindResource("PimBorderBrush") as Brush,
+                    Background = TryFindResource("PimSurfaceBrush") as Brush,
+                    Foreground = TryFindResource("PimTextBrush") as Brush,
+                };
+                sentenceEditors[sentence.Id] = sentenceEditor;
+                sentenceRows.Children.Add(sentenceEditor);
+            }
+
+            var sentenceScroll = new ScrollViewer
+            {
+                Content = sentenceRows,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            };
+            Grid.SetRow(sentenceScroll, 1);
+            layout.Children.Add(sentenceScroll);
+            layout.Children.Add(editor);
+        }
+        else
+        {
+            Grid.SetRow(editor, 1);
+            layout.Children.Add(editor);
+        }
 
         var status = new TextBlock
         {
             Text = localState.PendingSaveOperationId is null
-                ? "草稿保存在本机，点击保存后写入服务器。"
+                ? "输入停顿后自动同步。未确认内容保存在本机，可重试。"
                 : "上次保存未确认，重试会核对同一请求。",
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 8, 0, 8),
@@ -1925,6 +2374,24 @@ public partial class NativeNotesWindow
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
         };
+        var undoButton = new Button
+        {
+            Content = "撤销笔记修改",
+            MinWidth = 74,
+            Margin = new Thickness(0, 0, 8, 0),
+            Padding = new Thickness(10, 4, 10, 4),
+            ToolTip = "撤销同篇笔记的上一项编辑，可能影响其他转写片段或笔记材料。",
+            IsEnabled = false,
+        };
+        var redoButton = new Button
+        {
+            Content = "重做笔记修改",
+            MinWidth = 74,
+            Margin = new Thickness(0, 0, 8, 0),
+            Padding = new Thickness(10, 4, 10, 4),
+            ToolTip = "重做同篇笔记的下一项编辑，可能影响其他转写片段或笔记材料。",
+            IsEnabled = false,
+        };
         var cancelButton = new Button
         {
             Content = "关闭并保留草稿",
@@ -1934,7 +2401,7 @@ public partial class NativeNotesWindow
         };
         var saveButton = new Button
         {
-            Content = localState.PendingSaveOperationId is null ? "保存到服务器" : "核对上次保存",
+            Content = localState.PendingSaveOperationId is null ? "立即同步" : "核对上次保存",
             MinWidth = 120,
             Padding = new Thickness(10, 4, 10, 4),
         };
@@ -1948,6 +2415,8 @@ public partial class NativeNotesWindow
             saveButton.Style = primaryStyle;
         }
 
+        buttons.Children.Add(undoButton);
+        buttons.Children.Add(redoButton);
         buttons.Children.Add(cancelButton);
         buttons.Children.Add(saveButton);
         Grid.SetRow(buttons, 3);
@@ -1964,23 +2433,54 @@ public partial class NativeNotesWindow
             Editor = editor,
             Status = status,
             SaveButton = saveButton,
+            UndoButton = undoButton,
+            RedoButton = redoButton,
             CancelButton = cancelButton,
             DraftTimer = draftTimer,
             Target = target,
             Context = context,
             LocalState = localState,
+            SentenceEditors = sentenceEditors,
         };
+        void StartDraftTimer()
+        {
+            draftTimer.Stop();
+            draftTimer.Start();
+        }
+
         editor.TextChanged += (_, _) =>
         {
-            if (localState.SaveAccepted || localState.PendingSaveOperationId is not null)
+            if (sentenceEditors.Count != 0)
             {
                 return;
             }
 
             localState.DraftText = editor.Text;
-            draftTimer.Stop();
-            draftTimer.Start();
+            StartDraftTimer();
         };
+        foreach (var (sentenceId, sentenceEditor) in sentenceEditors)
+        {
+            sentenceEditor.TextChanged += (_, _) =>
+            {
+                localState.SentenceDrafts[sentenceId].DraftText = sentenceEditor.Text;
+                StartDraftTimer();
+            };
+        }
+
+        foreach (var inputEditor in sentenceEditors.Values.Append(editor))
+        {
+            System.Windows.Input.TextCompositionManager.AddTextInputStartHandler(
+                inputEditor,
+                (_, _) => dialogState.IsComposing = true);
+            System.Windows.Input.TextCompositionManager.AddTextInputHandler(
+                inputEditor,
+                (_, _) =>
+                {
+                    dialogState.IsComposing = false;
+                    StartDraftTimer();
+                });
+        }
+
         draftTimer.Tick += async (_, _) =>
         {
             draftTimer.Stop();
@@ -1989,20 +2489,35 @@ public partial class NativeNotesWindow
                 return;
             }
 
+            if (dialogState.IsComposing || dialogState.Busy)
+            {
+                StartDraftTimer();
+                return;
+            }
+
             try
             {
-                localState.DraftText = editor.Text;
                 await PersistTranscriptSegmentLocalStateAsync(
                     dialogState.Context,
                     target,
                     localState);
+                if (sentenceEditors.Count == 0)
+                {
+                    await SaveTranscriptEditorAsync(dialogState, closeAfterSave: false);
+                }
+                else
+                {
+                    await SaveTranscriptSentenceDraftsAsync(dialogState, closeAfterSave: false);
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                status.Text = "本机草稿暂未写入磁盘，关闭前请稍候再试。";
+                status.Text = "本机草稿或服务器同步暂未完成，内容已留在编辑框，可重试。";
             }
         };
         saveButton.Click += async (_, _) => await SaveTranscriptEditorAsync(dialogState);
+        undoButton.Click += async (_, _) => await ApplyTranscriptHistoryAsync(dialogState, redo: false);
+        redoButton.Click += async (_, _) => await ApplyTranscriptHistoryAsync(dialogState, redo: true);
         cancelButton.Click += async (_, _) => await CloseTranscriptEditorAsync(dialogState);
         editorWindow.Closing += (_, args) =>
         {
@@ -2020,19 +2535,534 @@ public partial class NativeNotesWindow
         return dialogState;
     }
 
-    private async Task SaveTranscriptEditorAsync(TranscriptEditorDialogState dialogState)
+    private async Task SaveTranscriptSentenceDraftsAsync(
+        TranscriptEditorDialogState dialogState,
+        bool closeAfterSave)
     {
         if (dialogState.Busy)
         {
             return;
         }
 
+        if (dialogState.LocalState.PendingHistoryOperationId is not null)
+        {
+            dialogState.Status.Text = "编辑历史操作待确认，请先核对撤销或重做结果。";
+            return;
+        }
+
         dialogState.Busy = true;
         dialogState.DraftTimer.Stop();
-        dialogState.Editor.IsReadOnly = true;
         dialogState.SaveButton.IsEnabled = false;
         dialogState.CancelButton.IsEnabled = false;
-        dialogState.Status.Text = "正在保存服务器文字；本次提交期间编辑框暂时锁定。";
+        dialogState.Status.Text = "正在同步句子修改，所有句子身份、时间和说话人保持不变。";
+        try
+        {
+            if (!TryCaptureTranscriptMutationContext(dialogState.Target, out var context) || context is null)
+            {
+                dialogState.Status.Text = "登录范围或笔记内容已变化，句子草稿已保留。";
+                return;
+            }
+
+            dialogState.Context = context;
+            var (task, segment) = await ReadFreshTranscriptSegmentAsync(
+                dialogState.Target,
+                dialogState.LocalState.SegmentIndex);
+            if (!IsTranscriptMutationContextCurrent(context) || segment.NoContentMarked)
+            {
+                dialogState.Status.Text = "本片状态或登录范围已变化，句子草稿已保留。";
+                return;
+            }
+
+            if (segment.Sentences is not { Count: > 0 } serverSentences)
+            {
+                dialogState.Status.Text = "服务器句级结构已变化。草稿仍保留，请刷新后按整片方式核对。";
+                return;
+            }
+
+            foreach (var (sentenceId, sentenceEditor) in dialogState.SentenceEditors)
+            {
+                if (dialogState.LocalState.SentenceDrafts.TryGetValue(sentenceId, out var sentenceDraft))
+                {
+                    sentenceDraft.DraftText = sentenceEditor.Text;
+                }
+            }
+
+            var localState = dialogState.LocalState;
+            var sessionTask = await EnsureTranscriptEditSessionAsync(
+                dialogState.Target,
+                context,
+                task,
+                segment,
+                localState);
+            if (sessionTask is null || localState.EditSessionId is not { } sessionId)
+            {
+                dialogState.Status.Text = "编辑会话暂不可用，句子草稿已保留，可重试。";
+                return;
+            }
+
+            var currentTask = sessionTask;
+            foreach (var (sentenceId, sentenceEditor) in dialogState.SentenceEditors)
+            {
+                var sentenceDraft = localState.SentenceDrafts[sentenceId];
+                var serverSentence = serverSentences.SingleOrDefault(item =>
+                    string.Equals(item.Id, sentenceId, StringComparison.Ordinal));
+                if (serverSentence is null)
+                {
+                    dialogState.Status.Text = "有句子身份已变化，草稿保留。刷新后可按整片文字继续编辑。";
+                    return;
+                }
+
+                sentenceDraft.DraftText = sentenceEditor.Text;
+                if (sentenceDraft.PendingSaveOperationId is { } pendingOperationId
+                    && sentenceDraft.PendingSaveText is { } pendingText)
+                {
+                    if (string.Equals(serverSentence.Text, pendingText, StringComparison.Ordinal))
+                    {
+                        sentenceDraft.BaseText = pendingText;
+                        sentenceDraft.PendingSaveOperationId = null;
+                        sentenceDraft.PendingSaveSessionId = null;
+                        sentenceDraft.PendingSaveText = null;
+                    }
+                    else if (!string.Equals(serverSentence.Text, sentenceDraft.BaseText, StringComparison.Ordinal))
+                    {
+                        dialogState.Status.Text = "服务器句子已变化。当前草稿保留，请核对后重试。";
+                        return;
+                    }
+                    else
+                    {
+                        _ = pendingOperationId;
+                    }
+                }
+
+                if (sentenceDraft.PendingSaveOperationId is null
+                    && string.Equals(sentenceDraft.DraftText, sentenceDraft.BaseText, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (sentenceDraft.PendingSaveOperationId is null
+                    && !string.Equals(serverSentence.Text, sentenceDraft.BaseText, StringComparison.Ordinal))
+                {
+                    if (string.Equals(serverSentence.Text, sentenceDraft.DraftText, StringComparison.Ordinal))
+                    {
+                        sentenceDraft.BaseText = serverSentence.Text;
+                        continue;
+                    }
+
+                    dialogState.Status.Text = "服务器句子已变化。当前草稿保留，请核对后重试。";
+                    return;
+                }
+
+                var operationId = sentenceDraft.PendingSaveOperationId ?? Guid.NewGuid();
+                var operationSessionId = sentenceDraft.PendingSaveSessionId ?? sessionId;
+                var text = sentenceDraft.PendingSaveText ?? sentenceDraft.DraftText ?? string.Empty;
+                sentenceDraft.PendingSaveOperationId = operationId;
+                sentenceDraft.PendingSaveSessionId = operationSessionId;
+                sentenceDraft.PendingSaveText = text;
+                await PersistTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState);
+
+                var request = new NoteAsrSegmentSentenceRequest
+                {
+                    EditSessionId = operationSessionId.ToString("D"),
+                    ExpectedRevision = currentTask.Revision,
+                    ExpectedUserId = context.AccountId.ToString("D"),
+                    OperationId = operationId.ToString("D"),
+                    Text = text,
+                };
+                var response = await _api.SaveNoteAsrSegmentSentenceAsync(
+                    dialogState.Target.TaskId,
+                    localState.SegmentIndex,
+                    sentenceId,
+                    request);
+                if (response is not { Code: 0, Data: { } savedTask })
+                {
+                    if (response is { Code: 40901 })
+                    {
+                        sentenceDraft.PendingSaveOperationId = null;
+                        sentenceDraft.PendingSaveSessionId = null;
+                        sentenceDraft.PendingSaveText = null;
+                        await PersistTranscriptSegmentLocalStateAsync(
+                            context,
+                            dialogState.Target,
+                            localState);
+                        dialogState.Status.Text = "编辑会话或服务器句子已变化。草稿已保留，重试会核对当前状态。";
+                        return;
+                    }
+
+                    dialogState.Status.Text = response?.Message
+                        ?? "句子保存回执未确认。草稿保留，可使用同一请求重试。";
+                    return;
+                }
+
+                currentTask = RequireTranscriptTaskResponse(
+                    response,
+                    dialogState.Target.TaskId,
+                    dialogState.Target.SourceNoteId,
+                    dialogState.Target.SourceVersionId);
+                sentenceDraft.BaseText = text;
+                sentenceDraft.PendingSaveOperationId = null;
+                sentenceDraft.PendingSaveSessionId = null;
+                sentenceDraft.PendingSaveText = null;
+            }
+
+            await PersistOrDeleteTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState);
+            TranscriptStateText.Text = $"已同步片段 {localState.SegmentIndex + 1} 的句子修改。";
+            RefreshTranscriptAfterMutation(dialogState.Target);
+            dialogState.Status.Text = "已同步。继续编辑会在下一次停顿后保存。";
+
+            var hasDirtySentences = localState.SentenceDrafts.Values.Any(sentenceDraft =>
+                sentenceDraft.PendingSaveOperationId is not null
+                || !string.Equals(sentenceDraft.DraftText, sentenceDraft.BaseText, StringComparison.Ordinal));
+            if (!closeAfterSave || hasDirtySentences)
+            {
+                if (hasDirtySentences
+                    && localState.SentenceDrafts.Values.All(sentenceDraft =>
+                        sentenceDraft.PendingSaveOperationId is null))
+                {
+                    dialogState.DraftTimer.Stop();
+                    dialogState.DraftTimer.Start();
+                }
+
+                if (closeAfterSave && hasDirtySentences)
+                {
+                    dialogState.Status.Text = "当前请求已确认，更新的句子输入仍保留并继续同步。";
+                }
+
+                return;
+            }
+
+            var endedTask = await TryEndTranscriptEditSessionAsync(
+                dialogState.Target,
+                context,
+                currentTask,
+                localState);
+            if (endedTask is null)
+            {
+                dialogState.Status.Text = "句子已保存，结束编辑会话未确认，可重试。";
+                return;
+            }
+
+            await DeleteTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState.SegmentIndex);
+            CloseTranscriptEditorAfterSave(dialogState);
+        }
+        catch (Exception ex)
+        {
+            if (!_closed)
+            {
+                dialogState.Status.Text = "句子同步未确认，草稿和服务器文字均已保留，可重试。";
+                Services.Logger.Warn(
+                    $"Native ASR sentence save failed for segment {dialogState.LocalState.SegmentIndex}: {ex.GetType().Name}");
+            }
+        }
+        finally
+        {
+            dialogState.Busy = false;
+            if (!dialogState.AllowClose && dialogState.Window.IsVisible)
+            {
+                dialogState.SaveButton.IsEnabled = true;
+                dialogState.CancelButton.IsEnabled = true;
+                dialogState.SaveButton.Content = dialogState.LocalState.SentenceDrafts.Values.Any(sentenceDraft =>
+                    sentenceDraft.PendingSaveOperationId is not null)
+                    ? "核对上次保存"
+                    : "立即同步";
+            }
+        }
+    }
+
+    private async Task RefreshTranscriptHistoryButtonsAsync(TranscriptEditorDialogState dialogState)
+    {
+        var localState = dialogState.LocalState;
+        var hasPendingOperation = localState.PendingHistoryOperationId is not null;
+        try
+        {
+            var response = await _api.GetNoteAsrTranscriptHistoryAsync(dialogState.Target.TaskId);
+            if (response is not { Code: 0, Data: { } history })
+            {
+                dialogState.UndoButton.IsEnabled = hasPendingOperation && !localState.PendingHistoryIsRedo;
+                dialogState.RedoButton.IsEnabled = hasPendingOperation && localState.PendingHistoryIsRedo;
+                if (!hasPendingOperation)
+                {
+                    dialogState.Status.Text = response?.Message ?? "编辑历史暂不可用，可稍后重试。";
+                }
+
+                return;
+            }
+
+            var hasPendingUndo = hasPendingOperation && !localState.PendingHistoryIsRedo;
+            var hasPendingRedo = hasPendingOperation && localState.PendingHistoryIsRedo;
+            dialogState.UndoButton.Content = hasPendingUndo ? "核对撤销" : "撤销";
+            dialogState.RedoButton.Content = hasPendingRedo ? "核对重做" : "重做";
+            dialogState.UndoButton.IsEnabled = !dialogState.Busy && (hasPendingUndo || !hasPendingRedo && history.CanUndo);
+            dialogState.RedoButton.IsEnabled = !dialogState.Busy && (hasPendingRedo || !hasPendingUndo && history.CanRedo);
+        }
+        catch (Exception ex)
+        {
+            dialogState.UndoButton.IsEnabled = hasPendingOperation && !localState.PendingHistoryIsRedo;
+            dialogState.RedoButton.IsEnabled = hasPendingOperation && localState.PendingHistoryIsRedo;
+            if (!hasPendingOperation)
+            {
+                dialogState.Status.Text = "编辑历史暂不可用，可稍后重试。";
+            }
+
+            if (ex is not OperationCanceledException)
+            {
+                Services.Logger.Warn(
+                    $"Native ASR transcript history read failed for segment {localState.SegmentIndex}: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    private async Task ApplyTranscriptHistoryAsync(TranscriptEditorDialogState dialogState, bool redo)
+    {
+        if (dialogState.Busy)
+        {
+            return;
+        }
+
+        var localState = dialogState.LocalState;
+        if (localState.PendingHistoryOperationId is not null
+            && localState.PendingHistoryIsRedo != redo)
+        {
+            dialogState.Status.Text = localState.PendingHistoryIsRedo
+                ? "上一次重做待确认，请先核对该操作。"
+                : "上一次撤销待确认，请先核对该操作。";
+            return;
+        }
+
+        if (HasUnsavedTranscriptDraft(localState))
+        {
+            await SaveTranscriptEditorAsync(dialogState, closeAfterSave: false);
+            if (HasUnsavedTranscriptDraft(localState))
+            {
+                dialogState.Status.Text = "转写草稿尚未同步，撤销或重做已暂停。请先核对保存状态。";
+                return;
+            }
+        }
+
+        if (!TryCaptureTranscriptMutationContext(dialogState.Target, out var context) || context is null)
+        {
+            dialogState.Status.Text = "登录范围或笔记内容已变化，历史操作未提交。";
+            return;
+        }
+
+        dialogState.Busy = true;
+        dialogState.DraftTimer.Stop();
+        dialogState.SaveButton.IsEnabled = false;
+        dialogState.UndoButton.IsEnabled = false;
+        dialogState.RedoButton.IsEnabled = false;
+        dialogState.CancelButton.IsEnabled = false;
+        dialogState.Editor.IsReadOnly = true;
+        foreach (var sentenceEditor in dialogState.SentenceEditors.Values)
+        {
+            sentenceEditor.IsReadOnly = true;
+        }
+
+        dialogState.Status.Text = redo ? "正在重做同篇笔记的下一项修改…" : "正在撤销同篇笔记的上一项修改…";
+        Guid? confirmedOperationId = null;
+        string? confirmedHistoryRevision = null;
+        var historyOperationConfirmed = false;
+        var confirmedStatePersisted = false;
+        try
+        {
+            dialogState.Context = context;
+            string expectedHistoryRevision;
+            if (localState.PendingHistoryOperationId is null)
+            {
+                var historyResponse = await _api.GetNoteAsrTranscriptHistoryAsync(dialogState.Target.TaskId);
+                if (historyResponse is not { Code: 0, Data: { } history })
+                {
+                    dialogState.Status.Text = historyResponse?.Message ?? "无法读取当前编辑历史，请重试。";
+                    return;
+                }
+
+                if (redo ? !history.CanRedo : !history.CanUndo)
+                {
+                    dialogState.Status.Text = redo ? "当前没有可重做的修改。" : "当前没有可撤销的修改。";
+                    return;
+                }
+
+                expectedHistoryRevision = history.Revision;
+                localState.PendingHistoryOperationId = Guid.NewGuid();
+                localState.PendingHistoryRevision = expectedHistoryRevision;
+                localState.PendingHistoryIsRedo = redo;
+            }
+            else
+            {
+                expectedHistoryRevision = localState.PendingHistoryRevision ?? string.Empty;
+                if (!Guid.TryParse(expectedHistoryRevision, out var pendingRevision)
+                    || pendingRevision == Guid.Empty)
+                {
+                    dialogState.Status.Text = "待确认的历史版本无效。请关闭并重新打开编辑窗核对。";
+                    return;
+                }
+            }
+
+            await PersistTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState);
+            if (!IsTranscriptMutationContextCurrent(context))
+            {
+                dialogState.Status.Text = "登录范围或笔记内容已变化，历史操作待核对。";
+                return;
+            }
+
+            var request = new NoteAsrTranscriptHistoryOperationRequest
+            {
+                ExpectedHistoryRevision = expectedHistoryRevision,
+                ExpectedUserId = context.AccountId.ToString("D"),
+                OperationId = localState.PendingHistoryOperationId!.Value.ToString("D"),
+            };
+            var response = redo
+                ? await _api.RedoNoteAsrTranscriptHistoryAsync(dialogState.Target.TaskId, request)
+                : await _api.UndoNoteAsrTranscriptHistoryAsync(dialogState.Target.TaskId, request);
+            if (response is not { Code: 0, Data: { } updatedHistory })
+            {
+                dialogState.Status.Text = response?.Message ?? "历史操作回执未确认，可核对同一操作。";
+                if (response is { Code: 40901 })
+                {
+                    localState.PendingHistoryOperationId = null;
+                    localState.PendingHistoryRevision = null;
+                    localState.PendingHistoryIsRedo = false;
+                    await PersistOrDeleteTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState);
+                }
+
+                return;
+            }
+
+            confirmedOperationId = localState.PendingHistoryOperationId;
+            confirmedHistoryRevision = localState.PendingHistoryRevision;
+            historyOperationConfirmed = true;
+
+            var (task, segment) = await ReadFreshTranscriptSegmentAsync(
+                dialogState.Target,
+                localState.SegmentIndex);
+            if (!IsTranscriptMutationContextCurrent(context))
+            {
+                dialogState.Status.Text = "历史操作已确认，登录范围或笔记来源已变化，请刷新查看。";
+                return;
+            }
+
+            RequireTranscriptTaskIdentity(
+                task,
+                dialogState.Target.TaskId,
+                dialogState.Target.SourceNoteId,
+                dialogState.Target.SourceVersionId);
+            localState.PendingHistoryOperationId = null;
+            localState.PendingHistoryRevision = null;
+            localState.PendingHistoryIsRedo = false;
+            localState.BaseTranscript = segment.Transcript ?? string.Empty;
+            localState.DraftText = segment.Transcript ?? string.Empty;
+            localState.PendingSaveOperationId = null;
+            localState.PendingSaveSessionId = null;
+            localState.PendingSaveText = null;
+            localState.SaveAccepted = false;
+            localState.SentenceDrafts.Clear();
+            if (segment.Sentences is { Count: > 0 } sentences)
+            {
+                foreach (var sentence in sentences)
+                {
+                    localState.SentenceDrafts[sentence.Id] = new TranscriptSentenceDraftState
+                    {
+                        Ordinal = sentence.Ordinal,
+                        BaseText = sentence.Text,
+                        DraftText = sentence.Text,
+                    };
+                }
+            }
+
+            dialogState.Editor.Text = segment.Transcript ?? string.Empty;
+            var sentenceLayoutMatches = dialogState.SentenceEditors.Count == 0
+                ? segment.Sentences is not { Count: > 0 }
+                : segment.Sentences is { } restoredSentences
+                    && restoredSentences.Count == dialogState.SentenceEditors.Count
+                    && restoredSentences.All(sentence => dialogState.SentenceEditors.ContainsKey(sentence.Id));
+            if (sentenceLayoutMatches && segment.Sentences is { Count: > 0 } matchingSentences)
+            {
+                foreach (var sentence in matchingSentences)
+                {
+                    dialogState.SentenceEditors[sentence.Id].Text = sentence.Text;
+                }
+            }
+
+            await PersistTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState);
+            confirmedStatePersisted = true;
+            TranscriptStateText.Text = redo
+                ? "已重做同篇笔记的下一项编辑。"
+                : "已撤销同篇笔记的上一项编辑。";
+            dialogState.Status.Text = redo ? "重做已同步。" : "撤销已同步。";
+            RefreshTranscriptAfterMutation(dialogState.Target);
+            if (!sentenceLayoutMatches)
+            {
+                dialogState.AllowClose = true;
+                dialogState.DraftTimer.Stop();
+                dialogState.Window.DialogResult = true;
+                return;
+            }
+
+            _ = updatedHistory;
+            await RefreshTranscriptHistoryButtonsAsync(dialogState);
+        }
+        catch (Exception ex)
+        {
+            if (historyOperationConfirmed
+                && !confirmedStatePersisted
+                && confirmedOperationId is { } operationId)
+            {
+                localState.PendingHistoryOperationId = operationId;
+                localState.PendingHistoryRevision = confirmedHistoryRevision;
+                localState.PendingHistoryIsRedo = redo;
+            }
+
+            if (!_closed)
+            {
+                dialogState.Status.Text = "历史操作未确认，可使用同一操作重试核对。";
+                Services.Logger.Warn(
+                    $"Native ASR transcript history action failed for segment {localState.SegmentIndex}: {ex.GetType().Name}");
+            }
+        }
+        finally
+        {
+            dialogState.Busy = false;
+            if (!dialogState.AllowClose && dialogState.Window.IsVisible)
+            {
+                dialogState.SaveButton.IsEnabled = true;
+                dialogState.CancelButton.IsEnabled = true;
+                dialogState.Editor.IsReadOnly = false;
+                foreach (var sentenceEditor in dialogState.SentenceEditors.Values)
+                {
+                    sentenceEditor.IsReadOnly = false;
+                }
+
+                await RefreshTranscriptHistoryButtonsAsync(dialogState);
+            }
+        }
+    }
+
+    private async Task SaveTranscriptEditorAsync(
+        TranscriptEditorDialogState dialogState,
+        bool closeAfterSave = true)
+    {
+        if (dialogState.SentenceEditors.Count != 0)
+        {
+            await SaveTranscriptSentenceDraftsAsync(dialogState, closeAfterSave);
+            return;
+        }
+
+        if (dialogState.Busy)
+        {
+            return;
+        }
+
+        if (dialogState.LocalState.PendingHistoryOperationId is not null)
+        {
+            dialogState.Status.Text = "编辑历史操作待确认，请先核对撤销或重做结果。";
+            return;
+        }
+
+        dialogState.Busy = true;
+        dialogState.DraftTimer.Stop();
+        dialogState.Editor.IsReadOnly = closeAfterSave;
+        dialogState.SaveButton.IsEnabled = false;
+        dialogState.CancelButton.IsEnabled = false;
+        dialogState.Status.Text = "正在同步当前片段文字。";
         try
         {
             if (!TryCaptureTranscriptMutationContext(dialogState.Target, out var context) || context is null)
@@ -2042,8 +3072,14 @@ public partial class NativeNotesWindow
             }
 
             dialogState.Context = context;
-            var text = dialogState.Editor.Text;
-            if (string.IsNullOrWhiteSpace(text)
+            var localState = dialogState.LocalState;
+            var currentDraftText = dialogState.Editor.Text;
+            var text = localState.PendingSaveOperationId is not null
+                    && localState.PendingSaveText is { } pendingText
+                ? pendingText
+                : currentDraftText;
+            if (!string.IsNullOrWhiteSpace(localState.BaseTranscript)
+                && string.IsNullOrWhiteSpace(text)
                 && !_confirm(
                     "保存空文字会把本片转写标记为手动清空，自动重转不会覆盖此决定。确认保存吗？",
                     "保存空文字",
@@ -2063,11 +3099,31 @@ public partial class NativeNotesWindow
                 return;
             }
 
-            var localState = dialogState.LocalState;
             if (localState.SaveAccepted
                 && localState.PendingSaveText is { } acceptedText
                 && string.Equals(freshSegment.Transcript, acceptedText, StringComparison.Ordinal))
             {
+                if (!closeAfterSave)
+                {
+                    localState.BaseTranscript = acceptedText;
+                    localState.DraftText = currentDraftText;
+                    localState.PendingSaveOperationId = null;
+                    localState.PendingSaveSessionId = null;
+                    localState.PendingSaveText = null;
+                    localState.SaveAccepted = false;
+                    await PersistTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState);
+                    dialogState.Status.Text = string.Equals(currentDraftText, acceptedText, StringComparison.Ordinal)
+                        ? "已同步。继续编辑会在下一次停顿后保存。"
+                        : "上次修改已同步，更新后的输入将在下一次停顿后继续同步。";
+                    RefreshTranscriptAfterMutation(dialogState.Target);
+                    if (!string.Equals(currentDraftText, acceptedText, StringComparison.Ordinal))
+                    {
+                        dialogState.DraftTimer.Start();
+                    }
+
+                    return;
+                }
+
                 var endedTask = await TryEndTranscriptEditSessionAsync(
                     dialogState.Target,
                     context,
@@ -2119,6 +3175,7 @@ public partial class NativeNotesWindow
                 localState.PendingSaveSessionId = null;
                 localState.PendingSaveText = null;
                 localState.SaveAccepted = false;
+                text = currentDraftText;
                 dialogState.Editor.IsReadOnly = false;
             }
 
@@ -2202,9 +3259,39 @@ public partial class NativeNotesWindow
                 dialogState.Target.TaskId,
                 dialogState.Target.SourceNoteId,
                 dialogState.Target.SourceVersionId);
+            var latestDraftText = dialogState.Editor.Text;
             localState.SaveAccepted = true;
             localState.BaseTranscript = text;
-            localState.DraftText = text;
+            localState.DraftText = latestDraftText;
+            if (!string.Equals(latestDraftText, text, StringComparison.Ordinal))
+            {
+                localState.PendingSaveOperationId = null;
+                localState.PendingSaveSessionId = null;
+                localState.PendingSaveText = null;
+                localState.SaveAccepted = false;
+                await PersistTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState);
+                dialogState.Editor.IsReadOnly = false;
+                dialogState.Status.Text = "上次修改已同步，更新后的输入将在下一次停顿后继续同步。";
+                TranscriptStateText.Text = $"已同步片段 {localState.SegmentIndex + 1} 的文字。";
+                RefreshTranscriptAfterMutation(dialogState.Target);
+                dialogState.DraftTimer.Start();
+                return;
+            }
+
+            if (!closeAfterSave)
+            {
+                localState.PendingSaveOperationId = null;
+                localState.PendingSaveSessionId = null;
+                localState.PendingSaveText = null;
+                localState.SaveAccepted = false;
+                await PersistTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState);
+                dialogState.Editor.IsReadOnly = false;
+                dialogState.Status.Text = "已同步。继续编辑会在下一次停顿后保存。";
+                TranscriptStateText.Text = $"已同步片段 {localState.SegmentIndex + 1} 的文字。";
+                RefreshTranscriptAfterMutation(dialogState.Target);
+                return;
+            }
+
             await PersistTranscriptSegmentLocalStateAsync(context, dialogState.Target, localState);
             dialogState.Editor.IsReadOnly = true;
             dialogState.Status.Text = "文字已保存，正在结束编辑会话。";
@@ -2246,8 +3333,7 @@ public partial class NativeNotesWindow
             dialogState.Busy = false;
             if (!dialogState.AllowClose && dialogState.Window.IsVisible)
             {
-                dialogState.Editor.IsReadOnly = dialogState.LocalState.SaveAccepted
-                    || dialogState.LocalState.PendingSaveOperationId is not null;
+                dialogState.Editor.IsReadOnly = dialogState.LocalState.SaveAccepted;
                 dialogState.SaveButton.IsEnabled = true;
                 dialogState.CancelButton.IsEnabled = true;
                 if (dialogState.LocalState.SaveAccepted)
@@ -2284,10 +3370,17 @@ public partial class NativeNotesWindow
             var localState = dialogState.LocalState;
             var text = dialogState.Editor.Text;
             var isDirty = !string.Equals(localState.BaseTranscript, text, StringComparison.Ordinal);
+            var hasDirtySentenceDraft = localState.SentenceDrafts.Values.Any(sentenceDraft =>
+                sentenceDraft.PendingSaveOperationId is not null
+                || !string.Equals(sentenceDraft.DraftText, sentenceDraft.BaseText, StringComparison.Ordinal));
             localState.DraftText = isDirty || localState.PendingSaveOperationId is not null
                 || localState.SaveAccepted
                 ? text
                 : null;
+            if (!hasDirtySentenceDraft)
+            {
+                localState.SentenceDrafts.Clear();
+            }
             try
             {
                 await PersistOrDeleteTranscriptSegmentLocalStateAsync(
@@ -2310,6 +3403,8 @@ public partial class NativeNotesWindow
                 dialogState.Context = context;
                 if (localState.PendingSaveOperationId is null
                     && !localState.SaveAccepted
+                    && !localState.SentenceDrafts.Values.Any(sentenceDraft =>
+                        sentenceDraft.PendingSaveOperationId is not null)
                     && localState.EditSessionId is not null)
                 {
                     var (task, _) = await ReadFreshTranscriptSegmentAsync(
