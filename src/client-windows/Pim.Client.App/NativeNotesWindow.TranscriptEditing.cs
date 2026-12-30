@@ -3446,3 +3446,4 @@ public partial class NativeNotesWindow
         dialogState.DraftTimer.Stop();
         dialogState.Window.DialogResult = true;
     }
+}
