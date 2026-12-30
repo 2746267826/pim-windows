@@ -107,6 +107,70 @@ public sealed partial class ContractOperation
             null,
             new string[] { "application/json" },
             new ContractHeader[] {  });
+    public static readonly ContractOperation MarkNoteAsrSegmentNoContent =
+        new(ContractRequests.MarkNoteAsrSegmentNoContent.Method, ContractRequests.MarkNoteAsrSegmentNoContent.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/no-content",
+            new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RestoreNoteAsrSegmentNoContent =
+        new(ContractRequests.RestoreNoteAsrSegmentNoContent.Method, ContractRequests.RestoreNoteAsrSegmentNoContent.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/restore-no-content",
+            new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RetranscribeNoteAsrSegment =
+        new(ContractRequests.RetranscribeNoteAsrSegment.Method, ContractRequests.RetranscribeNoteAsrSegment.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/retranscribe",
+            new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation SaveNoteAsrSegmentTranscript =
+        new(ContractRequests.SaveNoteAsrSegmentTranscript.Method, ContractRequests.SaveNoteAsrSegmentTranscript.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript",
+            new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation BeginNoteAsrTranscriptEdit =
+        new(ContractRequests.BeginNoteAsrTranscriptEdit.Method, ContractRequests.BeginNoteAsrTranscriptEdit.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session",
+            new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation EndNoteAsrTranscriptEdit =
+        new(ContractRequests.EndNoteAsrTranscriptEdit.Method, ContractRequests.EndNoteAsrTranscriptEdit.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/end",
+            new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RenewNoteAsrTranscriptEdit =
+        new(ContractRequests.RenewNoteAsrTranscriptEdit.Method, ContractRequests.RenewNoteAsrTranscriptEdit.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/{sessionId}/renew",
+            new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32"), new("sessionId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation SaveNoteAsrSegmentTranscriptResult =
+        new(ContractRequests.SaveNoteAsrSegmentTranscriptResult.Method, ContractRequests.SaveNoteAsrSegmentTranscriptResult.Path, "native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-result",
+            new ContractHeader[] { new("taskId", "uuid"), new("segmentIndex", "int32") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedArtifacts =
         new(ContractRequests.GetNoteDerivedArtifacts.Method, ContractRequests.GetNoteDerivedArtifacts.Path, "native-notes/derived-artifacts",
             new ContractHeader[] {  },

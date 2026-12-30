@@ -144,8 +144,6 @@ public partial class NativeNotesWindow : Window
     private long _transcriptPlaybackPlayerSession;
     private int _transcriptPlaybackChunkIndex;
     private CancellationTokenSource? _transcriptPlaybackCancellation;
-    private readonly HashSet<CancellationTokenSource> _transcriptRetryCancellations = [];
-    private readonly SemaphoreSlim _transcriptRetryGate = new(1, 1);
     private bool _transcriptPlaybackOpening;
     private bool _transcriptPlaybackSeeking;
     private bool _transcriptPlaybackResumeAfterOpen;
@@ -161,8 +159,6 @@ public partial class NativeNotesWindow : Window
     private EventHandler? _transcriptPlayerMediaOpenedHandler;
     private EventHandler? _transcriptPlayerMediaEndedHandler;
     private EventHandler<ExceptionEventArgs>? _transcriptPlayerMediaFailedHandler;
-    private readonly Dictionary<(Guid TaskId, int SegmentIndex), RetryNoteAsrRequest> _pendingTranscriptRetries = [];
-    private readonly HashSet<(Guid TaskId, int SegmentIndex)> _transcriptRetryInFlight = [];
     private bool _transcriptLinksDisabledForRecording;
     private Guid? _materialSearchSnippetMaterialId;
     private string? _materialSearchSnippetText;
@@ -206,6 +202,7 @@ public partial class NativeNotesWindow : Window
         Guid SourceNoteId,
         Guid SourceVersionId,
         Guid RecordingId,
+        int RecordingNumber,
         int SourceFileIndex,
         string SourcePath,
         string SourceSha256,
@@ -926,8 +923,7 @@ public partial class NativeNotesWindow : Window
         CloseUploadHistory();
         CancelAllUploads();
         StopTranscriptPlayback(deleteWave: true);
-        CancelTranscriptRetries();
-        _pendingTranscriptRetries.Clear();
+        _transcriptSegmentLocalStates.Clear();
         _noteStatusCache.Clear();
         _expandedNoteStatusId = null;
         ResetOrganizationStateForScopeChange();
@@ -7112,6 +7108,7 @@ public partial class NativeNotesWindow : Window
             _transcriptLoadError = null;
             _transcriptTargetForLoad = null;
             _transcriptSegments = [];
+            _transcriptSegmentLocalStates.Clear();
             _localRecordingPlaybackLoadedFor = null;
             TranscriptRecordingsPanel.Children.Clear();
             StopTranscriptPlayback(deleteWave: true);
@@ -7674,14 +7671,20 @@ public partial class NativeNotesWindow : Window
                 materialFiles,
                 source);
             var completed = segments.Count(segment =>
-                string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase));
+                segment.NoContentMarked
+                || string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase));
             var failed = segments.Count(segment =>
-                !string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase)
+                !segment.NoContentMarked
+                && !string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(segment.Status, "Running", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(segment.Status, "Queued", StringComparison.OrdinalIgnoreCase));
+            var noContent = segments.Count(segment => segment.NoContentMarked);
+            var successfulTranscriptions = segments.Count(segment =>
+                !segment.NoContentMarked
+                && string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase));
             TranscriptStateText.Text = text.Length == 0
-                ? $"服务器当前转写为空 · 已完成 {completed}/{segments.Count} 段 · 失败 {failed} 段。"
-                : $"已按录音整理服务器当前转写 · 已完成 {completed}/{segments.Count} 段 · 失败 {failed} 段。";
+                ? $"服务器当前转写为空 · 已处理 {completed}/{segments.Count} 段 · 转写 {successfulTranscriptions} 段 · 无内容 {noContent} 段 · 失败 {failed} 段。"
+                : $"已按录音整理服务器当前转写 · 已处理 {completed}/{segments.Count} 段 · 转写 {successfulTranscriptions} 段 · 无内容 {noContent} 段 · 失败 {failed} 段。";
             _transcriptLoadedFor = key;
             if ((_transcriptTargetForLoad ?? target) is { } loadedTarget)
             {
@@ -7725,6 +7728,16 @@ public partial class NativeNotesWindow : Window
         IReadOnlyList<LocalNoteMaterialFile> materials,
         LocalNoteServerSource serverSource)
     {
+        _transcriptSegmentLocalStates.Clear();
+        foreach (var (key, state) in LoadTranscriptSegmentLocalStates(
+            taskId,
+            segments,
+            serverSource,
+            _cloud.CurrentAccountScope))
+        {
+            _transcriptSegmentLocalStates[key] = state;
+        }
+
         TranscriptRecordingsPanel.Children.Clear();
         var recordingGroups = segments
             .Where(segment => Guid.TryParse(segment.RecordingId, out _))
@@ -7770,6 +7783,7 @@ public partial class NativeNotesWindow : Window
                     serverSource.SourceNoteId,
                     serverSource.SourceVersionId,
                     recordingGroup.Key,
+                    recordingNumber,
                     segment.SourceFileIndex,
                     segment.SourcePath,
                     segment.SourceSha256,
@@ -7781,26 +7795,40 @@ public partial class NativeNotesWindow : Window
                 if (!string.Equals(segment.Status, "Succeeded", StringComparison.OrdinalIgnoreCase))
                 {
                     var reason = segment.Attempts.LastOrDefault()?.ErrorMessage;
+                    var emptyResponse = !segment.NoContentMarked
+                        && !segment.TranscriptManuallyCleared
+                        && string.IsNullOrWhiteSpace(segment.Transcript)
+                        && reason?.Contains("empty", StringComparison.OrdinalIgnoreCase) == true;
                     transcriptBody.Inlines.Add(new Run
                     {
-                        Text = string.IsNullOrWhiteSpace(reason)
-                            ? $"{status} · "
-                            : $"{status}：{reason} · ",
+                        Text = emptyResponse
+                            ? "未识别到文字，待核实 · "
+                            : string.IsNullOrWhiteSpace(reason)
+                                ? $"{status} · "
+                                : $"{status}：{reason} · ",
                         Foreground = (System.Windows.Media.Brush)FindResource("PimMutedTextBrush"),
                     });
                 }
 
-                var transcript = string.IsNullOrWhiteSpace(segment.Transcript)
-                    ? "试听原音频"
-                    : segment.Transcript;
+                _transcriptSegmentLocalStates.TryGetValue((taskId, segment.Index), out var localState);
+                var preservedTranscript = segment.NoContentMarked
+                    ? localState?.NoContentPreviousTranscript
+                    : null;
+                var transcript = segment.NoContentMarked
+                    ? "已标记无内容 · 试听原音频"
+                    : string.IsNullOrWhiteSpace(segment.Transcript)
+                        ? "试听原音频"
+                        : segment.Transcript;
+                var hasTranscriptToPlay = !string.IsNullOrWhiteSpace(segment.Transcript)
+                    || !string.IsNullOrWhiteSpace(preservedTranscript);
                 var link = new Hyperlink(new Run(transcript))
                 {
                     Foreground = (System.Windows.Media.Brush)FindResource("PimTextBrush"),
                     TextDecorations = null,
                     IsEnabled = !IsRecordingCaptureActive(_recording.CurrentState),
-                    ToolTip = string.IsNullOrWhiteSpace(segment.Transcript)
-                        ? "从该片段起点试听录音"
-                        : "从该片段起点播放录音",
+                    ToolTip = hasTranscriptToPlay
+                        ? "从该片段起点播放录音"
+                        : "从该片段起点试听录音",
                 };
                 link.Click += async (_, _) => await PlayTranscriptAtAsync(target);
                 transcriptBody.Inlines.Add(link);
@@ -7817,38 +7845,7 @@ public partial class NativeNotesWindow : Window
                     transcriptBody.Inlines.Add(new InlineUIContainer(details));
                 }
 
-                var hasPendingRetry = _pendingTranscriptRetries.ContainsKey((taskId, segment.Index));
-                if (CanRetryTranscriptSegment(segment) || hasPendingRetry)
-                {
-                    var retry = new Button
-                    {
-                        Content = hasPendingRetry ? "核对恢复结果" : "重试此段",
-                        Margin = new Thickness(6, 0, 0, 0),
-                        Padding = new Thickness(7, 1, 7, 1),
-                        IsEnabled = !IsRecordingCaptureActive(_recording.CurrentState),
-                        ToolTip = hasPendingRetry
-                            ? "使用原恢复标识核对请求结果，不会创建新的恢复任务。"
-                            : "只重新处理此失败片段，已成功片段保持不变。",
-                    };
-                    retry.Click += async (_, _) =>
-                    {
-                        retry.IsEnabled = false;
-                        var submitted = false;
-                        try
-                        {
-                            submitted = await RetryTranscriptSegmentAsync(target, segment);
-                        }
-                        finally
-                        {
-                            retry.IsEnabled = !submitted
-                                && !_closed
-                                && !IsRecordingCaptureActive(_recording.CurrentState)
-                                && (CanRetryTranscriptSegment(segment)
-                                    || _pendingTranscriptRetries.ContainsKey((taskId, segment.Index)));
-                        }
-                    };
-                    transcriptBody.Inlines.Add(new InlineUIContainer(retry));
-                }
+                AddTranscriptSegmentControls(transcriptBody, target, segment);
                 transcriptBody.Inlines.Add(new Run(" "));
             }
             TranscriptRecordingsPanel.Children.Add(transcriptBody);
@@ -7894,286 +7891,6 @@ public partial class NativeNotesWindow : Window
                or "CANCELLED"
                or "INCOMPLETE"
                or "UNKNOWN";
-
-    private async Task<bool> RetryTranscriptSegmentAsync(
-        TranscriptPlaybackTarget target,
-        NoteAsrSegmentDto segment)
-    {
-        var retryKey = (target.TaskId, segment.Index);
-        if (_transcriptRetryInFlight.Contains(retryKey)
-            || IsRecordingCaptureActive(_recording.CurrentState)
-            || !CanRetryTranscriptSegment(segment)
-                && !_pendingTranscriptRetries.ContainsKey(retryKey))
-        {
-            return false;
-        }
-
-        _transcriptRetryInFlight.Add(retryKey);
-        var retryCancellation = new CancellationTokenSource();
-        _transcriptRetryCancellations.Add(retryCancellation);
-        var retryGateAcquired = false;
-        try
-        {
-            await _transcriptRetryGate.WaitAsync(retryCancellation.Token);
-            retryGateAcquired = true;
-            var current = _current;
-            var source = current?.ServerSource;
-            if (current is null
-                || source is null
-                || source.SourceNoteId != target.SourceNoteId
-                || source.SourceVersionId != target.SourceVersionId)
-            {
-                TranscriptStateText.Text = "笔记内容已变化，请重新打开转写后再恢复片段。";
-                return false;
-            }
-
-            var auth = _auth;
-            var accountScope = _cloud.CurrentAccountScope;
-            if (auth is null
-                || !auth.IsAuthenticated
-                || !Guid.TryParse(auth.CurrentUserId, out var accountId)
-                || accountScope is null
-                || !string.Equals(accountScope.AccountId, accountId.ToString("D"), StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(
-                    accountScope.ServerUrl,
-                    ApiClient.NormalizeServerUrl(auth.ServerUrl),
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                TranscriptStateText.Text = "登录账号或服务器已变化，请重新登录并刷新笔记后再恢复片段。";
-                return false;
-            }
-
-            var localNoteId = current.NoteId;
-            var sourceVersionId = source.SourceVersionId;
-            var transcriptGeneration = Interlocked.Read(ref _transcriptLoadGeneration);
-            var cancellationToken = retryCancellation.Token;
-            var segmentsResponse = await _api.GetNoteAsrTaskSegmentsAsync(
-                target.TaskId,
-                segment.Index,
-                1,
-                cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            var freshSegments = segmentsResponse is { Code: 0, Data: { } page }
-                ? page.Items
-                : throw new InvalidDataException(
-                    segmentsResponse?.Message ?? "无法刷新当前转写片段状态。");
-            var freshSegment = freshSegments.SingleOrDefault(item => item.Index == segment.Index);
-            var hasPendingRequest = _pendingTranscriptRetries.TryGetValue(retryKey, out var pendingRequest);
-            if (freshSegment is null
-                || !CanRetryTranscriptSegment(freshSegment) && !hasPendingRequest
-                || !string.Equals(freshSegment.RecordingId, segment.RecordingId, StringComparison.OrdinalIgnoreCase)
-                || freshSegment.SourceFileIndex != segment.SourceFileIndex
-                || !string.Equals(freshSegment.SourcePath, segment.SourcePath, StringComparison.Ordinal)
-                || !string.Equals(freshSegment.SourceSha256, segment.SourceSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                TranscriptStateText.Text = "该片段状态或来源已变化，未提交恢复请求；请刷新转写后核对。";
-                return false;
-            }
-            segment = freshSegment;
-
-            var taskResponse = await _api.GetNoteAsrTaskAsync(target.TaskId, cancellationToken);
-            var task = taskResponse is { Code: 0 } successfulResponse
-                ? successfulResponse.Data
-                : throw new InvalidDataException(
-                    taskResponse?.Message ?? "无法读取当前转写任务状态。");
-            if (task is null
-                || !Guid.TryParse(task.TaskId, out var returnedTaskId)
-                || returnedTaskId != target.TaskId
-                || !Guid.TryParse(task.NoteId, out var returnedNoteId)
-                || returnedNoteId != target.SourceNoteId
-                || !Guid.TryParse(task.VersionId, out var returnedVersionId)
-                || returnedVersionId != target.SourceVersionId
-                || !IsTranscriptRetryContextCurrent(
-                    auth,
-                    accountScope,
-                    accountId,
-                    localNoteId,
-                    sourceVersionId,
-                    transcriptGeneration))
-            {
-                TranscriptStateText.Text = "转写任务或登录范围已变化，请刷新后重新核对片段。";
-                return false;
-            }
-
-            var isLocal = string.Equals(task.Route, "Local", StringComparison.OrdinalIgnoreCase);
-            var retryConsent = task.Destination is null
-                ? null
-                : new AiAsrDestinationConsent
-                {
-                    Confirmed = task.Destination.Confirmed,
-                    Endpoint = task.Destination.Endpoint,
-                    ModelId = task.Destination.ModelId,
-                    ModelRevision = task.Destination.ModelRevision,
-                    PresetId = task.Destination.PresetId,
-                    PresetVersion = task.Destination.PresetVersion,
-                };
-            if (!hasPendingRequest && !isLocal)
-            {
-                if (retryConsent is null || !retryConsent.Confirmed)
-                {
-                    TranscriptStateText.Text = "固定云端转写目标缺少有效确认信息，未提交恢复请求。";
-                    return false;
-                }
-
-                var unknownResult = string.Equals(
-                    segment.Status,
-                    "Unknown",
-                    StringComparison.OrdinalIgnoreCase);
-                var warning = unknownResult
-                    ? "上次调用结果未知，服务商可能已经处理并计费。再次提交可能重复计费。"
-                    : "服务器会按原云端目标重新处理此片段，可能产生重复计费。";
-                var targetLabel = $"{retryConsent.Endpoint} · {retryConsent.ModelId} {retryConsent.ModelRevision}";
-                if (!_confirm(
-                    $"只恢复片段 {segment.Index + 1}，保留已成功片段。{warning}\n\n原目标：{targetLabel}\n\n确认继续吗？",
-                    "确认恢复转写片段",
-                    MessageBoxImage.Warning))
-                {
-                    return false;
-                }
-            }
-
-            RetryNoteAsrRequest request;
-            if (hasPendingRequest && pendingRequest is not null)
-            {
-                if (!string.Equals(
-                        pendingRequest.ExpectedUserId,
-                        accountId.ToString("D"),
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    _pendingTranscriptRetries.Remove(retryKey);
-                    TranscriptStateText.Text = "登录账号已变化，旧恢复请求已丢弃，请刷新后重新确认。";
-                    return false;
-                }
-
-                request = pendingRequest;
-            }
-            else
-            {
-                if (!Guid.TryParse(task.Revision, out _))
-                {
-                    TranscriptStateText.Text = "当前转写修订号无效，请刷新任务后重试。";
-                    return false;
-                }
-
-                request = new RetryNoteAsrRequest
-                {
-                    AcknowledgePossibleDuplicateCharge = !isLocal,
-                    Consent = isLocal ? null : retryConsent,
-                    ExpectedRevision = task.Revision,
-                    ExpectedUserId = accountId.ToString("D"),
-                    RetryId = Guid.NewGuid().ToString("D"),
-                    SegmentIndexes = [segment.Index],
-                };
-                _pendingTranscriptRetries[retryKey] = request;
-            }
-
-            if (!string.Equals(request.ExpectedUserId, accountId.ToString("D"), StringComparison.OrdinalIgnoreCase)
-                || !Guid.TryParse(request.RetryId, out _)
-                || request.SegmentIndexes.Count != 1
-                || request.SegmentIndexes[0] != segment.Index)
-            {
-                _pendingTranscriptRetries.Remove(retryKey);
-                TranscriptStateText.Text = "待恢复请求的账号或片段已变化，旧请求已丢弃，请重新确认。";
-                return false;
-            }
-
-            if (!IsTranscriptRetryContextCurrent(
-                auth,
-                accountScope,
-                accountId,
-                localNoteId,
-                sourceVersionId,
-                transcriptGeneration))
-            {
-                TranscriptStateText.Text = "登录范围或笔记内容已变化，未提交恢复请求。";
-                return false;
-            }
-
-            var retryResponse = await _api.RetryNoteAsrTaskAsync(target.TaskId, request, cancellationToken);
-            if (retryResponse is null || retryResponse.Code != 0)
-            {
-                _pendingTranscriptRetries.Remove(retryKey);
-                TranscriptStateText.Text = retryResponse?.Message ?? "恢复请求未被服务器接受。";
-                return false;
-            }
-
-            if (retryResponse.Data is not { } retriedTask
-                || !Guid.TryParse(retriedTask.TaskId, out var retriedTaskId)
-                || retriedTaskId != target.TaskId
-                || !Guid.TryParse(retriedTask.NoteId, out var retriedNoteId)
-                || retriedNoteId != target.SourceNoteId
-                || !Guid.TryParse(retriedTask.VersionId, out var retriedVersionId)
-                || retriedVersionId != target.SourceVersionId)
-            {
-                throw new InvalidDataException("服务器恢复响应与原转写任务不一致。");
-            }
-
-            _pendingTranscriptRetries.Remove(retryKey);
-            TranscriptStateText.Text = $"已提交片段 {segment.Index + 1} 的恢复请求，正在刷新处理状态…";
-            if (IsTranscriptRetryContextCurrent(
-                auth,
-                accountScope,
-                accountId,
-                localNoteId,
-                sourceVersionId,
-                transcriptGeneration)
-                && _current?.ServerSource is { } currentSource)
-            {
-                _transcriptLoadedFor = null;
-                StartTranscriptLoad(currentSource, null);
-            }
-            return true;
-        }
-        catch (Exception ex)
-        {
-            if (!_closed && ex is not OperationCanceledException)
-            {
-                TranscriptStateText.Text = "恢复请求暂未确认；可重新尝试核对同一请求。";
-                Services.Logger.Warn(
-                    $"Native note single-segment retry unavailable: {ex.GetType().Name}");
-            }
-            return false;
-        }
-        finally
-        {
-            _transcriptRetryCancellations.Remove(retryCancellation);
-            retryCancellation.Dispose();
-            _transcriptRetryInFlight.Remove(retryKey);
-            if (retryGateAcquired)
-            {
-                _transcriptRetryGate.Release();
-            }
-        }
-    }
-
-    private void CancelTranscriptRetries()
-    {
-        foreach (var cancellation in _transcriptRetryCancellations.ToArray())
-        {
-            cancellation.Cancel();
-        }
-    }
-
-    private bool IsTranscriptRetryContextCurrent(
-        AuthService auth,
-        CloudNoteAccountScope accountScope,
-        Guid accountId,
-        Guid localNoteId,
-        Guid sourceVersionId,
-        long transcriptGeneration)
-    {
-        var currentScope = _cloud.CurrentAccountScope;
-        return !_closed
-            && _current?.NoteId == localNoteId
-            && _current.ServerSource?.SourceVersionId == sourceVersionId
-            && Interlocked.Read(ref _transcriptLoadGeneration) == transcriptGeneration
-            && auth.IsAuthenticated
-            && Guid.TryParse(auth.CurrentUserId, out var currentAccountId)
-            && currentAccountId == accountId
-            && currentScope is not null
-            && string.Equals(currentScope.AccountId, accountScope.AccountId, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(currentScope.ServerUrl, accountScope.ServerUrl, StringComparison.OrdinalIgnoreCase);
-    }
 
     private async Task PlayTranscriptAtAsync(TranscriptPlaybackTarget target)
     {
@@ -9377,6 +9094,8 @@ public partial class NativeNotesWindow : Window
         => status.ToUpperInvariant() switch
         {
             "SUCCEEDED" => "已完成",
+            "NOCONTENT" => "已标记无内容",
+            "RETRANSCRIBING" => "正在重新转写",
             "RUNNING" => "处理中",
             "QUEUED" => "等待处理",
             "FAILED" => "处理失败",
@@ -12203,7 +11922,6 @@ public partial class NativeNotesWindow : Window
         _transcriptPlaybackTimer.Tick -= OnTranscriptPlaybackTimerTick;
         _recordingControlCollapseTimer.Tick -= OnRecordingControlCollapseTimerTick;
         EditorColumnGrid.SizeChanged -= OnEditorColumnSizeChanged;
-        CancelTranscriptRetries();
         StopTranscriptPlayback(deleteWave: true);
     }
 

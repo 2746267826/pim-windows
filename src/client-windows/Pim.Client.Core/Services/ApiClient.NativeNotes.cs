@@ -410,6 +410,118 @@ public partial class ApiClient
             request,
             ct);
 
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/retranscribe</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> RetranscribeNoteAsrSegmentAsync(
+        Guid taskId,
+        int segmentIndex,
+        RetryNoteAsrRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.RetranscribeNoteAsrSegment,
+            AsrSegmentRouteValues(taskId, segmentIndex),
+            request,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/no-content</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> MarkNoteAsrSegmentNoContentAsync(
+        Guid taskId,
+        int segmentIndex,
+        NoteAsrSegmentDispositionRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.MarkNoteAsrSegmentNoContent,
+            AsrSegmentRouteValues(taskId, segmentIndex),
+            request,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/restore-no-content</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> RestoreNoteAsrSegmentNoContentAsync(
+        Guid taskId,
+        int segmentIndex,
+        NoteAsrSegmentDispositionRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.RestoreNoteAsrSegmentNoContent,
+            AsrSegmentRouteValues(taskId, segmentIndex),
+            request,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> SaveNoteAsrSegmentTranscriptAsync(
+        Guid taskId,
+        int segmentIndex,
+        NoteAsrSegmentTranscriptRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.SaveNoteAsrSegmentTranscript,
+            AsrSegmentRouteValues(taskId, segmentIndex),
+            request,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> BeginNoteAsrTranscriptEditAsync(
+        Guid taskId,
+        int segmentIndex,
+        NoteAsrTranscriptEditSessionRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.BeginNoteAsrTranscriptEdit,
+            AsrSegmentRouteValues(taskId, segmentIndex),
+            request,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/end</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> EndNoteAsrTranscriptEditAsync(
+        Guid taskId,
+        int segmentIndex,
+        NoteAsrTranscriptEditSessionRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.EndNoteAsrTranscriptEdit,
+            AsrSegmentRouteValues(taskId, segmentIndex),
+            request,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/{sessionId}/renew</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> RenewNoteAsrTranscriptEditAsync(
+        Guid taskId,
+        int segmentIndex,
+        Guid sessionId,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.RenewNoteAsrTranscriptEdit,
+            [.. AsrSegmentRouteValues(taskId, segmentIndex), ("sessionId", RequireGuid(sessionId, nameof(sessionId)).ToString("D"))],
+            null,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-result</c>。</summary>
+    public Task<NoteAsrTaskDtoApiResponse?> SaveNoteAsrSegmentTranscriptResultAsync(
+        Guid taskId,
+        int segmentIndex,
+        NoteAsrSegmentResultRequest request,
+        CancellationToken ct = default)
+        => SendAsync<NoteAsrTaskDtoApiResponse>(
+            ContractOperation.SaveNoteAsrSegmentTranscriptResult,
+            AsrSegmentRouteValues(taskId, segmentIndex),
+            request,
+            ct);
+
+    private static (string Name, string Value)[] AsrSegmentRouteValues(
+        Guid taskId,
+        int segmentIndex)
+    {
+        if (segmentIndex < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(segmentIndex));
+        }
+
+        return
+        [
+            ("taskId", RequireGuid(taskId, nameof(taskId)).ToString("D")),
+            ("segmentIndex", segmentIndex.ToString(CultureInfo.InvariantCulture)),
+        ];
+    }
+
     /// <summary><c>GET /api/v1/native-notes/derived-tasks/sources</c>。</summary>
     public Task<NoteAsrSourcesDtoApiResponse?> GetNoteDerivedSourcesAsync(
         int offset = 0,

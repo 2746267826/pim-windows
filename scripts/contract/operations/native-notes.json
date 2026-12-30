@@ -66,6 +66,46 @@
       "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments"
     },
     {
+      "apiClient": "MarkNoteAsrSegmentNoContentAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/no-content"
+    },
+    {
+      "apiClient": "RestoreNoteAsrSegmentNoContentAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/restore-no-content"
+    },
+    {
+      "apiClient": "RetranscribeNoteAsrSegmentAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/retranscribe"
+    },
+    {
+      "apiClient": "SaveNoteAsrSegmentTranscriptAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript"
+    },
+    {
+      "apiClient": "BeginNoteAsrTranscriptEditAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session"
+    },
+    {
+      "apiClient": "EndNoteAsrTranscriptEditAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/end"
+    },
+    {
+      "apiClient": "RenewNoteAsrTranscriptEditAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/{sessionId}/renew"
+    },
+    {
+      "apiClient": "SaveNoteAsrSegmentTranscriptResultAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-result"
+    },
+    {
       "apiClient": "GetNoteDerivedArtifactsAsync",
       "method": "GET",
       "path": "/api/v1/native-notes/derived-artifacts"
