@@ -332,7 +332,10 @@ public sealed record NativeNoteListPresentation(
             && (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase));
+                || string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase)
+                    && !binding.IsAutomatic
+                || binding.Phase is "AuthenticationRequired" or "PermissionRequired" or "QuotaExceeded"
+                    or "ChecksumFailed" or "ValidationFailed");
         Guid? retryUploadVersionId = canRetryUpload ? binding!.LastVersionId : null;
         var canCancelUpload = isUploadActive;
         var uploadError = DescribeUploadError(binding, isUploadActive);
@@ -453,6 +456,14 @@ public sealed record NativeNoteListPresentation(
         {
             return "上传失败";
         }
+        if (binding.Phase == "Queued") return "等待后台上传";
+        if (binding.Phase == "WaitingForNetwork") return "等待网络";
+        if (binding.Phase == "RetryScheduled") return "等待自动重试";
+        if (binding.Phase == "RateLimited") return "服务器限流，稍后继续";
+        if (binding.Phase == "AuthenticationRequired") return "需要重新登录";
+        if (binding.Phase == "PermissionRequired") return "缺少上传权限";
+        if (binding.Phase == "QuotaExceeded") return "服务器容量或账号限额不足";
+        if (binding.Phase is "ChecksumFailed" or "ValidationFailed") return "本机材料校验失败";
         if (string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase))
         {
             return "已取消";
@@ -512,6 +523,12 @@ public sealed record NativeNoteListPresentation(
             {
                 return ("待核对版本", "待核对版本");
             }
+            if (binding is { IsAutomatic: true, AutomaticRetryCount: >= 9 }
+                && binding.UploadFailureKind is "TemporaryNetwork" or "RateLimited"
+                && string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase))
+            {
+                return ("自动上传已暂停", "自动上传已暂停");
+            }
             if (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "PausedForExit", StringComparison.OrdinalIgnoreCase))
@@ -520,7 +537,19 @@ public sealed record NativeNoteListPresentation(
             }
             if (string.Equals(binding.Phase, "Uploading", StringComparison.OrdinalIgnoreCase))
             {
-                return ("上次上传中断", "上次上传中断");
+                return binding.IsAutomatic
+                    ? ("录音自动上传进行中", "录音自动上传进行中")
+                    : ("上次上传中断", "上次上传中断");
+            }
+            if (binding.Phase is "Queued" or "WaitingForNetwork" or "RetryScheduled"
+                or "RateLimited" or "AuthenticationRequired")
+            {
+                return ("录音自动上传排队中", "录音自动上传排队中");
+            }
+            if (binding.Phase is "PermissionRequired" or "QuotaExceeded"
+                or "ChecksumFailed" or "ValidationFailed")
+            {
+                return ("上传需要处理", "上传需要处理");
             }
             if (binding.LastVersionId != note.CurrentVersionId)
             {
@@ -617,11 +646,45 @@ public sealed record NativeNoteListPresentation(
         }
 
         if (!note.IsServerSource
+            && binding is { IsAutomatic: true, AutomaticRetryCount: >= 9 }
+            && binding.UploadFailureKind is "TemporaryNetwork" or "RateLimited"
+            && string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("网络或服务连续失败九次；自动上传已暂停，本机原件已保留，可在本篇重试上传。",
+                NativeNoteAttentionLevel.Error);
+        }
+
+        if (!note.IsServerSource
             && binding is not null
             && (string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(binding.Phase, "Cancelled", StringComparison.OrdinalIgnoreCase)))
         {
             return ("上次上传未完成，可在本篇重试。", NativeNoteAttentionLevel.Error);
+        }
+
+        if (!note.IsServerSource && binding is not null)
+        {
+            if (binding.Phase is "Queued" or "RetryScheduled")
+            {
+                return ("录音已封口，正在后台排队上传。", NativeNoteAttentionLevel.Activity);
+            }
+            if (binding.Phase == "WaitingForNetwork")
+            {
+                return ("等待网络恢复，录音会自动继续上传。", NativeNoteAttentionLevel.Warning);
+            }
+            if (binding.Phase == "RateLimited")
+            {
+                return ("服务器要求稍后重试，录音会自动继续上传。", NativeNoteAttentionLevel.Warning);
+            }
+            if (binding.Phase == "AuthenticationRequired")
+            {
+                return ("请重新登录，自动上传任务会继续保留。", NativeNoteAttentionLevel.Warning);
+            }
+            if (binding.Phase is "PermissionRequired" or "QuotaExceeded"
+                or "ChecksumFailed" or "ValidationFailed")
+            {
+                return ("自动上传未完成；本机原件已保留。", NativeNoteAttentionLevel.Error);
+            }
         }
 
         if (!note.IsServerSource
@@ -811,6 +874,31 @@ public sealed record NativeNoteListPresentation(
             return ("版本冲突", NativeNoteAttentionLevel.Error);
         }
 
+        if (!note.IsServerSource && binding is not null)
+        {
+            if (binding.Phase is "Queued" or "RetryScheduled")
+            {
+                return ("自动上传排队中", NativeNoteAttentionLevel.Activity);
+            }
+            if (binding.Phase == "WaitingForNetwork")
+            {
+                return ("等待网络恢复", NativeNoteAttentionLevel.Warning);
+            }
+            if (binding.Phase == "RateLimited")
+            {
+                return ("服务器限流，等待重试", NativeNoteAttentionLevel.Warning);
+            }
+            if (binding.Phase == "AuthenticationRequired")
+            {
+                return ("需要重新登录", NativeNoteAttentionLevel.Warning);
+            }
+            if (binding.Phase is "PermissionRequired" or "QuotaExceeded"
+                or "ChecksumFailed" or "ValidationFailed")
+            {
+                return ("自动上传需要处理", NativeNoteAttentionLevel.Error);
+            }
+        }
+
         if (hasStatus && status is not null)
         {
             if (IsUnresolved(status.Asr.State) || IsUnresolved(status.Derived.State))
@@ -931,8 +1019,24 @@ public sealed record NativeNoteListPresentation(
             return string.Empty;
         }
 
+        if (binding is { IsAutomatic: true, AutomaticRetryCount: >= 9 }
+            && binding.UploadFailureKind is "TemporaryNetwork" or "RateLimited"
+            && string.Equals(binding.Phase, "Failed", StringComparison.OrdinalIgnoreCase))
+        {
+            return "网络或服务连续失败九次；自动上传已暂停，本机原件已保留，可在本篇重试上传。";
+        }
+
         var text = binding.Phase switch
         {
+            "Queued" => "录音已封口并排入自动上传队列。",
+            "WaitingForNetwork" => "网络不可达；联网后会自动继续。",
+            "RetryScheduled" => "网络请求未完成；已安排自动重试。",
+            "RateLimited" => "服务器要求稍后重试；任务和本机原件均已保留。",
+            "AuthenticationRequired" => "登录状态失效；重新登录后自动继续。",
+            "PermissionRequired" => "当前账号没有上传权限；本机原件已保留。",
+            "QuotaExceeded" => "服务器容量或账号限额不足；本机原件已保留。",
+            "ChecksumFailed" => "材料摘要校验失败；本机原件已保留。",
+            "ValidationFailed" => "材料未通过校验；本机原件已保留。",
             "Failed" => "上次上传失败，可重试。",
             "Cancelled" => "上次上传已取消，可重试。",
             "PausedForExit" => "退出时已暂停；重开会检查服务端已确认分片，也可在原篇重试续传。",
@@ -943,9 +1047,41 @@ public sealed record NativeNoteListPresentation(
     }
 
     public static string DescribeUploadDiagnostics(LocalNoteCloudBinding? binding)
-        => binding is { UploadCorrelationId: { Length: > 0 } id }
-            ? $"上传关联编号：{id}"
-            : string.Empty;
+    {
+        if (binding is null)
+        {
+            return string.Empty;
+        }
+
+        List<string> details = [];
+        var taskId = binding.UploadTaskId ?? binding.UploadAttemptId;
+        if (taskId is { } taskIdentifier && taskIdentifier != Guid.Empty)
+        {
+            details.Add($"上传任务编号：{taskIdentifier:D}");
+        }
+        if (binding.UpdatedAt != default)
+        {
+            details.Add($"更新时间：{FormatTimestamp(binding.UpdatedAt)}");
+        }
+        if (!string.IsNullOrWhiteSpace(binding.UploadFailureKind))
+        {
+            details.Add($"错误类别：{binding.UploadFailureKind}");
+        }
+        if (binding.UploadFailureCode is { } code)
+        {
+            details.Add($"服务器错误码：{code}");
+        }
+        if (binding.AutomaticRetryCount > 0)
+        {
+            details.Add($"自动失败次数：{binding.AutomaticRetryCount}/9");
+        }
+        if (binding.UploadCorrelationId is { Length: > 0 } correlationId)
+        {
+            details.Add($"上传关联编号：{correlationId}");
+        }
+
+        return string.Join(" · ", details);
+    }
 
     private static bool IsUnresolved(NoteProcessingChainState state)
         => state is NoteProcessingChainState.NeedsAttention

@@ -17,6 +17,23 @@ public static class Startup
         // Core services
         services.AddSingleton<ApiClient>();
         services.AddSingleton<AuthService>();
+        services.AddSingleton<INotificationInboxApi, ApiNotificationInboxClient>();
+        services.AddSingleton<INotificationToastHost, WindowsToastHost>();
+        services.AddSingleton<NotificationDetailTargetRouter>();
+        services.AddSingleton(sp =>
+        {
+            var configuredRoot = Environment.GetEnvironmentVariable("PIM_CONFIG_DIR");
+            var root = string.IsNullOrWhiteSpace(configuredRoot)
+                ? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PIM")
+                : configuredRoot;
+            return new ProtectedNotificationCheckpointStore(
+                Path.Combine(root, "notification-inbox"), PlatformTokenProtector.Instance);
+        });
+        services.AddSingleton<INotificationCheckpointStore>(
+            sp => sp.GetRequiredService<ProtectedNotificationCheckpointStore>());
+        services.AddSingleton<NotificationInboxConsumer>();
+        services.AddSingleton<WindowsWnsChannelHost>();
         services.AddSingleton(_ => FileTransferQueueStore.CreateDefault());
         services.AddSingleton<LocalNoteMaterialUsageRegistry>();
         services.AddSingleton(sp => new LocalNoteStore(
@@ -42,13 +59,16 @@ public static class Startup
                 var recording = sp.GetRequiredService<WindowsRecordingService>();
                 return recording.IsRecording && recording.CurrentNoteId == noteId;
             },
-            sp.GetRequiredService<LocalStorageCacheSettingsStore>()));
+            sp.GetRequiredService<LocalStorageCacheSettingsStore>(),
+            message => Logger.Warn(message)));
         services.AddSingleton<NoteTaskSuggestionService>(sp => new NoteTaskSuggestionService(
             sp.GetRequiredService<ApiClient>(),
             sp.GetRequiredService<LocalNoteStore>(),
             () => sp.GetRequiredService<CloudNoteMaterialService>().CurrentAccountScope,
             () => sp.GetRequiredService<CloudNoteMaterialService>().AccountGeneration));
-        services.AddSingleton<WindowsRecordingService>();
+        services.AddSingleton(sp => new WindowsRecordingService(
+            sp.GetRequiredService<LocalNoteStore>(),
+            sp.GetRequiredService<CloudNoteMaterialService>()));
         services.AddSingleton<TrackerLogger>();
         services.AddSingleton<TrackerHistoryStore>();
         services.AddSingleton<RemoteComputerHistoryService>();

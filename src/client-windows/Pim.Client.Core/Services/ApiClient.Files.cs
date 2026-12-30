@@ -55,7 +55,7 @@ public partial class ApiClient
         var relativePath = operation.Resolve([]) + operation.ResolveQuery(queryValues);
         var clientLease = CaptureClientLease();
         return await SendWithAuthRetryAsync<TResponse>(
-            () => SendHttpAsync(clientLease.Client, operation, relativePath, null, ct),
+            () => SendHttpAsync(clientLease.Client, operation, relativePath, null, null, ct),
             ct,
             allowTokenRenewal: true,
             clientLease,

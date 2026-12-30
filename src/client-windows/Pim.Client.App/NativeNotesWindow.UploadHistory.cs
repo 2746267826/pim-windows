@@ -44,6 +44,9 @@ public partial class NativeNotesWindow
         await LoadUploadHistoryAsync(target);
     }
 
+    internal Task OpenUploadHistoryFromNotificationAsync()
+        => OpenUploadHistoryAsync(target: null);
+
     private void RefreshOpenUploadHistory()
     {
         if (NoteUploadHistoryPanel.Visibility == Visibility.Visible)

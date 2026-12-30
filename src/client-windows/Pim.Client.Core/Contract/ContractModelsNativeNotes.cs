@@ -2258,7 +2258,7 @@ public sealed class NoteDerivedOrganizationConfiguration
     public required NoteOrganizationMode Mode { get; set; }
 }
 
-/// <summary>OpenAPI schema NoteDerivedOverviewModuleDto (response).</summary>
+/// <summary>OpenAPI schema NoteDerivedOverviewModuleDto (request+response).</summary>
 public sealed class NoteDerivedOverviewModuleDto
 {
     /// <summary>契约字段 <c>contentMarkdown</c>。</summary>
@@ -2546,6 +2546,12 @@ public sealed class NoteDerivedVersionDto
     /// <summary>契约字段 <c>observedHeadVersionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("observedHeadVersionId")]
     public string? ObservedHeadVersionId { get; set; }
+    /// <summary>契约字段 <c>overviewHeadline</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewHeadline")]
+    public string? OverviewHeadline { get; set; }
+    /// <summary>契约字段 <c>overviewIntroduction</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewIntroduction")]
+    public string? OverviewIntroduction { get; set; }
     /// <summary>契约字段 <c>overviewModules</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("overviewModules")]
     public System.Collections.Generic.List<NoteDerivedOverviewModuleDto>? OverviewModules { get; set; }
@@ -3653,12 +3659,24 @@ public sealed class SaveNoteDerivedManualRevisionRequest
     /// <summary>契约字段 <c>contentMarkdown</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("contentMarkdown")]
     public required string ContentMarkdown { get; set; }
+    /// <summary>契约字段 <c>editSessionId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("editSessionId")]
+    public string? EditSessionId { get; set; }
     /// <summary>契约字段 <c>expectedHeadRevision</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("expectedHeadRevision")]
     public required string ExpectedHeadRevision { get; set; }
     /// <summary>契约字段 <c>expectedHeadVersionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("expectedHeadVersionId")]
     public string? ExpectedHeadVersionId { get; set; }
+    /// <summary>契约字段 <c>overviewHeadline</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewHeadline")]
+    public string? OverviewHeadline { get; set; }
+    /// <summary>契约字段 <c>overviewIntroduction</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewIntroduction")]
+    public string? OverviewIntroduction { get; set; }
+    /// <summary>契约字段 <c>overviewModules</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewModules")]
+    public System.Collections.Generic.List<NoteDerivedOverviewModuleDto>? OverviewModules { get; set; }
     /// <summary>契约字段 <c>revisionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("revisionId")]
     public required string RevisionId { get; set; }

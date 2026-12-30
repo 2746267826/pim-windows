@@ -88,6 +88,71 @@
                 </ScrollViewer>
             </TabItem>
 
+            <!-- 通知 -->
+            <TabItem Header="通知">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
+                    <StackPanel>
+                        <TextBlock Text="本设备通知"
+                                   FontSize="16"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}"/>
+                        <TextBlock Text="Windows 推送受账号/设备推送开关、通知类别和系统权限控制。"
+                                   TextWrapping="Wrap"
+                                   Margin="0,5,0,10"
+                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                        <TextBlock x:Name="NotificationAccountGateText"
+                                   Text="账号通知偏好：正在读取…"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,4"
+                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                        <TextBlock x:Name="NotificationSystemPermissionText"
+                                   Text="Windows 系统通知权限：正在读取…"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,10"
+                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                        <CheckBox x:Name="NotificationPushEnabledCheckBox"
+                                  Content="在本设备启用推送通知"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <Separator Margin="0,10,0,10"/>
+                        <TextBlock Text="通知类别"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,4"
+                                   Foreground="{StaticResource PimTextBrush}"/>
+                        <CheckBox x:Name="NotificationSummaryReadyCheckBox"
+                                  Tag="notes.summary_ready"
+                                  Content="笔记总结已就绪"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <CheckBox x:Name="NotificationTranscriptionAttentionCheckBox"
+                                  Tag="notes.transcription_attention"
+                                  Content="笔记转写需要处理"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <CheckBox x:Name="NotificationOrganizingReviewCheckBox"
+                                  Tag="notes.organizing_review"
+                                  Content="笔记整理需要复核"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <CheckBox x:Name="NotificationUploadAttentionCheckBox"
+                                  Tag="uploads.attention_digest"
+                                  Content="上传问题汇总"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <CheckBox x:Name="NotificationCalendarReminderCheckBox"
+                                  Tag="calendar.reminder_due"
+                                  Content="日历提醒"
+                                  Margin="0,3"
+                                  Click="OnNotificationPreferenceChanged"/>
+                        <TextBlock x:Name="NotificationPreferenceStatusText"
+                                   Text=""
+                                   TextWrapping="Wrap"
+                                   Margin="0,10,0,0"
+                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
             <!-- 数据源 -->
             <TabItem Header="数据源">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
@@ -406,6 +471,21 @@
                                 HorizontalAlignment="Left"
                                 Margin="0,0,0,16"
                                 Click="OnOpenStorageCache"/>
+
+                        <TextBlock Text="数据恢复"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource PimTextBrush}"
+                                   Margin="0,0,0,6"/>
+                        <TextBlock Text="集中查看笔记、文件、任务和日历的已删除项目，并查看逐项恢复或清理结果。"
+                                   TextWrapping="Wrap"
+                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                   FontSize="11"
+                                   Margin="0,0,0,8"/>
+                        <Button Content="打开统一回收站"
+                                Style="{StaticResource PimSecondaryButton}"
+                                HorizontalAlignment="Left"
+                                Margin="0,0,0,16"
+                                Click="OnOpenRecycleBin"/>
 
                         <StackPanel Orientation="Horizontal">
                             <Button Content="查看日志"

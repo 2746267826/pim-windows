@@ -282,6 +282,36 @@ public sealed record LocalNoteCloudBinding
     public bool NeedsUploadBaseLookup { get; init; }
     public string? UploadError { get; init; }
     public string? UploadCorrelationId { get; init; }
+    public bool IsAutomatic { get; init; }
+    public int AutomaticRetryCount { get; init; }
+    public DateTimeOffset? NextAttemptAt { get; init; }
+    public string? UploadFailureKind { get; init; }
+    public int? UploadFailureCode { get; init; }
+}
+
+public sealed record LocalNoteAutomaticUploadTask
+{
+    public required Guid TaskId { get; init; }
+    public required Guid NoteId { get; init; }
+    public required Guid VersionId { get; init; }
+    public required string ServerUrl { get; init; }
+    public required string AccountId { get; init; }
+    public required string Phase { get; init; }
+    public int RetryCount { get; init; }
+    public required DateTimeOffset CreatedAt { get; init; }
+    public required DateTimeOffset UpdatedAt { get; init; }
+    public DateTimeOffset? NextAttemptAt { get; init; }
+    public string? Error { get; init; }
+    public string? FailureKind { get; init; }
+    public int? FailureCode { get; init; }
+}
+
+public sealed record LocalNoteAutomaticUploadAuthorization
+{
+    public required string ServerUrl { get; init; }
+    public required string AccountId { get; init; }
+    public required bool Enabled { get; init; }
+    public required DateTimeOffset UpdatedAt { get; init; }
 }
 
 public sealed record LocalNoteImportLimits

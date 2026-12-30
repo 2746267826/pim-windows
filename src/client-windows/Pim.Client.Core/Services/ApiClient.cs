@@ -225,8 +225,9 @@ public partial class ApiClient
         ContractOperation operation,
         object body,
         CancellationToken ct,
-        bool allowTokenRenewal = true)
-        => SendAsync<TResponse>(operation, null, body, ct, allowTokenRenewal);
+        bool allowTokenRenewal = true,
+        (string Name, string? Value)[]? requestHeaders = null)
+        => SendAsync<TResponse>(operation, null, body, ct, allowTokenRenewal, requestHeaders: requestHeaders);
 
     private async Task<TResponse?> SendAsync<TResponse>(
         ContractOperation operation,
@@ -235,7 +236,8 @@ public partial class ApiClient
         CancellationToken ct,
         bool allowTokenRenewal = true,
         (string Name, string? Value)[]? queryValues = null,
-        bool logRouteTemplate = false)
+        bool logRouteTemplate = false,
+        (string Name, string? Value)[]? requestHeaders = null)
     {
         var relativePath = operation.Resolve(routeValues ?? [])
             + operation.ResolveQuery(queryValues ?? []);
@@ -248,7 +250,7 @@ public partial class ApiClient
             || operation == ContractOperation.CompleteFileUploadSession
             || operation == ContractOperation.GetFileDownloadUrl;
         return await SendWithAuthRetryAsync<TResponse>(
-            () => SendHttpAsync(clientLease.Client, operation, relativePath, body, ct),
+            () => SendHttpAsync(clientLease.Client, operation, relativePath, body, requestHeaders, ct),
             ct,
             allowTokenRenewal,
             clientLease,
@@ -256,24 +258,67 @@ public partial class ApiClient
             logRouteTemplate ? $"{operation.HttpMethod} {operation.PathTemplate}" : null);
     }
 
-    private Task<HttpResponseMessage> SendHttpAsync(
+    private async Task<HttpResponseMessage> SendHttpAsync(
         HttpClient client,
         ContractOperation operation,
         string relativePath,
         object? body,
+        (string Name, string? Value)[]? requestHeaders,
         CancellationToken ct)
-        => operation.HttpMethod switch
+    {
+        var suppliedHeaders = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in requestHeaders ?? [])
         {
-            "GET" => client.GetAsync(relativePath, ct),
-            "POST" => body is null
-                ? client.PostAsync(relativePath, null, ct)
-                : client.PostAsJsonAsync(relativePath, body, ct),
-            "PUT" => client.PutAsJsonAsync(relativePath, body, ct),
-            "PATCH" => client.PatchAsJsonAsync(relativePath, body, ct),
-            "DELETE" => client.DeleteAsync(relativePath, ct),
-            _ => throw new NotSupportedException(
-                $"{operation.HttpMethod} {operation.PathTemplate}：本仓的 HTTP 边界尚未支持该方法"),
-        };
+            if (!suppliedHeaders.TryAdd(name, value))
+            {
+                throw new ArgumentException($"请求 header 重复：{name}", nameof(requestHeaders));
+            }
+        }
+
+        foreach (var (name, value) in suppliedHeaders)
+        {
+            var declaration = operation.RequestHeaders.FirstOrDefault(header =>
+                string.Equals(header.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (declaration is null)
+            {
+                throw new ArgumentException(
+                    $"契约 {operation.PathTemplate} 未声明请求 header {name}",
+                    nameof(requestHeaders));
+            }
+
+            if (value is not null
+                && (string.IsNullOrWhiteSpace(value) || value.Contains('\r') || value.Contains('\n')))
+            {
+                throw new ArgumentException($"请求 header {name} 的值无效", nameof(requestHeaders));
+            }
+        }
+
+        foreach (var declaration in operation.RequestHeaders.Where(header => header.Required))
+        {
+            if (!suppliedHeaders.TryGetValue(declaration.Name, out var value)
+                || string.IsNullOrWhiteSpace(value))
+            {
+                throw new ArgumentException(
+                    $"契约 {operation.PathTemplate} 缺少请求 header {declaration.Name}",
+                    nameof(requestHeaders));
+            }
+        }
+
+        using var request = new HttpRequestMessage(new HttpMethod(operation.HttpMethod), relativePath);
+        foreach (var (name, value) in suppliedHeaders)
+        {
+            if (value is not null && !request.Headers.TryAddWithoutValidation(name, value))
+            {
+                throw new ArgumentException($"请求 header {name} 无法添加", nameof(requestHeaders));
+            }
+        }
+
+        if (body is not null)
+        {
+            request.Content = JsonContent.Create(body);
+        }
+        return await client.SendAsync(request, ct).ConfigureAwait(false);
+    }
 
     private static async Task<HttpResponseMessage> SendNoteMaterialPartHttpAsync(
         HttpClient client,

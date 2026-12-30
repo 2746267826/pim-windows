@@ -32,6 +32,7 @@
     <Compile Include="../ClientWindows/AwBucketSelectionTests.cs" />
     <Compile Include="../ClientWindows/BrowserBridgeServiceTests.cs" />
     <Compile Include="../ClientWindows/CloudNoteMaterialServiceTests.cs" />
+    <Compile Include="../ClientWindows/AutomaticUploadPresentationTests.cs" />
     <Compile Include="../ClientWindows/NoteTaskSuggestionServiceTests.cs" />
     <Compile Include="../ClientWindows/NoteTaskSuggestionEventTests.cs" />
     <Compile Include="../ClientWindows/NoteTaskSuggestionCalendarPolicyTests.cs" />
@@ -89,6 +90,7 @@
     <Compile Include="../ClientWindows/TrackerHistoryStoreTests.cs" />
     <Compile Include="../ClientWindows/WindowPlacementTests.cs" />
     <Compile Include="../ClientWindows/WindowsNotificationActionRouterTests.cs" />
+    <Compile Include="../ClientWindows/NotificationInboxConsumerTests.cs" />
     <Compile Include="../ClientWindows/Wo400TokenRenewalTests.cs" />
   </ItemGroup>
 

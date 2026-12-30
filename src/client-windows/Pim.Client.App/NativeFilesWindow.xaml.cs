@@ -103,6 +103,9 @@ public partial class NativeFilesWindow : Window
     }
     private async void OnRefresh(object sender, RoutedEventArgs e) => await RefreshSourcesAsync();
 
+    private void OnOpenRecycleBin(object sender, RoutedEventArgs e)
+        => App.ShowRecycleBinWindow(this);
+
     private async void OnUpload(object sender, RoutedEventArgs e)
     {
         if (!TryGetUploadTarget(out var source, out var directoryPath)) return;

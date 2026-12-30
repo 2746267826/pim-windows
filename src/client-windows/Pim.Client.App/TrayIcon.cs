@@ -33,6 +33,7 @@ public partial class TrayIcon : IDisposable
     private System.Windows.Forms.ToolStripMenuItem? _addRecordingMarkerItem;
     private System.Windows.Forms.ToolStripMenuItem? _recordingStatusItem;
     private EndpointNotificationActionRequest? _pendingNotificationAction;
+    private Func<Task>? _pendingUploadAttentionAction;
     private Func<EndpointNotificationActionRequest, CancellationToken, Task<NotificationActionRoute>>?
         _notificationRouteHandler;
     private Action<string>? _detailLinkOpener;
@@ -48,12 +49,28 @@ public partial class TrayIcon : IDisposable
     // constructs EndpointNotificationActionRequest and passes it here: all
     // production NotifyWarning callers pass text only, so the click route
     // stays dormant until a real notification producer exists. This PR makes
-    // no production-entry claim.
+    // no production-entry claim. Endpoint-action routing stays separate from
+    // local automatic-upload attention. Upload notifications use the
+    // dedicated callback below and never carry upstream notification
+    // identifiers.
 
     /// <summary>安全告警气泡（登录凭据保存失败等）。NotifyIcon 未就绪时静默，由调用方日志兜底。</summary>
     public void NotifyWarning(string text, EndpointNotificationActionRequest? notificationAction = null)
     {
+        _pendingUploadAttentionAction = null;
         _pendingNotificationAction = notificationAction;
+        _notifyIcon?.ShowBalloonTip(
+            timeout: 5000,
+            tipTitle: "PIM 守护程序",
+            text,
+            System.Windows.Forms.ToolTipIcon.Warning);
+    }
+
+    internal void NotifyUploadAttention(string text, Func<Task> openUploadHistory)
+    {
+        ArgumentNullException.ThrowIfNull(openUploadHistory);
+        _pendingNotificationAction = null;
+        _pendingUploadAttentionAction = openUploadHistory;
         _notifyIcon?.ShowBalloonTip(
             timeout: 5000,
             tipTitle: "PIM 守护程序",
@@ -201,7 +218,25 @@ public partial class TrayIcon : IDisposable
             ContextMenuStrip = menu,
         };
 
-        _notifyIcon.BalloonTipClicked += async (_, _) => await RoutePendingNotificationActionAsync();
+        _notifyIcon.BalloonTipClicked += async (_, _) =>
+        {
+            var uploadAttentionAction = _pendingUploadAttentionAction;
+            _pendingUploadAttentionAction = null;
+            if (uploadAttentionAction is not null)
+            {
+                try
+                {
+                    await uploadAttentionAction();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn($"Open upload history from tray notification failed: {ex.GetType().Name}");
+                }
+                return;
+            }
+
+            await RoutePendingNotificationActionAsync();
+        };
         _notifyIcon.DoubleClick += (_, _) =>
         {
             if (!_exitInProgress) OpenNativeWorkbenchWindow();

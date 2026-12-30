@@ -1469,6 +1469,105 @@ public sealed class CloudNoteMaterialServiceTests : IDisposable
         Assert.Equal(ConflictVersionId, handler.LastSelectedVersionId);
     }
 
+    [Fact]
+    public void AutomaticUploadRetryStopsAfterNineFailuresAndUsesBoundedExponentialDelay()
+    {
+        Assert.Equal(9, CloudNoteMaterialService.MaximumAutomaticUploadFailures);
+        Assert.True(CloudNoteMaterialService.ShouldScheduleAutomaticRetry(8));
+        Assert.False(CloudNoteMaterialService.ShouldScheduleAutomaticRetry(9));
+        Assert.Equal(TimeSpan.FromSeconds(15), CloudNoteMaterialService.AutomaticRetryDelay(1));
+        Assert.Equal(TimeSpan.FromSeconds(30), CloudNoteMaterialService.AutomaticRetryDelay(2));
+        Assert.Equal(TimeSpan.FromSeconds(900), CloudNoteMaterialService.AutomaticRetryDelay(9));
+    }
+
+    [Fact]
+    public void AutomaticUploadRestartIncludesRecoverableStatesAndLeavesManualFailuresPaused()
+    {
+        Assert.True(CloudNoteMaterialService.IsAutomaticUploadPending("Queued"));
+        Assert.True(CloudNoteMaterialService.IsAutomaticUploadPending("WaitingForNetwork"));
+        Assert.True(CloudNoteMaterialService.IsAutomaticUploadPending("Uploading"));
+        Assert.True(CloudNoteMaterialService.IsAutomaticUploadPending("AuthenticationRequired"));
+        Assert.False(CloudNoteMaterialService.IsAutomaticUploadPending("Failed"));
+        Assert.False(CloudNoteMaterialService.IsAutomaticUploadPending("PermissionRequired"));
+        Assert.False(CloudNoteMaterialService.IsAutomaticUploadPending("ValidationFailed"));
+    }
+
+    [Fact]
+    public void AutomaticUploadFailuresAreClassifiedAndRetainServerRetryAfter()
+    {
+        var throttled = CloudNoteMaterialService.ClassifyAutomaticUploadFailure(
+            new NoteApiResponseException(
+                HttpStatusCode.TooManyRequests,
+                42901,
+                "synthetic-rate-limit",
+                "rate limited",
+                TimeSpan.FromHours(3)));
+        var authentication = CloudNoteMaterialService.ClassifyAutomaticUploadFailure(
+            new HttpRequestException("unauthorized", null, HttpStatusCode.Unauthorized));
+        var permission = CloudNoteMaterialService.ClassifyAutomaticUploadFailure(
+            new HttpRequestException("forbidden", null, HttpStatusCode.Forbidden));
+        var quota = CloudNoteMaterialService.ClassifyAutomaticUploadFailure(
+            new HttpRequestException("quota", null, HttpStatusCode.RequestEntityTooLarge));
+        var checksum = CloudNoteMaterialService.ClassifyAutomaticUploadFailure(
+            new NoteApiResponseException(
+                HttpStatusCode.BadRequest,
+                40021,
+                null,
+                "材料 SHA-256 摘要不匹配",
+                null));
+        var validation = CloudNoteMaterialService.ClassifyAutomaticUploadFailure(
+            new HttpRequestException("invalid material", null, HttpStatusCode.UnprocessableEntity));
+        var network = CloudNoteMaterialService.ClassifyAutomaticUploadFailure(
+            new HttpRequestException("connection refused"));
+
+        Assert.Equal("RateLimited", throttled.Phase);
+        Assert.Equal(TimeSpan.FromHours(3), throttled.RetryAfter);
+        Assert.Equal(42901, throttled.Code);
+        Assert.Equal("AuthenticationRequired", authentication.Phase);
+        Assert.Equal("PermissionRequired", permission.Phase);
+        Assert.Equal("QuotaExceeded", quota.Phase);
+        Assert.Equal("ChecksumFailed", checksum.Phase);
+        Assert.Equal("ValidationFailed", validation.Phase);
+        Assert.Equal("RetryScheduled", network.Phase);
+        Assert.Equal("TemporaryNetwork", network.Kind);
+    }
+
+    [Fact]
+    public void OfflineTemporaryRequestFailuresWaitWithoutCountingAsServerFailures()
+    {
+        Assert.True(CloudNoteMaterialService.IsOfflineTemporaryUploadFailure(
+            new HttpRequestException("network unavailable"),
+            networkAvailable: false));
+        Assert.True(CloudNoteMaterialService.IsOfflineTemporaryUploadFailure(
+            new TimeoutException("request timed out"),
+            networkAvailable: false));
+        Assert.False(CloudNoteMaterialService.IsOfflineTemporaryUploadFailure(
+            new HttpRequestException("service unavailable", null, HttpStatusCode.ServiceUnavailable),
+            networkAvailable: false));
+        Assert.False(CloudNoteMaterialService.IsOfflineTemporaryUploadFailure(
+            new HttpRequestException("network unavailable"),
+            networkAvailable: true));
+    }
+
+    [Fact]
+    public void AutomaticUploadRetryAfterIsPersistedWithoutShorteningServerDelay()
+    {
+        var now = DateTimeOffset.Parse("2026-12-30T12:00:00Z");
+        var serverDelay = TimeSpan.FromDays(2);
+
+        var retryAt = CloudNoteMaterialService.ComputeAutomaticRetryAt(now, serverDelay, retryCount: 1);
+
+        Assert.Equal(now + serverDelay, retryAt);
+        Assert.Equal(now, CloudNoteMaterialService.ComputeAutomaticRetryAt(
+            now,
+            TimeSpan.FromSeconds(-1),
+            retryCount: 1));
+        Assert.Equal(DateTimeOffset.MaxValue, CloudNoteMaterialService.ComputeAutomaticRetryAt(
+            now,
+            TimeSpan.MaxValue,
+            retryCount: 1));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

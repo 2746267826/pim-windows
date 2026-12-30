@@ -59,4 +59,92 @@ public sealed partial class ContractOperation
             "application/json",
             new string[] { "application/json" },
             new ContractHeader[] {  });
+    public static readonly ContractOperation GetNotificationInbox =
+        new(ContractRequests.GetNotificationInbox.Method, ContractRequests.GetNotificationInbox.Path, "notifications",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] { new("limit", "int32", false), new("before", "int64", false) },
+            new ContractHeader[] { new("X-Pim-Device-Id", "plain-string", false) },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNotificationCapabilities =
+        new(ContractRequests.GetNotificationCapabilities.Method, ContractRequests.GetNotificationCapabilities.Path, "notifications/capabilities",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNotificationPreferences =
+        new(ContractRequests.GetNotificationPreferences.Method, ContractRequests.GetNotificationPreferences.Path, "notifications/preferences",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] { new("X-Pim-Device-Id", "plain-string", false) },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation UpdateNotificationPreferences =
+        new(ContractRequests.UpdateNotificationPreferences.Method, ContractRequests.UpdateNotificationPreferences.Path, "notifications/preferences",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] { new("X-Pim-Device-Id", "plain-string", false) },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNotificationSubscriptions =
+        new(ContractRequests.GetNotificationSubscriptions.Method, ContractRequests.GetNotificationSubscriptions.Path, "notifications/subscriptions",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RegisterNotificationSubscription =
+        new(ContractRequests.RegisterNotificationSubscription.Method, ContractRequests.RegisterNotificationSubscription.Path, "notifications/subscriptions",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation RevokeCurrentNotificationSubscription =
+        new(ContractRequests.RevokeCurrentNotificationSubscription.Method, ContractRequests.RevokeCurrentNotificationSubscription.Path, "notifications/subscriptions/revoke-current",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNotificationById =
+        new(ContractRequests.GetNotificationById.Method, ContractRequests.GetNotificationById.Path, "notifications/{id}",
+            new ContractHeader[] { new("id", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] { new("X-Pim-Device-Id", "plain-string", false) },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation SendNotificationClicked =
+        new(ContractRequests.SendNotificationClicked.Method, ContractRequests.SendNotificationClicked.Path, "notifications/{id}/clicked",
+            new ContractHeader[] { new("id", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] { new("X-Pim-Device-Id", "plain-string", false) },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation SendNotificationDismissed =
+        new(ContractRequests.SendNotificationDismissed.Method, ContractRequests.SendNotificationDismissed.Path, "notifications/{id}/dismiss",
+            new ContractHeader[] { new("id", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] { new("X-Pim-Device-Id", "plain-string", false) },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation SendNotificationLocalPostAccepted =
+        new(ContractRequests.SendNotificationLocalPostAccepted.Method, ContractRequests.SendNotificationLocalPostAccepted.Path, "notifications/{id}/local-post-accepted",
+            new ContractHeader[] { new("id", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] { new("X-Pim-Device-Id", "plain-string", true) },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
 }
