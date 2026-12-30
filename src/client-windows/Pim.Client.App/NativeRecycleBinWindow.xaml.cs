@@ -896,7 +896,7 @@ public partial class NativeRecycleBinWindow : Window
         public string ReceiptDetailText
             => string.IsNullOrWhiteSpace(_status) ? string.Empty : _message ?? string.Empty;
         public string ReceiptMessage => _message ?? "尚未提交恢复或清理操作。";
-        public Brush ReceiptBrush => ReceiptColor(_status);
+        public System.Windows.Media.Brush ReceiptBrush => ReceiptColor(_status);
         public bool CanRestoreAsCopy
             => string.Equals(_status, "conflict", StringComparison.OrdinalIgnoreCase)
                 && ((string.Equals(Item.Domain, "calendar", StringComparison.OrdinalIgnoreCase)
@@ -964,7 +964,7 @@ public partial class NativeRecycleBinWindow : Window
                 _ => status ?? "未知",
             };
 
-        private static Brush ReceiptColor(string? status)
+        private static System.Windows.Media.Brush ReceiptColor(string? status)
             => status?.ToLowerInvariant() switch
             {
                 "success" or "succeeded" => Brushes.SeaGreen,
