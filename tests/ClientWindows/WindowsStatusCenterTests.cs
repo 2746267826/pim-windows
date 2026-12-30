@@ -11,6 +11,7 @@ using Microsoft.Win32;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
 using Pim.Client.App.Services;
+using Pim.Client.Core.Contract;
 using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
 using Pim.Client.Core.Services.LocalRuntime;
@@ -3892,7 +3893,93 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         services.AddSingleton(new LocalRuntimeCatalogProvider(
             operatorPath: Path.Combine(root, "catalog.json"),
             shippedDirectory: Path.Combine(root, "shipped")));
+        services.AddSingleton<INotificationInboxApi, EmptyNotificationInboxApi>();
+        services.AddSingleton<INotificationCheckpointStore, EmptyNotificationCheckpointStore>();
+        services.AddSingleton<INotificationToastHost, DisabledNotificationToastHost>();
+        services.AddSingleton<NotificationDetailTargetRouter>();
+        services.AddSingleton<NotificationInboxConsumer>();
         return services.BuildServiceProvider();
+    }
+
+    private sealed class EmptyNotificationInboxApi : INotificationInboxApi
+    {
+        public IDisposable BeginScope() => new EmptyNotificationScope();
+
+        public Task<NotificationCapabilitiesDto?> GetCapabilitiesAsync(CancellationToken ct)
+            => Task.FromResult<NotificationCapabilitiesDto?>(null);
+
+        public Task<NotificationPreferenceDto?> GetPreferencesAsync(string? deviceId, CancellationToken ct)
+            => Task.FromResult<NotificationPreferenceDto?>(null);
+
+        public Task<NotificationPreferenceDto?> UpdatePreferencesAsync(
+            string deviceId,
+            UpdateNotificationPreferencesRequest request,
+            CancellationToken ct)
+            => Task.FromResult<NotificationPreferenceDto?>(null);
+
+        public Task<NotificationListResponse?> GetInboxAsync(
+            string? deviceId,
+            int limit,
+            long? before,
+            CancellationToken ct)
+            => Task.FromResult<NotificationListResponse?>(null);
+
+        public Task<NotificationDto?> GetNotificationByIdAsync(
+            Guid notificationId,
+            string deviceId,
+            CancellationToken ct)
+            => Task.FromResult<NotificationDto?>(null);
+
+        public Task<NotificationSubscriptionDto?> RegisterSubscriptionAsync(
+            CreateNotificationSubscriptionRequest request,
+            CancellationToken ct)
+            => Task.FromResult<NotificationSubscriptionDto?>(null);
+
+        public Task<NotificationSubscriptionRevokeResponse?> RevokeCurrentSubscriptionAsync(
+            RevokeCurrentNotificationSubscriptionRequest request,
+            CancellationToken ct)
+            => Task.FromResult<NotificationSubscriptionRevokeResponse?>(null);
+
+        public Task<bool> SendReceiptAsync(
+            NotificationReceipt receipt,
+            string deviceId,
+            CancellationToken ct)
+            => Task.FromResult(false);
+    }
+
+    private sealed class EmptyNotificationCheckpointStore : INotificationCheckpointStore
+    {
+        public NotificationInboxCheckpoint Load(string scopeId) => new();
+
+        public void Save(string scopeId, NotificationInboxCheckpoint checkpoint)
+        {
+        }
+    }
+
+    private sealed class DisabledNotificationToastHost : INotificationToastHost
+    {
+        public bool IsPermissionGranted => false;
+
+        public event Action<NotificationToastAction>? Activated
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action<NotificationToastAction>? UserDismissed
+        {
+            add { }
+            remove { }
+        }
+
+        public bool TryPost(NotificationToastPayload notification) => false;
+    }
+
+    private sealed class EmptyNotificationScope : IDisposable
+    {
+        public void Dispose()
+        {
+        }
     }
 
     private static IServiceProvider? SwapServices(IServiceProvider? provider)

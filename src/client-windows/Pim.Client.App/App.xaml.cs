@@ -43,7 +43,9 @@ public partial class App : Application
     private Task? _plannedOfflineTask;
     private readonly object _plannedOfflineLock = new();
     private readonly SemaphoreSlim _reportSemaphore = new(1, 1);
+    private readonly SemaphoreSlim _notificationLifecycleGate = new(1, 1);
     private AppearanceThemeService? _appearanceTheme;
+    private readonly Queue<NotificationToastAction> _pendingNotificationActions = new();
     private readonly HashSet<(Guid NoteId, Guid VersionId)> _pendingUploadAttention = [];
     private DispatcherTimer? _uploadAttentionTimer;
     private CloudNoteAccountScope? _pendingUploadAttentionScope;
@@ -128,6 +130,7 @@ public partial class App : Application
 
             Logger.Info("Daemon starting");
             Services = Pim.Client.App.Startup.ConfigureServices();
+            AttachNotificationHosts();
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
                 new RoutedEventHandler(ObserveWorkspaceWindow));
             EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
@@ -248,7 +251,11 @@ public partial class App : Application
                     var scope = Pim.Client.App.Startup.CurrentLocalAsrScope(authService);
                     _ = ObserveLocalRuntimeScopeSwitchAsync(
                         localRuntimeGuard.SwitchScopeAsync(scope));
-                    if (_startupComplete) _ = ResumeUploadsAsync();
+                    if (_startupComplete)
+                    {
+                        _ = ResumeUploadsAsync();
+                        _ = SynchronizeNotificationInboxAsync(null, _shutdown.Token);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -390,6 +397,8 @@ public partial class App : Application
             _startupComplete = true;
             ActivateFromShell(_pendingActivation ?? _launchAction);
             _pendingActivation = null;
+            DrainPendingNotificationActions();
+            _ = SynchronizeNotificationInboxAsync(null, _shutdown.Token);
             _ = ResumeUploadsAsync();
         }
         catch (Exception ex)
@@ -736,15 +745,215 @@ public partial class App : Application
         try
         {
             await ReportHeartbeatOnceAsync(ct);
+            await SynchronizeNotificationInboxAsync(null, ct);
 
             while (await _heartbeatTimer.WaitForNextTickAsync(ct))
             {
                 await ReportHeartbeatOnceAsync(ct);
+                await SynchronizeNotificationInboxAsync(null, ct);
                 if (_startupComplete) _ = ResumeUploadsAsync();
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+        }
+    }
+
+    private void AttachNotificationHosts()
+    {
+        var toastHost = Services.GetRequiredService<INotificationToastHost>();
+        toastHost.Activated += QueueNotificationAction;
+        toastHost.UserDismissed += QueueNotificationAction;
+        Services.GetRequiredService<WindowsWnsChannelHost>().PushReceived += OnNotificationPushReceived;
+    }
+
+    private void QueueNotificationAction(NotificationToastAction action)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => QueueNotificationAction(action)));
+            return;
+        }
+
+        if (!_startupComplete)
+        {
+            _pendingNotificationActions.Enqueue(action);
+            return;
+        }
+
+        _ = ProcessNotificationActionAsync(action);
+    }
+
+    private void DrainPendingNotificationActions()
+    {
+        while (_pendingNotificationActions.TryDequeue(out var action))
+        {
+            _ = ProcessNotificationActionAsync(action);
+        }
+    }
+
+    private void OnNotificationPushReceived(NotificationPushWake wake)
+    {
+        if (!string.Equals(wake.DeviceId, Environment.MachineName, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _ = SynchronizeNotificationInboxAsync(wake, _shutdown.Token);
+    }
+
+    internal async Task SynchronizeNotificationInboxAsync(
+        NotificationPushWake? wake,
+        CancellationToken ct)
+    {
+        try
+        {
+            await _notificationLifecycleGate.WaitAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            var auth = Services.GetRequiredService<AuthService>();
+            var accountId = auth.CurrentUserId;
+            if (!auth.IsAuthenticated || string.IsNullOrWhiteSpace(accountId))
+            {
+                return;
+            }
+
+            var consumer = Services.GetRequiredService<NotificationInboxConsumer>();
+            var wnsHost = Services.GetRequiredService<WindowsWnsChannelHost>();
+            var result = await consumer.SynchronizeAsync(
+                auth.ServerUrl,
+                accountId,
+                Environment.MachineName,
+                wnsHost.GetChannelAsync,
+                wake,
+                ct);
+            if (wake is not null && result.ToastHandoffsAccepted > 0)
+            {
+                Logger.Info("WNS wake reconciled with the authenticated notification inbox");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            Logger.Warn($"Notification inbox synchronization failed: {exception.GetType().Name}");
+        }
+        finally
+        {
+            _notificationLifecycleGate.Release();
+        }
+    }
+
+    internal async Task<bool> ChangeServerUrlWithNotificationRevokeAsync(string serverUrl)
+    {
+        await _notificationLifecycleGate.WaitAsync();
+        try
+        {
+            var subscriptionRevoked = await TryRevokeNotificationSubscriptionAsync();
+            Services.GetRequiredService<AuthService>().ServerUrl = serverUrl;
+            return subscriptionRevoked;
+        }
+        finally
+        {
+            _notificationLifecycleGate.Release();
+        }
+    }
+
+    internal async Task<bool> LogoutWithNotificationRevokeAsync()
+    {
+        await _notificationLifecycleGate.WaitAsync();
+        try
+        {
+            var subscriptionRevoked = await TryRevokeNotificationSubscriptionAsync();
+            Services.GetRequiredService<AuthService>().Logout();
+            return subscriptionRevoked;
+        }
+        finally
+        {
+            _notificationLifecycleGate.Release();
+        }
+    }
+
+    private async Task<bool> TryRevokeNotificationSubscriptionAsync()
+    {
+        var auth = Services.GetRequiredService<AuthService>();
+        var accountId = auth.CurrentUserId;
+        if (!auth.IsAuthenticated || string.IsNullOrWhiteSpace(accountId))
+        {
+            return true;
+        }
+
+        try
+        {
+            await Services.GetRequiredService<NotificationInboxConsumer>()
+                .RevokeDeviceSubscriptionAsync(
+                    auth.ServerUrl,
+                    accountId,
+                    Environment.MachineName);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Logger.Warn($"Windows notification subscription revoke failed: {exception.GetType().Name}");
+            return false;
+        }
+    }
+
+    private async Task ProcessNotificationActionAsync(NotificationToastAction action)
+    {
+        var lifecycleGateEntered = false;
+        try
+        {
+            await _notificationLifecycleGate.WaitAsync(_shutdown.Token);
+            lifecycleGateEntered = true;
+            var auth = Services.GetRequiredService<AuthService>();
+            var accountId = auth.CurrentUserId;
+            if (!auth.IsAuthenticated || string.IsNullOrWhiteSpace(accountId))
+            {
+                return;
+            }
+
+            var currentScope = NotificationInboxConsumer.CreateScopeId(
+                auth.ServerUrl, accountId, Environment.MachineName);
+            if (!string.Equals(action.ScopeId, currentScope, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var consumer = Services.GetRequiredService<NotificationInboxConsumer>();
+            await consumer.RecordActionAsync(
+                action.ScopeId, action.NotificationId, action.Kind, _shutdown.Token);
+
+            if (action.Kind == NotificationReceiptKind.Clicked
+                && Services.GetRequiredService<NotificationDetailTargetRouter>()
+                    .TryResolve(auth.ServerUrl, action.DetailUrl, out var target)
+                && target is not null)
+            {
+                Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true });
+            }
+
+            _ = SynchronizeNotificationInboxAsync(null, _shutdown.Token);
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            Logger.Warn($"Notification action could not be completed: {exception.GetType().Name}");
+        }
+        finally
+        {
+            if (lifecycleGateEntered)
+            {
+                _notificationLifecycleGate.Release();
+            }
         }
     }
 
@@ -1207,6 +1416,7 @@ public partial class App : Application
             {
             }
             _heartbeatTimer.Dispose();
+            try { Services.GetRequiredService<WindowsWnsChannelHost>().Dispose(); } catch { }
             _heartbeatTask?.ContinueWith(
                 task => Logger.Warn($"Daemon heartbeat loop faulted: {task.Exception?.GetBaseException().Message ?? "unknown error"}"),
                 TaskContinuationOptions.OnlyOnFaulted);

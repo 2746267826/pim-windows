@@ -31,7 +31,7 @@ public sealed partial class ContractOperation
         new(ContractRequests.GetNativeAsrSegmentContent.Method, ContractRequests.GetNativeAsrSegmentContent.Path, "native-notes/asr-routing/leases/{leaseId}/segments/{segmentIndex}/content",
             new ContractHeader[] { new("leaseId", "uuid"), new("segmentIndex", "int32") },
             new ContractQueryParameter[] {  },
-            new ContractHeader[] { new("X-Pim-Lease-Token", "uuid"), new("X-Pim-Fencing-Token", "int64") },
+            new ContractHeader[] { new("X-Pim-Lease-Token", "uuid", true), new("X-Pim-Fencing-Token", "int64", true) },
             null,
             new string[] { "audio/wav" },
             new ContractHeader[] { new("X-Content-SHA256", "plain-string"), new("X-Pim-Attempt-Id", "plain-string"), new("X-Pim-Fencing-Token", "int64"), new("X-Pim-Lease-Id", "plain-string"), new("X-Pim-Node-Id", "plain-string"), new("X-Pim-Owner-Id", "plain-string"), new("X-Pim-Samples", "int64"), new("X-Pim-Segment-Index", "int32"), new("X-Pim-Source-File-Index", "int32"), new("X-Pim-Source-Offset-Samples", "int64"), new("X-Pim-Source-SHA256", "plain-string"), new("X-Pim-Version-Id", "plain-string") });

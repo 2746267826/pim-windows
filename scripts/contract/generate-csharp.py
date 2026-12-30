@@ -201,6 +201,7 @@ PATH_PARAMETER_FORMATS = {
 ALLOWED_REQUEST_HEADERS = {
     "X-Pim-Lease-Token": "uuid",
     "X-Pim-Fencing-Token": "int64",
+    "X-Pim-Device-Id": "plain-string",
 }
 
 SEGMENT_CONTENT_PATH = "/api/v1/native-notes/asr-routing/leases/{leaseId}/segments/{segmentIndex}/content"
@@ -508,19 +509,28 @@ def validate_parameters(op: dict, op_path: str, path_item: dict | None = None,
             continue
 
         if location == "header":
-            if method != "GET" or op_path != SEGMENT_CONTENT_PATH:
+            is_segment_content_header = method == "GET" and op_path == SEGMENT_CONTENT_PATH
+            is_notification_device_header = (
+                op_path.startswith("/api/v1/notifications")
+                and name == "X-Pim-Device-Id"
+            )
+            if not (is_segment_content_header or is_notification_device_header):
                 raise GenerationError(
                     f"operation {op_path} 带 header 参数（{name}）："
-                    "只有 segment content 的契约 header 已建模，拒绝产出。"
+                    "只有 segment content 与通知设备范围 header 已建模，拒绝产出。"
                 )
-            if parameter.get("required") is not True or name not in ALLOWED_REQUEST_HEADERS:
+            if name not in ALLOWED_REQUEST_HEADERS:
                 raise GenerationError(
-                    f"operation {op_path} 的 header 参数（{name}）不在已建模的 required header 集合里。"
+                    f"operation {op_path} 的 header 参数（{name}）不在已建模集合里。"
                 )
             _, shape = validate_parameter_schema(parameter, op_path, name, contract)
             if shape != ALLOWED_REQUEST_HEADERS[name]:
                 raise GenerationError(
                     f"operation {op_path} 的 header {name} 形状 {shape} 与已建模形状不一致。"
+                )
+            if is_segment_content_header and parameter.get("required") is not True:
+                raise GenerationError(
+                    f"operation {op_path} 的 header {name} 必须声明 required=true。"
                 )
             continue
 
@@ -1275,7 +1285,7 @@ def operation_metadata(entry: dict, contract: dict) -> dict:
                 allowed_values = None
             query_parameters.append((name, shape, parameter.get("required") is True, allowed_values))
         elif parameter.get("in") == "header":
-            request_headers.append((name, shape))
+            request_headers.append((name, shape, parameter.get("required") is True))
     response_media_types = ["application/json"]
     response_headers = []
     binary_boundary = BINARY_RESPONSE_BOUNDARIES.get(full_path)
@@ -1332,7 +1342,8 @@ def render_operation_entry(entry: dict, contract: dict) -> list[str]:
         + ")"
         for name, kind, required, allowed_values in metadata["queryParameters"])
     request_headers = ", ".join(
-        f'new("{name}", "{kind}")' for name, kind in metadata["requestHeaders"])
+        f'new("{name}", "{kind}", {str(required).lower()})'
+        for name, kind, required in metadata["requestHeaders"])
     response_headers = ", ".join(
         f'new("{name}", "{kind}")' for name, kind in metadata["responseHeaders"])
     response_media_types = ", ".join(
@@ -1367,7 +1378,7 @@ def generate_operations(contract: dict, operations: list[dict], contract_sha: st
         "/// 并由 <c>scripts/ci/check-contract-csharp.sh</c> 在 CI 里逐字节复核。",
         "/// 需要契约里没有的接口时：不要在这里加，按 AGENTS.md「接口契约与门禁」把需求交给后端。",
         "/// </summary>",
-        "public sealed record ContractHeader(string Name, string Kind);",
+        "public sealed record ContractHeader(string Name, string Kind, bool Required = true);",
         "public sealed record ContractQueryParameter(string Name, string Kind, bool Required, System.Collections.Generic.IReadOnlyList<string>? AllowedValues = null);",
         "",
         "public sealed class ContractOperation",
@@ -1413,7 +1424,7 @@ def generate_operations(contract: dict, operations: list[dict], contract_sha: st
         "    /// <summary>契约声明的 query 参数，按契约顺序序列化；enum-array 允许重复同名参数。</summary>",
         "    public System.Collections.Generic.IReadOnlyList<ContractQueryParameter> QueryParameters { get; }",
         "",
-        "    /// <summary>契约要求的必需请求 header。</summary>",
+        "    /// <summary>契约声明的请求 header。</summary>",
         "    public System.Collections.Generic.IReadOnlyList<ContractHeader> RequestHeaders { get; }",
         "",
         "    /// <summary>契约声明的请求体媒体类型；无请求体时为 null。</summary>",
