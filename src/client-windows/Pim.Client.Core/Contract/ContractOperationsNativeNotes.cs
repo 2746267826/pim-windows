@@ -34,7 +34,7 @@ public sealed partial class ContractOperation
             new ContractHeader[] { new("X-Pim-Lease-Token", "uuid", true), new("X-Pim-Fencing-Token", "int64", true) },
             null,
             new string[] { "audio/wav" },
-            new ContractHeader[] { new("X-Content-SHA256", "plain-string", true), new("X-Pim-Attempt-Id", "plain-string", true), new("X-Pim-Fencing-Token", "int64", true), new("X-Pim-Lease-Id", "plain-string", true), new("X-Pim-Node-Id", "plain-string", true), new("X-Pim-Owner-Id", "plain-string", true), new("X-Pim-Samples", "int64", true), new("X-Pim-Segment-Index", "int32", true), new("X-Pim-Source-File-Index", "int32", true), new("X-Pim-Source-Offset-Samples", "int64", true), new("X-Pim-Source-SHA256", "plain-string", true), new("X-Pim-Version-Id", "plain-string", true) });
+            new ContractHeader[] { new("X-Content-SHA256", "plain-string"), new("X-Pim-Attempt-Id", "plain-string"), new("X-Pim-Fencing-Token", "int64"), new("X-Pim-Lease-Id", "plain-string"), new("X-Pim-Node-Id", "plain-string"), new("X-Pim-Owner-Id", "plain-string"), new("X-Pim-Samples", "int64"), new("X-Pim-Segment-Index", "int32"), new("X-Pim-Source-File-Index", "int32"), new("X-Pim-Source-Offset-Samples", "int64"), new("X-Pim-Source-SHA256", "plain-string"), new("X-Pim-Version-Id", "plain-string") });
     public static readonly ContractOperation RegisterNativeAsrNode =
         new(ContractRequests.RegisterNativeAsrNode.Method, ContractRequests.RegisterNativeAsrNode.Path, "native-notes/asr-routing/nodes/register",
             new ContractHeader[] {  },
