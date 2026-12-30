@@ -1503,6 +1503,103 @@ public class ContractBoundaryBehaviorTests
                 Guid.Parse("44444444-4444-4444-4444-444444444444"),
                 (RetryNoteAsrRequest)req!),
             ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/retry"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/retranscribe",
+            new RetryNoteAsrRequest
+            {
+                AcknowledgePossibleDuplicateCharge = true,
+                ExpectedRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                RetryId = "55555555-5555-5555-5555-555555555555",
+                SegmentIndexes = [2],
+            },
+            (api, req) => api.RetranscribeNoteAsrSegmentAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                2,
+                (RetryNoteAsrRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments/2/retranscribe"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/no-content",
+            new NoteAsrSegmentDispositionRequest
+            {
+                ExpectedRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                OperationId = "66666666-6666-6666-6666-666666666666",
+            },
+            (api, req) => api.MarkNoteAsrSegmentNoContentAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                2,
+                (NoteAsrSegmentDispositionRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments/2/no-content"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/restore-no-content",
+            new NoteAsrSegmentDispositionRequest
+            {
+                ExpectedRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                OperationId = "77777777-7777-7777-7777-777777777777",
+            },
+            (api, req) => api.RestoreNoteAsrSegmentNoContentAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                2,
+                (NoteAsrSegmentDispositionRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments/2/restore-no-content"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript",
+            new NoteAsrSegmentTranscriptRequest
+            {
+                EditSessionId = "55555555-5555-5555-5555-555555555555",
+                ExpectedRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                OperationId = "88888888-8888-8888-8888-888888888888",
+                Transcript = "更新后的转写",
+            },
+            (api, req) => api.SaveNoteAsrSegmentTranscriptAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                2,
+                (NoteAsrSegmentTranscriptRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments/2/transcript"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session",
+            new NoteAsrTranscriptEditSessionRequest
+            {
+                ExpectedRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                OperationId = "99999999-9999-9999-9999-999999999999",
+                SessionId = "55555555-5555-5555-5555-555555555555",
+            },
+            (api, req) => api.BeginNoteAsrTranscriptEditAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                2,
+                (NoteAsrTranscriptEditSessionRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments/2/transcript-edit-session"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/end",
+            new NoteAsrTranscriptEditSessionRequest
+            {
+                ExpectedRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                OperationId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                SessionId = "55555555-5555-5555-5555-555555555555",
+            },
+            (api, req) => api.EndNoteAsrTranscriptEditAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                2,
+                (NoteAsrTranscriptEditSessionRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments/2/transcript-edit-session/end"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-edit-session/{sessionId}/renew", null,
+            (api, _) => api.RenewNoteAsrTranscriptEditAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                2,
+                Guid.Parse("55555555-5555-5555-5555-555555555555")),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments/2/transcript-edit-session/55555555-5555-5555-5555-555555555555/renew"),
+        new("POST", "/api/v1/native-notes/asr-tasks/{taskId}/segments/{segmentIndex}/transcript-result",
+            new NoteAsrSegmentResultRequest
+            {
+                Choice = NoteAsrSegmentResultRequestChoice.current,
+                ExpectedRevision = "r1",
+                ExpectedUserId = "11111111-1111-1111-1111-111111111111",
+                OperationId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            },
+            (api, req) => api.SaveNoteAsrSegmentTranscriptResultAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                2,
+                (NoteAsrSegmentResultRequest)req!),
+            ExpectedPath: "/api/v1/native-notes/asr-tasks/44444444-4444-4444-4444-444444444444/segments/2/transcript-result"),
         new("GET", "/api/v1/native-notes/derived-tasks/sources", null,
             (api, _) => api.GetNoteDerivedSourcesAsync(),
             ExpectedQuery: "?offset=0&limit=20"),
