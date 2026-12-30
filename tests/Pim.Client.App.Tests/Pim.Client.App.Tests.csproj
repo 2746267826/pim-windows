@@ -86,6 +86,7 @@
     <Compile Include="../ClientWindows/WpfApplicationFixture.cs" />
     <Compile Include="../ClientWindows/WindowsControlledProcessRunnerTests.cs" />
     <Compile Include="../ClientWindows/WindowsRecordingServiceTests.cs" />
+    <Compile Include="../ClientWindows/AutomaticUploadQueueStoreTests.cs" />
     <Compile Include="../ClientWindows/WindowsRecordingRecoveryTests.cs" />
     <Compile Include="../ClientWindows/WindowsRecordingRecoveryProcessTests.cs" />
     <Compile Include="../ClientWindows/OpusRecordingProbe.cs" />
