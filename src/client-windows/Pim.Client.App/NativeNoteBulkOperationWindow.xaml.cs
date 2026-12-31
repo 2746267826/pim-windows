@@ -475,9 +475,10 @@ public partial class NativeNoteBulkOperationWindow : Window
                 .Select(item => (item.Kind, Guid.TryParse(item.Id, out var id) ? id : Guid.Empty))
                 .Where(item => item.Item2 != Guid.Empty);
             var remaining = new NativeNoteBulkSelection();
-            remaining.Load(_workspace.Selection);
+            remaining.Load(_workspace.Selection, _workspace.SelectionCoverage);
             remaining.Remove(done);
             _workspace.Selection = remaining.Snapshot();
+            _workspace.SelectionCoverage = remaining.SnapshotCoverage();
         }
 
         RefreshReceiptRows(attempt);

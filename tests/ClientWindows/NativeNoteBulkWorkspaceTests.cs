@@ -132,6 +132,38 @@ public sealed class NativeNoteBulkWorkspaceTests
     }
 
     [Fact]
+    public void RemovingCompletedRootsKeepsCoverageForRemainingFolders()
+    {
+        var completedNoteId = Guid.NewGuid();
+        var remainingFolderId = Guid.NewGuid();
+        var nestedNoteId = Guid.NewGuid();
+        var selection = new NativeNoteBulkSelection();
+        selection.ReplaceRoots(
+        [
+            PreviewItem("note", completedNoteId),
+            new NativeNoteBulkPreviewItemDto
+            {
+                FolderCount = 1,
+                Id = remainingFolderId.ToString("D"),
+                Kind = "folder",
+                Members = [Member("note", nestedNoteId)],
+                Name = "保留文件夹",
+                NoteCount = 1,
+                Path = [],
+                Status = NativeNoteBulkPreviewStatus.ready,
+            },
+        ]);
+
+        selection.Remove([("note", completedNoteId)]);
+        var restored = new NativeNoteBulkSelection();
+        restored.Load(selection.Snapshot(), selection.SnapshotCoverage());
+
+        Assert.True(restored.Contains("folder", remainingFolderId));
+        Assert.True(restored.IsCoveredBySelectedFolder("note", nestedNoteId));
+        Assert.Single(restored.Items);
+    }
+
+    [Fact]
     public void PersistedSelectionCoverageKeepsSearchResultsCoveredAfterRestart()
     {
         var folderId = Guid.NewGuid();
