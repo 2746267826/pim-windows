@@ -445,7 +445,7 @@ public sealed class NotePayloadCleanupTests : IDisposable
             activeLogItem.Failure ?? string.Empty,
             StringComparison.Ordinal);
         Assert.Contains(
-            "无法删除该材料文件，未删除：" + nameof(IOException),
+            "文件被占用或权限不足，未删除：" + nameof(IOException),
             failedLogItem.Failure ?? string.Empty,
             StringComparison.Ordinal);
 
