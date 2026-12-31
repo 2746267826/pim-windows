@@ -1,5 +1,6 @@
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Services.Notes;
+using Xunit;
 
 namespace Pim.Client.Tests;
 

@@ -11,7 +11,7 @@ using Pim.Client.Core.Services.Notes;
 
 namespace Pim.Client.App;
 
-internal partial class NativeNoteBulkOperationWindow : Window
+public partial class NativeNoteBulkOperationWindow : Window
 {
     private readonly ApiClient _api;
     private readonly IReadOnlyList<NativeNoteFolderDto> _folders;
