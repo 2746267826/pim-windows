@@ -72,6 +72,7 @@
     <Compile Include="../ClientWindows/NativeNoteReviewGapTests.cs" />
     <Compile Include="../ClientWindows/NativeNotePresentationTests.cs" />
     <Compile Include="../ClientWindows/NativeNoteInteractionStateTests.cs" />
+    <Compile Include="../ClientWindows/NativeNoteBulkWorkspaceTests.cs" />
     <Compile Include="../ClientWindows/LocalInkEditorTests.cs" />
     <Compile Include="../ClientWindows/LocalInkDocumentCodecTests.cs" />
     <Compile Include="../ClientWindows/LocalInkPreferenceStoreTests.cs" />

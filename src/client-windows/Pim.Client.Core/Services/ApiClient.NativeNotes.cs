@@ -912,4 +912,59 @@ public partial class ApiClient
             [("noteId", RequireGuid(noteId, nameof(noteId)).ToString("D"))],
             request ?? throw new ArgumentNullException(nameof(request)),
             ct);
+
+    /// <summary><c>POST /api/v1/native-notes/bulk/scope</c>。</summary>
+    public Task<NativeNoteBulkScopeDtoApiResponse?> GetNativeNoteBulkScopeAsync(
+        NativeNoteBulkScopeRequest request,
+        CancellationToken ct = default)
+        => SendJsonAsync<NativeNoteBulkScopeDtoApiResponse>(
+            ContractOperation.GetNativeNoteBulkScope,
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/bulk/preview</c>。</summary>
+    public Task<NativeNoteBulkPreviewDtoApiResponse?> PreviewNativeNoteBulkAsync(
+        NativeNoteBulkPreviewRequest request,
+        CancellationToken ct = default)
+        => SendJsonAsync<NativeNoteBulkPreviewDtoApiResponse>(
+            ContractOperation.PreviewNativeNoteBulk,
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/bulk/execute</c>。</summary>
+    public Task<NativeNoteBulkReceiptDtoApiResponse?> ExecuteNativeNoteBulkAsync(
+        NativeNoteBulkExecuteRequest request,
+        CancellationToken ct = default)
+        => SendJsonAsync<NativeNoteBulkReceiptDtoApiResponse>(
+            ContractOperation.ExecuteNativeNoteBulk,
+            request ?? throw new ArgumentNullException(nameof(request)),
+            ct);
+
+    /// <summary><c>GET /api/v1/native-notes/bulk/{operationId}/{attemptId}</c>。</summary>
+    public Task<NativeNoteBulkReceiptDtoApiResponse?> GetNativeNoteBulkReceiptAsync(
+        Guid operationId,
+        Guid attemptId,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteBulkReceiptDtoApiResponse>(
+            ContractOperation.GetNativeNoteBulkReceipt,
+            [
+                ("operationId", RequireGuid(operationId, nameof(operationId)).ToString("D")),
+                ("attemptId", RequireGuid(attemptId, nameof(attemptId)).ToString("D")),
+            ],
+            null,
+            ct);
+
+    /// <summary><c>POST /api/v1/native-notes/bulk/{operationId}/{attemptId}/close</c>。</summary>
+    public Task<NativeNoteBulkReceiptDtoApiResponse?> CloseNativeNoteBulkAttemptAsync(
+        Guid operationId,
+        Guid attemptId,
+        CancellationToken ct = default)
+        => SendAsync<NativeNoteBulkReceiptDtoApiResponse>(
+            ContractOperation.CloseNativeNoteBulkAttempt,
+            [
+                ("operationId", RequireGuid(operationId, nameof(operationId)).ToString("D")),
+                ("attemptId", RequireGuid(attemptId, nameof(attemptId)).ToString("D")),
+            ],
+            null,
+            ct);
 }

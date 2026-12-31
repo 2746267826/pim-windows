@@ -228,6 +228,15 @@
                                 <TextBlock x:Name="OrganizationSelectionText" VerticalAlignment="Center"
                                            FontSize="11" Foreground="{StaticResource PimTextBrush}"
                                            Margin="0,0,7,4" />
+                                <Button x:Name="OrganizationSelectCurrentScopeButton" Content="加入当前完整范围"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,4,4" Click="OnOrganizationSelectCurrentScopeClick" />
+                                <Button x:Name="OrganizationSelectFavoritesButton" Content="加入全部收藏"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,4,4" Click="OnOrganizationSelectFavoritesClick" />
+                                <Button x:Name="OrganizationSelectSearchButton" Content="加入全部搜索结果"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,4,4" Click="OnOrganizationSelectSearchClick" />
                                 <Button x:Name="OrganizationMoveSelectedButton" Content="移动"
                                         Style="{StaticResource PimSecondaryButton}" Padding="7,2"
                                         Margin="0,0,4,4" Click="OnOrganizationMoveSelectedClick" />
@@ -238,6 +247,10 @@
                                         Style="{StaticResource PimSecondaryButton}" Padding="7,2"
                                         Margin="0,0,4,4" Visibility="Collapsed"
                                         Click="OnOrganizationRetryFailedClick" />
+                                <Button x:Name="OrganizationOpenBulkReceiptButton" Content="查看上次批量操作"
+                                        Style="{StaticResource PimSecondaryButton}" Padding="7,2"
+                                        Margin="0,0,4,4" Visibility="Collapsed"
+                                        Click="OnOrganizationOpenBulkReceiptClick" />
                                 <Button x:Name="OrganizationClearSelectionButton" Content="清空选择"
                                         Style="{StaticResource PimSecondaryButton}" Padding="7,2"
                                         Margin="0,0,0,4" Click="OnOrganizationClearSelectionClick" />
@@ -251,6 +264,12 @@
                                                 BorderThickness="0,0,0,1">
                                             <DockPanel>
                                                 <WrapPanel DockPanel.Dock="Right">
+                                                    <CheckBox Content="多选"
+                                                              Visibility="{Binding SelectionVisibility}"
+                                                              IsChecked="{Binding IsSelected, Mode=OneWay}"
+                                                              IsEnabled="{Binding SelectionEnabled}"
+                                                              VerticalAlignment="Center" Margin="2,0,2,0"
+                                                              Click="OnOrganizationFolderSelectClick" />
                                                     <Button Content="改名" Padding="4,1" FontSize="10"
                                                             Style="{StaticResource PimSecondaryButton}"
                                                             Margin="2,0,0,0" Click="OnOrganizationRenameFolderClick" />
@@ -406,6 +425,7 @@
                                                        Foreground="{StaticResource PimMutedTextBrush}" />
                                             <CheckBox Visibility="{Binding OrganizationSelectionVisibility}"
                                                       IsChecked="{Binding IsOrganizationSelected, Mode=OneWay}"
+                                                      IsEnabled="{Binding OrganizationSelectionEnabled}"
                                                       ToolTip="加入多选" Margin="0,3,0,0"
                                                       Click="OnOrganizationNoteCheckBoxClick" />
                                             <TextBlock Text="{Binding OrganizationPathText}" FontSize="10"

@@ -82,6 +82,9 @@ public sealed class ClaimNoteAsrTaskRequest
 /// <summary>OpenAPI schema ConfirmNoteTaskSuggestionRequest (request).</summary>
 public sealed class ConfirmNoteTaskSuggestionRequest
 {
+    /// <summary>契约字段 <c>createSeparate</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("createSeparate")]
+    public bool CreateSeparate { get; set; }
     /// <summary>契约字段 <c>expectedRevision</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("expectedRevision")]
     public required string ExpectedRevision { get; set; }
@@ -126,6 +129,300 @@ public sealed class MoveNativeNoteToFolderRequest
     /// <summary>契约字段 <c>folderId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("folderId")]
     public string? FolderId { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkExecuteRequest (request).</summary>
+public sealed class NativeNoteBulkExecuteRequest
+{
+    /// <summary>契约字段 <c>action</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("action")]
+    public required string Action { get; set; }
+    /// <summary>契约字段 <c>attemptId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("attemptId")]
+    public required string AttemptId { get; set; }
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NativeNoteBulkItem> Items { get; set; }
+    /// <summary>契约字段 <c>operationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("operationId")]
+    public required string OperationId { get; set; }
+    /// <summary>契约字段 <c>previewToken</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("previewToken")]
+    public required string PreviewToken { get; set; }
+    /// <summary>契约字段 <c>targetFolderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetFolderId")]
+    public string? TargetFolderId { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkItem (request).</summary>
+public sealed class NativeNoteBulkItem
+{
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>kind</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("kind")]
+    public required string Kind { get; set; }
+    /// <summary>契约字段 <c>newName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("newName")]
+    public string? NewName { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkMemberDto (response).</summary>
+public sealed class NativeNoteBulkMemberDto
+{
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>kind</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("kind")]
+    public required string Kind { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>path</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("path")]
+    public required System.Collections.Generic.List<NativeNoteFolderPathSegmentDto> Path { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkPreviewDto (response).</summary>
+public sealed class NativeNoteBulkPreviewDto
+{
+    /// <summary>契约字段 <c>canSubmit</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("canSubmit")]
+    public required bool CanSubmit { get; set; }
+    /// <summary>契约字段 <c>folderCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderCount")]
+    public required int FolderCount { get; set; }
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NativeNoteBulkPreviewItemDto> Items { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public string? Message { get; set; }
+    /// <summary>契约字段 <c>noteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteCount")]
+    public required int NoteCount { get; set; }
+    /// <summary>契约字段 <c>previewToken</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("previewToken")]
+    public required string PreviewToken { get; set; }
+    /// <summary>契约字段 <c>targetPath</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetPath")]
+    public required System.Collections.Generic.List<NativeNoteFolderPathSegmentDto> TargetPath { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkPreviewDtoApiResponse (response).</summary>
+public sealed class NativeNoteBulkPreviewDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteBulkPreviewDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkPreviewItemDto (response).</summary>
+public sealed class NativeNoteBulkPreviewItemDto
+{
+    /// <summary>契约字段 <c>folderCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderCount")]
+    public required int FolderCount { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>kind</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("kind")]
+    public required string Kind { get; set; }
+    /// <summary>契约字段 <c>members</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("members")]
+    public required System.Collections.Generic.List<NativeNoteBulkMemberDto> Members { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public string? Message { get; set; }
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>newName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("newName")]
+    public string? NewName { get; set; }
+    /// <summary>契约字段 <c>noteCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteCount")]
+    public required int NoteCount { get; set; }
+    /// <summary>契约字段 <c>path</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("path")]
+    public required System.Collections.Generic.List<NativeNoteFolderPathSegmentDto> Path { get; set; }
+    /// <summary>契约字段 <c>status</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("status")]
+    public required NativeNoteBulkPreviewStatus Status { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkPreviewRequest (request).</summary>
+public sealed class NativeNoteBulkPreviewRequest
+{
+    /// <summary>契约字段 <c>action</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("action")]
+    public required string Action { get; set; }
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NativeNoteBulkItem> Items { get; set; }
+    /// <summary>契约字段 <c>targetFolderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetFolderId")]
+    public string? TargetFolderId { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkPreviewStatus (response).</summary>
+/// <summary>
+/// 契约枚举 <c>NativeNoteBulkPreviewStatus</c>：wire 值由生成 converter 精确往返。
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum NativeNoteBulkPreviewStatus
+{
+    ready,
+    unchanged,
+    rename,
+    unavailable,
+    recording,
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkReceiptDto (response).</summary>
+public sealed class NativeNoteBulkReceiptDto
+{
+    /// <summary>契约字段 <c>attemptId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("attemptId")]
+    public required string AttemptId { get; set; }
+    /// <summary>契约字段 <c>items</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    public required System.Collections.Generic.List<NativeNoteBulkResultDto> Items { get; set; }
+    /// <summary>契约字段 <c>operationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("operationId")]
+    public required string OperationId { get; set; }
+    /// <summary>契约字段 <c>recordedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recordedAt")]
+    public required System.DateTimeOffset RecordedAt { get; set; }
+    /// <summary>契约字段 <c>status</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("status")]
+    public required NativeNoteBulkReceiptStatus Status { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkReceiptDtoApiResponse (response).</summary>
+public sealed class NativeNoteBulkReceiptDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteBulkReceiptDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkReceiptStatus (response).</summary>
+/// <summary>
+/// 契约枚举 <c>NativeNoteBulkReceiptStatus</c>：wire 值由生成 converter 精确往返。
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum NativeNoteBulkReceiptStatus
+{
+    completed,
+    processing,
+    stale,
+    closed,
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkResultDto (response).</summary>
+public sealed class NativeNoteBulkResultDto
+{
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>kind</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("kind")]
+    public required string Kind { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public string? Message { get; set; }
+    /// <summary>契约字段 <c>status</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("status")]
+    public required NativeNoteBulkResultStatus Status { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkResultStatus (response).</summary>
+/// <summary>
+/// 契约枚举 <c>NativeNoteBulkResultStatus</c>：wire 值由生成 converter 精确往返。
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum NativeNoteBulkResultStatus
+{
+    succeeded,
+    unchanged,
+    failed,
+    processing,
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkScopeDto (response).</summary>
+public sealed class NativeNoteBulkScopeDto
+{
+    /// <summary>契约字段 <c>folderIds</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderIds")]
+    public required System.Collections.Generic.List<string> FolderIds { get; set; }
+    /// <summary>契约字段 <c>noteIds</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteIds")]
+    public required System.Collections.Generic.List<string> NoteIds { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkScopeDtoApiResponse (response).</summary>
+public sealed class NativeNoteBulkScopeDtoApiResponse
+{
+    /// <summary>契约字段 <c>code</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code")]
+    public required int Code { get; set; }
+    /// <summary>契约字段 <c>data</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("data")]
+    public NativeNoteBulkScopeDto? Data { get; set; }
+    /// <summary>契约字段 <c>message</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("message")]
+    public required string Message { get; set; }
+    /// <summary>契约字段 <c>timestamp</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
+    public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NativeNoteBulkScopeRequest (request).</summary>
+public sealed class NativeNoteBulkScopeRequest
+{
+    /// <summary>契约字段 <c>folderId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
+    public string? FolderId { get; set; }
+    /// <summary>契约字段 <c>includeDescendants</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("includeDescendants")]
+    public bool IncludeDescendants { get; set; }
+    /// <summary>契约字段 <c>match</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("match")]
+    public string? Match { get; set; }
+    /// <summary>契约字段 <c>noteFields</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noteFields")]
+    public string? NoteFields { get; set; }
+    /// <summary>契约字段 <c>q</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("q")]
+    public string? Q { get; set; }
+    /// <summary>契约字段 <c>scope</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("scope")]
+    public required string Scope { get; set; }
+    /// <summary>契约字段 <c>tagId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tagId")]
+    public string? TagId { get; set; }
 }
 
 /// <summary>OpenAPI schema NativeNoteDeletedItem (response).</summary>
@@ -183,6 +480,12 @@ public sealed class NativeNoteDirectoryItemDto
     /// <summary>契约字段 <c>hasConflict</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("hasConflict")]
     public required bool HasConflict { get; set; }
+    /// <summary>契约字段 <c>isFavorite</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isFavorite")]
+    public bool IsFavorite { get; set; }
+    /// <summary>契约字段 <c>isPinned</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isPinned")]
+    public bool IsPinned { get; set; }
     /// <summary>契约字段 <c>lastModifiedAt</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("lastModifiedAt")]
     public System.DateTimeOffset? LastModifiedAt { get; set; }
@@ -1208,9 +1511,21 @@ public sealed class NoteAsrRouteConsent
 /// <summary>OpenAPI schema NoteAsrSegmentDto (response).</summary>
 public sealed class NoteAsrSegmentDto
 {
+    /// <summary>契约字段 <c>adoptedDestination</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("adoptedDestination")]
+    public AiAsrDestinationConsent? AdoptedDestination { get; set; }
+    /// <summary>契约字段 <c>adoptedExecutionMode</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("adoptedExecutionMode")]
+    public string? AdoptedExecutionMode { get; set; }
+    /// <summary>契约字段 <c>adoptedRoute</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("adoptedRoute")]
+    public string? AdoptedRoute { get; set; }
     /// <summary>契约字段 <c>attempts</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("attempts")]
     public required System.Collections.Generic.List<NoteAsrAttemptDto> Attempts { get; set; }
+    /// <summary>契约字段 <c>awaitingExplicitRetranscription</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("awaitingExplicitRetranscription")]
+    public bool AwaitingExplicitRetranscription { get; set; }
     /// <summary>契约字段 <c>chunkIndex</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("chunkIndex")]
     public required int ChunkIndex { get; set; }
@@ -1223,9 +1538,30 @@ public sealed class NoteAsrSegmentDto
     /// <summary>契约字段 <c>evidenceId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("evidenceId")]
     public string? EvidenceId { get; set; }
+    /// <summary>契约字段 <c>hasPreviousTranscript</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("hasPreviousTranscript")]
+    public bool HasPreviousTranscript { get; set; }
     /// <summary>契约字段 <c>index</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("index")]
     public required int Index { get; set; }
+    /// <summary>契约字段 <c>noContentMarked</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noContentMarked")]
+    public bool NoContentMarked { get; set; }
+    /// <summary>契约字段 <c>pendingSentenceTimelineHasGaps</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pendingSentenceTimelineHasGaps")]
+    public bool PendingSentenceTimelineHasGaps { get; set; }
+    /// <summary>契约字段 <c>pendingSentenceTimelineHasOverlaps</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pendingSentenceTimelineHasOverlaps")]
+    public bool PendingSentenceTimelineHasOverlaps { get; set; }
+    /// <summary>契约字段 <c>pendingSentenceTimelineIssue</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pendingSentenceTimelineIssue")]
+    public string? PendingSentenceTimelineIssue { get; set; }
+    /// <summary>契约字段 <c>pendingSentences</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pendingSentences")]
+    public System.Collections.Generic.List<NoteAsrTranscriptSentenceDto>? PendingSentences { get; set; }
+    /// <summary>契约字段 <c>pendingTranscript</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("pendingTranscript")]
+    public string? PendingTranscript { get; set; }
     /// <summary>契约字段 <c>providerAudioFormat</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("providerAudioFormat")]
     public string? ProviderAudioFormat { get; set; }
@@ -1247,9 +1583,30 @@ public sealed class NoteAsrSegmentDto
     /// <summary>契约字段 <c>recordingSegment</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("recordingSegment")]
     public required int RecordingSegment { get; set; }
+    /// <summary>契约字段 <c>retranscriptionError</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("retranscriptionError")]
+    public string? RetranscriptionError { get; set; }
+    /// <summary>契约字段 <c>retranscriptionStatus</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("retranscriptionStatus")]
+    public string? RetranscriptionStatus { get; set; }
+    /// <summary>契约字段 <c>retranscriptionTaskId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("retranscriptionTaskId")]
+    public string? RetranscriptionTaskId { get; set; }
     /// <summary>契约字段 <c>samples</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("samples")]
     public required long Samples { get; set; }
+    /// <summary>契约字段 <c>sentenceTimelineHasGaps</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sentenceTimelineHasGaps")]
+    public bool SentenceTimelineHasGaps { get; set; }
+    /// <summary>契约字段 <c>sentenceTimelineHasOverlaps</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sentenceTimelineHasOverlaps")]
+    public bool SentenceTimelineHasOverlaps { get; set; }
+    /// <summary>契约字段 <c>sentenceTimelineIssue</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sentenceTimelineIssue")]
+    public string? SentenceTimelineIssue { get; set; }
+    /// <summary>契约字段 <c>sentences</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sentences")]
+    public System.Collections.Generic.List<NoteAsrTranscriptSentenceDto>? Sentences { get; set; }
     /// <summary>契约字段 <c>sourceFileIndex</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sourceFileIndex")]
     public required int SourceFileIndex { get; set; }
@@ -1265,6 +1622,9 @@ public sealed class NoteAsrSegmentDto
     /// <summary>契约字段 <c>sourceSpans</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sourceSpans")]
     public System.Collections.Generic.List<NoteAsrSourceSpanDto>? SourceSpans { get; set; }
+    /// <summary>契约字段 <c>speakers</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("speakers")]
+    public System.Collections.Generic.List<NoteAsrSpeakerDto>? Speakers { get; set; }
     /// <summary>契约字段 <c>status</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("status")]
     public required string Status { get; set; }
@@ -1274,6 +1634,18 @@ public sealed class NoteAsrSegmentDto
     /// <summary>契约字段 <c>transcript</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("transcript")]
     public string? Transcript { get; set; }
+    /// <summary>契约字段 <c>transcriptEditing</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("transcriptEditing")]
+    public bool TranscriptEditing { get; set; }
+    /// <summary>契约字段 <c>transcriptManuallyCleared</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("transcriptManuallyCleared")]
+    public bool TranscriptManuallyCleared { get; set; }
+    /// <summary>契约字段 <c>transcriptManuallyModified</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("transcriptManuallyModified")]
+    public bool TranscriptManuallyModified { get; set; }
+    /// <summary>契约字段 <c>transcriptResultIdentity</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("transcriptResultIdentity")]
+    public string? TranscriptResultIdentity { get; set; }
 }
 
 /// <summary>OpenAPI schema NoteAsrSegmentInputDto (response).</summary>
@@ -1522,6 +1894,20 @@ public sealed class NoteAsrSourcesSnapshotDtoApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
+/// <summary>OpenAPI schema NoteAsrSpeakerDto (response).</summary>
+public sealed class NoteAsrSpeakerDto
+{
+    /// <summary>契约字段 <c>name</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("name")]
+    public required string Name { get; set; }
+    /// <summary>契约字段 <c>sentenceCount</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sentenceCount")]
+    public required int SentenceCount { get; set; }
+    /// <summary>契约字段 <c>speakerId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("speakerId")]
+    public required string SpeakerId { get; set; }
+}
+
 /// <summary>OpenAPI schema NoteAsrTaskDto (response).</summary>
 public sealed class NoteAsrTaskDto
 {
@@ -1564,6 +1950,9 @@ public sealed class NoteAsrTaskDto
     /// <summary>契约字段 <c>manifestSha256</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("manifestSha256")]
     public required string ManifestSha256 { get; set; }
+    /// <summary>契约字段 <c>noContentSegments</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("noContentSegments")]
+    public int NoContentSegments { get; set; }
     /// <summary>契约字段 <c>noteId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("noteId")]
     public required string NoteId { get; set; }
@@ -1585,6 +1974,9 @@ public sealed class NoteAsrTaskDto
     /// <summary>契约字段 <c>sampleRate</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sampleRate")]
     public required int SampleRate { get; set; }
+    /// <summary>契约字段 <c>sourceSegmentIndex</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceSegmentIndex")]
+    public int? SourceSegmentIndex { get; set; }
     /// <summary>契约字段 <c>stopRequested</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("stopRequested")]
     public required bool StopRequested { get; set; }
@@ -1637,6 +2029,44 @@ public sealed class NoteAsrTaskDtoIReadOnlyListApiResponse
     /// <summary>契约字段 <c>timestamp</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
     public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteAsrTranscriptSentenceDto (response).</summary>
+public sealed class NoteAsrTranscriptSentenceDto
+{
+    /// <summary>契约字段 <c>endSeconds</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("endSeconds")]
+    public required double EndSeconds { get; set; }
+    /// <summary>契约字段 <c>hasSpeakerOverride</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("hasSpeakerOverride")]
+    public bool HasSpeakerOverride { get; set; }
+    /// <summary>契约字段 <c>id</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("id")]
+    public required string Id { get; set; }
+    /// <summary>契约字段 <c>modelSpeaker</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("modelSpeaker")]
+    public string? ModelSpeaker { get; set; }
+    /// <summary>契约字段 <c>ordinal</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("ordinal")]
+    public required int Ordinal { get; set; }
+    /// <summary>契约字段 <c>sourceRequestId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceRequestId")]
+    public string? SourceRequestId { get; set; }
+    /// <summary>契约字段 <c>speakerId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("speakerId")]
+    public string? SpeakerId { get; set; }
+    /// <summary>契约字段 <c>speakerName</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("speakerName")]
+    public string? SpeakerName { get; set; }
+    /// <summary>契约字段 <c>startSeconds</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("startSeconds")]
+    public required double StartSeconds { get; set; }
+    /// <summary>契约字段 <c>text</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("text")]
+    public required string Text { get; set; }
+    /// <summary>契约字段 <c>timestampEstimated</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timestampEstimated")]
+    public bool TimestampEstimated { get; set; }
 }
 
 /// <summary>OpenAPI schema NoteDerivedArtifactDto (response).</summary>
@@ -1910,6 +2340,34 @@ public sealed class NoteDerivedMutationDtoApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
+/// <summary>OpenAPI schema NoteDerivedOrganizationConfiguration (request).</summary>
+public sealed class NoteDerivedOrganizationConfiguration
+{
+    /// <summary>契约字段 <c>instruction</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("instruction")]
+    public required string Instruction { get; set; }
+    /// <summary>契约字段 <c>mode</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("mode")]
+    public required NoteOrganizationMode Mode { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteDerivedOverviewModuleDto (request+response).</summary>
+public sealed class NoteDerivedOverviewModuleDto
+{
+    /// <summary>契约字段 <c>contentMarkdown</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("contentMarkdown")]
+    public required string ContentMarkdown { get; set; }
+    /// <summary>契约字段 <c>key</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("key")]
+    public required string Key { get; set; }
+    /// <summary>契约字段 <c>kind</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("kind")]
+    public required string Kind { get; set; }
+    /// <summary>契约字段 <c>title</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("title")]
+    public required string Title { get; set; }
+}
+
 /// <summary>OpenAPI schema NoteDerivedStepDisplayKind (response).</summary>
 /// <summary>
 /// 契约枚举 <c>NoteDerivedStepDisplayKind</c>：wire 值由生成 converter 精确往返。
@@ -2018,6 +2476,9 @@ public sealed class NoteDerivedTaskDto
     /// <summary>契约字段 <c>noteId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("noteId")]
     public required string NoteId { get; set; }
+    /// <summary>契约字段 <c>organizationMode</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("organizationMode")]
+    public NoteOrganizationMode? OrganizationMode { get; set; }
     /// <summary>契约字段 <c>phase</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("phase")]
     public required string Phase { get; set; }
@@ -2076,6 +2537,41 @@ public sealed class NoteDerivedTaskDtoIReadOnlyListApiResponse
     /// <summary>契约字段 <c>timestamp</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
     public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteDerivedTaskSuggestionDraft (response).</summary>
+public sealed class NoteDerivedTaskSuggestionDraft
+{
+    /// <summary>契约字段 <c>actionReference</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("actionReference")]
+    public string? ActionReference { get; set; }
+    /// <summary>契约字段 <c>description</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("description")]
+    public string? Description { get; set; }
+    /// <summary>契约字段 <c>due</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("due")]
+    public string? Due { get; set; }
+    /// <summary>契约字段 <c>end</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("end")]
+    public string? End { get; set; }
+    /// <summary>契约字段 <c>kind</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("kind")]
+    public required string Kind { get; set; }
+    /// <summary>契约字段 <c>priority</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("priority")]
+    public required int Priority { get; set; }
+    /// <summary>契约字段 <c>sourceReference</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceReference")]
+    public string? SourceReference { get; set; }
+    /// <summary>契约字段 <c>start</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("start")]
+    public string? Start { get; set; }
+    /// <summary>契约字段 <c>timeZoneId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timeZoneId")]
+    public string? TimeZoneId { get; set; }
+    /// <summary>契约字段 <c>title</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("title")]
+    public required string Title { get; set; }
 }
 
 /// <summary>OpenAPI schema NoteDerivedVersionAuthor (response).</summary>
@@ -2143,6 +2639,15 @@ public sealed class NoteDerivedVersionDto
     /// <summary>契约字段 <c>observedHeadVersionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("observedHeadVersionId")]
     public string? ObservedHeadVersionId { get; set; }
+    /// <summary>契约字段 <c>overviewHeadline</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewHeadline")]
+    public string? OverviewHeadline { get; set; }
+    /// <summary>契约字段 <c>overviewIntroduction</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewIntroduction")]
+    public string? OverviewIntroduction { get; set; }
+    /// <summary>契约字段 <c>overviewModules</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewModules")]
+    public System.Collections.Generic.List<NoteDerivedOverviewModuleDto>? OverviewModules { get; set; }
     /// <summary>契约字段 <c>parentVersionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("parentVersionId")]
     public string? ParentVersionId { get; set; }
@@ -2152,12 +2657,21 @@ public sealed class NoteDerivedVersionDto
     /// <summary>契约字段 <c>promptVersion</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("promptVersion")]
     public required string PromptVersion { get; set; }
+    /// <summary>契约字段 <c>recommendations</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("recommendations")]
+    public System.Collections.Generic.List<NoteDerivedTaskSuggestionDraft>? Recommendations { get; set; }
     /// <summary>契约字段 <c>sourceCompleteRecordVersionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sourceCompleteRecordVersionId")]
     public string? SourceCompleteRecordVersionId { get; set; }
     /// <summary>契约字段 <c>sourceVersionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sourceVersionId")]
     public required string SourceVersionId { get; set; }
+    /// <summary>契约字段 <c>tags</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("tags")]
+    public System.Collections.Generic.List<string>? Tags { get; set; }
+    /// <summary>契约字段 <c>titleSuggestion</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("titleSuggestion")]
+    public string? TitleSuggestion { get; set; }
     /// <summary>契约字段 <c>versionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("versionId")]
     public required string VersionId { get; set; }
@@ -2380,6 +2894,19 @@ public sealed class NoteMaterialVersionDtoApiResponse
     /// <summary>契约字段 <c>timestamp</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
     public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteOrganizationMode (request+response).</summary>
+/// <summary>
+/// 契约枚举 <c>NoteOrganizationMode</c>：wire 值由生成 converter 精确往返。
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum NoteOrganizationMode
+{
+    Auto,
+    Class,
+    Meeting,
+    General,
 }
 
 /// <summary>OpenAPI schema NoteProcessingArtifactDto (response).</summary>
@@ -2682,6 +3209,9 @@ public enum NoteProcessingTaskKind
 /// <summary>OpenAPI schema NoteTaskSuggestionDto (response).</summary>
 public sealed class NoteTaskSuggestionDto
 {
+    /// <summary>契约字段 <c>actionReference</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("actionReference")]
+    public string? ActionReference { get; set; }
     /// <summary>契约字段 <c>artifactId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("artifactId")]
     public required string ArtifactId { get; set; }
@@ -2718,15 +3248,27 @@ public sealed class NoteTaskSuggestionDto
     /// <summary>契约字段 <c>kind</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("kind")]
     public required NoteTaskSuggestionKindDto Kind { get; set; }
+    /// <summary>契约字段 <c>linkHistory</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("linkHistory")]
+    public System.Collections.Generic.List<NoteTaskSuggestionLinkDto>? LinkHistory { get; set; }
+    /// <summary>契约字段 <c>linkedObject</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("linkedObject")]
+    public NoteTaskSuggestionLinkedObjectDto? LinkedObject { get; set; }
     /// <summary>契约字段 <c>noteId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("noteId")]
     public required string NoteId { get; set; }
     /// <summary>契约字段 <c>ordinal</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("ordinal")]
     public required int Ordinal { get; set; }
+    /// <summary>契约字段 <c>possibleDuplicates</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("possibleDuplicates")]
+    public System.Collections.Generic.List<NoteTaskSuggestionDuplicateCandidateDto>? PossibleDuplicates { get; set; }
     /// <summary>契约字段 <c>priority</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("priority")]
     public required int Priority { get; set; }
+    /// <summary>契约字段 <c>resolution</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("resolution")]
+    public string? Resolution { get; set; }
     /// <summary>契约字段 <c>revision</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("revision")]
     public required string Revision { get; set; }
@@ -2742,6 +3284,12 @@ public sealed class NoteTaskSuggestionDto
     /// <summary>契约字段 <c>sourceManifestSha256</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sourceManifestSha256")]
     public required string SourceManifestSha256 { get; set; }
+    /// <summary>契约字段 <c>sourceReference</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceReference")]
+    public string? SourceReference { get; set; }
+    /// <summary>契约字段 <c>stableItemKey</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("stableItemKey")]
+    public string? StableItemKey { get; set; }
     /// <summary>契约字段 <c>start</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("start")]
     public System.DateTimeOffset? Start { get; set; }
@@ -2783,6 +3331,29 @@ public sealed class NoteTaskSuggestionDtoApiResponse
     /// <summary>契约字段 <c>timestamp</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("timestamp")]
     public required System.DateTimeOffset Timestamp { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteTaskSuggestionDuplicateCandidateDto (response).</summary>
+public sealed class NoteTaskSuggestionDuplicateCandidateDto
+{
+    /// <summary>契约字段 <c>confirmedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("confirmedAt")]
+    public System.DateTimeOffset? ConfirmedAt { get; set; }
+    /// <summary>契约字段 <c>kind</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("kind")]
+    public required NoteTaskSuggestionKindDto Kind { get; set; }
+    /// <summary>契约字段 <c>linkedObject</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("linkedObject")]
+    public required NoteTaskSuggestionLinkedObjectDto LinkedObject { get; set; }
+    /// <summary>契约字段 <c>resolution</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("resolution")]
+    public required string Resolution { get; set; }
+    /// <summary>契约字段 <c>suggestionId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("suggestionId")]
+    public required string SuggestionId { get; set; }
+    /// <summary>契约字段 <c>targetId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetId")]
+    public required string TargetId { get; set; }
 }
 
 /// <summary>OpenAPI schema NoteTaskSuggestionExtractionDto (response).</summary>
@@ -2842,6 +3413,9 @@ public sealed class NoteTaskSuggestionExtractionDto
     /// <summary>契约字段 <c>sourceInputSha256</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sourceInputSha256")]
     public required string SourceInputSha256 { get; set; }
+    /// <summary>契约字段 <c>sourceKind</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("sourceKind")]
+    public NoteTaskSuggestionSourceKindDto? SourceKind { get; set; }
     /// <summary>契约字段 <c>sourceManifestSha256</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("sourceManifestSha256")]
     public required string SourceManifestSha256 { get; set; }
@@ -2903,6 +3477,73 @@ public enum NoteTaskSuggestionKindDto
     Event,
 }
 
+/// <summary>OpenAPI schema NoteTaskSuggestionLinkDto (response).</summary>
+public sealed class NoteTaskSuggestionLinkDto
+{
+    /// <summary>契约字段 <c>isCurrent</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isCurrent")]
+    public required bool IsCurrent { get; set; }
+    /// <summary>契约字段 <c>kind</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("kind")]
+    public required NoteTaskSuggestionKindDto Kind { get; set; }
+    /// <summary>契约字段 <c>linkedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("linkedAt")]
+    public required System.DateTimeOffset LinkedAt { get; set; }
+    /// <summary>契约字段 <c>replacedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("replacedAt")]
+    public System.DateTimeOffset? ReplacedAt { get; set; }
+    /// <summary>契约字段 <c>resolution</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("resolution")]
+    public required string Resolution { get; set; }
+    /// <summary>契约字段 <c>targetId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("targetId")]
+    public required string TargetId { get; set; }
+}
+
+/// <summary>OpenAPI schema NoteTaskSuggestionLinkedObjectDto (response).</summary>
+public sealed class NoteTaskSuggestionLinkedObjectDto
+{
+    /// <summary>契约字段 <c>calendarId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("calendarId")]
+    public string? CalendarId { get; set; }
+    /// <summary>契约字段 <c>completedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("completedAt")]
+    public System.DateTimeOffset? CompletedAt { get; set; }
+    /// <summary>契约字段 <c>description</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("description")]
+    public string? Description { get; set; }
+    /// <summary>契约字段 <c>due</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("due")]
+    public System.DateTimeOffset? Due { get; set; }
+    /// <summary>契约字段 <c>end</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("end")]
+    public System.DateTimeOffset? End { get; set; }
+    /// <summary>契约字段 <c>isAllDay</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isAllDay")]
+    public bool? IsAllDay { get; set; }
+    /// <summary>契约字段 <c>location</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("location")]
+    public string? Location { get; set; }
+    /// <summary>契约字段 <c>priority</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("priority")]
+    public int? Priority { get; set; }
+    /// <summary>契约字段 <c>start</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("start")]
+    public System.DateTimeOffset? Start { get; set; }
+    /// <summary>契约字段 <c>state</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("state")]
+    public required NoteTaskSuggestionObjectStateDto State { get; set; }
+    /// <summary>契约字段 <c>taskBookId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("taskBookId")]
+    public string? TaskBookId { get; set; }
+    /// <summary>契约字段 <c>timeZoneId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("timeZoneId")]
+    public string? TimeZoneId { get; set; }
+    /// <summary>契约字段 <c>title</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("title")]
+    public string? Title { get; set; }
+}
+
 /// <summary>OpenAPI schema NoteTaskSuggestionListDto (response).</summary>
 public sealed class NoteTaskSuggestionListDto
 {
@@ -2931,6 +3572,31 @@ public sealed class NoteTaskSuggestionListDtoApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
+/// <summary>OpenAPI schema NoteTaskSuggestionObjectStateDto (response).</summary>
+/// <summary>
+/// 契约枚举 <c>NoteTaskSuggestionObjectStateDto</c>：wire 值由生成 converter 精确往返。
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum NoteTaskSuggestionObjectStateDto
+{
+    Active,
+    Completed,
+    Cancelled,
+    Deleted,
+    Missing,
+}
+
+/// <summary>OpenAPI schema NoteTaskSuggestionSourceKindDto (response).</summary>
+/// <summary>
+/// 契约枚举 <c>NoteTaskSuggestionSourceKindDto</c>：wire 值由生成 converter 精确往返。
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum NoteTaskSuggestionSourceKindDto
+{
+    TextModel,
+    DerivedRecommendations,
+}
+
 /// <summary>OpenAPI schema NoteTaskSuggestionStatusDto (request+response).</summary>
 /// <summary>
 /// 契约枚举 <c>NoteTaskSuggestionStatusDto</c>：wire 值由生成 converter 精确往返。
@@ -2949,6 +3615,9 @@ public sealed class PromoteNoteMaterialVersionRequest
     /// <summary>契约字段 <c>expectedCurrentVersionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("expectedCurrentVersionId")]
     public string? ExpectedCurrentVersionId { get; set; }
+    /// <summary>契约字段 <c>operationId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("operationId")]
+    public string? OperationId { get; set; }
 }
 
 /// <summary>OpenAPI schema RegisterNoteAsrNodeRequest (request).</summary>
@@ -3046,6 +3715,9 @@ public sealed class RetryNoteAsrRequest
     /// <summary>契约字段 <c>retryId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("retryId")]
     public required string RetryId { get; set; }
+    /// <summary>契约字段 <c>route</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("route")]
+    public NoteAsrRouteConsent? Route { get; set; }
     /// <summary>契约字段 <c>segmentIndexes</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("segmentIndexes")]
     public required System.Collections.Generic.List<int> SegmentIndexes { get; set; }
@@ -3080,12 +3752,24 @@ public sealed class SaveNoteDerivedManualRevisionRequest
     /// <summary>契约字段 <c>contentMarkdown</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("contentMarkdown")]
     public required string ContentMarkdown { get; set; }
+    /// <summary>契约字段 <c>editSessionId</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("editSessionId")]
+    public string? EditSessionId { get; set; }
     /// <summary>契约字段 <c>expectedHeadRevision</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("expectedHeadRevision")]
     public required string ExpectedHeadRevision { get; set; }
     /// <summary>契约字段 <c>expectedHeadVersionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("expectedHeadVersionId")]
     public string? ExpectedHeadVersionId { get; set; }
+    /// <summary>契约字段 <c>overviewHeadline</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewHeadline")]
+    public string? OverviewHeadline { get; set; }
+    /// <summary>契约字段 <c>overviewIntroduction</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewIntroduction")]
+    public string? OverviewIntroduction { get; set; }
+    /// <summary>契约字段 <c>overviewModules</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("overviewModules")]
+    public System.Collections.Generic.List<NoteDerivedOverviewModuleDto>? OverviewModules { get; set; }
     /// <summary>契约字段 <c>revisionId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("revisionId")]
     public required string RevisionId { get; set; }
@@ -3151,6 +3835,9 @@ public sealed class StartNoteDerivedTaskRequest
     /// <summary>契约字段 <c>expectedUserId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("expectedUserId")]
     public required string ExpectedUserId { get; set; }
+    /// <summary>契约字段 <c>organization</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("organization")]
+    public NoteDerivedOrganizationConfiguration? Organization { get; set; }
     /// <summary>契约字段 <c>taskId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("taskId")]
     public required string TaskId { get; set; }

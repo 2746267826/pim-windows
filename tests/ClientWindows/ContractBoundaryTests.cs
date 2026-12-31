@@ -1641,6 +1641,49 @@ public class ContractBoundaryBehaviorTests
                 sort: "updated",
                 cursor: "next page"),
             ExpectedQuery: "?folderId=33333333-3333-3333-3333-333333333333&includeDescendants=False&offset=2&limit=25&sort=updated&cursor=next%20page"),
+        new("POST", "/api/v1/native-notes/bulk/scope",
+            new NativeNoteBulkScopeRequest
+            {
+                Match = "any",
+                NoteFields = "title,tags",
+                Q = "季度规划",
+                Scope = "search",
+            },
+            (api, req) => api.GetNativeNoteBulkScopeAsync((NativeNoteBulkScopeRequest)req!)),
+        new("POST", "/api/v1/native-notes/bulk/preview",
+            new NativeNoteBulkPreviewRequest
+            {
+                Action = "move",
+                Items = new List<NativeNoteBulkItem>
+                {
+                    new() { Id = "11111111-1111-1111-1111-111111111111", Kind = "folder", NewName = "资料" },
+                },
+                TargetFolderId = "33333333-3333-3333-3333-333333333333",
+            },
+            (api, req) => api.PreviewNativeNoteBulkAsync((NativeNoteBulkPreviewRequest)req!)),
+        new("POST", "/api/v1/native-notes/bulk/execute",
+            new NativeNoteBulkExecuteRequest
+            {
+                Action = "recycle",
+                AttemptId = "55555555-5555-5555-5555-555555555555",
+                Items = new List<NativeNoteBulkItem>
+                {
+                    new() { Id = "11111111-1111-1111-1111-111111111111", Kind = "note" },
+                },
+                OperationId = "44444444-4444-4444-4444-444444444444",
+                PreviewToken = "preview-token",
+            },
+            (api, req) => api.ExecuteNativeNoteBulkAsync((NativeNoteBulkExecuteRequest)req!)),
+        new("GET", "/api/v1/native-notes/bulk/{operationId}/{attemptId}", null,
+            (api, _) => api.GetNativeNoteBulkReceiptAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                Guid.Parse("55555555-5555-5555-5555-555555555555")),
+            ExpectedPath: "/api/v1/native-notes/bulk/44444444-4444-4444-4444-444444444444/55555555-5555-5555-5555-555555555555"),
+        new("POST", "/api/v1/native-notes/bulk/{operationId}/{attemptId}/close", null,
+            (api, _) => api.CloseNativeNoteBulkAttemptAsync(
+                Guid.Parse("44444444-4444-4444-4444-444444444444"),
+                Guid.Parse("55555555-5555-5555-5555-555555555555")),
+            ExpectedPath: "/api/v1/native-notes/bulk/44444444-4444-4444-4444-444444444444/55555555-5555-5555-5555-555555555555/close"),
         new("GET", "/api/v1/native-notes/folders", null,
             (api, _) => api.GetNativeNoteFoldersAsync()),
         new("POST", "/api/v1/native-notes/folders",
