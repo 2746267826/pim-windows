@@ -160,6 +160,195 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _configDir);
     }
 
+    [Fact]
+    public async Task NotificationHistory_ShowsEmptyAndRefreshFailureStates()
+    {
+        var api = new ApiClient(() => new StatusHandler());
+        api.SetBaseUrl("https://pim.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("notify@example.test", "synthetic-passphrase"));
+
+        var inboxApi = new ScriptedNotificationInboxApi
+        {
+            InboxHandler = (_, _, _, call) => call == 1
+                ? Task.FromResult<NotificationListResponse?>(new NotificationListResponse
+                {
+                    Items = [],
+                    UnreadCount = 0,
+                })
+                : Task.FromException<NotificationListResponse?>(new HttpRequestException("offline")),
+        };
+        using var services = BuildServices(api, auth, inboxApi);
+        var previousServices = SwapServices(services);
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    Assert.Empty(window.NotificationHistoryItems.Items);
+                    Assert.Equal("暂无通知历史。", window.NotificationHistoryStatusText.Text);
+
+                    window.NotificationHistoryRefreshButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+
+                    Assert.Empty(window.NotificationHistoryItems.Items);
+                    Assert.Contains("读取失败", window.NotificationHistoryStatusText.Text);
+                    Assert.Equal(2, inboxApi.Requests.Count);
+                }
+                finally
+                {
+                    window.Close();
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task NotificationHistory_PaginatesWithCursorAndPreservesItemsAfterFailure()
+    {
+        var api = new ApiClient(() => new StatusHandler());
+        api.SetBaseUrl("https://pim.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("notify@example.test", "synthetic-passphrase"));
+
+        var callsAfterFirstPage = 0;
+        var inboxApi = new ScriptedNotificationInboxApi
+        {
+            InboxHandler = (_, _, before, call) =>
+            {
+                if (before is null)
+                {
+                    return Task.FromResult<NotificationListResponse?>(NotificationPage(
+                        Enumerable.Range(0, 100)
+                            .Select(index => HistoryNotification(1_000 - index, isRead: index % 2 == 0))
+                            .ToList()));
+                }
+
+                if (Interlocked.Increment(ref callsAfterFirstPage) == 1)
+                {
+                    return Task.FromException<NotificationListResponse?>(
+                        new HttpRequestException("offline"));
+                }
+
+                return Task.FromResult<NotificationListResponse?>(NotificationPage(
+                    [HistoryNotification(900, isRead: false, detailUrl: "/calendar")]));
+            },
+        };
+        using var services = BuildServices(api, auth, inboxApi);
+        var previousServices = SwapServices(services);
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    Assert.Equal(100, window.NotificationHistoryItems.Items.Count);
+                    Assert.Equal("未读", Assert.IsType<StatusWindow.NotificationHistoryEntry>(
+                        window.NotificationHistoryItems.Items[1]).ReadStatus);
+                    Assert.Equal(Visibility.Visible, window.NotificationHistoryLoadMoreButton.Visibility);
+
+                    window.NotificationHistoryLoadMoreButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+
+                    Assert.Equal(100, window.NotificationHistoryItems.Items.Count);
+                    Assert.Contains("读取失败", window.NotificationHistoryStatusText.Text);
+                    Assert.Equal("重试加载更多", window.NotificationHistoryLoadMoreButton.Content);
+
+                    window.NotificationHistoryLoadMoreButton.RaiseEvent(
+                        new RoutedEventArgs(Button.ClickEvent));
+
+                    Assert.Equal(101, window.NotificationHistoryItems.Items.Count);
+                    Assert.Equal(Visibility.Collapsed, window.NotificationHistoryLoadMoreButton.Visibility);
+                    Assert.Equal(new long?[] { null, 901, 901 }, inboxApi.BeforeCursors);
+                }
+                finally
+                {
+                    window.Close();
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task NotificationHistory_OpensValidatedDetailAndRecordsClickForCurrentDevice()
+    {
+        var api = new ApiClient(() => new StatusHandler());
+        api.SetBaseUrl("https://pim.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("notify@example.test", "synthetic-passphrase"));
+
+        var notification = HistoryNotification(42, isRead: false, detailUrl: "/calendar");
+        var inboxApi = new ScriptedNotificationInboxApi
+        {
+            InboxHandler = (_, _, _, _) => Task.FromResult<NotificationListResponse?>(
+                NotificationPage([notification])),
+        };
+        var checkpointStore = new MemoryNotificationCheckpointStore();
+        using var services = BuildServices(api, auth, inboxApi, checkpointStore);
+        var previousServices = SwapServices(services);
+        var openedTargets = new List<Uri>();
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var window = new StatusWindow(openedTargets.Add);
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+
+                    var entry = Assert.IsType<StatusWindow.NotificationHistoryEntry>(
+                        Assert.Single(window.NotificationHistoryItems.Items));
+                    Assert.True(entry.CanOpenDetail);
+                    Assert.Equal("通知标题 42", entry.Title);
+                    Assert.Equal("通知正文 42", entry.Body);
+                    Assert.Equal("未读", entry.ReadStatus);
+                    Assert.NotEmpty(entry.CreatedAtLabel);
+
+                    var button = Assert.Single(FindVisualChildren<Button>(window.NotificationHistoryItems));
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                    var target = Assert.Single(openedTargets);
+                    Assert.Equal("pim.example.test", target.Host);
+                    var scopeId = NotificationInboxConsumer.CreateScopeId(
+                        auth.ServerUrl, auth.CurrentUserId!, Environment.MachineName);
+                    var receipt = Assert.Single(checkpointStore.Load(scopeId).PendingReceipts);
+                    Assert.Equal(Guid.Parse(notification.Id), receipt.NotificationId);
+                    Assert.Equal(NotificationReceiptKind.Clicked, receipt.Kind);
+                }
+                finally
+                {
+                    window.Close();
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _previousConfigDir);
@@ -3869,7 +4058,11 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         Assert.Equal(_defaultConfigBytes, File.ReadAllBytes(_defaultConfigPath));
     }
 
-    private ServiceProvider BuildServices(ApiClient api, AuthService auth)
+    private ServiceProvider BuildServices(
+        ApiClient api,
+        AuthService auth,
+        INotificationInboxApi? notificationApi = null,
+        INotificationCheckpointStore? notificationCheckpointStore = null)
     {
         var root = Path.Combine(_dir, "services");
         var downloader = new NoopArtifactDownloader();
@@ -3893,8 +4086,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         services.AddSingleton(new LocalRuntimeCatalogProvider(
             operatorPath: Path.Combine(root, "catalog.json"),
             shippedDirectory: Path.Combine(root, "shipped")));
-        services.AddSingleton<INotificationInboxApi, EmptyNotificationInboxApi>();
-        services.AddSingleton<INotificationCheckpointStore, EmptyNotificationCheckpointStore>();
+        services.AddSingleton<INotificationInboxApi>(notificationApi ?? new EmptyNotificationInboxApi());
+        services.AddSingleton<INotificationCheckpointStore>(
+            notificationCheckpointStore ?? new EmptyNotificationCheckpointStore());
         services.AddSingleton<INotificationToastHost, DisabledNotificationToastHost>();
         services.AddSingleton<NotificationDetailTargetRouter>();
         services.AddSingleton<NotificationInboxConsumer>();
@@ -3980,6 +4174,100 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         public void Dispose()
         {
         }
+    }
+
+    private static NotificationDto HistoryNotification(
+        long cursor,
+        bool isRead,
+        string? detailUrl = null)
+        => new()
+        {
+            Body = $"通知正文 {cursor}",
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-cursor),
+            Cursor = cursor,
+            DetailUrl = detailUrl,
+            Id = Guid.NewGuid().ToString("D"),
+            IsRead = isRead,
+            Title = $"通知标题 {cursor}",
+            Type = "notes.summary_ready",
+        };
+
+    private static NotificationListResponse NotificationPage(List<NotificationDto> items)
+        => new()
+        {
+            Items = items,
+            UnreadCount = items.Count(item => !item.IsRead),
+        };
+
+    private sealed class ScriptedNotificationInboxApi : INotificationInboxApi
+    {
+        private int _inboxCallCount;
+
+        public Func<string?, int, long?, int, Task<NotificationListResponse?>> InboxHandler { get; set; }
+            = (_, _, _, _) => Task.FromResult<NotificationListResponse?>(NotificationPage([]));
+
+        public List<long?> BeforeCursors { get; } = [];
+        public List<(string? DeviceId, int Limit, long? Before)> Requests { get; } = [];
+
+        public IDisposable BeginScope() => new EmptyNotificationScope();
+
+        public Task<NotificationCapabilitiesDto?> GetCapabilitiesAsync(CancellationToken ct)
+            => Task.FromResult<NotificationCapabilitiesDto?>(null);
+
+        public Task<NotificationPreferenceDto?> GetPreferencesAsync(string? deviceId, CancellationToken ct)
+            => Task.FromResult<NotificationPreferenceDto?>(null);
+
+        public Task<NotificationPreferenceDto?> UpdatePreferencesAsync(
+            string deviceId,
+            UpdateNotificationPreferencesRequest request,
+            CancellationToken ct)
+            => Task.FromResult<NotificationPreferenceDto?>(null);
+
+        public Task<NotificationListResponse?> GetInboxAsync(
+            string? deviceId,
+            int limit,
+            long? before,
+            CancellationToken ct)
+        {
+            Requests.Add((deviceId, limit, before));
+            BeforeCursors.Add(before);
+            return InboxHandler(deviceId, limit, before, ++_inboxCallCount);
+        }
+
+        public Task<NotificationDto?> GetNotificationByIdAsync(
+            Guid notificationId,
+            string deviceId,
+            CancellationToken ct)
+            => Task.FromResult<NotificationDto?>(null);
+
+        public Task<NotificationSubscriptionDto?> RegisterSubscriptionAsync(
+            CreateNotificationSubscriptionRequest request,
+            CancellationToken ct)
+            => Task.FromResult<NotificationSubscriptionDto?>(null);
+
+        public Task<NotificationSubscriptionRevokeResponse?> RevokeCurrentSubscriptionAsync(
+            RevokeCurrentNotificationSubscriptionRequest request,
+            CancellationToken ct)
+            => Task.FromResult<NotificationSubscriptionRevokeResponse?>(null);
+
+        public Task<bool> SendReceiptAsync(
+            NotificationReceipt receipt,
+            string deviceId,
+            CancellationToken ct)
+            => Task.FromResult(false);
+    }
+
+    private sealed class MemoryNotificationCheckpointStore : INotificationCheckpointStore
+    {
+        private readonly Dictionary<string, NotificationInboxCheckpoint> _checkpoints = new(StringComparer.Ordinal);
+
+        public NotificationInboxCheckpoint Load(string scopeId)
+            => _checkpoints.TryGetValue(scopeId, out var checkpoint)
+                ? checkpoint
+                : new NotificationInboxCheckpoint();
+
+        public void Save(string scopeId, NotificationInboxCheckpoint checkpoint)
+            => _checkpoints[scopeId] = checkpoint;
     }
 
     private static IServiceProvider? SwapServices(IServiceProvider? provider)

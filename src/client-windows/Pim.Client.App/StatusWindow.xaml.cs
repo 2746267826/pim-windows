@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Text;
+using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,6 +17,7 @@ namespace Pim.Client.App;
 public partial class StatusWindow : Window
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
+    private const int NotificationHistoryPageSize = 100;
     private readonly ApiClient _apiClient;
     private readonly AuthService _authService;
     private readonly NativeTrackerService? _tracker;
@@ -29,6 +31,17 @@ public partial class StatusWindow : Window
     private readonly INotificationInboxApi _notificationApi;
     private readonly NotificationInboxConsumer _notificationInboxConsumer;
     private readonly INotificationToastHost _notificationToastHost;
+    private readonly NotificationDetailTargetRouter _notificationDetailTargetRouter;
+    private readonly Action<Uri> _openNotificationDetail;
+    private readonly ObservableCollection<NotificationHistoryEntry> _notificationHistoryEntries = [];
+    private readonly HashSet<string> _notificationHistoryIds = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _notificationHistoryGate = new(1, 1);
+    private string? _notificationHistoryScopeId;
+    private long? _notificationHistoryBefore;
+    private bool _notificationHistoryHasMore;
+    private bool _notificationHistoryIsLoading;
+    private bool _notificationHistoryLoadMoreFailed;
+    private bool _notificationHistoryClosed;
 
     private string _lastDiagnosticsReport = string.Empty;
     private string _trackerState = "Unknown";
@@ -41,9 +54,15 @@ public partial class StatusWindow : Window
     private readonly AppearanceThemeService? _appearanceTheme;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
-    public StatusWindow()
+    public StatusWindow() : this(null)
+    {
+    }
+
+    internal StatusWindow(Action<Uri>? openNotificationDetail)
     {
         InitializeComponent();
+        _openNotificationDetail = openNotificationDetail ?? OpenNotificationDetailInShell;
+        NotificationHistoryItems.ItemsSource = _notificationHistoryEntries;
 
         _apiClient = App.Services.GetRequiredService<ApiClient>();
         _authService = App.Services.GetRequiredService<AuthService>();
@@ -58,9 +77,14 @@ public partial class StatusWindow : Window
         _notificationApi = App.Services.GetRequiredService<INotificationInboxApi>();
         _notificationInboxConsumer = App.Services.GetRequiredService<NotificationInboxConsumer>();
         _notificationToastHost = App.Services.GetRequiredService<INotificationToastHost>();
+        _notificationDetailTargetRouter = App.Services.GetRequiredService<NotificationDetailTargetRouter>();
         InitializeLocalAsrBacklog();
         _authService.SessionChanged += OnAuthSessionChanged;
-        Closed += (_, _) => _authService.SessionChanged -= OnAuthSessionChanged;
+        Closed += (_, _) =>
+        {
+            _notificationHistoryClosed = true;
+            _authService.SessionChanged -= OnAuthSessionChanged;
+        };
 
         var config = DaemonConfig.Load();
         ServerUrlBox.Text = ServerUrlPolicy.TryNormalize(config.ServerUrl, out var normalized, out _)
@@ -81,6 +105,7 @@ public partial class StatusWindow : Window
         InitializeAppearanceControls();
         OnLocalModelsRefresh(this, new RoutedEventArgs());
         _ = RefreshNotificationPreferencesAsync();
+        _ = RefreshNotificationHistoryAsync(reset: true);
         RefreshAll();
     }
 
@@ -178,6 +203,7 @@ public partial class StatusWindow : Window
             {
                 await SyncLocalAsrBacklogScopeAsync();
                 await RefreshNotificationPreferencesAsync();
+                await RefreshNotificationHistoryAsync(reset: true);
                 RefreshAll();
             }
             catch (Exception ex)
@@ -331,6 +357,196 @@ public partial class StatusWindow : Window
 
     private static string EnabledLabel(bool enabled) => enabled ? "已开启" : "已关闭";
 
+    private async void OnRefreshNotificationHistory(object sender, RoutedEventArgs e)
+        => await RefreshNotificationHistoryAsync(reset: true);
+
+    private async void OnLoadMoreNotificationHistory(object sender, RoutedEventArgs e)
+        => await RefreshNotificationHistoryAsync(reset: false);
+
+    private async Task RefreshNotificationHistoryAsync(bool reset)
+    {
+        var scopeId = CurrentNotificationHistoryScopeId();
+        EnsureNotificationHistoryScope(scopeId);
+        if (scopeId is null)
+        {
+            SetNotificationHistoryStatus("请先登录后查看通知历史。");
+            UpdateNotificationHistoryButtons();
+            return;
+        }
+
+        await _notificationHistoryGate.WaitAsync();
+        try
+        {
+            if (_notificationHistoryClosed
+                || !string.Equals(scopeId, CurrentNotificationHistoryScopeId(), StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _notificationHistoryIsLoading = true;
+            SetNotificationHistoryStatus(reset ? "正在刷新通知历史…" : "正在加载更多通知…");
+            UpdateNotificationHistoryButtons();
+
+            var before = reset ? null : _notificationHistoryBefore;
+            using var operationScope = _notificationApi.BeginScope();
+            var response = await _notificationApi.GetInboxAsync(
+                null,
+                NotificationHistoryPageSize,
+                before,
+                CancellationToken.None);
+
+            if (_notificationHistoryClosed
+                || !string.Equals(scopeId, CurrentNotificationHistoryScopeId(), StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (response is null)
+            {
+                throw new InvalidOperationException("通知历史响应缺少数据。");
+            }
+
+            var pageItems = response.Items ?? throw new InvalidOperationException("通知历史列表缺少数据。");
+            if (reset)
+            {
+                _notificationHistoryEntries.Clear();
+                _notificationHistoryIds.Clear();
+            }
+
+            foreach (var notification in pageItems.OrderByDescending(item => item.Cursor))
+            {
+                if (_notificationHistoryIds.Add(notification.Id))
+                {
+                    _notificationHistoryEntries.Add(CreateNotificationHistoryEntry(notification));
+                }
+            }
+
+            if (pageItems.Count == 0)
+            {
+                _notificationHistoryHasMore = false;
+            }
+            else
+            {
+                var oldestCursor = pageItems.Min(item => item.Cursor);
+                var cursorAdvanced = before is null || oldestCursor < before.Value;
+                _notificationHistoryBefore = oldestCursor;
+                _notificationHistoryHasMore = pageItems.Count == NotificationHistoryPageSize && cursorAdvanced;
+            }
+
+            _notificationHistoryLoadMoreFailed = false;
+            SetNotificationHistoryStatus(
+                _notificationHistoryEntries.Count == 0 ? "暂无通知历史。" : string.Empty);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            _notificationHistoryLoadMoreFailed = !reset;
+            SetNotificationHistoryStatus(reset
+                ? "通知历史读取失败，请重试。"
+                : "更多通知读取失败，请重试加载。");
+        }
+        finally
+        {
+            _notificationHistoryIsLoading = false;
+            UpdateNotificationHistoryButtons();
+            _notificationHistoryGate.Release();
+        }
+    }
+
+    private NotificationHistoryEntry CreateNotificationHistoryEntry(NotificationDto notification)
+    {
+        var canOpenDetail = Guid.TryParse(notification.Id, out _)
+            && _notificationDetailTargetRouter.TryResolve(
+                _authService.ServerUrl, notification.DetailUrl, out _);
+        return new NotificationHistoryEntry(notification, canOpenDetail);
+    }
+
+    private async void OnOpenNotificationHistoryItem(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: NotificationHistoryEntry entry }
+            || !entry.CanOpenDetail
+            || !Guid.TryParse(entry.Notification.Id, out var notificationId))
+        {
+            return;
+        }
+
+        var scopeId = CurrentNotificationHistoryScopeId();
+        if (scopeId is null
+            || !string.Equals(scopeId, _notificationHistoryScopeId, StringComparison.Ordinal)
+            || !_notificationDetailTargetRouter.TryResolve(
+                _authService.ServerUrl, entry.Notification.DetailUrl, out var target)
+            || target is null)
+        {
+            SetNotificationHistoryStatus("通知详情地址无效，请刷新通知历史后重试。");
+            return;
+        }
+
+        try
+        {
+            await _notificationInboxConsumer.RecordActionAsync(
+                scopeId, notificationId, NotificationReceiptKind.Clicked);
+            _openNotificationDetail(target);
+            SetNotificationHistoryStatus("已打开通知详情。");
+            _ = SynchronizeNotificationInboxAsync();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            SetNotificationHistoryStatus(
+                $"打开通知详情失败（{exception.GetType().Name}），请重试。");
+        }
+    }
+
+    private string? CurrentNotificationHistoryScopeId()
+    {
+        var accountId = _authService.CurrentUserId;
+        return _authService.IsAuthenticated && !string.IsNullOrWhiteSpace(accountId)
+            ? NotificationInboxConsumer.CreateScopeId(
+                _authService.ServerUrl, accountId, Environment.MachineName)
+            : null;
+    }
+
+    private void EnsureNotificationHistoryScope(string? scopeId)
+    {
+        if (string.Equals(scopeId, _notificationHistoryScopeId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _notificationHistoryScopeId = scopeId;
+        _notificationHistoryEntries.Clear();
+        _notificationHistoryIds.Clear();
+        _notificationHistoryBefore = null;
+        _notificationHistoryHasMore = false;
+        _notificationHistoryLoadMoreFailed = false;
+        SetNotificationHistoryStatus(scopeId is null
+            ? "请先登录后查看通知历史。"
+            : "正在读取通知历史…");
+        UpdateNotificationHistoryButtons();
+    }
+
+    private void SetNotificationHistoryStatus(string message)
+    {
+        NotificationHistoryStatusText.Text = message;
+        NotificationHistoryStatusText.Visibility = string.IsNullOrWhiteSpace(message)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private void UpdateNotificationHistoryButtons()
+    {
+        NotificationHistoryRefreshButton.IsEnabled = !_notificationHistoryIsLoading;
+        NotificationHistoryLoadMoreButton.Visibility = _notificationHistoryHasMore
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        NotificationHistoryLoadMoreButton.IsEnabled =
+            _notificationHistoryHasMore && !_notificationHistoryIsLoading;
+        NotificationHistoryLoadMoreButton.Content = _notificationHistoryLoadMoreFailed
+            ? "重试加载更多"
+            : "加载更多";
+    }
+
+    private static void OpenNotificationDetailInShell(Uri target)
+        => Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true });
+
     private static void SetNotificationCategoryValue(
         CheckBox checkBox,
         NotificationPreferenceDto preferences,
@@ -345,6 +561,17 @@ public partial class StatusWindow : Window
                 "calendar.reminder_due" => preferences.CalendarReminder,
                 _ => false,
             };
+    }
+
+    internal sealed class NotificationHistoryEntry(NotificationDto notification, bool canOpenDetail)
+    {
+        public NotificationDto Notification { get; } = notification;
+        public bool CanOpenDetail { get; } = canOpenDetail;
+        public string Title => Notification.Title;
+        public string Body => Notification.Body;
+        public string ReadStatus => Notification.IsRead ? "已读" : "未读";
+        public string CreatedAtLabel => Notification.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        public string AccessibleName => $"{Title}，{ReadStatus}，{CreatedAtLabel}，打开通知详情";
     }
 
     private async Task RefreshStatusAsync()

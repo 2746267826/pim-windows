@@ -149,6 +149,68 @@
                                    TextWrapping="Wrap"
                                    Margin="0,10,0,0"
                                    Foreground="{StaticResource PimMutedTextBrush}"/>
+                        <Separator Margin="0,14,0,12"/>
+                        <DockPanel LastChildFill="False" Margin="0,0,0,6">
+                            <TextBlock Text="通知历史"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource PimTextBrush}"
+                                       VerticalAlignment="Center"
+                                       DockPanel.Dock="Left"/>
+                            <Button x:Name="NotificationHistoryRefreshButton"
+                                    Content="刷新历史"
+                                    Style="{StaticResource PimSecondaryButton}"
+                                    Margin="8,0,0,0"
+                                    DockPanel.Dock="Right"
+                                    Click="OnRefreshNotificationHistory"/>
+                        </DockPanel>
+                        <TextBlock x:Name="NotificationHistoryStatusText"
+                                   Text="正在读取通知历史…"
+                                   TextWrapping="Wrap"
+                                   Margin="0,4,0,8"
+                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <ItemsControl x:Name="NotificationHistoryItems"
+                                      AutomationProperties.Name="通知历史">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource PimSecondaryButton}"
+                                            HorizontalContentAlignment="Stretch"
+                                            Margin="0,3,0,3"
+                                            Padding="10"
+                                            Tag="{Binding}"
+                                            IsEnabled="{Binding CanOpenDetail}"
+                                            AutomationProperties.Name="{Binding AccessibleName}"
+                                            Click="OnOpenNotificationHistoryItem">
+                                        <StackPanel>
+                                            <DockPanel LastChildFill="True">
+                                                <TextBlock Text="{Binding ReadStatus}"
+                                                           DockPanel.Dock="Right"
+                                                           Margin="8,0,0,0"
+                                                           Foreground="{StaticResource PimMutedTextBrush}"/>
+                                                <TextBlock Text="{Binding Title}"
+                                                           FontWeight="SemiBold"
+                                                           TextWrapping="Wrap"
+                                                           Foreground="{StaticResource PimTextBrush}"/>
+                                            </DockPanel>
+                                            <TextBlock Text="{Binding Body}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,4,0,0"
+                                                       Foreground="{StaticResource PimTextBrush}"/>
+                                            <TextBlock Text="{Binding CreatedAtLabel}"
+                                                       Margin="0,4,0,0"
+                                                       Foreground="{StaticResource PimMutedTextBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button x:Name="NotificationHistoryLoadMoreButton"
+                                Content="加载更多"
+                                Style="{StaticResource PimSecondaryButton}"
+                                HorizontalAlignment="Left"
+                                Margin="0,8,0,0"
+                                Visibility="Collapsed"
+                                Click="OnLoadMoreNotificationHistory"/>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
