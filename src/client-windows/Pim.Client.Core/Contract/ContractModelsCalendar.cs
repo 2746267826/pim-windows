@@ -306,6 +306,9 @@ public sealed class EventResponse
     /// <summary>契约字段 <c>clientOperationId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("clientOperationId")]
     public string? ClientOperationId { get; set; }
+    /// <summary>契约字段 <c>createdAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+    public System.DateTimeOffset? CreatedAt { get; set; }
     /// <summary>契约字段 <c>description</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("description")]
     public string? Description { get; set; }
@@ -603,6 +606,9 @@ public sealed class TaskResponse
     /// <summary>契约字段 <c>calendarId</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("calendarId")]
     public string? CalendarId { get; set; }
+    /// <summary>契约字段 <c>createdAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+    public System.DateTimeOffset? CreatedAt { get; set; }
     /// <summary>契约字段 <c>description</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("description")]
     public string? Description { get; set; }
@@ -651,6 +657,9 @@ public sealed class TaskResponse
     /// <summary>契约字段 <c>uid</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("uid")]
     public required string Uid { get; set; }
+    /// <summary>契约字段 <c>updatedAt</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("updatedAt")]
+    public System.DateTimeOffset? UpdatedAt { get; set; }
 }
 
 /// <summary>OpenAPI schema TaskResponseApiResponse (response).</summary>

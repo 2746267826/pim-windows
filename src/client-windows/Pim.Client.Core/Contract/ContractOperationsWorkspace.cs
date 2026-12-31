@@ -30,7 +30,7 @@ public sealed partial class ContractOperation
     public static readonly ContractOperation Search =
         new(ContractRequests.Search.Method, ContractRequests.Search.Path, "search",
             new ContractHeader[] {  },
-            new ContractQueryParameter[] { new("q", "plain-string", false), new("type", "plain-string", false), new("limit", "int32", false), new("scope", "plain-string", false), new("match", "plain-string", false), new("sort", "plain-string", false), new("page", "int32", false), new("pageSize", "int32", false), new("noteFields", "plain-string", false), new("resultSetRevision", "plain-string", false) },
+            new ContractQueryParameter[] { new("q", "plain-string", false), new("scope", "plain-string", false), new("match", "plain-string", false), new("sort", "plain-string", false), new("page", "int32", false), new("pageSize", "int32", false), new("noteFields", "plain-string", false), new("resultSetRevision", "plain-string", false), new("previousResultSetRevision", "plain-string", false), new("previousLoadedCount", "int32", false), new("refresh", "plain-string", false) },
             new ContractHeader[] {  },
             null,
             new string[] { "application/json" },

@@ -31,6 +31,9 @@ public sealed class GlobalSearchResult
     /// <summary>契约字段 <c>resultSetRevision</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("resultSetRevision")]
     public string? ResultSetRevision { get; set; }
+    /// <summary>契约字段 <c>retainedThroughPage</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("retainedThroughPage")]
+    public int? RetainedThroughPage { get; set; }
     /// <summary>契约字段 <c>scope</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("scope")]
     public required string Scope { get; set; }
@@ -275,6 +278,9 @@ public sealed class SearchResult
     /// <summary>契约字段 <c>eventOccurrence</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("eventOccurrence")]
     public SearchEventOccurrence? EventOccurrence { get; set; }
+    /// <summary>契约字段 <c>failure</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("failure")]
+    public SearchGroupFailure? Failure { get; set; }
     /// <summary>契约字段 <c>fieldLocations</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("fieldLocations")]
     public System.Collections.Generic.List<SearchFieldLocation>? FieldLocations { get; set; }
