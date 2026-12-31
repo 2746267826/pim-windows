@@ -110,6 +110,12 @@ public sealed class NativeWorkbenchBehaviorTests(WpfApplicationFixture wpf)
                         workbench.FindName("NavigationItemsPanel"));
                     var buttons = navigationItems.Children.OfType<WpfButton>().ToArray();
                     Assert.Equal(18, buttons.Length);
+                    var storageCacheButton = Assert.IsType<WpfButton>(
+                        workbench.FindName("StorageCacheButton"));
+                    Assert.Equal("StorageCache", storageCacheButton.Tag);
+                    Assert.Equal(
+                        "存储与缓存",
+                        AutomationProperties.GetName(storageCacheButton));
                     Assert.Equal(
                         ["工作", "洞察", "收集", "治理", "系统"],
                         navigationItems.Children

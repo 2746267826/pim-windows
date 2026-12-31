@@ -119,6 +119,75 @@ public sealed class NotePayloadCleanupTests : IDisposable
     }
 
     [Fact]
+    public async Task SharedShaStaysForPendingNoteAndIsReleasedAfterBothReceiptsAreComplete()
+    {
+        var sharedBytes = Photo("shared-content-addressed-payload");
+        var (firstStore, firstNote, firstMaterial, firstBundle) =
+            await CreatePhotoNoteAsync(sharedBytes, "共享材料第一笔记");
+        var (secondStore, secondNote, secondMaterial, secondBundle) =
+            await CreatePhotoNoteAsync(sharedBytes, "共享材料第二笔记");
+        var sharedPath = Path.Combine(_root, firstMaterial.RelativePath);
+
+        Assert.Equal(firstMaterial.ContentSha256, secondMaterial.ContentSha256);
+        Assert.Equal(firstMaterial.RelativePath, secondMaterial.RelativePath);
+
+        var firstHandler = new MaterialHandler(firstBundle)
+        {
+            Phase = "Uploaded",
+            Current = true,
+        };
+        var firstUpload = await CreateService(firstStore, firstHandler).UploadVersionAsync(
+            firstNote.NoteId,
+            firstNote.CurrentVersionId,
+            userConfirmedStorage: true);
+        var firstCleanup = firstUpload.Cleanup
+            ?? throw new InvalidOperationException("Uploaded 上传结果未返回清理回执。");
+
+        Assert.Equal("Uploaded", firstUpload.Upload.Phase);
+        Assert.Contains(
+            firstCleanup.Materials,
+            material => material.Outcome == LocalNoteCleanupMaterialOutcome.SharedReference);
+        Assert.True(File.Exists(sharedPath));
+
+        var secondHandler = new MaterialHandler(secondBundle)
+        {
+            Phase = "Uploaded",
+            Current = true,
+        };
+        var secondUpload = await CreateService(secondStore, secondHandler).UploadVersionAsync(
+            secondNote.NoteId,
+            secondNote.CurrentVersionId,
+            userConfirmedStorage: true);
+        var secondCleanup = secondUpload.Cleanup
+            ?? throw new InvalidOperationException("Uploaded 上传结果未返回清理回执。");
+
+        Assert.Equal("Uploaded", secondUpload.Upload.Phase);
+        Assert.Equal(LocalNotePayloadCleanupOutcome.Cleaned, secondCleanup.Outcome);
+        Assert.False(File.Exists(sharedPath));
+    }
+
+    [Fact]
+    public async Task LostWholeVersionReceiptKeepsDurablePayloadForReconciliation()
+    {
+        var (store, note, material, bundle) = await CreatePhotoNoteAsync();
+        var handler = new MaterialHandler(bundle)
+        {
+            FailCompleteResponse = true,
+        };
+
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            CreateService(store, handler).UploadVersionAsync(
+                note.NoteId,
+                note.CurrentVersionId,
+                userConfirmedStorage: true));
+
+        Assert.True(File.Exists(Path.Combine(_root, material.RelativePath)));
+        Assert.Equal(LocalNotePayloadState.Present, (await store.LoadAsync(note.NoteId)).PayloadState);
+        Assert.Null((await store.LoadVersionAsync(note.NoteId, note.CurrentVersionId)).LastCleanup);
+        Assert.Empty(await store.ReadCleanupLogAsync());
+    }
+
+    [Fact]
     public async Task ReconfirmRefusesIncompleteOrMismatchedWholeVersionReceipt()
     {
         var (store, note, material, bundle) = await CreatePhotoNoteAsync();
@@ -266,6 +335,121 @@ public sealed class NotePayloadCleanupTests : IDisposable
             LocalNoteCleanupMaterialOutcome.FingerprintMismatch,
             Assert.Single(fingerprint.Materials).Outcome);
         Assert.True(File.Exists(fingerprintPath));
+    }
+
+    [Fact]
+    public async Task ActiveAndFailedMaterialsKeepSafeIdentityWhileOtherMaterialsAreDeleted()
+    {
+        var store = new LocalNoteStore(_root);
+        var note = await store.CreateAsync("逐项清理");
+        note = await store.SaveAsync(note.NoteId, note.Title, "正文");
+        await using var activePhoto = new MemoryStream(Photo("active-photo"));
+        await using var failedPhoto = new MemoryStream(Photo("failed-photo"));
+        await using var safePhoto = new MemoryStream(Photo("safe-photo"));
+        note = await store.AddMaterialsAsync(
+            note.NoteId,
+            [
+                new LocalNoteMaterialInput(
+                    activePhoto,
+                    "active.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"),
+                new LocalNoteMaterialInput(
+                    failedPhoto,
+                    "failed.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"),
+                new LocalNoteMaterialInput(
+                    safePhoto,
+                    "safe.png",
+                    LocalNoteMaterialKind.Photo,
+                    "image/png"),
+            ]);
+        var active = note.Materials.Single(material => material.DisplayName == "active.png");
+        var failed = note.Materials.Single(material => material.DisplayName == "failed.png");
+        var safe = note.Materials.Single(material => material.DisplayName == "safe.png");
+        var activePath = Path.Combine(_root, active.RelativePath);
+        var failedPath = Path.Combine(_root, failed.RelativePath);
+        var safePath = Path.Combine(_root, safe.RelativePath);
+        var privateFailureDetail = "private-file-content-must-not-be-logged";
+
+        using var playback = store.MaterialUsage.Acquire(
+            activePath,
+            active.ContentSha256,
+            LocalNoteMaterialUsageKind.Playback,
+            "播放器正在播放");
+        store.MaterialDeleteFaultForTest = path =>
+        {
+            if (string.Equals(path, failedPath, StringComparison.Ordinal))
+            {
+                throw new IOException(privateFailureDetail);
+            }
+        };
+
+        var bundle = await new ServerNoteMaterialBundleBuilder(store)
+            .BuildAsync(note.NoteId, note.CurrentVersionId);
+        var handler = new MaterialHandler(bundle)
+        {
+            Phase = "Uploaded",
+            Current = true,
+        };
+        var upload = await CreateService(store, handler).UploadVersionAsync(
+            note.NoteId,
+            note.CurrentVersionId,
+            userConfirmedStorage: true);
+        var cleanup = upload.Cleanup
+            ?? throw new InvalidOperationException("上传结果未返回清理回执。");
+
+        Assert.Equal(LocalNotePayloadCleanupOutcome.PartlyCleaned, cleanup.Outcome);
+        Assert.True(File.Exists(activePath));
+        Assert.True(File.Exists(failedPath));
+        Assert.False(File.Exists(safePath));
+        AssertCleanupMaterial(
+            cleanup,
+            active,
+            LocalNoteCleanupMaterialOutcome.PlaybackActive,
+            0);
+        AssertCleanupMaterial(
+            cleanup,
+            failed,
+            LocalNoteCleanupMaterialOutcome.InUseOrPermission,
+            0);
+        AssertCleanupMaterial(
+            cleanup,
+            safe,
+            LocalNoteCleanupMaterialOutcome.Deleted,
+            safe.Length);
+
+        var log = Assert.Single(await store.ReadCleanupLogAsync());
+        Assert.Equal(note.NoteId, log.NoteId);
+        Assert.Equal(note.CurrentVersionId, log.VersionId);
+        Assert.Equal("Uploaded", log.Phase);
+        AssertCleanupMaterial(
+            log.Materials,
+            active,
+            LocalNoteCleanupMaterialOutcome.PlaybackActive,
+            0);
+        AssertCleanupMaterial(
+            log.Materials,
+            failed,
+            LocalNoteCleanupMaterialOutcome.InUseOrPermission,
+            0);
+        var activeLogItem = Assert.Single(
+            log.Materials.Where(item => item.MaterialId == active.MaterialId));
+        var failedLogItem = Assert.Single(
+            log.Materials.Where(item => item.MaterialId == failed.MaterialId));
+        Assert.Contains(
+            "播放器正在播放",
+            activeLogItem.Failure ?? string.Empty,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            nameof(IOException),
+            failedLogItem.Failure ?? string.Empty,
+            StringComparison.Ordinal);
+
+        var logText = await File.ReadAllTextAsync(Path.Combine(_root, "cleanup-log.jsonl"));
+        Assert.DoesNotContain(AccountId, logText, StringComparison.Ordinal);
+        Assert.DoesNotContain(privateFailureDetail, logText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -910,6 +1094,7 @@ public sealed class NotePayloadCleanupTests : IDisposable
         public string Phase { get; set; } = "Uploaded";
         public bool Conflict { get; set; }
         public bool Current { get; set; } = true;
+        public bool FailCompleteResponse { get; set; }
         public string? CurrentVersionId { get; set; }
         public string? ManifestJsonOverride { get; set; }
         public int VersionGets { get; private set; }
@@ -958,6 +1143,11 @@ public sealed class NotePayloadCleanupTests : IDisposable
             if (request.Method == HttpMethod.Post
                 && uri.AbsolutePath.EndsWith("/complete", StringComparison.Ordinal))
             {
+                if (FailCompleteResponse)
+                {
+                    throw new HttpRequestException("完整版本回执响应丢失。");
+                }
+
                 return Json(new NoteMaterialUploadDtoApiResponse
                 {
                     Code = 0,
