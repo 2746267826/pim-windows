@@ -38,6 +38,7 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
     private NativeNoteDirectoryItemDto? _organizationItem;
     private bool _organizationSelectionVisible;
     private bool _organizationSelected;
+    private bool _organizationSelectionEnabled;
     private bool _organizationActionsEnabled;
 
     public NativeNoteListRow(
@@ -124,6 +125,8 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         => _organizationSelectionVisible ? Visibility.Visible : Visibility.Collapsed;
 
     public bool IsOrganizationSelected => _organizationSelected;
+
+    public bool OrganizationSelectionEnabled => _organizationSelectionEnabled;
 
     public bool OrganizationActionsEnabled => _organizationActionsEnabled;
 
@@ -265,11 +268,13 @@ internal sealed class NativeNoteListRow : INotifyPropertyChanged
         NativeNoteDirectoryItemDto? item,
         bool selectionVisible,
         bool selected,
+        bool selectionEnabled,
         bool actionsEnabled)
     {
         _organizationItem = item;
         _organizationSelectionVisible = selectionVisible;
         _organizationSelected = selected;
+        _organizationSelectionEnabled = selectionEnabled;
         _organizationActionsEnabled = actionsEnabled;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }

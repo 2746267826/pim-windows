@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 REPOSITORIES = ("pim-api", "pim-android", "pim-windows")
 PREFIX = "contract:"
-WORK_ORDER = re.compile(r"(?<![\w-])WO-\d{8}-\d{2,}(?![\w-])", re.IGNORECASE)
+WORK_ORDER = re.compile(r"(?<![\w-])WO-\d{8}-[A-Z0-9]{2,}(?![\w-])", re.IGNORECASE)
 MODULE_PATH = re.compile(r"^(?:contract/(?:modules|locks)|scripts/contract/operations)/([a-z0-9-]+)\.json$")
 
 
@@ -86,7 +86,7 @@ def main():
         parser.error("The PR head changed while reading claims. Re-run the check")
     current = observed
     if not work_order(current):
-        parser.error("Add exactly one WO-YYYYMMDD-NN work order to the title or body")
+        parser.error("Add exactly one WO-YYYYMMDD-<ticket> work order to the title or body")
     missing = claims - labels(current)
     if missing:
         parser.error(f"Add module labels before merging: {', '.join(PREFIX + key for key in sorted(missing))}")

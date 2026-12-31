@@ -2,6 +2,11 @@ namespace Pim.Client.Core.Contract;
 
 internal static partial class ContractRequests
 {
+    internal static readonly (string Method, string Path) GetNativeNoteBulkScope = ("POST", "/api/v1/native-notes/bulk/scope");
+    internal static readonly (string Method, string Path) PreviewNativeNoteBulk = ("POST", "/api/v1/native-notes/bulk/preview");
+    internal static readonly (string Method, string Path) ExecuteNativeNoteBulk = ("POST", "/api/v1/native-notes/bulk/execute");
+    internal static readonly (string Method, string Path) GetNativeNoteBulkReceipt = ("GET", "/api/v1/native-notes/bulk/{operationId}/{attemptId}");
+    internal static readonly (string Method, string Path) CloseNativeNoteBulkAttempt = ("POST", "/api/v1/native-notes/bulk/{operationId}/{attemptId}/close");
     internal static readonly (string Method, string Path) ClaimNativeAsrLease = ("POST", "/api/v1/native-notes/asr-routing/leases/claim");
     internal static readonly (string Method, string Path) AckNativeAsrAttempt = ("POST", "/api/v1/native-notes/asr-routing/leases/{attemptId}/ack");
     internal static readonly (string Method, string Path) RenewNativeAsrLease = ("POST", "/api/v1/native-notes/asr-routing/leases/{leaseId}/renew");

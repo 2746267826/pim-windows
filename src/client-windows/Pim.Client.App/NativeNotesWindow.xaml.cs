@@ -12166,6 +12166,8 @@ public partial class NativeNotesWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _closed = true;
+        _bulkWindowScopeCancellation.Cancel();
+        _bulkWindowScopeCancellation.Dispose();
         Keyboard.RemoveGotKeyboardFocusHandler(this, OnKeyboardFocusChanged);
         if (_touchKeyboardInputPane is { } inputPane)
         {

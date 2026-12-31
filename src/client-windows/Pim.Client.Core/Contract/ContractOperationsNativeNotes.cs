@@ -107,6 +107,46 @@ public sealed partial class ContractOperation
             null,
             new string[] { "application/json" },
             new ContractHeader[] {  });
+    public static readonly ContractOperation ExecuteNativeNoteBulk =
+        new(ContractRequests.ExecuteNativeNoteBulk.Method, ContractRequests.ExecuteNativeNoteBulk.Path, "native-notes/bulk/execute",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation PreviewNativeNoteBulk =
+        new(ContractRequests.PreviewNativeNoteBulk.Method, ContractRequests.PreviewNativeNoteBulk.Path, "native-notes/bulk/preview",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteBulkScope =
+        new(ContractRequests.GetNativeNoteBulkScope.Method, ContractRequests.GetNativeNoteBulkScope.Path, "native-notes/bulk/scope",
+            new ContractHeader[] {  },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            "application/json",
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation GetNativeNoteBulkReceipt =
+        new(ContractRequests.GetNativeNoteBulkReceipt.Method, ContractRequests.GetNativeNoteBulkReceipt.Path, "native-notes/bulk/{operationId}/{attemptId}",
+            new ContractHeader[] { new("operationId", "uuid"), new("attemptId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
+    public static readonly ContractOperation CloseNativeNoteBulkAttempt =
+        new(ContractRequests.CloseNativeNoteBulkAttempt.Method, ContractRequests.CloseNativeNoteBulkAttempt.Path, "native-notes/bulk/{operationId}/{attemptId}/close",
+            new ContractHeader[] { new("operationId", "uuid"), new("attemptId", "uuid") },
+            new ContractQueryParameter[] {  },
+            new ContractHeader[] {  },
+            null,
+            new string[] { "application/json" },
+            new ContractHeader[] {  });
     public static readonly ContractOperation GetNoteDerivedArtifacts =
         new(ContractRequests.GetNoteDerivedArtifacts.Method, ContractRequests.GetNoteDerivedArtifacts.Path, "native-notes/derived-artifacts",
             new ContractHeader[] {  },

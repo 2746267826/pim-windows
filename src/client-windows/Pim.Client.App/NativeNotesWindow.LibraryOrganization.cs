@@ -18,29 +18,38 @@ internal enum NativeNotesOrganizationView
     RecycleBin,
 }
 
-internal enum NativeNotesOrganizationBatchAction
-{
-    Move,
-    Recycle,
-}
-
 internal sealed record NativeNotesOrganizationFolderOption(Guid? FolderId, string Label);
+
+internal sealed class NativeNotesOrganizationFolderRow(NativeNoteFolderDto folder)
+{
+    public NativeNoteFolderDto Folder { get; } = folder;
+
+    public string Name => Folder.Name;
+
+    public bool IsSelected { get; set; }
+
+    public Visibility SelectionVisibility { get; set; }
+
+    public bool SelectionEnabled { get; set; }
+}
 
 public partial class NativeNotesWindow
 {
-    private readonly ObservableCollection<NativeNoteFolderDto> _organizationFolders = [];
+    private readonly ObservableCollection<NativeNotesOrganizationFolderRow> _organizationFolders = [];
     private readonly ObservableCollection<NativeNoteTagDto> _organizationTags = [];
     private readonly ObservableCollection<OrganizationRecycleBinRow> _organizationRecycleBin = [];
     private IReadOnlyList<NativeNoteFolderDto> _organizationFolderCatalog = [];
     private IReadOnlyList<NativeNoteTagDto> _organizationTagCatalog = [];
     private Dictionary<Guid, NativeNoteDirectoryItemDto> _organizationItems = [];
-    private readonly HashSet<Guid> _organizationSelectedNoteIds = [];
-    private readonly Dictionary<Guid, string> _organizationFailedMessages = [];
-    private NativeNotesOrganizationBatchAction? _organizationFailedAction;
     private NativeNotesOrganizationView _organizationView = NativeNotesOrganizationView.Root;
     private Guid? _organizationFolderId;
     private Guid? _organizationTagId;
     private IReadOnlyList<NativeNoteFolderPathSegmentDto> _organizationFolderPath = [];
+    private readonly NativeNoteBulkSelection _bulkSelection = new();
+    private NativeNoteBulkWorkspaceStore? _bulkWorkspaceStore;
+    private NativeNoteBulkWorkspaceState _bulkWorkspace = new();
+    private CloudNoteAccountScope? _bulkWorkspaceAccount;
+    private CancellationTokenSource _bulkWindowScopeCancellation = new();
     private bool _organizationIncludeDescendants = true;
     private bool _organizationMultiSelect;
     private bool _organizationFilterEnabled;
@@ -132,6 +141,7 @@ public partial class NativeNotesWindow
 
     private void InitializeOrganizationControls()
     {
+        _bulkWorkspaceStore = new NativeNoteBulkWorkspaceStore(_store.Root);
         OrganizationFoldersList.ItemsSource = _organizationFolders;
         OrganizationTagsList.ItemsSource = _organizationTags;
         OrganizationRecycleBinList.ItemsSource = _organizationRecycleBin;
@@ -164,6 +174,7 @@ public partial class NativeNotesWindow
         }
 
         _organizationInitialized = true;
+        await LoadBulkWorkspaceAsync();
         if (!OrganizationApiAvailable)
         {
             SetOrganizationRootLocalOnly("未登录，仅显示本机缓存笔记。登录后可加载服务器目录。");
@@ -183,13 +194,101 @@ public partial class NativeNotesWindow
             preserveSelection: true);
     }
 
+    private async Task LoadBulkWorkspaceAsync()
+    {
+        var account = _cloud.CurrentAccountScope;
+        if (account is null)
+        {
+            _bulkWorkspaceAccount = null;
+            _bulkWorkspace = new NativeNoteBulkWorkspaceState();
+            _bulkSelection.Load(null);
+            return;
+        }
+        if (_bulkWorkspaceAccount == account) return;
+
+        var accountGeneration = _cloud.AccountGeneration;
+        try
+        {
+            var workspace = await (_bulkWorkspaceStore
+                ?? throw new InvalidOperationException("批量笔记工作区尚未初始化。"))
+                .LoadAsync(account);
+            if (account != _cloud.CurrentAccountScope
+                || accountGeneration != _cloud.AccountGeneration)
+            {
+                return;
+            }
+
+            _bulkWorkspace = workspace;
+            _bulkSelection.Load(_bulkWorkspace.Selection, _bulkWorkspace.SelectionCoverage);
+            _bulkWorkspaceAccount = account;
+            _organizationMultiSelect = _bulkSelection.Items.Count > 0;
+            UpdateOrganizationControls();
+        }
+        catch (Exception exception)
+        {
+            if (account != _cloud.CurrentAccountScope
+                || accountGeneration != _cloud.AccountGeneration)
+            {
+                return;
+            }
+
+            _bulkWorkspaceAccount = account;
+            _bulkWorkspace = new NativeNoteBulkWorkspaceState();
+            _bulkSelection.Load(null);
+            SetOrganizationStatus(
+                $"读取已保存的批量操作状态失败：{DescribeOrganizationException(exception)}",
+                isError: true);
+        }
+    }
+
+    private bool IsBulkWorkspaceCurrent(CloudNoteAccountScope account)
+        => account == _cloud.CurrentAccountScope && account == _bulkWorkspaceAccount;
+
+    private void RestoreBulkSelection(
+        CloudNoteAccountScope account,
+        NativeNoteBulkSelection selection)
+    {
+        if (!IsBulkWorkspaceCurrent(account)) return;
+        _bulkSelection.RestoreFrom(selection);
+        UpdateOrganizationControls();
+    }
+
+    private async Task PersistBulkWorkspaceAsync()
+    {
+        var account = _cloud.CurrentAccountScope;
+        if (account is null || account != _bulkWorkspaceAccount) return;
+        var workspace = _bulkWorkspace;
+        var previousSelection = workspace.Selection;
+        var previousCoverage = workspace.SelectionCoverage;
+        workspace.Selection = _bulkSelection.Snapshot();
+        workspace.SelectionCoverage = _bulkSelection.SnapshotCoverage();
+        try
+        {
+            await (_bulkWorkspaceStore
+            ?? throw new InvalidOperationException("批量笔记工作区尚未初始化。"))
+                .SaveAsync(account, workspace);
+        }
+        catch
+        {
+            if (ReferenceEquals(_bulkWorkspace, workspace))
+            {
+                workspace.Selection = previousSelection;
+                workspace.SelectionCoverage = previousCoverage;
+            }
+            throw;
+        }
+    }
+
     private void ResetOrganizationStateForScopeChange()
     {
         CancelOrganizationRequest();
+        _bulkWindowScopeCancellation.Cancel();
+        _bulkWindowScopeCancellation.Dispose();
+        _bulkWindowScopeCancellation = new CancellationTokenSource();
         _organizationInitialized = false;
-        _organizationSelectedNoteIds.Clear();
-        _organizationFailedMessages.Clear();
-        _organizationFailedAction = null;
+        _bulkWorkspaceAccount = null;
+        _bulkWorkspace = new NativeNoteBulkWorkspaceState();
+        _bulkSelection.Load(null);
         _organizationMultiSelect = false;
         SetOrganizationRootLocalOnly("账号、服务器或登录凭据已切换；正在重新加载笔记库。");
     }
@@ -512,7 +611,7 @@ public partial class NativeNotesWindow
         _organizationFolders.Clear();
         foreach (var folder in snapshot.ChildFolders)
         {
-            _organizationFolders.Add(folder);
+            _organizationFolders.Add(new NativeNotesOrganizationFolderRow(folder));
         }
 
         _organizationTags.Clear();
@@ -529,13 +628,6 @@ public partial class NativeNotesWindow
         }
 
         _organizationFilterEnabled = view != NativeNotesOrganizationView.RecycleBin;
-        if (!preserveSelection)
-        {
-            _organizationSelectedNoteIds.Clear();
-            _organizationFailedMessages.Clear();
-            _organizationFailedAction = null;
-        }
-
         UpdateOrganizationControls();
     }
 
@@ -549,9 +641,6 @@ public partial class NativeNotesWindow
         _organizationTagCatalog = [];
         _organizationItems = [];
         _organizationFilterEnabled = false;
-        _organizationSelectedNoteIds.Clear();
-        _organizationFailedMessages.Clear();
-        _organizationFailedAction = null;
         _organizationMultiSelect = false;
         _organizationFolders.Clear();
         _organizationTags.Clear();
@@ -568,17 +657,25 @@ public partial class NativeNotesWindow
 
     private void ApplyOrganizationRows(IReadOnlyList<NativeNoteListRow> rows)
     {
-        var selectionVisible = IsOrganizationMultiSelectMode;
+        var selectionVisible = IsOrganizationMultiSelectMode
+            && OrganizationServerAvailable
+            && !_organizationBusy;
         var actionsEnabled = OrganizationWriteAvailable;
         foreach (var row in rows)
         {
             _organizationItems.TryGetValue(ServerNoteIdFor(row.Note), out var item);
-            var serverBacked = item is not null;
+            var serverNoteId = ServerNoteIdFor(row.Note);
+            var serverBacked = item is not null || row.Note.IsServerSource;
+            var coveredByFolder = item?.FolderPath?.Any(segment =>
+                Guid.TryParse(segment.FolderId, out var folderId)
+                && _bulkSelection.Contains("folder", folderId)) == true
+                || _bulkSelection.IsCoveredBySelectedFolder("note", serverNoteId);
             row.SetOrganizationMetadata(
                 item,
                 selectionVisible && serverBacked,
-                _organizationSelectedNoteIds.Contains(row.Note.NoteId),
-                actionsEnabled && serverBacked);
+                coveredByFolder || _bulkSelection.Contains("note", serverNoteId),
+                selectionVisible && serverBacked && !coveredByFolder,
+                actionsEnabled && item is not null);
         }
     }
 
@@ -760,21 +857,37 @@ public partial class NativeNotesWindow
                 ? "退出多选"
                 : "多选";
 
-            var failedCount = _organizationFailedMessages.Count;
+            var selectedCount = _bulkSelection.Items.Count;
+            var latestReceipt = _bulkWorkspace.Operation?.Attempts.LastOrDefault()?.Receipt;
+            var failedCount = latestReceipt?.Status == NativeNoteBulkReceiptStatus.completed
+                ? latestReceipt.Items.Count(item => item.Status == NativeNoteBulkResultStatus.failed)
+                : 0;
             OrganizationSelectionActions.Visibility = IsOrganizationMultiSelectMode
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             OrganizationSelectionText.Text = failedCount == 0
-                ? $"已选择 {_organizationSelectedNoteIds.Count} 篇"
-                : $"已选择 {_organizationSelectedNoteIds.Count} 篇，{failedCount} 项失败待重试";
+                ? $"已选择 {selectedCount} 个根项目"
+                : $"已选择 {selectedCount} 个根项目，{failedCount} 项失败待核对";
+            OrganizationSelectCurrentScopeButton.IsEnabled = OrganizationServerAvailable
+                && !_organizationBusy;
+            OrganizationSelectFavoritesButton.IsEnabled = OrganizationServerAvailable
+                && !_organizationBusy;
+            OrganizationSelectSearchButton.IsEnabled = OrganizationServerAvailable
+                && !_organizationBusy
+                && _noteSearch.Criteria is not null
+                && !_noteSearch.IsLocalCache;
             OrganizationMoveSelectedButton.IsEnabled = OrganizationWriteAvailable
-                && _organizationSelectedNoteIds.Count > 0;
+                && selectedCount > 0;
             OrganizationDeleteSelectedButton.IsEnabled = OrganizationWriteAvailable
-                && _organizationSelectedNoteIds.Count > 0;
+                && selectedCount > 0;
             OrganizationRetryFailedButton.Visibility = failedCount > 0
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             OrganizationRetryFailedButton.IsEnabled = OrganizationWriteAvailable;
+            OrganizationOpenBulkReceiptButton.Visibility = _bulkWorkspace.Operation is null
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+            OrganizationOpenBulkReceiptButton.IsEnabled = OrganizationServerAvailable && !_organizationBusy;
             OrganizationClearSelectionButton.IsEnabled = !_organizationBusy;
             OrganizationStatusText.Text = _organizationBusy
                 ? _organizationStatus
@@ -785,7 +898,71 @@ public partial class NativeNotesWindow
             _organizationUpdatingControls = false;
         }
 
+        foreach (var folder in _organizationFolders)
+        {
+            var hasFolderId = Guid.TryParse(folder.Folder.FolderId, out var folderId);
+            folder.SelectionVisibility = IsOrganizationMultiSelectMode && !_organizationBusy
+                && OrganizationServerAvailable
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            folder.IsSelected = hasFolderId && IsOrganizationFolderSelected(folderId);
+            folder.SelectionEnabled = IsOrganizationMultiSelectMode
+                && !_organizationBusy
+                && hasFolderId
+                && !IsOrganizationFolderCoveredBySelectedAncestor(folderId)
+                && !_bulkSelection.IsCoveredBySelectedFolder("folder", folderId);
+        }
+        OrganizationFoldersList.Items.Refresh();
+
         ApplyOrganizationRows(_notes);
+    }
+
+    private bool IsOrganizationFolderSelected(Guid folderId)
+        => _bulkSelection.Contains("folder", folderId)
+            || _bulkSelection.IsCoveredBySelectedFolder("folder", folderId)
+            || IsOrganizationFolderCoveredBySelectedAncestor(folderId);
+
+    private bool IsOrganizationFolderCoveredBySelectedAncestor(Guid folderId)
+    {
+        var currentFolderId = folderId;
+        var visited = new HashSet<Guid>();
+        while (visited.Add(currentFolderId))
+        {
+            var folder = _organizationFolderCatalog.FirstOrDefault(candidate =>
+                Guid.TryParse(candidate.FolderId, out var id) && id == currentFolderId);
+            if (folder?.ParentFolderId is not { Length: > 0 } parentText
+                || !Guid.TryParse(parentText, out currentFolderId))
+            {
+                return false;
+            }
+
+            if (_bulkSelection.Contains("folder", currentFolderId)) return true;
+        }
+
+        return false;
+    }
+
+    private bool IsOrganizationFolderInSubtree(Guid folderId, Guid ancestorFolderId)
+    {
+        if (folderId == ancestorFolderId) return true;
+
+        var currentFolderId = folderId;
+        var visited = new HashSet<Guid>();
+        while (visited.Add(currentFolderId))
+        {
+            var folder = _organizationFolderCatalog.FirstOrDefault(candidate =>
+                Guid.TryParse(candidate.FolderId, out var id) && id == currentFolderId);
+            if (folder?.ParentFolderId is not { Length: > 0 } parentText
+                || !Guid.TryParse(parentText, out var parentFolderId))
+            {
+                return false;
+            }
+
+            if (parentFolderId == ancestorFolderId) return true;
+            currentFolderId = parentFolderId;
+        }
+
+        return false;
     }
 
     private string OrganizationPathTextValue()
@@ -963,70 +1140,356 @@ public partial class NativeNotesWindow
         }
     }
 
-    private async Task<bool> RunOrganizationBatchAsync(
-        NativeNotesOrganizationBatchAction action,
-        IReadOnlyList<Guid> noteIds,
-        Func<Guid, CancellationToken, Task> operation,
-        bool clearPreviousFailures)
+    private NativeNoteBulkScopeRequest? CurrentBulkScopeRequest()
     {
-        if (noteIds.Count == 0)
+        return _organizationView switch
         {
-            SetOrganizationStatus("请先选择笔记。", isError: true);
-            return false;
-        }
-
-        if (clearPreviousFailures)
-        {
-            _organizationFailedMessages.Clear();
-            _organizationFailedAction = action;
-        }
-
-        var changed = false;
-        var completed = await RunOrganizationMutationAsync(
-            action == NativeNotesOrganizationBatchAction.Move ? "批量移动笔记" : "批量回收笔记",
-            async cancellationToken =>
+            NativeNotesOrganizationView.Root or NativeNotesOrganizationView.Folder => new NativeNoteBulkScopeRequest
             {
-                foreach (var noteId in noteIds)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    try
-                    {
-                        if (action == NativeNotesOrganizationBatchAction.Recycle
-                            && IsOrganizationNoteRecording(noteId))
-                        {
-                            throw new InvalidOperationException("当前笔记正在录音，请先停止并保存录音后再回收。 ");
-                        }
+                Scope = "directory",
+                FolderId = _organizationFolderId?.ToString("D"),
+                IncludeDescendants = _organizationView == NativeNotesOrganizationView.Root
+                    || _organizationIncludeDescendants,
+            },
+            NativeNotesOrganizationView.Tag when _organizationTagId is { } tagId => new NativeNoteBulkScopeRequest
+            {
+                Scope = "tag",
+                TagId = tagId.ToString("D"),
+            },
+            _ => null,
+        };
+    }
 
-                        await operation(noteId, cancellationToken);
-                        _organizationSelectedNoteIds.Remove(noteId);
-                        _organizationFailedMessages.Remove(noteId);
-                        changed = true;
-                    }
-                    catch (Exception exception) when (exception is not OperationCanceledException)
-                    {
-                        _organizationFailedAction = action;
-                        _organizationFailedMessages[noteId] = DescribeOrganizationException(exception);
-                        Services.Logger.Error($"批量组织操作失败：note={noteId:D}", exception);
-                    }
-                }
-
-                var failedCount = _organizationFailedMessages.Count;
-                _organizationStatus = failedCount == 0
-                    ? "批量操作已完成。"
-                    : $"批量操作完成，但有 {failedCount} 项失败。失败项已保留，可重试。";
-            });
-
-        UpdateOrganizationControls();
-        if (completed && changed)
+    private async Task AddBulkScopeAsync(NativeNoteBulkScopeRequest scope, string description)
+    {
+        if (!OrganizationServerAvailable
+            || !IsOrganizationMultiSelectMode
+            || _cloud.CurrentAccountScope is not { } account
+            || !IsBulkWorkspaceCurrent(account))
         {
-            await LoadOrganizationViewAsync(
-                _organizationView,
-                _organizationFolderId,
-                _organizationTagId,
-                preserveSelection: true);
+            SetOrganizationStatus("当前账号或网络不可用，多选组织操作已禁用。", isError: true);
+            return;
         }
 
-        return completed;
+        var previousSelection = _bulkSelection.Clone();
+        var request = BeginOrganizationRequest($"正在读取{description}…");
+        try
+        {
+            var response = await _api.GetNativeNoteBulkScopeAsync(scope, request.Token);
+            var serverScope = RequireOrganizationData(
+                response?.Code ?? -1,
+                response?.Message ?? "服务器没有返回完整批量范围。",
+                response?.Data);
+            if (!IsOrganizationRequestCurrent(request.Generation)
+                || !IsBulkWorkspaceCurrent(account))
+            {
+                return;
+            }
+
+            _bulkSelection.MergeScope(serverScope);
+            var normalizedRoots = await NormalizeBulkSelectionAsync(request.Token);
+            if (!IsOrganizationRequestCurrent(request.Generation)
+                || !IsBulkWorkspaceCurrent(account))
+            {
+                RestoreBulkSelection(account, previousSelection);
+                return;
+            }
+            _bulkSelection.ReplaceRoots(normalizedRoots);
+
+            await PersistBulkWorkspaceAsync();
+            if (!IsBulkWorkspaceCurrent(account)) return;
+            SetOrganizationStatus(
+                $"已把{description}加入选择，当前共 {_bulkSelection.Items.Count} 个根项目。",
+                isError: false);
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
+        {
+            RestoreBulkSelection(account, previousSelection);
+            if (IsOrganizationRequestCurrent(request.Generation))
+                SetOrganizationStatus("完整范围读取已取消，原选择保留。", isError: true);
+        }
+        catch (Exception exception)
+        {
+            RestoreBulkSelection(account, previousSelection);
+            if (IsOrganizationRequestCurrent(request.Generation))
+                SetOrganizationStatus($"读取{description}失败，原选择保留：{DescribeOrganizationException(exception)}", isError: true);
+        }
+        finally
+        {
+            EndOrganizationRequest(request);
+        }
+    }
+
+    private async Task<IReadOnlyList<NativeNoteBulkPreviewItemDto>> NormalizeBulkSelectionAsync(
+        CancellationToken cancellationToken)
+    {
+        if (_bulkSelection.Items.Count == 0) return [];
+        var response = await _api.PreviewNativeNoteBulkAsync(
+            new NativeNoteBulkPreviewRequest
+            {
+                Action = "selection",
+                Items = _bulkSelection.Snapshot(),
+            },
+            cancellationToken);
+        var preview = RequireOrganizationData(
+            response?.Code ?? -1,
+            response?.Message ?? "服务器没有返回规范化后的选择。",
+            response?.Data);
+        return preview.Items;
+    }
+
+    private async void OnOrganizationSelectCurrentScopeClick(object sender, RoutedEventArgs e)
+    {
+        var scope = CurrentBulkScopeRequest();
+        if (scope is null)
+        {
+            SetOrganizationStatus("请先打开一个文件夹或具体标签，再添加其完整范围。", isError: true);
+            return;
+        }
+        await AddBulkScopeAsync(scope, "当前完整范围");
+    }
+
+    private async void OnOrganizationSelectFavoritesClick(object sender, RoutedEventArgs e)
+        => await AddBulkScopeAsync(new NativeNoteBulkScopeRequest { Scope = "favorites" }, "全部收藏");
+
+    private async void OnOrganizationSelectSearchClick(object sender, RoutedEventArgs e)
+    {
+        var criteria = _noteSearch.Criteria;
+        if (criteria is null || _noteSearch.IsLocalCache)
+        {
+            SetOrganizationStatus("请先完成一次服务器全文搜索。", isError: true);
+            return;
+        }
+        await AddBulkScopeAsync(
+            new NativeNoteBulkScopeRequest
+            {
+                Scope = "search",
+                Q = criteria.Query,
+                Match = criteria.Match,
+                NoteFields = string.Join(',', criteria.NoteFields),
+            },
+            "服务器全文搜索结果");
+    }
+
+    private async void OnOrganizationFolderSelectClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not NativeNotesOrganizationFolderRow row
+            || !Guid.TryParse(row.Folder.FolderId, out var folderId))
+        {
+            return;
+        }
+        if (!OrganizationServerAvailable
+            || !IsOrganizationMultiSelectMode
+            || _cloud.CurrentAccountScope is not { } account
+            || !IsBulkWorkspaceCurrent(account))
+        {
+            SetOrganizationStatus("当前账号或网络不可用，多选组织操作已禁用。", isError: true);
+            return;
+        }
+
+        var previousSelection = _bulkSelection.Clone();
+        var request = BeginOrganizationRequest("正在读取文件夹的完整子树…");
+        try
+        {
+            var response = await _api.GetNativeNoteBulkScopeAsync(
+                new NativeNoteBulkScopeRequest
+                {
+                    Scope = "directory",
+                    FolderId = folderId.ToString("D"),
+                    IncludeDescendants = true,
+                },
+                request.Token);
+            var subtree = RequireOrganizationData(
+                response?.Code ?? -1,
+                response?.Message ?? "服务器没有返回文件夹子树。",
+                response?.Data);
+            if (!IsOrganizationRequestCurrent(request.Generation)
+                || !IsBulkWorkspaceCurrent(account))
+            {
+                return;
+            }
+
+            _bulkSelection.ToggleFolder(folderId, subtree);
+            var normalizedRoots = await NormalizeBulkSelectionAsync(request.Token);
+            if (!IsOrganizationRequestCurrent(request.Generation)
+                || !IsBulkWorkspaceCurrent(account))
+            {
+                RestoreBulkSelection(account, previousSelection);
+                return;
+            }
+            _bulkSelection.ReplaceRoots(normalizedRoots);
+
+            await PersistBulkWorkspaceAsync();
+            if (!IsBulkWorkspaceCurrent(account)) return;
+            SetOrganizationStatus(
+                $"文件夹子树已更新，当前选择 {_bulkSelection.Items.Count} 个根项目。",
+                isError: false);
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
+        {
+            RestoreBulkSelection(account, previousSelection);
+            if (IsOrganizationRequestCurrent(request.Generation))
+                SetOrganizationStatus("文件夹范围读取已取消，原选择保留。", isError: true);
+        }
+        catch (Exception exception)
+        {
+            RestoreBulkSelection(account, previousSelection);
+            if (IsOrganizationRequestCurrent(request.Generation))
+                SetOrganizationStatus($"文件夹范围读取失败，原选择保留：{DescribeOrganizationException(exception)}", isError: true);
+        }
+        finally
+        {
+            EndOrganizationRequest(request);
+        }
+        e.Handled = true;
+    }
+
+    private async Task ToggleBulkNoteAsync(NativeNoteListRow row)
+    {
+        if (!OrganizationServerAvailable
+            || !IsOrganizationMultiSelectMode
+            || _cloud.CurrentAccountScope is not { } account
+            || !IsBulkWorkspaceCurrent(account)) return;
+        var noteId = ServerNoteIdFor(row.Note);
+        if (noteId == Guid.Empty) return;
+        Guid[] folderPath = _organizationItems.TryGetValue(noteId, out var item)
+            ? item.FolderPath
+                .Select(segment => Guid.TryParse(segment.FolderId, out var id) ? id : Guid.Empty)
+                .Where(id => id != Guid.Empty)
+                .ToArray()
+            : [];
+
+        var request = BeginOrganizationRequest("正在更新混合选择…");
+        var previousSelection = _bulkSelection.Clone();
+        try
+        {
+            _bulkSelection.ToggleNote(noteId, folderPath);
+            var normalizedRoots = await NormalizeBulkSelectionAsync(request.Token);
+            if (!IsOrganizationRequestCurrent(request.Generation)
+                || !IsBulkWorkspaceCurrent(account))
+            {
+                RestoreBulkSelection(account, previousSelection);
+                return;
+            }
+            _bulkSelection.ReplaceRoots(normalizedRoots);
+
+            await PersistBulkWorkspaceAsync();
+            if (!IsBulkWorkspaceCurrent(account)) return;
+            SetOrganizationStatus($"当前选择 {_bulkSelection.Items.Count} 个根项目。", isError: false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            RestoreBulkSelection(account, previousSelection);
+            if (IsOrganizationRequestCurrent(request.Generation))
+                SetOrganizationStatus($"更新选择失败，原选择保留：{DescribeOrganizationException(exception)}", isError: true);
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
+        {
+            RestoreBulkSelection(account, previousSelection);
+            if (IsOrganizationRequestCurrent(request.Generation))
+                SetOrganizationStatus("更新选择已取消，原选择保留。", isError: true);
+        }
+        finally
+        {
+            EndOrganizationRequest(request);
+        }
+    }
+
+    private async Task PersistBulkWorkspaceFromWindowAsync(
+        NativeNoteBulkWorkspaceState state,
+        CloudNoteAccountScope account)
+    {
+        if (!IsBulkWorkspaceCurrent(account))
+            throw new InvalidOperationException("笔记账号已切换，批量操作窗口已停止写入旧账号状态。");
+        _bulkWorkspace = state;
+        _bulkSelection.ReplaceItemsPreservingCoverage(state.Selection);
+        state.SelectionCoverage = _bulkSelection.SnapshotCoverage();
+        _bulkWorkspaceAccount = account;
+        await (_bulkWorkspaceStore
+            ?? throw new InvalidOperationException("批量笔记工作区尚未初始化。"))
+            .SaveAsync(account, state);
+        UpdateOrganizationControls();
+    }
+
+    private bool HasUnfinishedBulkOperation()
+    {
+        var latest = _bulkWorkspace.Operation?.Attempts.LastOrDefault();
+        if (latest is null) return false;
+        return latest.Receipt is null
+            || latest.Receipt.Status is NativeNoteBulkReceiptStatus.processing or NativeNoteBulkReceiptStatus.stale;
+    }
+
+    private async Task OpenBulkOperationWindowAsync(string action, bool openStoredOperation = false)
+    {
+        if (!OrganizationServerAvailable || _cloud.CurrentAccountScope is not { } account)
+        {
+            SetOrganizationStatus("当前账号或网络不可用，批量操作已禁用。", isError: true);
+            return;
+        }
+
+        if (openStoredOperation || HasUnfinishedBulkOperation())
+        {
+            if (_bulkWorkspace.Operation is null)
+            {
+                SetOrganizationStatus("没有可恢复的批量操作回执。", isError: true);
+                return;
+            }
+            action = _bulkWorkspace.Operation.Action;
+        }
+        NativeNoteBulkOperationState? previousOperation = null;
+        if (!openStoredOperation && !HasUnfinishedBulkOperation())
+        {
+            if (_bulkSelection.Items.Count == 0)
+            {
+                SetOrganizationStatus("请先选择笔记或文件夹，或添加一个完整服务器范围。", isError: true);
+                return;
+            }
+            previousOperation = _bulkWorkspace.Operation;
+            _bulkWorkspace.Operation = null;
+        }
+
+        var scopeCancellationToken = _bulkWindowScopeCancellation.Token;
+        _organizationMultiSelect = true;
+        var dialog = new NativeNoteBulkOperationWindow(
+            _api,
+            _organizationFolderCatalog,
+            _bulkWorkspace,
+            () => IsBulkWorkspaceCurrent(account)
+                && OrganizationApiAvailable
+                && OrganizationNetworkAvailable,
+            scopeCancellationToken,
+            _bulkSelection.Snapshot(),
+            action,
+            state => PersistBulkWorkspaceFromWindowAsync(state, account),
+            async receipt =>
+            {
+                if (IsBulkWorkspaceCurrent(account)
+                    && receipt.Status == NativeNoteBulkReceiptStatus.completed)
+                    await LoadOrganizationViewAsync(_organizationView, _organizationFolderId, _organizationTagId, preserveSelection: true);
+            })
+        {
+            Owner = this,
+        };
+        try
+        {
+            dialog.ShowDialog();
+        }
+        finally
+        {
+            if (previousOperation is not null
+                && _bulkWorkspace.Operation is null
+                && IsBulkWorkspaceCurrent(account))
+            {
+                _bulkWorkspace.Operation = previousOperation;
+            }
+        }
+
+        if (IsBulkWorkspaceCurrent(account))
+        {
+            _bulkSelection.Load(_bulkWorkspace.Selection, _bulkWorkspace.SelectionCoverage);
+            if (_bulkSelection.Items.Count > 0) _organizationMultiSelect = true;
+        }
+        UpdateOrganizationControls();
     }
 
     private bool IsOrganizationNoteRecording(Guid noteId)
@@ -1077,8 +1540,8 @@ public partial class NativeNotesWindow
 
     private async void OnOrganizationFolderOpenClick(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.DataContext is not NativeNoteFolderDto folder
-            || !Guid.TryParse(folder.FolderId, out var folderId))
+        if ((sender as FrameworkElement)?.DataContext is not NativeNotesOrganizationFolderRow row
+            || !Guid.TryParse(row.Folder.FolderId, out var folderId))
         {
             return;
         }
@@ -1133,17 +1596,10 @@ public partial class NativeNotesWindow
         }
 
         _organizationMultiSelect = !_organizationMultiSelect;
-        if (!_organizationMultiSelect)
-        {
-            _organizationSelectedNoteIds.Clear();
-            _organizationFailedMessages.Clear();
-            _organizationFailedAction = null;
-        }
-
         UpdateOrganizationControls();
     }
 
-    private void OnOrganizationNoteCheckBoxClick(object sender, RoutedEventArgs e)
+    private async void OnOrganizationNoteCheckBoxClick(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not NativeNoteListRow row)
         {
@@ -1157,19 +1613,310 @@ public partial class NativeNotesWindow
             return;
         }
 
-        if (sender is CheckBox checkBox && checkBox.IsChecked == true)
-        {
-            _organizationSelectedNoteIds.Add(row.Note.NoteId);
-        }
-        else
-        {
-            _organizationSelectedNoteIds.Remove(row.Note.NoteId);
-            _organizationFailedMessages.Remove(row.Note.NoteId);
-        }
-
-        UpdateOrganizationControls();
+        await ToggleBulkNoteAsync(row);
         e.Handled = true;
     }
+
+    private async void OnOrganizationClearSelectionClick(object sender, RoutedEventArgs e)
+    {
+        var account = _cloud.CurrentAccountScope;
+        var previousSelection = _bulkSelection.Clone();
+        _bulkSelection.Load(null);
+        try
+        {
+            await PersistBulkWorkspaceAsync();
+        }
+        catch (Exception exception)
+        {
+            if (account is not null && IsBulkWorkspaceCurrent(account))
+                _bulkSelection.RestoreFrom(previousSelection);
+            SetOrganizationStatus(
+                $"清空选择未能保存，原选择已恢复：{DescribeOrganizationException(exception)}",
+                isError: true);
+        }
+        UpdateOrganizationControls();
+    }
+
+    private async void OnOrganizationMoveSelectedClick(object sender, RoutedEventArgs e)
+        => await OpenBulkOperationWindowAsync("move");
+
+    private async void OnOrganizationDeleteSelectedClick(object sender, RoutedEventArgs e)
+        => await OpenBulkOperationWindowAsync("recycle");
+
+    private async void OnOrganizationRetryFailedClick(object sender, RoutedEventArgs e)
+        => await OpenBulkOperationWindowAsync(_bulkWorkspace.Operation?.Action ?? "recycle", openStoredOperation: true);
+
+    private async void OnOrganizationOpenBulkReceiptClick(object sender, RoutedEventArgs e)
+        => await OpenBulkOperationWindowAsync(_bulkWorkspace.Operation?.Action ?? "recycle", openStoredOperation: true);
+
+    private async void OnOrganizationMoveNoteClick(object sender, RoutedEventArgs e)
+    {
+        var row = (sender as FrameworkElement)?.DataContext as NativeNoteListRow;
+        var currentFolderId = row is not null
+            && _organizationItems.TryGetValue(ServerNoteIdFor(row.Note), out var organizationItem)
+            && Guid.TryParse(organizationItem.FolderId, out var parsedFolderId)
+            ? parsedFolderId
+            : (Guid?)null;
+        if (row is null
+            || !OrganizationWriteAvailable
+            || !TryChooseOrganizationFolder(
+                "移动笔记",
+                currentFolderId,
+                excludedFolderId: null,
+                out var folderId))
+        {
+            return;
+        }
+
+        if (await RunOrganizationMutationAsync(
+                "移动笔记",
+                cancellationToken => MoveNoteToFolderAsync(row.Note.NoteId, folderId, cancellationToken)))
+        {
+            var persistenceError = await RemoveBulkSelectionNoteAsync(ServerNoteIdFor(row.Note));
+            await LoadOrganizationViewAsync(
+                _organizationView,
+                _organizationFolderId,
+                _organizationTagId,
+                preserveSelection: true);
+            if (persistenceError is not null)
+                SetOrganizationStatus($"笔记已移动，但选择状态未能保存：{persistenceError}", isError: true);
+        }
+    }
+
+    private async Task<string?> RemoveBulkSelectionNoteAsync(Guid noteId)
+    {
+        _bulkSelection.Remove([("note", noteId)]);
+        try
+        {
+            await PersistBulkWorkspaceAsync();
+            UpdateOrganizationControls();
+            return null;
+        }
+        catch (Exception exception)
+        {
+            UpdateOrganizationControls();
+            return DescribeOrganizationException(exception);
+        }
+    }
+
+    private async void OnOrganizationEditTagsClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not NativeNoteListRow row
+            || !OrganizationWriteAvailable)
+        {
+            return;
+        }
+
+        IReadOnlyList<NativeNoteTagSummaryDto> existing;
+        try
+        {
+            var response = await _api.GetNativeNoteTagsForNoteAsync(
+                ServerNoteIdFor(row.Note));
+            existing = RequireOrganizationData(
+                response?.Code ?? -1,
+                response?.Message ?? "服务器没有返回笔记标签。",
+                response?.Data).Tags;
+        }
+        catch (Exception exception)
+        {
+            SetOrganizationStatus($"读取笔记标签失败：{DescribeOrganizationException(exception)}", isError: true);
+            return;
+        }
+
+        var names = PromptOrganizationTags(existing);
+        if (names is null) return;
+        if (await RunOrganizationMutationAsync(
+                "更新笔记标签",
+                async cancellationToken =>
+                {
+                    var response = await _api.SetNativeNoteTagsAsync(
+                        ServerNoteIdFor(row.Note),
+                    new SetNativeNoteTagsRequest { Names = names.ToList() },
+                        cancellationToken);
+                    RequireOrganizationData(
+                        response?.Code ?? -1,
+                        response?.Message ?? "服务器没有返回笔记标签更新结果。",
+                        response?.Data);
+                }))
+        {
+            await LoadOrganizationViewAsync(
+                _organizationView,
+                _organizationFolderId,
+                _organizationTagId,
+                preserveSelection: true);
+        }
+    }
+
+    private async void OnOrganizationMoveFolderClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not NativeNotesOrganizationFolderRow row
+            || !Guid.TryParse(row.Folder.FolderId, out var folderId)
+            || !OrganizationWriteAvailable
+            || !TryChooseOrganizationFolder(
+                "移动文件夹",
+                row.Folder.ParentFolderId is { Length: > 0 }
+                    && Guid.TryParse(row.Folder.ParentFolderId, out var currentParent)
+                    ? currentParent
+                    : null,
+                folderId,
+                out var parentFolderId))
+        {
+            return;
+        }
+
+        if (parentFolderId == folderId)
+        {
+            return;
+        }
+
+        if (await RunOrganizationMutationAsync(
+                "移动文件夹",
+                async cancellationToken =>
+                {
+                    var response = await _api.MoveNativeNoteFolderAsync(
+                        folderId,
+                        new MoveNativeNoteFolderRequest
+                        {
+                            ParentFolderId = parentFolderId?.ToString("D"),
+                        },
+                        cancellationToken);
+                    RequireOrganizationData(
+                        response?.Code ?? -1,
+                        response?.Message ?? "服务器没有返回文件夹移动结果。",
+                        response?.Data);
+                }))
+        {
+            await LoadOrganizationViewAsync(
+                _organizationView,
+                _organizationFolderId,
+                _organizationTagId,
+                preserveSelection: true);
+        }
+    }
+
+    private async void OnOrganizationRenameFolderClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not NativeNotesOrganizationFolderRow row
+            || !Guid.TryParse(row.Folder.FolderId, out var folderId)
+            || !OrganizationWriteAvailable)
+        {
+            return;
+        }
+        var folder = row.Folder;
+
+        var name = PromptOrganizationText("重命名文件夹", "文件夹名称", folder.Name);
+        if (name is null || string.Equals(name, folder.Name, StringComparison.Ordinal)) return;
+        if (await RunOrganizationMutationAsync(
+                "重命名文件夹",
+                async cancellationToken =>
+                {
+                    var response = await _api.RenameNativeNoteFolderAsync(
+                        folderId,
+                        new RenameNativeNoteFolderRequest { Name = name },
+                        cancellationToken);
+                    RequireOrganizationData(
+                        response?.Code ?? -1,
+                        response?.Message ?? "服务器没有返回文件夹改名结果。",
+                        response?.Data);
+                }))
+        {
+            await LoadOrganizationViewAsync(
+                _organizationView,
+                _organizationFolderId,
+                _organizationTagId,
+                preserveSelection: true);
+        }
+    }
+
+    private async void OnOrganizationDeleteFolderClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not NativeNotesOrganizationFolderRow row
+            || !Guid.TryParse(row.Folder.FolderId, out var folderId)
+            || !OrganizationWriteAvailable)
+        {
+            return;
+        }
+        var folder = row.Folder;
+        NativeNoteBulkScopeDto bulkScope;
+        NativeNoteFolderDeletePreviewDto preview;
+        try
+        {
+            var scopeResponse = await _api.GetNativeNoteBulkScopeAsync(
+                new NativeNoteBulkScopeRequest
+                {
+                    Scope = "directory",
+                    FolderId = folderId.ToString("D"),
+                    IncludeDescendants = true,
+                });
+            bulkScope = RequireOrganizationData(
+                scopeResponse?.Code ?? -1,
+                scopeResponse?.Message ?? "服务器没有返回文件夹完整范围。",
+                scopeResponse?.Data);
+            var response = await _api.GetNativeNoteFolderDeletePreviewAsync(folderId);
+            preview = RequireOrganizationData(
+                response?.Code ?? -1,
+                response?.Message ?? "服务器没有返回文件夹删除预览。",
+                response?.Data);
+        }
+        catch (Exception exception)
+        {
+            SetOrganizationStatus($"读取文件夹删除预览失败：{DescribeOrganizationException(exception)}", isError: true);
+            return;
+        }
+
+        if (!_confirm(
+                $"确定回收文件夹“{preview.Name}”吗？将包含 {preview.FolderCount} 个文件夹和 {preview.NoteCount} 篇笔记。",
+                "回收文件夹",
+                MessageBoxImage.Warning)) return;
+
+        if (await RunOrganizationMutationAsync(
+                "回收文件夹",
+                async cancellationToken =>
+                {
+                    var response = await _api.DeleteNativeNoteFolderAsync(
+                        folderId,
+                        preview.PreviewToken,
+                        cancellationToken);
+                    RequireOrganizationData(
+                        response?.Code ?? -1,
+                        response?.Message ?? "服务器没有返回文件夹回收结果。",
+                        response?.Data);
+                }))
+        {
+            var affectedSelection = new HashSet<(string Kind, Guid Id)> { ("folder", folderId) };
+            foreach (var candidate in _organizationFolderCatalog)
+            {
+                if (Guid.TryParse(candidate.FolderId, out var candidateId)
+                    && IsOrganizationFolderInSubtree(candidateId, folderId))
+                {
+                    affectedSelection.Add(("folder", candidateId));
+                }
+            }
+            foreach (var noteIdText in bulkScope.NoteIds)
+            {
+                if (Guid.TryParse(noteIdText, out var noteId))
+                    affectedSelection.Add(("note", noteId));
+            }
+            _bulkSelection.Remove(affectedSelection);
+            string? persistenceError = null;
+            try
+            {
+                await PersistBulkWorkspaceAsync();
+            }
+            catch (Exception exception)
+            {
+                persistenceError = DescribeOrganizationException(exception);
+            }
+            await LoadOrganizationViewAsync(
+                _organizationView,
+                _organizationFolderId,
+                _organizationTagId,
+                preserveSelection: true);
+            if (persistenceError is not null)
+                SetOrganizationStatus($"文件夹已回收，但选择状态未能保存：{persistenceError}", isError: true);
+        }
+    }
+
 
     private async Task OpenOrganizationDirectoryRowAsync(NativeNoteListRow row)
     {
@@ -1305,171 +2052,6 @@ public partial class NativeNotesWindow
         await OpenOrganizationDirectoryRowAsync(row);
     }
 
-    private void OnOrganizationClearSelectionClick(object sender, RoutedEventArgs e)
-    {
-        _organizationSelectedNoteIds.Clear();
-        _organizationFailedMessages.Clear();
-        _organizationFailedAction = null;
-        UpdateOrganizationControls();
-    }
-
-    private async void OnOrganizationMoveSelectedClick(object sender, RoutedEventArgs e)
-    {
-        if (!TryChooseOrganizationFolder(
-                "移动所选笔记",
-                currentFolderId: null,
-                excludedFolderId: null,
-                out var folderId))
-        {
-            return;
-        }
-
-        var noteIds = _organizationSelectedNoteIds.ToArray();
-        await RunOrganizationBatchAsync(
-            NativeNotesOrganizationBatchAction.Move,
-            noteIds,
-            (noteId, cancellationToken) => MoveNoteToFolderAsync(noteId, folderId, cancellationToken),
-            clearPreviousFailures: true);
-    }
-
-    private async void OnOrganizationDeleteSelectedClick(object sender, RoutedEventArgs e)
-    {
-        var noteIds = _organizationSelectedNoteIds.ToArray();
-        if (noteIds.Length == 0
-            || !_confirm(
-                $"确定回收选中的 {noteIds.Length} 篇笔记吗？回收后可以从回收站恢复。",
-                "回收笔记",
-                MessageBoxImage.Warning))
-        {
-            return;
-        }
-
-        await RunOrganizationBatchAsync(
-            NativeNotesOrganizationBatchAction.Recycle,
-            noteIds,
-            RecycleNoteAsync,
-            clearPreviousFailures: true);
-    }
-
-    private async void OnOrganizationRetryFailedClick(object sender, RoutedEventArgs e)
-    {
-        if (_organizationFailedAction is not { } action || _organizationFailedMessages.Count == 0)
-        {
-            return;
-        }
-
-        var noteIds = _organizationFailedMessages.Keys.ToArray();
-        if (action == NativeNotesOrganizationBatchAction.Move)
-        {
-            if (!TryChooseOrganizationFolder(
-                    "重试移动失败项",
-                    currentFolderId: null,
-                    excludedFolderId: null,
-                    out var folderId))
-            {
-                return;
-            }
-
-            await RunOrganizationBatchAsync(
-                action,
-                noteIds,
-                (noteId, cancellationToken) => MoveNoteToFolderAsync(noteId, folderId, cancellationToken),
-                clearPreviousFailures: false);
-        }
-        else
-        {
-            await RunOrganizationBatchAsync(
-                action,
-                noteIds,
-                RecycleNoteAsync,
-                clearPreviousFailures: false);
-        }
-    }
-
-    private async void OnOrganizationMoveNoteClick(object sender, RoutedEventArgs e)
-    {
-        var row = (sender as FrameworkElement)?.DataContext as NativeNoteListRow;
-        var currentFolderId = row is not null
-            && _organizationItems.TryGetValue(ServerNoteIdFor(row.Note), out var organizationItem)
-            && Guid.TryParse(organizationItem.FolderId, out var parsedFolderId)
-            ? parsedFolderId
-            : (Guid?)null;
-        if (row is null
-            || !OrganizationWriteAvailable
-            || !TryChooseOrganizationFolder(
-                "移动笔记",
-                currentFolderId,
-                excludedFolderId: null,
-                out var folderId))
-        {
-            return;
-        }
-
-        if (await RunOrganizationMutationAsync(
-                "移动笔记",
-                cancellationToken => MoveNoteToFolderAsync(row.Note.NoteId, folderId, cancellationToken)))
-        {
-            _organizationSelectedNoteIds.Remove(row.Note.NoteId);
-            await LoadOrganizationViewAsync(
-                _organizationView,
-                _organizationFolderId,
-                _organizationTagId,
-                preserveSelection: true);
-        }
-    }
-
-    private async void OnOrganizationEditTagsClick(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is not NativeNoteListRow row
-            || !OrganizationWriteAvailable)
-        {
-            return;
-        }
-
-        IReadOnlyList<NativeNoteTagSummaryDto> existing;
-        try
-        {
-            var response = await _api.GetNativeNoteTagsForNoteAsync(
-                ServerNoteIdFor(row.Note));
-            existing = RequireOrganizationData(
-                response?.Code ?? -1,
-                response?.Message ?? "服务器没有返回笔记标签。",
-                response?.Data).Tags;
-        }
-        catch (Exception exception)
-        {
-            SetOrganizationStatus($"读取笔记标签失败：{DescribeOrganizationException(exception)}", isError: true);
-            return;
-        }
-
-        var names = PromptOrganizationTags(existing);
-        if (names is null)
-        {
-            return;
-        }
-
-        if (await RunOrganizationMutationAsync(
-                "更新笔记标签",
-                async cancellationToken =>
-                {
-                    var response = await _api.SetNativeNoteTagsAsync(
-                        ServerNoteIdFor(row.Note),
-                        new SetNativeNoteTagsRequest { Names = names.ToList() },
-                        cancellationToken);
-                    RequireOrganizationData(
-                        response?.Code ?? -1,
-                        response?.Message ?? "服务器没有返回标签更新结果。",
-                        response?.Data);
-                }))
-        {
-            await LoadOrganizationViewAsync(
-                _organizationView,
-                _organizationFolderId,
-                _organizationTagId,
-                preserveSelection: true);
-        }
-    }
-
     private async void OnOrganizationRecycleNoteClick(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not NativeNoteListRow row
@@ -1496,12 +2078,14 @@ public partial class NativeNotesWindow
                 "回收笔记",
                 cancellationToken => RecycleNoteAsync(row.Note.NoteId, cancellationToken)))
         {
-            _organizationSelectedNoteIds.Remove(row.Note.NoteId);
+            var persistenceError = await RemoveBulkSelectionNoteAsync(ServerNoteIdFor(row.Note));
             await LoadOrganizationViewAsync(
                 _organizationView,
                 _organizationFolderId,
                 _organizationTagId,
                 preserveSelection: true);
+            if (persistenceError is not null)
+                SetOrganizationStatus($"笔记已回收，但选择状态未能保存：{persistenceError}", isError: true);
         }
     }
 
@@ -1561,144 +2145,6 @@ public partial class NativeNotesWindow
                     RequireOrganizationData(
                         response?.Code ?? -1,
                         response?.Message ?? "服务器没有返回文件夹创建结果。",
-                        response?.Data);
-                }))
-        {
-            await LoadOrganizationViewAsync(
-                _organizationView,
-                _organizationFolderId,
-                _organizationTagId,
-                preserveSelection: true);
-        }
-    }
-
-    private async void OnOrganizationRenameFolderClick(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is not NativeNoteFolderDto folder
-            || !Guid.TryParse(folder.FolderId, out var folderId)
-            || !OrganizationWriteAvailable)
-        {
-            return;
-        }
-
-        var name = PromptOrganizationText("重命名文件夹", "文件夹名称", folder.Name);
-        if (name is null || string.Equals(name, folder.Name, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        if (await RunOrganizationMutationAsync(
-                "重命名文件夹",
-                async cancellationToken =>
-                {
-                    var response = await _api.RenameNativeNoteFolderAsync(
-                        folderId,
-                        new RenameNativeNoteFolderRequest { Name = name },
-                        cancellationToken);
-                    RequireOrganizationData(
-                        response?.Code ?? -1,
-                        response?.Message ?? "服务器没有返回文件夹改名结果。",
-                        response?.Data);
-                }))
-        {
-            await LoadOrganizationViewAsync(
-                _organizationView,
-                _organizationFolderId,
-                _organizationTagId,
-                preserveSelection: true);
-        }
-    }
-
-    private async void OnOrganizationMoveFolderClick(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is not NativeNoteFolderDto folder
-            || !Guid.TryParse(folder.FolderId, out var folderId)
-            || !OrganizationWriteAvailable
-            || !TryChooseOrganizationFolder(
-                "移动文件夹",
-                folder.ParentFolderId is { Length: > 0 }
-                    && Guid.TryParse(folder.ParentFolderId, out var currentParent)
-                    ? currentParent
-                    : null,
-                folderId,
-                out var parentFolderId))
-        {
-            return;
-        }
-
-        if (parentFolderId == folderId)
-        {
-            return;
-        }
-
-        if (await RunOrganizationMutationAsync(
-                "移动文件夹",
-                async cancellationToken =>
-                {
-                    var response = await _api.MoveNativeNoteFolderAsync(
-                        folderId,
-                        new MoveNativeNoteFolderRequest
-                        {
-                            ParentFolderId = parentFolderId?.ToString("D"),
-                        },
-                        cancellationToken);
-                    RequireOrganizationData(
-                        response?.Code ?? -1,
-                        response?.Message ?? "服务器没有返回文件夹移动结果。",
-                        response?.Data);
-                }))
-        {
-            await LoadOrganizationViewAsync(
-                _organizationView,
-                _organizationFolderId,
-                _organizationTagId,
-                preserveSelection: true);
-        }
-    }
-
-    private async void OnOrganizationDeleteFolderClick(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is not NativeNoteFolderDto folder
-            || !Guid.TryParse(folder.FolderId, out var folderId)
-            || !OrganizationWriteAvailable)
-        {
-            return;
-        }
-
-        NativeNoteFolderDeletePreviewDto preview;
-        try
-        {
-            var response = await _api.GetNativeNoteFolderDeletePreviewAsync(folderId);
-            preview = RequireOrganizationData(
-                response?.Code ?? -1,
-                response?.Message ?? "服务器没有返回文件夹删除预览。",
-                response?.Data);
-        }
-        catch (Exception exception)
-        {
-            SetOrganizationStatus($"读取文件夹删除预览失败：{DescribeOrganizationException(exception)}", isError: true);
-            return;
-        }
-
-        if (!_confirm(
-                $"确定回收文件夹“{preview.Name}”吗？将包含 {preview.FolderCount} 个文件夹和 {preview.NoteCount} 篇笔记。",
-                "回收文件夹",
-                MessageBoxImage.Warning))
-        {
-            return;
-        }
-
-        if (await RunOrganizationMutationAsync(
-                "回收文件夹",
-                async cancellationToken =>
-                {
-                    var response = await _api.DeleteNativeNoteFolderAsync(
-                        folderId,
-                        preview.PreviewToken,
-                        cancellationToken);
-                    RequireOrganizationData(
-                        response?.Code ?? -1,
-                        response?.Message ?? "服务器没有返回文件夹回收结果。",
                         response?.Data);
                 }))
         {

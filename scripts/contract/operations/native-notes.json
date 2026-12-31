@@ -66,6 +66,31 @@
       "path": "/api/v1/native-notes/asr-tasks/{taskId}/segments"
     },
     {
+      "apiClient": "ExecuteNativeNoteBulkAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/bulk/execute"
+    },
+    {
+      "apiClient": "PreviewNativeNoteBulkAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/bulk/preview"
+    },
+    {
+      "apiClient": "GetNativeNoteBulkScopeAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/bulk/scope"
+    },
+    {
+      "apiClient": "GetNativeNoteBulkReceiptAsync",
+      "method": "GET",
+      "path": "/api/v1/native-notes/bulk/{operationId}/{attemptId}"
+    },
+    {
+      "apiClient": "CloseNativeNoteBulkAttemptAsync",
+      "method": "POST",
+      "path": "/api/v1/native-notes/bulk/{operationId}/{attemptId}/close"
+    },
+    {
       "apiClient": "GetNoteDerivedArtifactsAsync",
       "method": "GET",
       "path": "/api/v1/native-notes/derived-artifacts"
