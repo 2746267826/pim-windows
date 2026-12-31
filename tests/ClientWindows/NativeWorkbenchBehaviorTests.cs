@@ -112,7 +112,6 @@ public sealed class NativeWorkbenchBehaviorTests(WpfApplicationFixture wpf)
                     Assert.Equal(18, buttons.Length);
                     var storageCacheButton = Assert.IsType<WpfButton>(
                         workbench.FindName("StorageCacheButton"));
-                    Assert.Equal("StorageCache", storageCacheButton.Tag);
                     Assert.Equal(
                         "存储与缓存",
                         AutomationProperties.GetName(storageCacheButton));

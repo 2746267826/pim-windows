@@ -435,15 +435,17 @@ public sealed class NotePayloadCleanupTests : IDisposable
             LocalNoteCleanupMaterialOutcome.InUseOrPermission,
             0);
         var activeLogItem = Assert.Single(
-            log.Materials.Where(item => item.MaterialId == active.MaterialId));
+            log.Materials,
+            item => item.MaterialId == active.MaterialId);
         var failedLogItem = Assert.Single(
-            log.Materials.Where(item => item.MaterialId == failed.MaterialId));
+            log.Materials,
+            item => item.MaterialId == failed.MaterialId);
         Assert.Contains(
             "播放器正在播放",
             activeLogItem.Failure ?? string.Empty,
             StringComparison.Ordinal);
         Assert.Contains(
-            nameof(IOException),
+            "无法删除该材料文件，未删除：" + nameof(IOException),
             failedLogItem.Failure ?? string.Empty,
             StringComparison.Ordinal);
 

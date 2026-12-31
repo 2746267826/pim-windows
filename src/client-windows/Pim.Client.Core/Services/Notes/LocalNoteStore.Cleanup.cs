@@ -795,10 +795,19 @@ public sealed partial class LocalNoteStore
                 }
             }
 
-            if (!targetSelf
-                && !AddMaterialPaths(otherNote.Materials, paths, contentHashes))
+            if (!targetSelf)
             {
-                unreadable = true;
+                if (!TryGetOutstandingMaterialReferences(
+                        otherNote.Materials,
+                        otherNote.PayloadState,
+                        otherNote.LastCleanup,
+                        otherNote.NoteId,
+                        otherNote.CurrentVersionId,
+                        out var noteReferences)
+                    || !AddMaterialPaths(noteReferences, paths, contentHashes))
+                {
+                    unreadable = true;
+                }
             }
 
             var versionsDirectory = Path.Combine(Path.GetDirectoryName(notePath)!, "versions");
@@ -850,7 +859,14 @@ public sealed partial class LocalNoteStore
                     continue;
                 }
 
-                if (!AddMaterialPaths(versionMaterials, paths, contentHashes))
+                if (!TryGetOutstandingMaterialReferences(
+                        versionMaterials,
+                        otherVersion.PayloadState,
+                        otherVersion.LastCleanup,
+                        otherVersion.NoteId,
+                        otherVersion.VersionId,
+                        out var versionReferences)
+                    || !AddMaterialPaths(versionReferences, paths, contentHashes))
                 {
                     unreadable = true;
                 }
@@ -858,6 +874,83 @@ public sealed partial class LocalNoteStore
         }
 
         return (paths, contentHashes, unreadable);
+    }
+
+    private static bool TryGetOutstandingMaterialReferences(
+        IReadOnlyList<LocalNoteMaterial> materials,
+        LocalNotePayloadState payloadState,
+        LocalNotePayloadCleanupReceipt? cleanup,
+        Guid noteId,
+        Guid versionId,
+        out LocalNoteMaterial[] references)
+    {
+        references = materials.ToArray();
+        if (payloadState == LocalNotePayloadState.Present)
+        {
+            return true;
+        }
+
+        if (cleanup is null
+            || cleanup.NoteId != noteId
+            || cleanup.VersionId != versionId
+            || !IsCompleteCleanupPhase(cleanup.Phase)
+            || cleanup.Materials is null)
+        {
+            return false;
+        }
+
+        var materialGroups = materials
+            .GroupBy(material => material.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var receiptGroups = cleanup.Materials
+            .GroupBy(material => material.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+        if (receiptGroups.Count != materialGroups.Length)
+        {
+            return false;
+        }
+
+        var outstanding = new List<LocalNoteMaterial>();
+        foreach (var group in materialGroups)
+        {
+            if (!receiptGroups.TryGetValue(group.Key, out var receipts)
+                || receipts.Length != 1)
+            {
+                return false;
+            }
+
+            var representative = group.First();
+            var receipt = receipts[0];
+            if (!group.Any(material => material.MaterialId == receipt.MaterialId)
+                || group.Any(material =>
+                    !string.Equals(
+                        material.ContentSha256,
+                        representative.ContentSha256,
+                        StringComparison.OrdinalIgnoreCase)
+                    || material.Length != representative.Length)
+                || !string.Equals(
+                    receipt.ContentSha256,
+                    representative.ContentSha256,
+                    StringComparison.OrdinalIgnoreCase)
+                || receipt.Length != representative.Length)
+            {
+                return false;
+            }
+
+            // SharedReference records why this cleanup attempt retained the
+            // file. Its live owners are counted from their own note/version
+            // records, so keeping this receipt as another owner would leave
+            // the blob permanently referenced after those owners complete.
+            if (receipt.Outcome is not LocalNoteCleanupMaterialOutcome.Deleted
+                and not LocalNoteCleanupMaterialOutcome.AlreadyMissing
+                and not LocalNoteCleanupMaterialOutcome.SharedReference)
+            {
+                outstanding.AddRange(group);
+            }
+        }
+
+        references = outstanding.ToArray();
+        return true;
     }
 
     private bool AddMaterialPaths(
