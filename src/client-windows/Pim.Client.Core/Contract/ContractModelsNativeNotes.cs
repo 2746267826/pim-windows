@@ -671,17 +671,6 @@ public sealed class NativeNoteFolderDtoIReadOnlyListApiResponse
     public required System.DateTimeOffset Timestamp { get; set; }
 }
 
-/// <summary>OpenAPI schema NativeNoteFolderPathSegmentDto (response).</summary>
-public sealed class NativeNoteFolderPathSegmentDto
-{
-    /// <summary>契约字段 <c>folderId</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("folderId")]
-    public required string FolderId { get; set; }
-    /// <summary>契约字段 <c>name</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("name")]
-    public required string Name { get; set; }
-}
-
 /// <summary>OpenAPI schema NativeNoteFolderRecycleDto (response).</summary>
 public sealed class NativeNoteFolderRecycleDto
 {
