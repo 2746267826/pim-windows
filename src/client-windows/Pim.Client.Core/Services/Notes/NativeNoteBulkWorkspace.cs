@@ -82,7 +82,7 @@ public sealed class NativeNoteBulkSelection
     {
         if (folderPath.Any(folderId => Contains("folder", folderId))
             || IsCoveredBySelectedFolder("note", noteId)) return;
-        if (!Remove("note", noteId)) Add("note", noteId);
+        if (!Remove("note", noteId)) Add("note", noteId.ToString("D"));
     }
 
     /// <summary>Applies an authoritative subtree scope so a parent and its descendants cannot coexist.</summary>
