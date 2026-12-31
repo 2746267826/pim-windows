@@ -315,6 +315,8 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     window.Show();
                     window.UpdateLayout();
+                    SelectTab(window, "通知");
+                    window.UpdateLayout();
 
                     var entry = Assert.IsType<StatusWindow.NotificationHistoryEntry>(
                         Assert.Single(window.NotificationHistoryItems.Items));
@@ -4281,18 +4283,21 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     }
 
     private static void SelectSettingsTab(DependencyObject root)
+        => SelectTab(root, "设置");
+
+    private static void SelectTab(DependencyObject root, string header)
     {
         foreach (var tabControl in FindVisualChildren<TabControl>(root))
         {
-            var settings = tabControl.Items
+            var tab = tabControl.Items
                 .OfType<TabItem>()
-                .FirstOrDefault(tab => string.Equals(
-                    tab.Header as string,
-                    "设置",
+                .FirstOrDefault(candidate => string.Equals(
+                    candidate.Header as string,
+                    header,
                     StringComparison.Ordinal));
-            if (settings is not null)
+            if (tab is not null)
             {
-                settings.IsSelected = true;
+                tab.IsSelected = true;
                 return;
             }
         }
