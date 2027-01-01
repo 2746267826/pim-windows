@@ -820,6 +820,11 @@
           "noChangesApplied": {
             "type": "boolean"
           },
+          "outlookSyncBatchId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
           "replayed": {
             "type": "boolean"
           },
