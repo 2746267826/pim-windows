@@ -434,6 +434,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     window.Show();
                     window.UpdateLayout();
                     SelectSettingsTab(window);
+                    window.UpdateLayout();
 
                     Assert.Equal(Visibility.Visible, window.SettingsAccountPanel.Visibility);
                     Assert.Equal(expectedRoleLabel, window.SettingsAccountRoleText.Text);
