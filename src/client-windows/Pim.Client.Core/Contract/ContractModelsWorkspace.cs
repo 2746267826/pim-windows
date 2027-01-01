@@ -31,6 +31,9 @@ public sealed class GlobalSearchResult
     /// <summary>契约字段 <c>resultSetRevision</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("resultSetRevision")]
     public string? ResultSetRevision { get; set; }
+    /// <summary>契约字段 <c>retainedThroughPage</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("retainedThroughPage")]
+    public int? RetainedThroughPage { get; set; }
     /// <summary>契约字段 <c>scope</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("scope")]
     public required string Scope { get; set; }
@@ -275,15 +278,27 @@ public sealed class SearchResult
     /// <summary>契约字段 <c>eventOccurrence</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("eventOccurrence")]
     public SearchEventOccurrence? EventOccurrence { get; set; }
+    /// <summary>契约字段 <c>failure</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("failure")]
+    public SearchGroupFailure? Failure { get; set; }
     /// <summary>契约字段 <c>fieldLocations</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("fieldLocations")]
     public System.Collections.Generic.List<SearchFieldLocation>? FieldLocations { get; set; }
+    /// <summary>契约字段 <c>folderPath</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("folderPath")]
+    public System.Collections.Generic.List<NativeNoteFolderPathSegmentDto>? FolderPath { get; set; }
     /// <summary>契约字段 <c>hasConflict</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("hasConflict")]
     public bool HasConflict { get; set; }
     /// <summary>契约字段 <c>id</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("id")]
     public required string Id { get; set; }
+    /// <summary>契约字段 <c>isFavorite</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isFavorite")]
+    public bool? IsFavorite { get; set; }
+    /// <summary>契约字段 <c>isPinned</c>。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("isPinned")]
+    public bool? IsPinned { get; set; }
     /// <summary>契约字段 <c>matchedFields</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("matchedFields")]
     public System.Collections.Generic.List<string>? MatchedFields { get; set; }

@@ -481,6 +481,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                     window.Show();
                     window.UpdateLayout();
                     SelectSettingsTab(window);
+                    window.UpdateLayout();
                     Assert.Contains("first@example.test", window.SettingsAccountSummaryText.Text);
                     Assert.Equal("账户角色：普通用户", window.SettingsAccountRoleText.Text);
 
@@ -491,10 +492,15 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
                     var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
                     while (DateTime.UtcNow < deadline
-                        && !window.SettingsAccountSummaryText.Text.Contains(
-                            "second@example.test", StringComparison.Ordinal))
+                        && (!window.SettingsAccountSummaryText.Text.Contains(
+                                "second@example.test", StringComparison.Ordinal)
+                            || window.SettingsAccountSummaryText.Text.Contains(
+                                "first@example.test", StringComparison.Ordinal)
+                            || window.SettingsAccountRoleText.Text != "账户角色：管理员"
+                            || !window.LogoutButton.IsVisible))
                     {
                         await Task.Delay(TimeSpan.FromMilliseconds(20));
+                        window.UpdateLayout();
                     }
 
                     Assert.Contains("second@example.test", window.SettingsAccountSummaryText.Text);

@@ -19,12 +19,6 @@ public sealed class ApiVersionResponse
     /// <summary>契约字段 <c>latestVersion</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("latestVersion")]
     public string? LatestVersion { get; set; }
-    /// <summary>契约字段 <c>shellAndroidVersion</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellAndroidVersion")]
-    public string? ShellAndroidVersion { get; set; }
-    /// <summary>契约字段 <c>shellWindowsVersion</c>。</summary>
-    [System.Text.Json.Serialization.JsonPropertyName("shellWindowsVersion")]
-    public string? ShellWindowsVersion { get; set; }
     /// <summary>契约字段 <c>version</c>。</summary>
     [System.Text.Json.Serialization.JsonPropertyName("version")]
     public required string Version { get; set; }
