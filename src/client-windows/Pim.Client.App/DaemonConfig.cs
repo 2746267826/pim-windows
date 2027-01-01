@@ -60,17 +60,34 @@ public class DaemonConfig
 
     public static DaemonConfig Load()
     {
+        TryLoad(out var config, out _);
+        return config;
+    }
+
+    public static bool TryLoad(out DaemonConfig config, out string? error)
+    {
         try
         {
             var filePath = Path.Combine(ResolveConfigDir(), "config.json");
             if (File.Exists(filePath))
             {
                 var json = File.ReadAllText(filePath);
-                return JsonSerializer.Deserialize<DaemonConfig>(json) ?? new();
+                config = JsonSerializer.Deserialize<DaemonConfig>(json)
+                    ?? throw new JsonException("Configuration document is empty.");
+                error = null;
+                return true;
             }
+
+            config = new DaemonConfig();
+            error = null;
+            return true;
         }
-        catch { }
-        return new();
+        catch (Exception exception)
+        {
+            config = new DaemonConfig();
+            error = exception.GetType().Name;
+            return false;
+        }
     }
 
     public bool TrySave(out string? error)

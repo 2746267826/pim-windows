@@ -61,6 +61,7 @@ public partial class StatusWindow : Window
     internal StatusWindow(Action<Uri>? openNotificationDetail)
     {
         InitializeComponent();
+        ShowSettingsPage(null);
         _openNotificationDetail = openNotificationDetail ?? OpenNotificationDetailInShell;
         NotificationHistoryItems.ItemsSource = _notificationHistoryEntries;
 
@@ -86,7 +87,16 @@ public partial class StatusWindow : Window
             _authService.SessionChanged -= OnAuthSessionChanged;
         };
 
-        var config = DaemonConfig.Load();
+        var configLoaded = DaemonConfig.TryLoad(out var config, out var configLoadError);
+        if (!configLoaded)
+        {
+            SettingsLoadStatusText.Text =
+                $"读取本机设置失败（{configLoadError}），当前显示安全默认值。请修复配置后重新打开设置。";
+            SettingsLoadStatusText.Visibility = Visibility.Visible;
+            Pim.Client.App.Services.Logger.Warn(
+                $"Daemon settings load failed ({configLoadError})");
+        }
+
         ServerUrlBox.Text = ServerUrlPolicy.TryNormalize(config.ServerUrl, out var normalized, out _)
             ? normalized
             : string.IsNullOrWhiteSpace(config.ServerUrl)
@@ -214,6 +224,41 @@ public partial class StatusWindow : Window
         }));
     }
 
+    private void OnSettingsNavigationChanged(object sender, SelectionChangedEventArgs e)
+        => ShowSettingsPage(SettingsNavigationList.SelectedValue as string);
+
+    private void OnOpenSettingsSection(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string section })
+        {
+            SettingsNavigationList.SelectedValue = section;
+            ShowSettingsPage(section);
+        }
+    }
+
+    private void OnSettingsBack(object sender, RoutedEventArgs e)
+    {
+        SettingsNavigationList.SelectedIndex = -1;
+        ShowSettingsPage(null);
+    }
+
+    private void ShowSettingsPage(string? section)
+    {
+        var isHome = string.IsNullOrWhiteSpace(section);
+        SettingsHomePanel.Visibility = isHome ? Visibility.Visible : Visibility.Collapsed;
+        SettingsAccountPanel.Visibility = section == "Account" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsAppearancePanel.Visibility = section == "Appearance" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsMaintenancePanel.Visibility = section == "Maintenance" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsBackButton.Visibility = isHome ? Visibility.Collapsed : Visibility.Visible;
+        SettingsPageTitle.Text = section switch
+        {
+            "Account" => "服务器与账号",
+            "Appearance" => "外观",
+            "Maintenance" => "启动与维护",
+            _ => "设置",
+        };
+    }
+
     private void RefreshAll()
     {
         RefreshAuth();
@@ -229,22 +274,31 @@ public partial class StatusWindow : Window
 
     private void RefreshAuth()
     {
+        SettingsAccountRoleText.Text = _authService.IsAuthenticated
+            ? _authService.IsAdministrator ? "账户角色：管理员" : "账户角色：普通用户"
+            : "账户角色：未登录";
+
         if (_authService.IsAuthenticated)
         {
-            AccountSummaryText.Text = $"{_authService.CurrentUsername} 已登录 · {_authService.ServerUrl}";
+            var summary = $"{_authService.CurrentUsername} 已登录 · {_authService.ServerUrl}";
+            AccountSummaryText.Text = summary;
+            SettingsAccountSummaryText.Text = summary;
             LoginButton.Visibility = Visibility.Collapsed;
             LogoutButton.Visibility = Visibility.Visible;
         }
         else if (_authService.HasSavedToken)
         {
-            AccountSummaryText.Text =
+            var summary =
                 $"暂时离线：保留上次登录 · {_authService.ServerUrl}（网络恢复后自动续期）";
+            AccountSummaryText.Text = summary;
+            SettingsAccountSummaryText.Text = summary;
             LoginButton.Visibility = Visibility.Visible;
             LogoutButton.Visibility = Visibility.Visible;
         }
         else
         {
             AccountSummaryText.Text = "未登录 · 上传到 PIM API 需要账户";
+            SettingsAccountSummaryText.Text = AccountSummaryText.Text;
             LoginButton.Visibility = Visibility.Visible;
             LogoutButton.Visibility = Visibility.Collapsed;
         }
