@@ -1,12 +1,12 @@
 {
-  "commit": "0fb7ce5792c9f8b9154fbb26736117d5844456f8",
+  "commit": "2c4d96e6db98b8f2ae6184bde4cff6fd0657b3be",
   "schemaVersion": 1,
   "snapshotSha256": "6da610403c9a115ee28014958b458b13e4c3d67fe5b50c7dbe71abb8d382b8ae",
   "source": {
     "bytes": 32008,
-    "commit": "0fb7ce5792c9f8b9154fbb26736117d5844456f8",
+    "commit": "2c4d96e6db98b8f2ae6184bde4cff6fd0657b3be",
     "sha256": "862de225cffb79c1be27b15d84021efb6844bb2f1a363393ec1e65aa78763e43",
     "sourcePath": "contract/modules/system.json",
-    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/0fb7ce5792c9f8b9154fbb26736117d5844456f8/contract/modules/system.json"
+    "sourceUrl": "https://raw.githubusercontent.com/2746267826/pim-api/2c4d96e6db98b8f2ae6184bde4cff6fd0657b3be/contract/modules/system.json"
   }
 }
