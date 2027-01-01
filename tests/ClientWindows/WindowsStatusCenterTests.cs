@@ -11,6 +11,7 @@ using Microsoft.Win32;
 using Microsoft.Extensions.DependencyInjection;
 using Pim.Client.App;
 using Pim.Client.App.Services;
+using Pim.Client.Core;
 using Pim.Client.Core.Contract;
 using Pim.Client.Core.Models;
 using Pim.Client.Core.Services;
@@ -18,6 +19,7 @@ using Pim.Client.Core.Services.LocalRuntime;
 using Xunit;
 using Application = System.Windows.Application;
 using Button = System.Windows.Controls.Button;
+using TextBox = System.Windows.Controls.TextBox;
 using RegistryAutoStartSnapshot =
     Pim.Client.App.TaskSchedulerAutoStartManager.RegistryAutoStartSnapshot;
 using TabControl = System.Windows.Controls.TabControl;
