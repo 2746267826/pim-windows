@@ -59,6 +59,10 @@ public class WindowsStatusCenterTests
         Assert.Contains("数据源", xaml);
         Assert.Contains("上传", xaml);
         Assert.Contains("设置", xaml);
+        Assert.Contains("服务器与账号", xaml);
+        Assert.Contains("SettingsNavigationList", xaml);
+        Assert.Contains("SettingsBackButton", xaml);
+        Assert.Contains("SettingsLoadStatusText", xaml);
         Assert.Contains("重启 KeyStats", xaml);
         Assert.Contains("复制诊断", xaml);
         Assert.Contains("在浏览器打开 Web", xaml);
@@ -355,6 +359,197 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
     {
         Environment.SetEnvironmentVariable("PIM_CONFIG_DIR", _previousConfigDir);
         try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public async Task SettingsWorkspace_NavigationReturnsHomeAndKeepsUncommittedServerDraft()
+    {
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    Assert.Equal(Visibility.Visible, window.SettingsAccountPanel.Visibility);
+                    window.ServerUrlBox.Text = "https://draft.example.test";
+
+                    window.SettingsNavigationList.SelectedValue = "Appearance";
+                    Assert.Equal(Visibility.Visible, window.SettingsAppearancePanel.Visibility);
+                    Assert.Equal(Visibility.Collapsed, window.SettingsAccountPanel.Visibility);
+
+                    window.SettingsBackButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                    Assert.Equal(Visibility.Visible, window.SettingsHomePanel.Visibility);
+                    Assert.Equal(Visibility.Collapsed, window.SettingsBackButton.Visibility);
+                    Assert.Equal("https://draft.example.test", window.ServerUrlBox.Text);
+                    window.SettingsNavigationList.SelectedValue = "Account";
+                    Assert.Equal(Visibility.Visible, window.SettingsAccountPanel.Visibility);
+                    Assert.Equal("https://draft.example.test", window.ServerUrlBox.Text);
+                }
+                finally
+                {
+                    window.Close();
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Theory]
+    [InlineData("user", "账户角色：普通用户")]
+    [InlineData("admin", "账户角色：管理员")]
+    public async Task SettingsWorkspace_AccountPageShowsRoleAndKeepsCredentialsOutOfTheView(
+        string role,
+        string expectedRoleLabel)
+    {
+        var handler = new StatusHandler(role);
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://pim.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("role-user@example.test", "settings-secret-value"));
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+
+                    Assert.Equal(Visibility.Visible, window.SettingsAccountPanel.Visibility);
+                    Assert.Equal(expectedRoleLabel, window.SettingsAccountRoleText.Text);
+                    Assert.True(window.ServerUrlBox.IsVisible);
+                    Assert.True(window.LogoutButton.IsVisible);
+                    var viewText = string.Join("\n",
+                        FindVisualChildren<TextBlock>(window).Select(textBlock => textBlock.Text)
+                            .Concat(FindVisualChildren<TextBox>(window).Select(textBox => textBox.Text)));
+                    Assert.DoesNotContain("old-access-token", viewText, StringComparison.Ordinal);
+                    Assert.DoesNotContain("old-refresh-token", viewText, StringComparison.Ordinal);
+                    Assert.DoesNotContain("settings-secret-value", viewText, StringComparison.Ordinal);
+                }
+                finally
+                {
+                    window.Close();
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task SettingsWorkspace_AccountSwitchRefreshesVisibleIdentityAndRole()
+    {
+        var handler = new StatusHandler("user", "first@example.test");
+        var api = new ApiClient(() => handler);
+        api.SetBaseUrl("https://pim.example.test");
+        var auth = new AuthService(api, _tokenPath);
+        Assert.True(await auth.LoginAsync("first@example.test", "first-settings-secret"));
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        try
+        {
+            await _wpf.RunAsync(async () =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+                    Assert.Contains("first@example.test", window.SettingsAccountSummaryText.Text);
+                    Assert.Equal("账户角色：普通用户", window.SettingsAccountRoleText.Text);
+
+                    handler.Username = "second@example.test";
+                    handler.Role = "admin";
+                    auth.Logout();
+                    Assert.True(await auth.LoginAsync("second@example.test", "second-settings-secret"));
+
+                    var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                    while (DateTime.UtcNow < deadline
+                        && !window.SettingsAccountSummaryText.Text.Contains(
+                            "second@example.test", StringComparison.Ordinal))
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(20));
+                    }
+
+                    Assert.Contains("second@example.test", window.SettingsAccountSummaryText.Text);
+                    Assert.DoesNotContain("first@example.test", window.SettingsAccountSummaryText.Text);
+                    Assert.Equal("账户角色：管理员", window.SettingsAccountRoleText.Text);
+                    Assert.True(window.LogoutButton.IsVisible);
+                }
+                finally
+                {
+                    window.Close();
+                }
+
+                return;
+            });
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
+    }
+
+    [Fact]
+    public async Task SettingsWorkspace_ConfigLoadFailureShowsSafeFallbackWithoutEchoingContents()
+    {
+        const string privateValue = "settings-private-marker";
+        File.WriteAllText(_configPath, $"{{\"ServerUrl\":\"{privateValue}\",");
+        var api = new ApiClient(() => new StatusHandler());
+        var auth = new AuthService(api, _tokenPath);
+        using var services = BuildServices(api, auth);
+        var previousServices = SwapServices(services);
+        try
+        {
+            await _wpf.RunAsync(() =>
+            {
+                var window = new StatusWindow();
+                try
+                {
+                    window.Show();
+                    window.UpdateLayout();
+                    SelectSettingsTab(window);
+
+                    Assert.Equal(Visibility.Visible, window.SettingsLoadStatusText.Visibility);
+                    Assert.Contains("读取本机设置失败", window.SettingsLoadStatusText.Text);
+                    Assert.DoesNotContain(privateValue, window.SettingsLoadStatusText.Text, StringComparison.Ordinal);
+                    Assert.Equal(ClientDefaults.DefaultServerUrl, window.ServerUrlBox.Text);
+                }
+                finally
+                {
+                    window.Close();
+                }
+
+                return Task.CompletedTask;
+            });
+        }
+        finally
+        {
+            SwapServices(previousServices);
+        }
     }
 
     [Fact]
@@ -761,7 +956,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     window.Show();
                     window.UpdateLayout();
-                    SelectSettingsTab(window);
+                    SelectSettingsTab(window, "Maintenance");
                     window.UpdateLayout();
                     Assert.True(window.AutoStartCheckBox.IsVisible);
                     Assert.False(window.AutoStartCheckBox.IsChecked);
@@ -837,7 +1032,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
                     Assert.False(statusWindow.AutoStartCheckBox.IsChecked == true);
 
@@ -988,7 +1183,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     window.Show();
                     window.UpdateLayout();
-                    SelectSettingsTab(window);
+                    SelectSettingsTab(window, "Maintenance");
                     window.UpdateLayout();
                     Assert.False(window.AutoStartCheckBox.IsChecked == true);
                     var configBeforeToggle = File.ReadAllBytes(_configPath);
@@ -1094,7 +1289,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
                     Assert.True(statusWindow.AutoStartCheckBox.IsChecked == true);
 
@@ -1179,7 +1374,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     statusWindow.AutoStartCheckBox.IsChecked = false;
@@ -1246,7 +1441,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
                     Assert.Equal(
                         initiallyEnabled,
@@ -1383,7 +1578,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
                     Assert.True(statusWindow.AutoStartCheckBox.IsChecked == true);
 
@@ -1491,7 +1686,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     statusWindow.AutoStartCheckBox.IsChecked = true;
@@ -1599,7 +1794,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     statusWindow.AutoStartCheckBox.IsChecked = true;
@@ -1857,7 +2052,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
                     Assert.True(statusWindow.AutoStartCheckBox.IsChecked == true);
 
@@ -2000,13 +2195,14 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     // 状态窗口先完成自启关闭与目标切换，探测随后只能提交当前票据。
                     statusWindow.AutoStartCheckBox.IsChecked = true;
                     statusWindow.AutoStartCheckBox.IsChecked = false;
                     Assert.False(DaemonConfig.Load().AutoStart);
+                    SelectSettingsPage(statusWindow, "Account");
 
                     var saveButton = FindButtonByContent(statusWindow, "保存");
                     Assert.NotNull(saveButton);
@@ -2341,7 +2537,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var reported = AutoStartManager.IsRegistered;
@@ -2406,7 +2602,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialReported = AutoStartManager.IsRegistered;
@@ -2481,7 +2677,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialReported = AutoStartManager.IsRegistered;
@@ -2554,7 +2750,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialReported = AutoStartManager.IsRegistered;
@@ -2628,7 +2824,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var reported = AutoStartManager.IsRegistered;
@@ -2696,7 +2892,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialReported = AutoStartManager.IsRegistered;
@@ -2777,7 +2973,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     statusWindow.AutoStartCheckBox.IsChecked = false;
@@ -2851,7 +3047,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     statusWindow.AutoStartCheckBox.IsChecked = false;
@@ -2923,7 +3119,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     statusWindow.AutoStartCheckBox.IsChecked = true;
@@ -3001,7 +3197,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     statusWindow.AutoStartCheckBox.IsChecked = true;
@@ -3079,7 +3275,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     statusWindow.AutoStartCheckBox.IsChecked = true;
@@ -3156,7 +3352,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialReported = AutoStartManager.IsRegistered;
@@ -3236,7 +3432,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialReported = AutoStartManager.IsRegistered;
@@ -3324,7 +3520,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialState = AutoStartManager.GetState();
@@ -3400,7 +3596,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialState = AutoStartManager.GetState();
@@ -3511,7 +3707,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialState = AutoStartManager.GetState();
@@ -3588,7 +3784,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialState = AutoStartManager.GetState();
@@ -3752,7 +3948,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialState = AutoStartManager.GetState();
@@ -3829,7 +4025,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialState = AutoStartManager.GetState();
@@ -3906,7 +4102,7 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                 {
                     statusWindow.Show();
                     statusWindow.UpdateLayout();
-                    SelectSettingsTab(statusWindow);
+                    SelectSettingsTab(statusWindow, "Maintenance");
                     statusWindow.UpdateLayout();
 
                     var initialState = AutoStartManager.GetState();
@@ -4282,8 +4478,19 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
         return previous;
     }
 
-    private static void SelectSettingsTab(DependencyObject root)
-        => SelectTab(root, "设置");
+    private static void SelectSettingsTab(DependencyObject root, string section = "Account")
+    {
+        SelectTab(root, "设置");
+        SelectSettingsPage(root, section);
+    }
+
+    private static void SelectSettingsPage(DependencyObject root, string section)
+    {
+        if (root is StatusWindow window)
+        {
+            window.SettingsNavigationList.SelectedValue = section;
+        }
+    }
 
     private static void SelectTab(DependencyObject root, string header)
     {
@@ -4557,6 +4764,16 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
 
     private sealed class StatusHandler : HttpMessageHandler
     {
+        public StatusHandler(string role = "user", string username = "old@example.test")
+        {
+            Role = role;
+            Username = username;
+        }
+
+        public string Role { get; set; }
+
+        public string Username { get; set; }
+
         public List<Uri> Requests { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(
@@ -4584,9 +4801,9 @@ public sealed class WindowsStatusWindowServerTargetTests : IDisposable
                         "expiresAt": "{{DateTimeOffset.UtcNow.AddHours(2):O}}",
                         "user": {
                           "id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
-                          "username": "old@example.test",
+                          "username": "{{Username}}",
                           "displayName": "Old User",
-                          "role": "user"
+                          "role": "{{Role}}"
                         }
                       }
                     }

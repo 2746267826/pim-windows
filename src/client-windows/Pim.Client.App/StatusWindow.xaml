@@ -441,136 +441,205 @@
 
             <!-- 设置 -->
             <TabItem Header="设置">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
-                    <StackPanel>
-                        <TextBlock Text="服务器地址"
-                                   FontWeight="SemiBold"
-                                   Foreground="{StaticResource PimTextBrush}"
-                                   Margin="0,0,0,6"/>
-                        <Grid Margin="0,0,0,12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBox x:Name="ServerUrlBox"
-                                     Height="30"
-                                     VerticalContentAlignment="Center"
-                                     Padding="8,0"/>
-                            <Button Grid.Column="1"
-                                    Content="保存"
-                                    Style="{StaticResource PimSecondaryButton}"
-                                    Padding="12,5"
-                                    Margin="8,0,0,0"
-                                    Click="OnSaveServerUrl"/>
-                        </Grid>
-                        <TextBlock Text="远程服务器必须使用 HTTPS；只有本机回环地址（127.0.0.1、::1、localhost）允许 HTTP。"
-                                   TextWrapping="Wrap"
-                                   Foreground="{StaticResource PimMutedTextBrush}"
-                                   FontSize="11"
-                                   Margin="0,0,0,16"/>
-
-                        <TextBlock Text="外观"
-                                   FontWeight="SemiBold"
-                                   Foreground="{StaticResource PimTextBrush}"
-                                   Margin="0,0,0,6"/>
-                        <TextBlock Text="跟随系统、浅色或深色。深色界面使用纯黑表面，照片保留原色，手写纸面保持浅色。"
-                                   TextWrapping="Wrap"
-                                   Foreground="{StaticResource PimMutedTextBrush}"
-                                   FontSize="11"
-                                   Margin="0,0,0,8"/>
-                        <Grid Margin="0,0,0,4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="180"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="AppearanceComboBox"
-                                      Height="30"
-                                      SelectedValuePath="Tag"
-                                      SelectionChanged="OnAppearanceChanged">
-                                <ComboBoxItem Content="跟随系统" Tag="System"/>
-                                <ComboBoxItem Content="浅色" Tag="Light"/>
-                                <ComboBoxItem Content="深色" Tag="Dark"/>
-                            </ComboBox>
-                            <Button x:Name="AppearanceRetryButton"
-                                    Grid.Column="1"
-                                    Content="重试保存"
-                                    Style="{StaticResource PimSecondaryButton}"
-                                    Padding="12,5"
-                                    Margin="8,0,0,0"
-                                    Visibility="Collapsed"
-                                    Click="OnRetryAppearanceSave"/>
-                        </Grid>
-                        <TextBlock x:Name="AppearanceEffectiveText"
-                                   Text="当前生效：浅色"
-                                   Foreground="{StaticResource PimMutedTextBrush}"
-                                   FontSize="11"/>
-                        <TextBlock x:Name="AppearanceStatusText"
-                                   Text=""
-                                   TextWrapping="Wrap"
-                                   Foreground="{StaticResource PimMutedTextBrush}"
-                                   FontSize="11"
-                                   Margin="0,4,0,16"/>
-
-                        <CheckBox x:Name="AutoStartCheckBox"
-                                  Content="开机自启动"
-                                  Margin="0,0,0,16"
-                                  Foreground="{StaticResource PimMutedTextBrush}"
-                                  FontSize="13"
-                                  Checked="OnAutoStartToggled"
-                                  Unchecked="OnAutoStartToggled"/>
-
-                        <TextBlock Text="存储与缓存"
-                                   FontWeight="SemiBold"
-                                   Foreground="{StaticResource PimTextBrush}"
-                                   Margin="0,0,0,6"/>
-                        <TextBlock Text="查看本机占用、待上传和受保护材料，管理自动清理以及播放器、缩略图和页面恢复缓存。"
-                                   TextWrapping="Wrap"
-                                   Foreground="{StaticResource PimMutedTextBrush}"
-                                   FontSize="11"
-                                   Margin="0,0,0,8"/>
-                        <Button Content="打开存储与缓存 / Storage &amp; Cache"
-                                Style="{StaticResource PimSecondaryButton}"
-                                HorizontalAlignment="Left"
-                                Margin="0,0,0,16"
-                                Click="OnOpenStorageCache"/>
-
-                        <TextBlock Text="数据恢复"
-                                   FontWeight="SemiBold"
-                                   Foreground="{StaticResource PimTextBrush}"
-                                   Margin="0,0,0,6"/>
-                        <TextBlock Text="集中查看笔记、文件、任务和日历的已删除项目，并查看逐项恢复或清理结果。"
-                                   TextWrapping="Wrap"
-                                   Foreground="{StaticResource PimMutedTextBrush}"
-                                   FontSize="11"
-                                   Margin="0,0,0,8"/>
-                        <Button Content="打开统一回收站"
-                                Style="{StaticResource PimSecondaryButton}"
-                                HorizontalAlignment="Left"
-                                Margin="0,0,0,16"
-                                Click="OnOpenRecycleBin"/>
-
-                        <StackPanel Orientation="Horizontal">
-                            <Button Content="查看日志"
-                                    Style="{StaticResource PimSecondaryButton}"
-                                    Margin="0,0,8,0"
-                                    Click="OnViewLogs"/>
-                            <Button Content="在浏览器打开 Web"
-                                    Style="{StaticResource PimSecondaryButton}"
-                                    Margin="0,0,8,0"
-                                    Click="OnOpenWebBrowser"/>
-                            <Button x:Name="LoginButton"
-                                    Content="登录"
-                                    Style="{StaticResource PimPrimaryButton}"
-                                    Click="OnLogin"/>
-                            <Button x:Name="LogoutButton"
-                                    Content="退出登录"
-                                    Style="{StaticResource PimSecondaryButton}"
-                                    Margin="8,0,0,0"
-                                    Visibility="Collapsed"
-                                    Click="OnLogout"/>
+                <Grid Margin="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="176"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Background="{StaticResource PimMutedSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="8"
+                            Margin="0,0,12,0">
+                        <StackPanel>
+                            <TextBlock Text="设置"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource PimTextBrush}"
+                                       Margin="6,4,6,8"/>
+                            <ListBox x:Name="SettingsNavigationList"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     SelectedValuePath="Tag"
+                                     SelectionChanged="OnSettingsNavigationChanged">
+                                <ListBoxItem Content="服务器与账号" Tag="Account"/>
+                                <ListBoxItem Content="外观" Tag="Appearance"/>
+                                <ListBoxItem Content="启动与维护" Tag="Maintenance"/>
+                            </ListBox>
                         </StackPanel>
-                    </StackPanel>
-                </ScrollViewer>
+                    </Border>
+                    <Border Grid.Column="1"
+                            Background="{StaticResource PimSurfaceBrush}"
+                            BorderBrush="{StaticResource PimBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="16">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <DockPanel LastChildFill="True" Margin="0,0,0,12">
+                                <Button x:Name="SettingsBackButton"
+                                        Content="返回设置"
+                                        Style="{StaticResource PimSecondaryButton}"
+                                        Padding="10,5"
+                                        Margin="0,0,10,0"
+                                        Visibility="Collapsed"
+                                        DockPanel.Dock="Left"
+                                        Click="OnSettingsBack"/>
+                                <TextBlock x:Name="SettingsPageTitle"
+                                           Text="设置"
+                                           FontSize="18"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center"
+                                           Foreground="{StaticResource PimTextBrush}"/>
+                            </DockPanel>
+                            <TextBlock x:Name="SettingsLoadStatusText"
+                                       Grid.Row="1"
+                                       TextWrapping="Wrap"
+                                       Foreground="{StaticResource PimLoginErrorBrush}"
+                                       Margin="0,0,0,10"
+                                       Visibility="Collapsed"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                            <ScrollViewer Grid.Row="2"
+                                          VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <StackPanel x:Name="SettingsHomePanel">
+                                        <TextBlock Text="选择一项设置"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PimTextBrush}"
+                                                   Margin="0,0,0,6"/>
+                                        <TextBlock Text="服务器与账号、外观以及本机启动和维护设置集中在此工作区。"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                                   Margin="0,0,0,12"/>
+                                        <Button Content="服务器与账号" Tag="Account"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                HorizontalAlignment="Left" Margin="0,0,0,8"
+                                                Click="OnOpenSettingsSection"/>
+                                        <Button Content="外观" Tag="Appearance"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                HorizontalAlignment="Left" Margin="0,0,0,8"
+                                                Click="OnOpenSettingsSection"/>
+                                        <Button Content="启动与维护" Tag="Maintenance"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                HorizontalAlignment="Left"
+                                                Click="OnOpenSettingsSection"/>
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="SettingsAccountPanel" Visibility="Collapsed">
+                                        <TextBlock Text="当前账户" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PimTextBrush}"/>
+                                        <TextBlock x:Name="SettingsAccountSummaryText" Text="正在检查账户..."
+                                                   TextWrapping="Wrap" Margin="0,4,0,4"
+                                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                                        <TextBlock x:Name="SettingsAccountRoleText"
+                                                   Text="账户角色：未登录" TextWrapping="Wrap"
+                                                   Margin="0,0,0,14"
+                                                   Foreground="{StaticResource PimMutedTextBrush}"/>
+                                        <TextBlock Text="服务器地址" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PimTextBrush}"
+                                                   Margin="0,0,0,6"/>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="ServerUrlBox" Height="30"
+                                                     VerticalContentAlignment="Center" Padding="8,0"/>
+                                            <Button Grid.Column="1" Content="保存"
+                                                    Style="{StaticResource PimSecondaryButton}"
+                                                    Padding="12,5" Margin="8,0,0,0"
+                                                    Click="OnSaveServerUrl"/>
+                                        </Grid>
+                                        <TextBlock Text="远程服务器必须使用 HTTPS；只有本机回环地址（127.0.0.1、::1、localhost）允许 HTTP。"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="{StaticResource PimMutedTextBrush}"
+                                                   FontSize="11" Margin="0,0,0,14"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button x:Name="LoginButton" Content="登录"
+                                                    Style="{StaticResource PimPrimaryButton}"
+                                                    Click="OnLogin"/>
+                                            <Button x:Name="LogoutButton" Content="退出登录"
+                                                    Style="{StaticResource PimSecondaryButton}"
+                                                    Margin="8,0,0,0" Visibility="Collapsed"
+                                                    Click="OnLogout"/>
+                                        </StackPanel>
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="SettingsAppearancePanel" Visibility="Collapsed">
+                                        <TextBlock Text="外观" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PimTextBrush}"
+                                                   Margin="0,0,0,6"/>
+                                        <TextBlock Text="跟随系统、浅色或深色。深色界面使用纯黑表面，照片保留原色，手写纸面保持浅色。"
+                                                   TextWrapping="Wrap" Foreground="{StaticResource PimMutedTextBrush}"
+                                                   FontSize="11" Margin="0,0,0,8"/>
+                                        <Grid Margin="0,0,0,4">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="180"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <ComboBox x:Name="AppearanceComboBox" Height="30"
+                                                      SelectedValuePath="Tag"
+                                                      SelectionChanged="OnAppearanceChanged">
+                                                <ComboBoxItem Content="跟随系统" Tag="System"/>
+                                                <ComboBoxItem Content="浅色" Tag="Light"/>
+                                                <ComboBoxItem Content="深色" Tag="Dark"/>
+                                            </ComboBox>
+                                            <Button x:Name="AppearanceRetryButton" Grid.Column="1"
+                                                    Content="重试保存" Style="{StaticResource PimSecondaryButton}"
+                                                    Padding="12,5" Margin="8,0,0,0"
+                                                    Visibility="Collapsed" Click="OnRetryAppearanceSave"/>
+                                        </Grid>
+                                        <TextBlock x:Name="AppearanceEffectiveText" Text="当前生效：浅色"
+                                                   Foreground="{StaticResource PimMutedTextBrush}" FontSize="11"/>
+                                        <TextBlock x:Name="AppearanceStatusText" Text=""
+                                                   TextWrapping="Wrap" Foreground="{StaticResource PimMutedTextBrush}"
+                                                   FontSize="11" Margin="0,4,0,16"/>
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="SettingsMaintenancePanel" Visibility="Collapsed">
+                                        <TextBlock Text="启动与维护" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PimTextBrush}"
+                                                   Margin="0,0,0,12"/>
+                                        <CheckBox x:Name="AutoStartCheckBox" Content="开机自启动"
+                                                  Margin="0,0,0,16"
+                                                  Foreground="{StaticResource PimMutedTextBrush}"
+                                                  FontSize="13" Checked="OnAutoStartToggled"
+                                                  Unchecked="OnAutoStartToggled"/>
+                                        <TextBlock Text="存储与缓存" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PimTextBrush}"
+                                                   Margin="0,0,0,6"/>
+                                        <TextBlock Text="查看本机占用、待上传和受保护材料，管理自动清理以及播放器、缩略图和页面恢复缓存。"
+                                                   TextWrapping="Wrap" Foreground="{StaticResource PimMutedTextBrush}"
+                                                   FontSize="11" Margin="0,0,0,8"/>
+                                        <Button Content="打开存储与缓存 / Storage &amp; Cache"
+                                                Style="{StaticResource PimSecondaryButton}"
+                                                HorizontalAlignment="Left" Margin="0,0,0,16"
+                                                Click="OnOpenStorageCache"/>
+                                        <TextBlock Text="数据恢复" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PimTextBrush}"
+                                                   Margin="0,0,0,6"/>
+                                        <TextBlock Text="集中查看笔记、文件、任务和日历的已删除项目，并查看逐项恢复或清理结果。"
+                                                   TextWrapping="Wrap" Foreground="{StaticResource PimMutedTextBrush}"
+                                                   FontSize="11" Margin="0,0,0,8"/>
+                                        <Button Content="打开统一回收站" Style="{StaticResource PimSecondaryButton}"
+                                                HorizontalAlignment="Left" Margin="0,0,0,16"
+                                                Click="OnOpenRecycleBin"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button Content="查看日志" Style="{StaticResource PimSecondaryButton}"
+                                                    Margin="0,0,8,0" Click="OnViewLogs"/>
+                                            <Button Content="在浏览器打开 Web" Style="{StaticResource PimSecondaryButton}"
+                                                    Click="OnOpenWebBrowser"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+                </Grid>
             </TabItem>
 
             <!-- 本地模型（#516 阶段 3）：只展示目录与安装状态，下载/运行均需用户显式操作 -->
