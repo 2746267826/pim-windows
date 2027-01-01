@@ -93,7 +93,8 @@ public partial class StatusWindow : Window
             SettingsLoadStatusText.Text =
                 $"读取本机设置失败（{configLoadError}），当前显示安全默认值。请修复配置后重新打开设置。";
             SettingsLoadStatusText.Visibility = Visibility.Visible;
-            Logger.Warn($"Daemon settings load failed ({configLoadError})");
+            Pim.Client.App.Services.Logger.Warn(
+                $"Daemon settings load failed ({configLoadError})");
         }
 
         ServerUrlBox.Text = ServerUrlPolicy.TryNormalize(config.ServerUrl, out var normalized, out _)
